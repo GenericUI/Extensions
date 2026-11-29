@@ -4,9 +4,9 @@ import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
-import com.nexustools.genericui.style.transition.CssTransform2D
-import kotlin.math.cos
-import kotlin.math.sin
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -35,10 +35,14 @@ class AlienEventDispatcher(
     private var pointerDownY: Float = 0f
     private var hasActivePointerDown: Boolean = false
     private var pointerDraggedBeyondThreshold: Boolean = false
+    private var activeScrollbarDrag: AlienScrollbarPainter.HitResult? = null
+    private var activeScrollbarDragStartPointer: Float = 0f
+    private var activeScrollbarDragStartScroll: Int = 0
+    private var hoveredScrollbarNode: AlienWidgetNode? = null
 
     /**
      * Finds the topmost visible, pointer-enabled [AlienWidgetNode] at `(x, y)` in reverse paint order,
-     * applying inverse `transform2D` (`scale`, `rotate`, `translate`) and `overflow: hidden` clipping
+     * applying inverse `transform` (`scale`, `rotate`, `translate`, `skew`, `matrix`) and overflow clipping
      * at each level of the hierarchy.
      */
     fun hitTest(x: Float, y: Float): AlienWidgetNode? {
@@ -66,18 +70,26 @@ class AlienEventDispatcher(
             style.pointerEventsEnabled
         }
 
-        val transform = style.transform2D
-        if (transform.scaleX == 0f || transform.scaleY == 0f) return null
+        val transform = style.transform
+        val scale = transform.resolveScale()
+        if (scale.first == 0f || scale.second == 0f) return null
 
         val (localX, localY) = inverseTransformPoint(node, style, transform, parentX, parentY)
 
-        val clipsX = style.overflow != OverflowBehavior.VISIBLE || style.overflowX != OverflowBehavior.VISIBLE
-        val clipsY = style.overflow != OverflowBehavior.VISIBLE || style.overflowY != OverflowBehavior.VISIBLE
+        val clipsX = style.overflowX != OverflowBehavior.VISIBLE
+        val clipsY = style.overflowY != OverflowBehavior.VISIBLE
         if (clipsX && (localX < node.bounds.x || localX >= node.bounds.right)) {
             return null
         }
         if (clipsY && (localY < node.bounds.y || localY >= node.bounds.bottom)) {
             return null
+        }
+
+        // Scrollbars are painted above scrolled children, so hit-test scrollbar tracks before child content.
+        if (style.visible && effectivePointerEvents &&
+            AlienScrollbarPainter.shared.hitTest(node, style, localX, localY) != null
+        ) {
+            return node
         }
 
         if (node.children.isNotEmpty()) {
@@ -96,27 +108,80 @@ class AlienEventDispatcher(
         return null
     }
 
+    private fun hitTestScrollbar(
+        x: Float,
+        y: Float
+    ): AlienScrollbarPainter.HitResult? = hitTestScrollbarNode(session.rootNode, x, y, inheritedPointerEvents = true)
+
+    private fun hitTestScrollbarNode(
+        node: AlienWidgetNode,
+        parentX: Float,
+        parentY: Float,
+        inheritedPointerEvents: Boolean
+    ): AlienScrollbarPainter.HitResult? {
+        if (!node.visible) return null
+        val style = node.resolveVisualStyle()
+        if (style.display == "none") return null
+
+        val effectivePointerEvents = if (node.tagName == "#text") {
+            inheritedPointerEvents
+        } else {
+            style.pointerEventsEnabled
+        }
+
+        val transform = style.transform
+        val scale = transform.resolveScale()
+        if (scale.first == 0f || scale.second == 0f) return null
+
+        val (localX, localY) = inverseTransformPoint(node, style, transform, parentX, parentY)
+
+        val clipsX = style.overflowX != OverflowBehavior.VISIBLE
+        val clipsY = style.overflowY != OverflowBehavior.VISIBLE
+        if (clipsX && (localX < node.bounds.x || localX >= node.bounds.right)) {
+            return null
+        }
+        if (clipsY && (localY < node.bounds.y || localY >= node.bounds.bottom)) {
+            return null
+        }
+
+        if (style.visible && effectivePointerEvents) {
+            AlienScrollbarPainter.shared.hitTest(node, style, localX, localY)?.let { return it }
+        }
+
+        if (node.children.isNotEmpty()) {
+            val sortedChildren = node.children
+                .filter { it.visible }
+                .sortedBy { it.resolveVisualStyle().zIndex }
+            for (i in sortedChildren.indices.reversed()) {
+                val hitChild = hitTestScrollbarNode(sortedChildren[i], localX, localY, effectivePointerEvents)
+                if (hitChild != null) return hitChild
+            }
+        }
+        return null
+    }
+
     private fun inverseTransformPoint(
         node: AlienWidgetNode,
         style: AlienResolvedVisualStyle,
-        transform: CssTransform2D,
+        transform: CssTransform,
         px: Float,
         py: Float
     ): Pair<Float, Float> {
-        if (transform == CssTransform2D.IDENTITY) return px to py
+        if (transform.isIdentity) return px to py
         val isPositioned = style.position == "absolute" || style.position == "fixed"
-        val m = transform.resolveAffineMatrix(node.bounds.width, node.bounds.height)
-        val a = m[0]
-        val b = m[1]
-        val c = m[2]
-        val d = m[3]
-        val tx = if (isPositioned && !transform.hasMatrix) 0f else m[4]
-        val ty = if (isPositioned && !transform.hasMatrix) 0f else m[5]
+        val m = transform.toAffineMatrix2D(node.bounds.width.toFloat(), node.bounds.height.toFloat())
+        val hasMatrixOp = transform.operations.any { it is CssTransformOp.Matrix }
+        val a = m.a
+        val b = m.b
+        val c = m.c
+        val d = m.d
+        val tx = if (isPositioned && !hasMatrixOp) 0f else m.tx
+        val ty = if (isPositioned && !hasMatrixOp) 0f else m.ty
         if (tx == 0f && ty == 0f && a == 1f && b == 0f && c == 0f && d == 1f) {
             return px to py
         }
         val det = a * d - b * c
-        if (kotlin.math.abs(det) < 1e-6f) return Float.NaN to Float.NaN
+        if (abs(det) < 1e-6f) return Float.NaN to Float.NaN
 
         val ox = node.bounds.x + (style.transformOriginXPxOffset
             ?: ((style.transformOriginXPercent / 100f) * node.bounds.width))
@@ -150,11 +215,47 @@ class AlienEventDispatcher(
     }
 
     fun dispatchPointerMove(event: PointerEvent): Boolean {
+        val drag = activeScrollbarDrag
+        if (drag != null) {
+            val pointerPos = if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) event.y else event.x
+            val delta = pointerPos - activeScrollbarDragStartPointer
+            val next = AlienScrollbarPainter.shared.computeDragScrollOffset(
+                bar = drag.metrics,
+                startScrollOffset = activeScrollbarDragStartScroll,
+                pointerDeltaPx = delta
+            )
+            if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                drag.node.scrollTo(drag.node.scrollOffsetX, next)
+            } else {
+                drag.node.scrollTo(next, drag.node.scrollOffsetY)
+            }
+            session.repaintIfDirty()
+            return true
+        }
+
         if (hasActivePointerDown && !pointerDraggedBeyondThreshold) {
             val dx = event.x - pointerDownX
             val dy = event.y - pointerDownY
             if (sqrt(dx * dx + dy * dy) > dragClickSuppressionThresholdPx) {
                 pointerDraggedBeyondThreshold = true
+            }
+        }
+
+        val sbHover = hitTestScrollbar(event.x, event.y)
+        val prevSbNode = hoveredScrollbarNode
+        val nextSbNode = sbHover?.node
+        val nextSbAxis = sbHover?.axis
+        if (prevSbNode !== nextSbNode || (nextSbNode != null && nextSbNode.hoveredScrollbarAxis != nextSbAxis)) {
+            prevSbNode?.let {
+                if (it.hoveredScrollbarAxis != null) {
+                    it.hoveredScrollbarAxis = null
+                    it.invalidateBounds()
+                }
+            }
+            hoveredScrollbarNode = nextSbNode
+            if (nextSbNode != null && nextSbNode.hoveredScrollbarAxis != nextSbAxis) {
+                nextSbNode.hoveredScrollbarAxis = nextSbAxis
+                nextSbNode.invalidateBounds()
             }
         }
 
@@ -199,6 +300,43 @@ class AlienEventDispatcher(
         pointerDownY = event.y
         hasActivePointerDown = true
         pointerDraggedBeyondThreshold = false
+
+        val sbHit = hitTestScrollbar(event.x, event.y)
+        if (sbHit != null) {
+            when (sbHit.part) {
+                AlienScrollbarPainter.HitPart.THUMB -> {
+                    activeScrollbarDrag = sbHit
+                    activeScrollbarDragStartPointer = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) event.y else event.x
+                    activeScrollbarDragStartScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                        sbHit.node.scrollOffsetY
+                    } else {
+                        sbHit.node.scrollOffsetX
+                    }
+                    sbHit.node.activeScrollbarDragAxis = sbHit.axis
+                    sbHit.node.invalidateBounds()
+                }
+                AlienScrollbarPainter.HitPart.TRACK_BEFORE,
+                AlienScrollbarPainter.HitPart.TRACK_AFTER -> {
+                    val curScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                        sbHit.node.scrollOffsetY
+                    } else {
+                        sbHit.node.scrollOffsetX
+                    }
+                    val target = AlienScrollbarPainter.shared.computeTrackClickScrollOffset(
+                        bar = sbHit.metrics,
+                        part = sbHit.part,
+                        currentScrollOffset = curScroll
+                    )
+                    if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                        sbHit.node.scrollTo(sbHit.node.scrollOffsetX, target)
+                    } else {
+                        sbHit.node.scrollTo(target, sbHit.node.scrollOffsetY)
+                    }
+                }
+            }
+            session.repaintIfDirty()
+            return true
+        }
 
         val hit = hitTest(event.x, event.y)
 
@@ -255,6 +393,17 @@ class AlienEventDispatcher(
     }
 
     fun dispatchPointerUp(event: PointerEvent): Boolean {
+        val activeDrag = activeScrollbarDrag
+        if (activeDrag != null) {
+            activeScrollbarDrag = null
+            activeDrag.node.activeScrollbarDragAxis = null
+            activeDrag.node.invalidateBounds()
+            hasActivePointerDown = false
+            pointerDraggedBeyondThreshold = false
+            session.repaintIfDirty()
+            return true
+        }
+
         val wasDragged = if (hasActivePointerDown) {
             val dx = event.x - pointerDownX
             val dy = event.y - pointerDownY
@@ -338,21 +487,19 @@ class AlienEventDispatcher(
                 return true
             }
             val cs = cur.resolveVisualStyle()
-            val canScrollY = (cs.overflowY == OverflowBehavior.SCROLL || cs.overflowY == OverflowBehavior.AUTO ||
-                cs.overflow == OverflowBehavior.SCROLL || cs.overflow == OverflowBehavior.AUTO) &&
-                cur.scrollHeight > cur.bounds.height
-            val canScrollX = (cs.overflowX == OverflowBehavior.SCROLL || cs.overflowX == OverflowBehavior.AUTO ||
-                cs.overflow == OverflowBehavior.SCROLL || cs.overflow == OverflowBehavior.AUTO) &&
-                cur.scrollWidth > cur.bounds.width
+            val viewW = if (cur.viewportContentWidth > 0) cur.viewportContentWidth else cur.bounds.width
+            val viewH = if (cur.viewportContentHeight > 0) cur.viewportContentHeight else cur.bounds.height
+            val canScrollY = (cs.overflowY == OverflowBehavior.SCROLL || cs.overflowY == OverflowBehavior.AUTO) &&
+                cur.scrollHeight > viewH
+            val canScrollX = (cs.overflowX == OverflowBehavior.SCROLL || cs.overflowX == OverflowBehavior.AUTO) &&
+                cur.scrollWidth > viewW
             if (canScrollY || canScrollX) {
-                val maxX = if (canScrollX) (cur.scrollWidth - cur.bounds.width).coerceAtLeast(0) else cur.scrollOffsetX
-                val maxY = if (canScrollY) (cur.scrollHeight - cur.bounds.height).coerceAtLeast(0) else cur.scrollOffsetY
+                val maxX = if (canScrollX) (cur.scrollWidth - viewW).coerceAtLeast(0) else cur.scrollOffsetX
+                val maxY = if (canScrollY) (cur.scrollHeight - viewH).coerceAtLeast(0) else cur.scrollOffsetY
                 val nextX = if (canScrollX) (cur.scrollOffsetX + event.deltaX.toInt()).coerceIn(0, maxX) else cur.scrollOffsetX
                 val nextY = if (canScrollY) (cur.scrollOffsetY + event.deltaY.toInt()).coerceIn(0, maxY) else cur.scrollOffsetY
                 if (nextX != cur.scrollOffsetX || nextY != cur.scrollOffsetY) {
-                    cur.scrollOffsetX = nextX
-                    cur.scrollOffsetY = nextY
-                    cur.markLayoutDirty()
+                    cur.scrollTo(nextX, nextY)
                     session.repaintIfDirty()
                     return true
                 }

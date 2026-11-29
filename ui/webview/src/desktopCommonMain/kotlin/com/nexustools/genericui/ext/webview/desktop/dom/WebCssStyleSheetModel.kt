@@ -1,19 +1,30 @@
 package com.nexustools.genericui.ext.webview.desktop.dom
 
+import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledStyleSheet
+
 /**
  * Runtime CSSOM model backing a document `<style>` or `<link rel="stylesheet">` sheet, supporting
- * live rule inspection (`cssRules`), `insertRule(rule, index)`, `deleteRule(index)`, and
- * recompilation into GenericUI's [com.nexustools.genericui.style.css.CssStyleSheet].
+ * live rule inspection (`cssRules`), `insertRule(rule, index)`, `deleteRule(index)`, HTTP
+ * conditional metadata (`etag`/`lastModified`), and cached [WebCompiledStyleSheet] compilation.
  */
 class WebCssStyleSheetModel(
     val ownerNode: WebDomElement? = null,
     val href: String? = null,
-    initialCss: String = ""
+    initialCss: String = "",
+    var etag: String? = null,
+    var lastModified: String? = null
 ) {
     val rules: MutableList<String> = ArrayList()
+    var revision: Long = 1L
+        private set
+    private var cachedRawCss: String? = initialCss
+    internal var cachedCompiledSheet: WebCompiledStyleSheet? = null
+    internal var cachedCompiledRevision: Long = -1L
+
     var disabled: Boolean = false
         set(value) {
             field = value
+            revision++
             onModified?.invoke()
         }
     var onModified: (() -> Unit)? = null
@@ -22,9 +33,15 @@ class WebCssStyleSheetModel(
         parseRawCssIntoRules(initialCss)
     }
 
-    fun replaceCss(css: String) {
+    fun replaceCss(css: String, newEtag: String? = this.etag, newLastModified: String? = this.lastModified) {
         rules.clear()
         parseRawCssIntoRules(css)
+        cachedRawCss = css
+        etag = newEtag
+        lastModified = newLastModified
+        revision++
+        cachedCompiledSheet = null
+        cachedCompiledRevision = -1L
         onModified?.invoke()
     }
 
@@ -35,6 +52,10 @@ class WebCssStyleSheetModel(
             throw IndexOutOfBoundsException("IndexSizeError: CSS rule index $index out of range 0..${rules.size}")
         }
         rules.add(index, clean)
+        cachedRawCss = null
+        revision++
+        cachedCompiledSheet = null
+        cachedCompiledRevision = -1L
         onModified?.invoke()
         return index
     }
@@ -44,11 +65,21 @@ class WebCssStyleSheetModel(
             throw IndexOutOfBoundsException("IndexSizeError: CSS rule index $index out of range 0..${rules.size - 1}")
         }
         rules.removeAt(index)
+        cachedRawCss = null
+        revision++
+        cachedCompiledSheet = null
+        cachedCompiledRevision = -1L
         onModified?.invoke()
     }
 
-    fun serializeCssText(): String =
-        if (disabled) "" else rules.joinToString("\n")
+    fun serializeCssText(): String {
+        if (disabled) return ""
+        val existing = cachedRawCss
+        if (existing != null) return existing
+        val joined = rules.joinToString("\n")
+        cachedRawCss = joined
+        return joined
+    }
 
     private fun parseRawCssIntoRules(css: String) {
         val stripped = stripCssComments(css)

@@ -4,14 +4,15 @@ import com.nexustools.genericui.ext.engine.scene.EntityBehavior
 import com.nexustools.genericui.ext.engine.scene.GameScene
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.test.Test
-import kotlin.test.assertNotSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GameLoopDedicatedThreadJvmTest {
+@JestSuite
+val gameLoopDedicatedThreadJvmSuite: JestSuiteNode = jestSuite("GameLoopDedicatedThreadJvmTest") {
 
-    @Test
-    fun asyncTickRunsOnDedicatedDaemonGameLogicThread() {
+    it("asyncTickRunsOnDedicatedDaemonGameLogicThread") {
+
         val callerThread = Thread.currentThread()
         val scene = GameScene("JvmThreadTest")
         var tickThread: Thread? = null
@@ -30,10 +31,11 @@ class GameLoopDedicatedThreadJvmTest {
             latch.countDown()
         }
 
-        assertTrue(latch.await(3, TimeUnit.SECONDS), "Dedicated GameLogic thread tick timed out")
-        assertTrue(onDedicated, "Tick must report PlatformGameLogicThread.isOnDedicatedThread() == true")
-        assertNotSame(callerThread, tickThread)
-        assertTrue(tickThread!!.isDaemon)
-        assertTrue(scheduler.lastTickExecutedOnDedicatedThread)
+        expect(latch.await(3, TimeUnit.SECONDS)).toBe(true)
+        expect(onDedicated).toBe(true)
+        expect(tickThread !== callerThread).toBe(true)
+        expect(tickThread!!.isDaemon).toBe(true)
+        expect(scheduler.lastTickExecutedOnDedicatedThread).toBe(true)
+
     }
 }

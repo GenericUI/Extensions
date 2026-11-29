@@ -1,15 +1,15 @@
 package com.nexustools.genericui.ext.imageprocessing.context2d
 
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ImageBuffer2DContextTest {
+@JestSuite
+val imageBuffer2DContextSuite: JestSuiteNode = jestSuite("ImageBuffer2DContextTest") {
 
-    @Test
-    fun testImageBuffer2DContextFullHtml5ParityAndDirtyTracking() {
+    it("testImageBuffer2DContextFullHtml5ParityAndDirtyTracking") {
+
         val buffer = DefaultCpuImageBuffer(width = 160, height = 120, doubleBuffer = true)
         var dirtyNotificationCount = 0
         buffer.addDirtyListener { _, _, _, _, _ ->
@@ -17,20 +17,20 @@ class ImageBuffer2DContextTest {
         }
 
         val ctx: ImageBuffer2DContext = buffer.getContext()
-        assertEquals(160, ctx.width)
-        assertEquals(120, ctx.height)
+        expect(ctx.width).toEqual(160)
+        expect(ctx.height).toEqual(120)
 
         // 1. State stack & 2D affine matrix transforms
         ctx.save()
         ctx.translate(10f, 15f)
         ctx.scale(2f, 2f)
         val matrix = ctx.getTransform()
-        assertEquals(2f, matrix.a)
-        assertEquals(2f, matrix.d)
-        assertEquals(10f, matrix.e)
-        assertEquals(15f, matrix.f)
+        expect(matrix.a).toEqual(2f)
+        expect(matrix.d).toEqual(2f)
+        expect(matrix.e).toEqual(10f)
+        expect(matrix.f).toEqual(15f)
         ctx.restore()
-        assertTrue(ctx.getTransform().isIdentity)
+        expect(ctx.getTransform().isIdentity).toBe(true)
 
         // 2. Gradients (Linear, Radial, Conic) & Patterns
         val linear = ctx.createLinearGradient(0f, 0f, 100f, 0f).apply {
@@ -39,27 +39,27 @@ class ImageBuffer2DContextTest {
         }
         ctx.setFillGradient(linear)
         ctx.fillRect(0f, 0f, 100f, 20f)
-        assertTrue(buffer.isDirty)
-        assertTrue(dirtyNotificationCount > 0)
+        expect(buffer.isDirty).toBe(true)
+        expect(dirtyNotificationCount > 0).toBe(true)
 
         val conic = ctx.createConicGradient(0f, 50f, 50f).apply {
             addColorStop(0f, RgbaColor.RED)
             addColorStop(0.5f, RgbaColor.GREEN)
             addColorStop(1f, RgbaColor.RED)
         }
-        assertEquals(RgbaColor.RED.r, conic.sampleAt(80f, 50f).r)
+        expect(conic.sampleAt(80f, 50f).r).toEqual(RgbaColor.RED.r)
 
         // 3. ImageBufferPath2D & hit testing (isPointInPath, isPointInStroke) + scanline fill
         val path = ImageBufferPath2D().apply {
             roundRect(20f, 30f, 60f, 40f, 8f)
         }
-        assertTrue(ctx.isPointInPath(path, 50f, 50f, ImageBufferFillRule.NONZERO))
-        assertFalse(ctx.isPointInPath(path, 5f, 5f, ImageBufferFillRule.NONZERO))
+        expect(ctx.isPointInPath(path, 50f, 50f, ImageBufferFillRule.NONZERO)).toBe(true)
+        expect(ctx.isPointInPath(path, 5f, 5f, ImageBufferFillRule.NONZERO)).toBe(false)
         ctx.lineWidth = 4f
-        assertTrue(ctx.isPointInStroke(path, 20f, 50f))
+        expect(ctx.isPointInStroke(path, 20f, 50f)).toBe(true)
         ctx.setFillColor(RgbaColor(0, 200, 100, 255))
         ctx.fill(path)
-        assertEquals(200, buffer.getPixel(50, 50).g)
+        expect(buffer.getPixel(50, 50).g).toEqual(200)
 
         // 4. ScalableVectorFontEngine & ImageBufferTextMetrics
         ctx.setFont(
@@ -71,26 +71,27 @@ class ImageBuffer2DContextTest {
             fontVariantCaps = ImageBufferFontVariantCaps.SMALL_CAPS
         )
         val metrics = ctx.measureText("GenericUI 2D")
-        assertTrue(metrics.width > 40f)
-        assertTrue(metrics.fontBoundingBoxAscent > 0f)
-        assertTrue(metrics.fontBoundingBoxDescent > 0f)
+        expect(metrics.width > 40f).toBe(true)
+        expect(metrics.fontBoundingBoxAscent > 0f).toBe(true)
+        expect(metrics.fontBoundingBoxDescent > 0f).toBe(true)
 
         ctx.setFillColor(RgbaColor.WHITE)
         ctx.fillText("GenericUI", 12f, 90f)
 
         // 5. All 26 Porter-Duff & W3C composite operations
-        assertEquals(26, ImageBufferCompositeOperation.entries.size)
+        expect(ImageBufferCompositeOperation.entries.size).toEqual(26)
         for (op in ImageBufferCompositeOperation.entries) {
             val blended = op.blend(RgbaColor(200, 100, 50, 180), RgbaColor(40, 120, 220, 200))
-            assertTrue(blended.r in 0..255)
-            assertTrue(blended.g in 0..255)
-            assertTrue(blended.b in 0..255)
-            assertTrue(blended.a in 0..255)
+            expect(blended.r in 0..255).toBe(true)
+            expect(blended.g in 0..255).toBe(true)
+            expect(blended.b in 0..255).toBe(true)
+            expect(blended.a in 0..255).toBe(true)
         }
 
         // 6. Double-buffer flush clears dirty state
         buffer.swapBuffers()
-        assertFalse(buffer.isDirty)
-        assertEquals(1L, buffer.swapCount)
+        expect(buffer.isDirty).toBe(false)
+        expect(buffer.swapCount).toEqual(1L)
+
     }
 }

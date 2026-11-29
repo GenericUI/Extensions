@@ -6,35 +6,37 @@ import com.nexustools.genericui.ext.engine.scene.GameScene
 import com.nexustools.genericui.ext.engine.scene.GameWorld
 import com.nexustools.genericui.threading.DefaultUiThreadDispatcherNativeImpl
 import com.nexustools.genericui.threading.GenericUiThreading
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GameLoopThreadingAndDeltaTest {
+@JestSuite
+val gameLoopThreadingAndDeltaSuite: JestSuiteNode = jestSuite("GameLoopThreadingAndDeltaTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         GenericUiThreading.customDispatcherOverride = DefaultUiThreadDispatcherNativeImpl(isSplitThreadingEnabled = true)
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         GenericUiThreading.customDispatcherOverride = null
+
     }
 
-    @Test
-    fun dedicatedGameLogicThreadIsDistinctFromCallerAndUiThread() {
-        assertTrue(GenericUiThreading.isOnUiThread())
-        assertFalse(PlatformGameLogicThread.isOnDedicatedThread())
-        assertEquals("GenericUI-GameLogic-Thread".takeIf { PlatformGameLogicThread.threadName.contains("GenericUI") } ?: PlatformGameLogicThread.threadName, PlatformGameLogicThread.threadName)
-        assertTrue(PlatformGameLogicThread.threadName.isNotBlank())
+
+    it("dedicatedGameLogicThreadIsDistinctFromCallerAndUiThread") {
+
+        expect(GenericUiThreading.isOnUiThread()).toBe(true)
+        expect(PlatformGameLogicThread.isOnDedicatedThread()).toBe(false)
+        expect(PlatformGameLogicThread.threadName).toEqual("GenericUI-GameLogic-Thread".takeIf { PlatformGameLogicThread.threadName.contains("GenericUI") } ?: PlatformGameLogicThread.threadName)
+        expect(PlatformGameLogicThread.threadName.isNotBlank()).toBe(true)
+
     }
 
-    @Test
-    fun fixedTimestepAccumulatorStepsExactSlicesAndClampsLargeDeltas() {
+
+    it("fixedTimestepAccumulatorStepsExactSlicesAndClampsLargeDeltas") {
+
         val scene = GameScene("AccumScene")
         val fixedSteps = mutableListOf<Float>()
         val tickDeltas = mutableListOf<Float>()
@@ -66,48 +68,53 @@ class GameLoopThreadingAndDeltaTest {
             fixedStepSeconds = 1f / 60f,
             maxDeltaSeconds = 0.1f
         )
-        assertEquals(120, scheduler.targetTicksPerSecond)
+        expect(scheduler.targetTicksPerSecond).toEqual(120)
 
         // 0.05s should produce exactly 3 fixed steps at 1/60s (0.05 / (1/60) = 3.0)
         scheduler.stepManualTick(0.05f)
-        assertEquals(1, startCalls)
-        assertEquals(3, fixedSteps.size)
-        assertEquals(1, tickDeltas.size)
-        assertEquals(1, lateTickDeltas.size)
-        assertEquals(3L, scheduler.totalFixedSteps)
-        assertEquals(1L, scheduler.totalLogicTicks)
+        expect(startCalls).toEqual(1)
+        expect(fixedSteps.size).toEqual(3)
+        expect(tickDeltas.size).toEqual(1)
+        expect(lateTickDeltas.size).toEqual(1)
+        expect(scheduler.totalFixedSteps).toEqual(3L)
+        expect(scheduler.totalLogicTicks).toEqual(1L)
 
         // Large 5.0s spike must be clamped to maxDeltaSeconds (0.1s) -> <= 6 fixed steps
         fixedSteps.clear()
         scheduler.stepManualTick(5.0f)
-        assertTrue(fixedSteps.size in 5..6, "Expected clamped fixed steps in 5..6, got ${fixedSteps.size}")
-        assertEquals(1, startCalls, "onStart must execute exactly once")
-        assertEquals(0.1f, scene.clock.deltaSeconds, 1e-4f)
+        expect(fixedSteps.size in 5..6).toBe(true)
+        expect(startCalls).toEqual(1)
+        expect(kotlin.math.abs((scene.clock.deltaSeconds) - (0.1f)) <= (1e-4f)).toBe(true)
+
     }
 
-    @Test
-    fun fixedStepAccumulatorComputesNormalizedInterpolationAlpha() {
+
+    it("fixedStepAccumulatorComputesNormalizedInterpolationAlpha") {
+
         val acc = FixedStepAccumulator(fixedStepSeconds = 0.02f, maxDeltaSeconds = 0.1f)
         var stepCount = 0
         acc.accumulateAndStep(0.03f) { stepCount++ }
-        assertEquals(1, stepCount)
-        assertEquals(0.01f, acc.accumulatedSeconds, 1e-5f)
-        assertEquals(0.5f, acc.interpolationAlpha, 1e-4f)
+        expect(stepCount).toEqual(1)
+        expect(kotlin.math.abs((acc.accumulatedSeconds) - (0.01f)) <= (1e-5f)).toBe(true)
+        expect(kotlin.math.abs((acc.interpolationAlpha) - (0.5f)) <= (1e-4f)).toBe(true)
+
     }
 
-    @Test
-    fun gameWorldSwitchesScenesCleanly() {
+
+    it("gameWorldSwitchesScenesCleanly") {
+
         val sceneA = GameScene("SceneA")
         val sceneB = GameScene("SceneB")
         val world = GameWorld(initialScene = sceneA, targetTicksPerSecond = 60)
         world.registerScene(sceneB)
 
-        assertEquals("SceneA", world.activeScene.name)
+        expect(world.activeScene.name).toEqual("SceneA")
         world.loadScene("SceneB")
-        assertEquals("SceneB", world.activeScene.name)
+        expect(world.activeScene.name).toEqual("SceneB")
         world.scheduler.stepManualTick(1f / 60f)
-        assertEquals(1L, sceneB.clock.tickCount)
-        assertEquals(0L, sceneA.clock.tickCount)
+        expect(sceneB.clock.tickCount).toEqual(1L)
+        expect(sceneA.clock.tickCount).toEqual(0L)
         world.dispose()
+
     }
 }

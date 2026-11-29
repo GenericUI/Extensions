@@ -36,148 +36,153 @@ import com.nexustools.genericui.ext.schema.SelectFieldSpec
 import com.nexustools.genericui.ext.schema.SelectSchemaFieldController
 import com.nexustools.genericui.ext.schema.StringFieldSpec
 import com.nexustools.genericui.res.Resources
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MediaExtensionCodecAndSettingsSchemaTest {
+private class CountingCachingCodecSupportProvider : CachingMediaCodecSupportProvider() {
+    var capabilitiesProbeCount: Int = 0
+    val videoProbeCounts: MutableMap<VideoCodec, Int> = linkedMapOf()
+    val audioProbeCounts: MutableMap<AudioCodec, Int> = linkedMapOf()
 
-    @BeforeTest
-    @AfterTest
-    fun resetSchedulers() {
-        Animator.cancelAllAnimations()
-        UiTimerScheduler.clearAllTimers()
+    override fun probeVideoCodecSupported(codec: VideoCodec): Boolean {
+        videoProbeCounts[codec] = (videoProbeCounts[codec] ?: 0) + 1
+        return codec == VideoCodec.H264 || codec == VideoCodec.VP9
     }
 
-    private class CountingCachingCodecSupportProvider : CachingMediaCodecSupportProvider() {
-        var capabilitiesProbeCount: Int = 0
-        val videoProbeCounts: MutableMap<VideoCodec, Int> = linkedMapOf()
-        val audioProbeCounts: MutableMap<AudioCodec, Int> = linkedMapOf()
-
-        override fun probeVideoCodecSupported(codec: VideoCodec): Boolean {
-            videoProbeCounts[codec] = (videoProbeCounts[codec] ?: 0) + 1
-            return codec == VideoCodec.H264 || codec == VideoCodec.VP9
-        }
-
-        override fun probeAudioCodecSupported(codec: AudioCodec): Boolean {
-            audioProbeCounts[codec] = (audioProbeCounts[codec] ?: 0) + 1
-            return codec == AudioCodec.AAC || codec == AudioCodec.OPUS
-        }
-
-        override fun probeMediaCapabilities(): MediaCapabilitiesReport {
-            capabilitiesProbeCount++
-            return MediaCapabilitiesReport(
-                videoCodecs = mapOf(
-                    VideoCodec.H264 to CodecSupportLevel.HARDWARE_ACCELERATED,
-                    VideoCodec.VP9 to CodecSupportLevel.SOFTWARE_ONLY
-                ),
-                audioCodecs = mapOf(
-                    AudioCodec.AAC to CodecSupportLevel.HARDWARE_ACCELERATED,
-                    AudioCodec.OPUS to CodecSupportLevel.SUPPORTED
-                ),
-                containers = setOf(MediaContainer.MP4, MediaContainer.WEBM),
-                supportsAudioTrackSelection = false,
-                supportsSubtitleTrackSelection = true,
-                hardwareAccelerationBackend = "TestCachingBackend"
-            )
-        }
+    override fun probeAudioCodecSupported(codec: AudioCodec): Boolean {
+        audioProbeCounts[codec] = (audioProbeCounts[codec] ?: 0) + 1
+        return codec == AudioCodec.AAC || codec == AudioCodec.OPUS
     }
 
-    @BeforeTest
-    fun setUp() {
+    override fun probeMediaCapabilities(): MediaCapabilitiesReport {
+        capabilitiesProbeCount++
+        return MediaCapabilitiesReport(
+            videoCodecs = mapOf(
+                VideoCodec.H264 to CodecSupportLevel.HARDWARE_ACCELERATED,
+                VideoCodec.VP9 to CodecSupportLevel.SOFTWARE_ONLY
+            ),
+            audioCodecs = mapOf(
+                AudioCodec.AAC to CodecSupportLevel.HARDWARE_ACCELERATED,
+                AudioCodec.OPUS to CodecSupportLevel.SUPPORTED
+            ),
+            containers = setOf(MediaContainer.MP4, MediaContainer.WEBM),
+            supportsAudioTrackSelection = false,
+            supportsSubtitleTrackSelection = true,
+            hardwareAccelerationBackend = "TestCachingBackend"
+        )
+    }
+}
+private fun resetSchedulers() {
+    Animator.cancelAllAnimations()
+    UiTimerScheduler.clearAllTimers()
+}
+
+@JestSuite
+val mediaExtensionCodecAndSettingsSchemaSuite: JestSuiteNode = jestSuite("MediaExtensionCodecAndSettingsSchemaTest") {
+    beforeEach {
+        resetSchedulers()
+    }
+
+    afterEach {
+        resetSchedulers()
+    }
+
+    beforeEach {
+
         Animator.cancelAllAnimations()
         MediaExtension.resetProvidersForTest()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Animator.cancelAllAnimations()
         MediaExtension.resetProvidersForTest()
+
     }
 
-    @Test
-    fun testLibVlcCodecSupportProviderReturnsFlatTrueWithoutPlayerInstantiation() {
+
+    it("testLibVlcCodecSupportProviderReturnsFlatTrueWithoutPlayerInstantiation") {
+
         MediaExtension.registerCodecSupportProvider(LibVlcCodecSupportProvider("libvlc [test]"))
 
         for (codec in VideoCodec.entries) {
-            assertTrue(MediaExtension.isVideoCodecSupported(codec))
+            expect(MediaExtension.isVideoCodecSupported(codec)).toBe(true)
         }
         for (codec in AudioCodec.entries) {
-            assertTrue(MediaExtension.isAudioCodecSupported(codec))
+            expect(MediaExtension.isAudioCodecSupported(codec)).toBe(true)
         }
-        assertEquals(LibVlcCodecSupportProvider.ALL_VIDEO_CODECS, MediaExtension.getSupportedVideoCodecs())
-        assertEquals(LibVlcCodecSupportProvider.ALL_AUDIO_CODECS, MediaExtension.getSupportedAudioCodecs())
-        assertTrue(MediaExtension.supportsAudioTrackSelection())
-        assertTrue(MediaExtension.supportsSubtitleTrackSelection())
+        expect(MediaExtension.getSupportedVideoCodecs()).toEqual(LibVlcCodecSupportProvider.ALL_VIDEO_CODECS)
+        expect(MediaExtension.getSupportedAudioCodecs()).toEqual(LibVlcCodecSupportProvider.ALL_AUDIO_CODECS)
+        expect(MediaExtension.supportsAudioTrackSelection()).toBe(true)
+        expect(MediaExtension.supportsSubtitleTrackSelection()).toBe(true)
 
         val report = MediaExtension.getMediaCapabilities()
-        assertEquals("libvlc [test]", report.hardwareAccelerationBackend)
-        assertEquals(LibVlcCodecSupportProvider.ALL_CONTAINERS, report.containers)
-        assertTrue(report.supportsHdr10)
-        assertTrue(report.supportsHlg)
-        assertTrue(report.supportsDolbyVision)
-        assertTrue(report.supportsSurround51)
-        assertTrue(report.supportsSurround71)
-        assertTrue(report.supportsAudioTrackSelection)
-        assertTrue(report.supportsSubtitleTrackSelection)
+        expect(report.hardwareAccelerationBackend).toEqual("libvlc [test]")
+        expect(report.containers).toEqual(LibVlcCodecSupportProvider.ALL_CONTAINERS)
+        expect(report.supportsHdr10).toBe(true)
+        expect(report.supportsHlg).toBe(true)
+        expect(report.supportsDolbyVision).toBe(true)
+        expect(report.supportsSurround51).toBe(true)
+        expect(report.supportsSurround71).toBe(true)
+        expect(report.supportsAudioTrackSelection).toBe(true)
+        expect(report.supportsSubtitleTrackSelection).toBe(true)
+
     }
 
-    @Test
-    fun testCachingMediaCodecSupportProviderProbesAtMostOnceWithoutPlayerProviders() {
+
+    it("testCachingMediaCodecSupportProviderProbesAtMostOnceWithoutPlayerProviders") {
+
         val provider = CountingCachingCodecSupportProvider()
         MediaExtension.registerCodecSupportProvider(provider)
 
-        assertTrue(MediaExtension.isVideoCodecSupported(VideoCodec.H264))
-        assertTrue(MediaExtension.isVideoCodecSupported(VideoCodec.H264))
-        assertFalse(MediaExtension.isVideoCodecSupported(VideoCodec.AV1))
-        assertFalse(MediaExtension.isVideoCodecSupported(VideoCodec.AV1))
-        assertEquals(1, provider.videoProbeCounts[VideoCodec.H264])
-        assertEquals(1, provider.videoProbeCounts[VideoCodec.AV1])
+        expect(MediaExtension.isVideoCodecSupported(VideoCodec.H264)).toBe(true)
+        expect(MediaExtension.isVideoCodecSupported(VideoCodec.H264)).toBe(true)
+        expect(MediaExtension.isVideoCodecSupported(VideoCodec.AV1)).toBe(false)
+        expect(MediaExtension.isVideoCodecSupported(VideoCodec.AV1)).toBe(false)
+        expect(provider.videoProbeCounts[VideoCodec.H264]).toEqual(1)
+        expect(provider.videoProbeCounts[VideoCodec.AV1]).toEqual(1)
 
-        assertTrue(MediaExtension.isAudioCodecSupported(AudioCodec.OPUS))
-        assertTrue(MediaExtension.isAudioCodecSupported(AudioCodec.OPUS))
-        assertFalse(MediaExtension.isAudioCodecSupported(AudioCodec.DTS))
-        assertFalse(MediaExtension.isAudioCodecSupported(AudioCodec.DTS))
-        assertEquals(1, provider.audioProbeCounts[AudioCodec.OPUS])
-        assertEquals(1, provider.audioProbeCounts[AudioCodec.DTS])
+        expect(MediaExtension.isAudioCodecSupported(AudioCodec.OPUS)).toBe(true)
+        expect(MediaExtension.isAudioCodecSupported(AudioCodec.OPUS)).toBe(true)
+        expect(MediaExtension.isAudioCodecSupported(AudioCodec.DTS)).toBe(false)
+        expect(MediaExtension.isAudioCodecSupported(AudioCodec.DTS)).toBe(false)
+        expect(provider.audioProbeCounts[AudioCodec.OPUS]).toEqual(1)
+        expect(provider.audioProbeCounts[AudioCodec.DTS]).toEqual(1)
 
         val report1 = MediaExtension.getMediaCapabilities()
         val report2 = MediaExtension.getMediaCapabilities()
-        assertSame(report1, report2)
-        assertEquals(1, provider.capabilitiesProbeCount)
-        assertEquals("TestCachingBackend", report1.hardwareAccelerationBackend)
-        assertFalse(MediaExtension.supportsAudioTrackSelection())
-        assertTrue(MediaExtension.supportsSubtitleTrackSelection())
+        expect(report2 === report1).toBe(true)
+        expect(provider.capabilitiesProbeCount).toEqual(1)
+        expect(report1.hardwareAccelerationBackend).toEqual("TestCachingBackend")
+        expect(MediaExtension.supportsAudioTrackSelection()).toBe(false)
+        expect(MediaExtension.supportsSubtitleTrackSelection()).toBe(true)
 
         val videoSet1 = MediaExtension.getSupportedVideoCodecs()
         val videoSet2 = MediaExtension.getSupportedVideoCodecs()
-        assertEquals(setOf(VideoCodec.H264, VideoCodec.VP9), videoSet1)
-        assertEquals(videoSet1, videoSet2)
+        expect(videoSet1).toEqual(setOf(VideoCodec.H264, VideoCodec.VP9))
+        expect(videoSet2).toEqual(videoSet1)
         for (codec in VideoCodec.entries) {
-            assertEquals(1, provider.videoProbeCounts[codec])
+            expect(provider.videoProbeCounts[codec]).toEqual(1)
         }
 
         val audioSet1 = MediaExtension.getSupportedAudioCodecs()
         val audioSet2 = MediaExtension.getSupportedAudioCodecs()
-        assertEquals(setOf(AudioCodec.AAC, AudioCodec.OPUS), audioSet1)
-        assertEquals(audioSet1, audioSet2)
+        expect(audioSet1).toEqual(setOf(AudioCodec.AAC, AudioCodec.OPUS))
+        expect(audioSet2).toEqual(audioSet1)
         for (codec in AudioCodec.entries) {
-            assertEquals(1, provider.audioProbeCounts[codec])
+            expect(provider.audioProbeCounts[codec]).toEqual(1)
         }
+
     }
 
-    @Test
-    fun testPlayerSettingsSchemaReactiveDeviceLookupAndValuesRoundtrip() {
-        assertFalse(MediaExtension.hasConfigurablePlayerSettings())
-        assertTrue(MediaExtension.getPlayerSettingsSchema().nodes.isEmpty())
-        assertTrue(MediaExtension.getPlayerSettingsValues().isEmpty())
+
+    it("testPlayerSettingsSchemaReactiveDeviceLookupAndValuesRoundtrip") {
+
+        expect(MediaExtension.hasConfigurablePlayerSettings()).toBe(false)
+        expect(MediaExtension.getPlayerSettingsSchema().nodes.isEmpty()).toBe(true)
+        expect(MediaExtension.getPlayerSettingsValues().isEmpty()).toBe(true)
 
         val recordedConfigs = mutableListOf<VlcConfiguration>()
         val handler = object : VlcBackendConfigHandler {
@@ -209,19 +214,15 @@ class MediaExtensionCodecAndSettingsSchemaTest {
         }
 
         MediaExtension.registerVlcConfigHandler(handler)
-        assertTrue(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.VIDEO))
-        assertTrue(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.AUDIO))
-        assertTrue(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.BOTH))
+        expect(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.VIDEO)).toBe(true)
+        expect(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.AUDIO)).toBe(true)
+        expect(MediaExtension.hasConfigurablePlayerSettings(MediaPlayerSettingsTarget.BOTH)).toBe(true)
 
         val audioSchema = MediaExtension.getPlayerSettingsSchema(MediaPlayerSettingsTarget.AUDIO)
-        assertEquals(
-            setOf("audioOutputModule", "audioOutputDeviceId", "spdifPassthrough", "networkCachingMs", "fileCachingMs"),
-            audioSchema.fieldsByKey.keys
-        )
+        expect(audioSchema.fieldsByKey.keys).toEqual(setOf("audioOutputModule", "audioOutputDeviceId", "spdifPassthrough", "networkCachingMs", "fileCachingMs"))
 
         val bothSchema = MediaExtension.getPlayerSettingsSchema(MediaPlayerSettingsTarget.BOTH)
-        assertEquals(
-            setOf(
+        expect(bothSchema.fieldsByKey.keys).toEqual(setOf(
                 "audioOutputModule",
                 "audioOutputDeviceId",
                 "videoRenderer",
@@ -230,14 +231,12 @@ class MediaExtensionCodecAndSettingsSchemaTest {
                 "spdifPassthrough",
                 "networkCachingMs",
                 "fileCachingMs"
-            ),
-            bothSchema.fieldsByKey.keys
-        )
+            ))
 
         val moduleField = bothSchema.fieldsByKey["audioOutputModule"] as SelectFieldSpec
-        assertTrue(moduleField.allowUnlistedSavedValue)
+        expect(moduleField.allowUnlistedSavedValue).toBe(true)
         val deviceField = bothSchema.fieldsByKey["audioOutputDeviceId"] as SelectFieldSpec
-        assertTrue(deviceField.allowUnlistedSavedValue)
+        expect(deviceField.allowUnlistedSavedValue).toBe(true)
 
         val form = SchemaForm(
             schema = bothSchema,
@@ -245,11 +244,11 @@ class MediaExtensionCodecAndSettingsSchemaTest {
         )
         val moduleCtrl = form.findField("audioOutputModule") as SelectSchemaFieldController
         val deviceCtrl = form.findField("audioOutputDeviceId") as SelectSchemaFieldController
-        assertEquals(listOf("", "mmdevice", "directsound"), moduleCtrl.selectWidget.options.map { it.value })
-        assertEquals(listOf("", "mm-speakers"), deviceCtrl.selectWidget.options.map { it.value })
+        expect(moduleCtrl.selectWidget.options.map { it.value }).toEqual(listOf("", "mmdevice", "directsound"))
+        expect(deviceCtrl.selectWidget.options.map { it.value }).toEqual(listOf("", "mm-speakers"))
 
         moduleCtrl.value = "directsound"
-        assertEquals(listOf("", "ds-primary", "ds-hdmi"), deviceCtrl.selectWidget.options.map { it.value })
+        expect(deviceCtrl.selectWidget.options.map { it.value }).toEqual(listOf("", "ds-primary", "ds-hdmi"))
 
         MediaExtension.applyPlayerSettingsValues(
             mapOf(
@@ -264,20 +263,20 @@ class MediaExtensionCodecAndSettingsSchemaTest {
             )
         )
         val updated = MediaExtension.vlcConfiguration
-        assertEquals("directsound", updated.audioOutputModule)
-        assertEquals("ds-hdmi", updated.audioOutputDeviceId)
-        assertEquals(VlcVideoRendererMode.DIRECT3D11, updated.videoRenderer)
-        assertEquals(VlcHardwareDecodeMode.D3D11VA, updated.hardwareDecode)
-        assertEquals(VlcDeinterlaceMode.YADIF, updated.deinterlaceMode)
-        assertTrue(updated.spdifPassthrough)
-        assertEquals(2500, updated.networkCachingMs)
-        assertEquals(600, updated.fileCachingMs)
-        assertEquals(updated, recordedConfigs.last())
+        expect(updated.audioOutputModule).toEqual("directsound")
+        expect(updated.audioOutputDeviceId).toEqual("ds-hdmi")
+        expect(updated.videoRenderer).toEqual(VlcVideoRendererMode.DIRECT3D11)
+        expect(updated.hardwareDecode).toEqual(VlcHardwareDecodeMode.D3D11VA)
+        expect(updated.deinterlaceMode).toEqual(VlcDeinterlaceMode.YADIF)
+        expect(updated.spdifPassthrough).toBe(true)
+        expect(updated.networkCachingMs).toEqual(2500)
+        expect(updated.fileCachingMs).toEqual(600)
+        expect(recordedConfigs.last()).toEqual(updated)
 
         val jsonRoundtrip = VlcConfigurationSchemaDescriptor.fromJson(VlcConfigurationSchemaDescriptor.toJson(updated))
-        assertEquals(updated, jsonRoundtrip)
-        assertNotNull(SchemaRegistry.getById("vlc_configuration"))
-        assertNotNull(SchemaRegistry.getForClass<VlcConfiguration>())
+        expect(jsonRoundtrip).toEqual(updated)
+        expect(SchemaRegistry.getById("vlc_configuration")).toBeNotNull()
+        expect(SchemaRegistry.getForClass<VlcConfiguration>()).toBeNotNull()
 
         MediaExtension.resetProvidersForTest()
         val customValues = linkedMapOf<String, Any?>("decoderMode" to "low-latency")
@@ -292,14 +291,16 @@ class MediaExtensionCodecAndSettingsSchemaTest {
                 customValues.putAll(values)
             }
         })
-        assertTrue(MediaExtension.hasConfigurablePlayerSettings())
-        assertEquals(setOf("decoderMode"), MediaExtension.getPlayerSettingsSchema().fieldsByKey.keys)
+        expect(MediaExtension.hasConfigurablePlayerSettings()).toBe(true)
+        expect(MediaExtension.getPlayerSettingsSchema().fieldsByKey.keys).toEqual(setOf("decoderMode"))
         MediaExtension.applyPlayerSettingsValues(mapOf("decoderMode" to "hardware"))
-        assertEquals("hardware", MediaExtension.getPlayerSettingsValues()["decoderMode"])
+        expect(MediaExtension.getPlayerSettingsValues()["decoderMode"]).toEqual("hardware")
+
     }
 
-    @Test
-    fun testVolumeSvgResourcesArePureBezierInComponentMediaRClass() {
+
+    it("testVolumeSvgResourcesArePureBezierInComponentMediaRClass") {
+
         MediaExtension.rawDefaultStyleScss()
         val resources = listOf(
             R.drawable.ic_volume_speaker to MediaVolumeIcons.speaker,
@@ -312,63 +313,62 @@ class MediaExtensionCodecAndSettingsSchemaTest {
         val pathAttrRegex = Regex("""d\s*=\s*"([^"]+)"""")
 
         for ((generatedRes, exposedRes) in resources) {
-            assertEquals(generatedRes, exposedRes)
-            assertEquals("gui/ext/media/media/drawable/${generatedRes.name}.svg", generatedRes.canonicalRelativePath)
-            assertEquals("gui_ext_media_media_drawable_${generatedRes.name}", generatedRes.flatName)
-            assertEquals("genericui-ext-media", generatedRes.nativeLibraryGroupId)
+            expect(exposedRes).toEqual(generatedRes)
+            expect(generatedRes.canonicalRelativePath).toEqual("gui/ext/media/media/drawable/${generatedRes.name}.svg")
+            expect(generatedRes.flatName).toEqual("gui_ext_media_media_drawable_${generatedRes.name}")
+            expect(generatedRes.nativeLibraryGroupId).toEqual("genericui-ext-media")
 
             val drawable = Resources.getDrawable(generatedRes)
-            assertNotNull(drawable, "Missing DrawableResource for ${generatedRes.name}")
-            assertEquals("svg", drawable.format)
-            assertEquals(24f, drawable.viewBoxWidth)
-            assertEquals(24f, drawable.viewBoxHeight)
+            expect(drawable).toBeNotNull(); if (drawable == null) throw AssertionError("Expected drawable to be non-null")
+            expect(drawable.format).toEqual("svg")
+            expect(drawable.viewBoxWidth).toEqual(24f)
+            expect(drawable.viewBoxHeight).toEqual(24f)
 
             val svg = drawable.svgSource
-            assertNotNull(svg)
-            assertFalse(svg.contains("<circle", ignoreCase = true))
-            assertFalse(svg.contains("<rect", ignoreCase = true))
-            assertFalse(svg.contains("<ellipse", ignoreCase = true))
-            assertFalse(svg.contains("<polygon", ignoreCase = true))
-            assertFalse(svg.contains("<polyline", ignoreCase = true))
-            assertFalse(svg.contains("<line", ignoreCase = true))
+            expect(svg).toBeNotNull(); if (svg == null) throw AssertionError("Expected svg to be non-null")
+            expect(svg.contains("<circle", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<rect", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<ellipse", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<polygon", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<polyline", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<line", ignoreCase = true)).toBe(false)
 
             val paths = pathAttrRegex.findAll(svg).toList()
-            assertTrue(paths.isNotEmpty())
+            expect(paths.isNotEmpty()).toBe(true)
             for (match in paths) {
                 for (ch in match.groupValues[1]) {
                     if (ch.isLetter()) {
-                        assertTrue(
-                            ch in allowedCommands,
-                            "Disallowed SVG path command '$ch' in ${generatedRes.name}"
-                        )
+                        expect(ch in allowedCommands).toBe(true)
                     }
                 }
             }
         }
+
     }
 
-    @Test
-    fun testExpandingVolumeSliderThreeWaveAndMuteCrossTransitionsAndNoDefaultTooltip() {
+
+    it("testExpandingVolumeSliderThreeWaveAndMuteCrossTransitionsAndNoDefaultTooltip") {
+
         val slider = ExpandingVolumeSlider(value = 100.0, muted = false)
-        assertIs<Composite>(slider)
-        assertFalse((slider as Any) is AbstractContainer)
+        expect(slider is Composite).toBe(true)
+        expect((slider as Any) is AbstractContainer).toBe(false)
         val internalChildren = slider.mediaCompositeChildren()
-        assertEquals(3, internalChildren.size)
+        expect(internalChildren.size).toEqual(3)
         val muteButton = slider.internalMuteButton()
         val innerSlider = slider.internalVolumeSlider()
         val iconStack = slider.internalIconStack()
         val layers = slider.internalIconLayers()
-        assertSame(muteButton, internalChildren[0])
-        assertSame(innerSlider, internalChildren[1])
-        assertSame(iconStack, internalChildren[2])
-        assertIs<StyledSlider>(innerSlider)
-        assertFalse((innerSlider as Any) is SeekBar)
-        assertNull(slider.tooltipText)
-        assertNull(muteButton.tooltipText)
-        assertNull(innerSlider.tooltipText)
+        expect(internalChildren[0] === muteButton).toBe(true)
+        expect(internalChildren[1] === innerSlider).toBe(true)
+        expect(internalChildren[2] === iconStack).toBe(true)
+        expect(innerSlider is StyledSlider).toBe(true)
+        expect((innerSlider as Any) is SeekBar).toBe(false)
+        expect(slider.tooltipText).toBeNull()
+        expect(muteButton.tooltipText).toBeNull()
+        expect(innerSlider.tooltipText).toBeNull()
 
         val mediaCss = MediaExtension.defaultStyleSheet()
-        assertTrue(mediaCss.rules.isNotEmpty())
+        expect(mediaCss.rules.isNotEmpty()).toBe(true)
         slider.applyStyleSheet(mediaCss)
 
         val speaker = layers[0]
@@ -384,51 +384,53 @@ class MediaExtensionCodecAndSettingsSchemaTest {
             wave3Expected: Float,
             muteExpected: Float
         ) {
-            assertEquals(speakerExpected, speaker.computedStyle?.opacity ?: -1f, 0.001f)
-            assertEquals(wave1Expected, wave1.computedStyle?.opacity ?: -1f, 0.001f)
-            assertEquals(wave2Expected, wave2.computedStyle?.opacity ?: -1f, 0.001f)
-            assertEquals(wave3Expected, wave3.computedStyle?.opacity ?: -1f, 0.001f)
-            assertEquals(muteExpected, muteCross.computedStyle?.opacity ?: -1f, 0.001f)
+            expect(kotlin.math.abs((speaker.computedStyle?.opacity ?: -1f) - (speakerExpected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave1.computedStyle?.opacity ?: -1f) - (wave1Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave2.computedStyle?.opacity ?: -1f) - (wave2Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave3.computedStyle?.opacity ?: -1f) - (wave3Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((muteCross.computedStyle?.opacity ?: -1f) - (muteExpected)) <= (0.001f)).toBe(true)
             Animator.flushAll()
-            assertEquals(speakerExpected, speaker.opacity, 0.001f)
-            assertEquals(wave1Expected, wave1.opacity, 0.001f)
-            assertEquals(wave2Expected, wave2.opacity, 0.001f)
-            assertEquals(wave3Expected, wave3.opacity, 0.001f)
-            assertEquals(muteExpected, muteCross.opacity, 0.001f)
+            expect(kotlin.math.abs((speaker.animatedOpacity) - (speakerExpected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave1.animatedOpacity) - (wave1Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave2.animatedOpacity) - (wave2Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((wave3.animatedOpacity) - (wave3Expected)) <= (0.001f)).toBe(true)
+            expect(kotlin.math.abs((muteCross.animatedOpacity) - (muteExpected)) <= (0.001f)).toBe(true)
         }
 
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_HIGH))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_HIGH)).toBe(true)
         assertLayerTargetsAndFlushOpacity(1f, 1f, 1f, 1f, 0f)
 
         slider.updateVolumeState(0.0, muted = false)
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_ZERO))
-        assertFalse(slider.hasClass(ExpandingVolumeSlider.CLASS_MUTED))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_ZERO)).toBe(true)
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_MUTED)).toBe(false)
         assertLayerTargetsAndFlushOpacity(1f, 0f, 0f, 0f, 0f)
 
         slider.updateVolumeState(20.0, muted = false)
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_LOW))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_LOW)).toBe(true)
         assertLayerTargetsAndFlushOpacity(1f, 1f, 0f, 0f, 0f)
 
         slider.updateVolumeState(50.0, muted = false)
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_MEDIUM))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_MEDIUM)).toBe(true)
         assertLayerTargetsAndFlushOpacity(1f, 1f, 1f, 0f, 0f)
 
         slider.updateVolumeState(85.0, muted = false)
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_HIGH))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_HIGH)).toBe(true)
         assertLayerTargetsAndFlushOpacity(1f, 1f, 1f, 1f, 0f)
 
         slider.isMuted = true
-        assertTrue(slider.hasClass(ExpandingVolumeSlider.CLASS_MUTED))
+        expect(slider.hasClass(ExpandingVolumeSlider.CLASS_MUTED)).toBe(true)
         assertLayerTargetsAndFlushOpacity(1f, 0f, 0f, 0f, 1f)
 
         slider.setVolumeIcons(MediaVolumeIcons.wave3, MediaVolumeIcons.muteCross)
-        assertFalse(iconStack.isVisible)
-        assertEquals(MediaVolumeIcons.muteCross, muteButton.iconRes)
+        expect(iconStack.isVisible).toBe(false)
+        expect(muteButton.iconRes).toEqual(MediaVolumeIcons.muteCross)
         slider.dispose()
+
     }
 
-    @Test
-    fun testYoutubeMediaOverlayHelperMountsSeekBarHoverPreviewAndVolumeSlider() {
+
+    it("testYoutubeMediaOverlayHelperMountsSeekBarHoverPreviewAndVolumeSlider") {
+
         val overlay = YoutubePlayerOverlay(YoutubeOverlayConfig())
         var lastSeekSec = -1.0
         var lastVolumePct = -1
@@ -442,12 +444,13 @@ class MediaExtensionCodecAndSettingsSchemaTest {
         )
 
         val helper = YoutubeMediaOverlayHelper(overlay, includeVolumeSlider = true)
-        assertTrue(helper.seekBar in overlay.timelineContainer.children)
-        assertNotNull(helper.volumeSlider)
-        assertTrue(helper.volumeSlider in overlay.leftAccessoryContainer.children)
-        assertNull(helper.seekBar.tooltipText)
-        assertNull(helper.volumeSlider.tooltipText)
-        assertNull(helper.volumeSlider.internalMuteButton().tooltipText)
+        expect(helper.seekBar in overlay.timelineContainer.children).toBe(true)
+        val volumeSlider = helper.volumeSlider
+        expect(volumeSlider).toBeNotNull(); if (volumeSlider == null) throw AssertionError("Expected volumeSlider to be non-null")
+        expect(volumeSlider in overlay.leftAccessoryContainer.children).toBe(true)
+        expect(helper.seekBar.tooltipText).toBeNull()
+        expect(volumeSlider.tooltipText).toBeNull()
+        expect(volumeSlider.internalMuteButton().tooltipText).toBeNull()
 
         overlay.updateState(
             OverlayState(
@@ -458,44 +461,45 @@ class MediaExtensionCodecAndSettingsSchemaTest {
                 isMuted = false
             )
         )
-        assertEquals(120.0, helper.seekBar.max, 0.001)
-        assertEquals(30.0, helper.seekBar.value, 0.001)
-        assertEquals(60.0, helper.seekBar.bufferedValue, 0.001)
-        assertEquals(40.0, helper.volumeSlider.value, 0.001)
+        expect(kotlin.math.abs((helper.seekBar.max) - (120.0)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((helper.seekBar.value) - (30.0)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((helper.seekBar.bufferedValue) - (60.0)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((volumeSlider.value) - (40.0)) <= (0.001)).toBe(true)
 
         helper.seekBar.notifyTrackHover(0.5, isOverKnob = false)
-        assertTrue(overlay.seekHoverBubble.isVisible)
-        assertEquals("1:00", overlay.seekHoverLabel.text)
-        assertEquals(50.0, overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0, 0.001)
+        expect(overlay.seekHoverBubble.isVisible).toBe(true)
+        expect(overlay.seekHoverLabel.text).toEqual("1:00")
+        expect(kotlin.math.abs((overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0) - (50.0)) <= (0.001)).toBe(true)
 
         helper.seekBar.notifyTrackHover(0.0, isOverKnob = false)
-        assertEquals(2.0, overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0, 0.001)
+        expect(kotlin.math.abs((overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0) - (2.0)) <= (0.001)).toBe(true)
         helper.seekBar.notifyTrackHover(1.0, isOverKnob = false)
-        assertEquals(98.0, overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0, 0.001)
+        expect(kotlin.math.abs((overlay.seekHoverBubble.getAttribute("layerLeftPercent")?.toDoubleOrNull() ?: -1.0) - (98.0)) <= (0.001)).toBe(true)
 
         helper.seekBar.notifyTrackHoverExit()
-        assertFalse(overlay.seekHoverBubble.isVisible)
+        expect(overlay.seekHoverBubble.isVisible).toBe(false)
 
-        helper.volumeSlider.toggleMute()
-        assertEquals(1, muteToggleCount)
+        volumeSlider.toggleMute()
+        expect(muteToggleCount).toEqual(1)
 
         helper.seekBar.beginKnobDrag(0.625)
-        assertEquals(75.0, lastSeekSec, 0.001)
-        assertTrue(overlay.seekHoverBubble.isVisible)
-        assertEquals("1:15", overlay.seekHoverLabel.text)
+        expect(kotlin.math.abs((lastSeekSec) - (75.0)) <= (0.001)).toBe(true)
+        expect(overlay.seekHoverBubble.isVisible).toBe(true)
+        expect(overlay.seekHoverLabel.text).toEqual("1:15")
         helper.seekBar.endKnobDrag(commit = true)
-        assertFalse(overlay.seekHoverBubble.isVisible)
+        expect(overlay.seekHoverBubble.isVisible).toBe(false)
 
         helper.dispose()
-        assertFalse(helper.seekBar in overlay.timelineContainer.children)
-        assertFalse(helper.volumeSlider in overlay.leftAccessoryContainer.children)
+        expect(helper.seekBar in overlay.timelineContainer.children).toBe(false)
+        expect(volumeSlider in overlay.leftAccessoryContainer.children).toBe(false)
 
         val mobileOverlay = YoutubePlayerOverlay(YoutubeOverlayConfig())
         val mobileHelper = YoutubeMediaOverlayHelper(mobileOverlay, includeVolumeSlider = false)
-        assertTrue(mobileHelper.seekBar in mobileOverlay.timelineContainer.children)
-        assertNull(mobileHelper.volumeSlider)
+        expect(mobileHelper.seekBar in mobileOverlay.timelineContainer.children).toBe(true)
+        expect(mobileHelper.volumeSlider).toBeNull()
         mobileHelper.dispose()
         mobileOverlay.dispose()
         overlay.dispose()
+
     }
 }

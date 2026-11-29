@@ -43,13 +43,13 @@ internal class SchemaAsyncGroupController(
 
     override val labelComponent: Label?
     override val labelHeaderContainer: HStack = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
     override val errorLabel: Label? = null
     override val descriptionLabel: Text? = if (!asyncSpec.description.isNullOrBlank()) {
         Text(asyncSpec.description).apply {
             addClass("form-text")
-            textColorType = BootstrapType.SECONDARY
+            bootstrap.textColorType = BootstrapType.SECONDARY
         }
     } else {
         null
@@ -107,7 +107,7 @@ internal class SchemaAsyncGroupController(
         loadError = null
         bodyHost.clearChildren()
         val loadingRow = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
             addClass("gui-schema-async-loading")
             addChild(Spinner(label = asyncSpec.loadingText))
             addChild(Label(asyncSpec.loadingText))

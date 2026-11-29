@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
@@ -50,6 +51,7 @@ class AlienWidgetNode(
     var styleSnapshot: BootstrapStyleSnapshot = BootstrapStyleSnapshot(componentPrefix = componentClassPrefix)
     var inlineComponentStyle: ComponentStyle? = null
     var computedStyle: ComputedStyle? = null
+    var authorComputedStyle: ComputedStyle? = null
     var styledVisualOverride: com.nexustools.genericui.style.css.StyledVisualSpec? = null
     var customCursor: CssCursorValue? = null
     var visible: Boolean = true
@@ -80,6 +82,15 @@ class AlienWidgetNode(
     var scrollOffsetY: Int = 0
     var scrollWidth: Int = 0
     var scrollHeight: Int = 0
+    internal var viewportContentWidth: Int = 0
+    internal var viewportContentHeight: Int = 0
+    internal var lastUnderlaySyncedW: Int = -1
+    internal var lastUnderlaySyncedH: Int = -1
+    internal var inlineOverflowOverrideX: OverflowBehavior? = null
+    internal var inlineOverflowOverrideY: OverflowBehavior? = null
+    internal var hoveredScrollbarAxis: AlienScrollbarPainter.Axis? = null
+    internal var activeScrollbarDragAxis: AlienScrollbarPainter.Axis? = null
+    var onScroll: ((scrollX: Int, scrollY: Int) -> Unit)? = null
     var listItemIndex: Int = 0
     var layoutDirty: Boolean = true
     var textContentForSelector: Boolean = false
@@ -147,15 +158,26 @@ class AlienWidgetNode(
     override val selectorInheritedCustomProperties: Map<String, String>
         get() = parent?.resolvedCustomProperties ?: emptyMap()
 
-    fun scrollTo(x: Int, y: Int) {
-        val maxX = (scrollWidth - bounds.width).coerceAtLeast(0)
-        val maxY = (scrollHeight - bounds.height).coerceAtLeast(0)
-        val clampedX = x.coerceIn(0, maxX)
-        val clampedY = y.coerceIn(0, maxY)
+    fun scrollTo(x: Int, y: Int, smooth: Boolean = false) {
+        val style = lastResolvedVisualStyle ?: resolveVisualStyle()
+        val canScrollX = style.overflowX == OverflowBehavior.AUTO ||
+            style.overflowX == OverflowBehavior.SCROLL ||
+            style.overflowX == OverflowBehavior.HIDDEN
+        val canScrollY = style.overflowY == OverflowBehavior.AUTO ||
+            style.overflowY == OverflowBehavior.SCROLL ||
+            style.overflowY == OverflowBehavior.HIDDEN
+        val viewW = if (viewportContentWidth > 0) viewportContentWidth else bounds.width
+        val viewH = if (viewportContentHeight > 0) viewportContentHeight else bounds.height
+        val maxX = if (canScrollX) (scrollWidth - viewW).coerceAtLeast(0) else 0
+        val maxY = if (canScrollY) (scrollHeight - viewH).coerceAtLeast(0) else 0
+        val clampedX = if (canScrollX) x.coerceIn(0, maxX) else 0
+        val clampedY = if (canScrollY) y.coerceIn(0, maxY) else 0
         if (scrollOffsetX != clampedX || scrollOffsetY != clampedY) {
             scrollOffsetX = clampedX
             scrollOffsetY = clampedY
+            markLayoutDirty()
             invalidateBounds()
+            onScroll?.invoke(scrollOffsetX, scrollOffsetY)
         }
     }
 
@@ -205,8 +227,9 @@ class AlienWidgetNode(
         }
         val target = AlienCssStyleResolver.resolve(this)
         resolvedCustomProperties = target.customProperties
-        val inlineSpecs = inlineComponentStyle?.getTransitions().orEmpty()
-        val computedSpecs = computedStyle?.resolveEffectiveTransitions().orEmpty()
+        val inlineSpecs = inlineComponentStyle?.transitions.orEmpty()
+        val computedSpecs = authorComputedStyle?.resolveEffectiveTransitions()?.takeIf { it.isNotEmpty() }
+            ?: computedStyle?.resolveEffectiveTransitions().orEmpty()
         if (inlineSpecs.isNotEmpty()) {
             transitionAnimator.configureTransitions(inlineSpecs)
         } else if (computedSpecs.isNotEmpty() && !transitionAnimator.hasConfiguredTransitions) {

@@ -3,46 +3,52 @@ package com.nexustools.genericui.ext.serviceworker
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
-import kotlin.test.Test
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AppleMobileServiceWorkerTest {
+private class NeverInstantiatedWorker : ServiceWorker() {
+    override fun onStart() = Unit
+}
 
-    private class NeverInstantiatedWorker : ServiceWorker() {
-        override fun onStart() = Unit
-    }
+@JestSuite
+val appleMobileServiceWorkerSuite: JestSuiteNode = jestSuite("AppleMobileServiceWorkerTest") {
 
-    @Test
-    fun iosNeverInstantiatesOrSimulatesServiceWorkerAndExposesUnsupportedCapabilities() {
-        assertFalse(ServiceWorkerExtension.isSupported)
-        assertFalse(ServiceWorkerExtension.supportsMultipleWindows)
-        assertFalse(ServiceWorkerExtension.supportsFragmentLaunch)
-        assertFalse(ServiceWorkerExtension.supportsDialogFragments)
-        assertFalse(ServiceWorkerExtension.supportsSystemTray)
-        assertFalse(ServiceWorkerExtension.supportsOngoingNotification)
-        assertFalse(ServiceWorkerExtension.supportsAutostart)
-        assertFalse(ServiceWorkerExtension.channel.isConnected)
-        assertFalse(ServiceWorkerExtension.isAutostartEnabled())
-        assertFailsWith<ServiceWorkerAutostartUnsupportedException> {
+    it("iosNeverInstantiatesOrSimulatesServiceWorkerAndExposesUnsupportedCapabilities") {
+
+        expect(ServiceWorkerExtension.isSupported).toBe(false)
+        expect(ServiceWorkerExtension.supportsMultipleWindows).toBe(false)
+        expect(ServiceWorkerExtension.supportsFragmentLaunch).toBe(false)
+        expect(ServiceWorkerExtension.supportsDialogFragments).toBe(false)
+        expect(ServiceWorkerExtension.supportsSystemTray).toBe(false)
+        expect(ServiceWorkerExtension.supportsOngoingNotification).toBe(false)
+        expect(ServiceWorkerExtension.supportsAutostart).toBe(false)
+        expect(ServiceWorkerExtension.channel.isConnected).toBe(false)
+        expect(ServiceWorkerExtension.isAutostartEnabled()).toBe(false)
+        var caughtFailure1: Throwable? = null
+        try {
             ServiceWorkerExtension.setAutostartEnabled(true)
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
-        assertNull(ServiceWorkerExtension.activeWorker())
+        expect(caughtFailure1 is ServiceWorkerAutostartUnsupportedException).toBe(true)
+        expect(ServiceWorkerExtension.activeWorker()).toBeNull()
 
         var factoryInvoked = false
         ServiceWorkerExtension.registerWorkerFactory {
             factoryInvoked = true
             NeverInstantiatedWorker()
         }
-        assertFalse(ServiceWorkerExtension.hasRegisteredWorkerFactory())
-        assertFailsWith<ServiceWorkerUnsupportedException> {
+        expect(ServiceWorkerExtension.hasRegisteredWorkerFactory()).toBe(false)
+        var caughtFailure2: Throwable? = null
+        try {
             ServiceWorkerExtension.ensureStarted()
+        } catch (t: Throwable) {
+            caughtFailure2 = t
         }
-        assertFalse(factoryInvoked)
-        assertTrue(ServiceWorkerExtension.prepareDesktopMainLaunch(emptyArray()))
+        expect(caughtFailure2 is ServiceWorkerUnsupportedException).toBe(true)
+        expect(factoryInvoked).toBe(false)
+        expect(ServiceWorkerExtension.prepareDesktopMainLaunch(emptyArray())).toBe(true)
 
         var sendFailure: Throwable? = null
         val sendBlock: suspend () -> Unit = {
@@ -53,8 +59,7 @@ class AppleMobileServiceWorkerTest {
                 sendFailure = result.exceptionOrNull()
             }
         )
-        assertIs<ServiceWorkerUnsupportedException>(sendFailure)
-
+        expect(sendFailure is ServiceWorkerUnsupportedException).toBe(true)
         var requestOutcome: Result<String>? = null
         val reqBlock: suspend () -> Result<String> = {
             ServiceWorkerExtension.channel.tryRequest<String>("ping")
@@ -64,7 +69,7 @@ class AppleMobileServiceWorkerTest {
                 requestOutcome = result.getOrNull()
             }
         )
-        assertTrue(requestOutcome?.isFailure == true)
-        assertIs<ServiceWorkerUnsupportedException>(requestOutcome?.exceptionOrNull())
+        expect(requestOutcome?.isFailure == true).toBe(true)
+        expect(requestOutcome?.exceptionOrNull() is ServiceWorkerUnsupportedException).toBe(true)
     }
 }

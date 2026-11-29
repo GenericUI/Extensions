@@ -187,9 +187,11 @@ class ImageAlienImpl(
 
     fun ensureImageLoaded(url: String? = sourceUrlValue): ImageBuffer? {
         if (url.isNullOrBlank()) return null
-        val loaded = runCatching {
+        val loaded = try {
             ImageCacheManager.loadCachedOrFetch(url)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         if (loaded != null && loaded.width > 1 && loaded.height > 1) {
             val prev = decodedBuffer
             decodedBuffer = loaded

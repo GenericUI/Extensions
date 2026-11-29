@@ -8,8 +8,10 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
+import kotlin.math.roundToInt
 import kotlin.reflect.KClass
 
 /**
@@ -185,8 +187,8 @@ class AlienImplProvider(
             return existing
         }
         val hostFactory = AlienFactory.unwrapHostFactory(parentFactory ?: GenericUI.activeFactory) ?: return null
-        val w = (alienRoot.widthPx ?: 800).coerceAtLeast(1)
-        val h = (alienRoot.heightPx ?: 600).coerceAtLeast(1)
+        val w = (alienRoot.style.width?.resolvePx()?.roundToInt() ?: alienRoot.bounds.width.takeIf { it > 0 } ?: 800).coerceAtLeast(1)
+        val h = (alienRoot.style.height?.resolvePx()?.roundToInt() ?: alienRoot.bounds.height.takeIf { it > 0 } ?: 600).coerceAtLeast(1)
         return AlienRenderSession(
             hostFactory = hostFactory,
             initialWidth = w,
@@ -202,13 +204,13 @@ class AlienImplProvider(
         session.styleSheets.clear()
         session.styleSheets.addAll(activeStyleSheets)
         session.rootNode.tagName = alienRoot.htmlTag
-        val snap = alienRoot.getBootstrap().toStyleSnapshot()
+        val snap = alienRoot.bootstrap.toStyleSnapshot()
         session.rootNode.styleSnapshot = snap.copy(
             componentPrefix = "alien-root",
             customClasses = LinkedHashSet(alienRoot.getClasses())
         )
-        if (!alienRoot.getStyle().isEmpty()) {
-            session.rootNode.inlineComponentStyle = alienRoot.getStyle()
+        if (!alienRoot.style.isEmpty()) {
+            session.rootNode.inlineComponentStyle = alienRoot.style
         }
         if (insertApplicationStyleSheets < 0) {
             session.rootNode.computedStyle = null
@@ -249,8 +251,8 @@ class AlienImplProvider(
                 sessionProvider = {
                     getOrCreateRenderSession() ?: AlienRenderSession(
                         hostFactory = AlienFactory.unwrapHostFactory(factory) ?: factory,
-                        initialWidth = (alienRoot.widthPx ?: 800).coerceAtLeast(1),
-                        initialHeight = (alienRoot.heightPx ?: 600).coerceAtLeast(1)
+                        initialWidth = (alienRoot.style.width?.resolvePx()?.roundToInt() ?: alienRoot.bounds.width.takeIf { it > 0 } ?: 800).coerceAtLeast(1),
+                        initialHeight = (alienRoot.style.height?.resolvePx()?.roundToInt() ?: alienRoot.bounds.height.takeIf { it > 0 } ?: 600).coerceAtLeast(1)
                     ).also {
                         syncRootNodeState(it)
                         renderSession = it
@@ -340,19 +342,17 @@ class AlienImplProvider(
     fun resizeAlienViewport(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        if (alienRoot.widthPx != safeW) {
-            alienRoot.widthPx = safeW
-        }
-        if (alienRoot.heightPx != safeH) {
-            alienRoot.heightPx = safeH
-        }
-        alienRoot.setPreferredSize(Size(safeW, safeH))
+        alienRoot.style.width = CssLength.px(safeW)
+        alienRoot.style.height = CssLength.px(safeH)
         if (!isCreatingNativeImpl &&
             alienRoot.nativeImpl == null &&
             !AlienExtension.platformBridge.isWebPassThrough &&
             alienRoot.resolveActiveFactory() != null
         ) {
-            runCatching { alienRoot.ensureNativeImpl() }
+            try {
+                alienRoot.ensureNativeImpl()
+            } catch (_: Throwable) {
+            }
         }
         if (isCreatingNativeImpl) {
             renderSession?.resizeViewport(safeW, safeH)
@@ -367,7 +367,10 @@ class AlienImplProvider(
             !AlienExtension.platformBridge.isWebPassThrough &&
             alienRoot.resolveActiveFactory() != null
         ) {
-            runCatching { alienRoot.ensureNativeImpl() }
+            try {
+                alienRoot.ensureNativeImpl()
+            } catch (_: Throwable) {
+            }
         }
         if (isCreatingNativeImpl) {
             renderSession?.requestLayoutAndRepaint()

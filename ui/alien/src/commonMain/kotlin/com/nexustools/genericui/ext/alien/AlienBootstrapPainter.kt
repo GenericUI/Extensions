@@ -1,19 +1,34 @@
 package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.enums.css.CssTextDecoration
+import com.nexustools.genericui.enums.css.CssWordBreak
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
+import com.nexustools.genericui.ext.imageprocessing.context2d.PlatformFontEngine
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssBackgroundImage
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssShadow
 import com.nexustools.genericui.style.css.CssShadowList
+import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
 import com.nexustools.genericui.style.gradient.Gradient.RadialGradient
+import com.nexustools.genericui.style.gradient.Gradient.RadialGradientShape
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Low-level Bootstrap 5.3 vector & pixel painter operating on `:extensions:imageprocessing`'s [ImageBuffer2DContext].
@@ -109,55 +124,28 @@ object AlienBootstrapPainter {
             paintSoftBoxShadow(ctx, x, y, w, h, r, style.boxShadowCss)
         }
 
-        // 3. Background Gradient or Solid Background Color
-        val gradient = style.backgroundGradient
-        if (gradient != null) {
-            when (gradient) {
-                is LinearGradient -> {
-                    val stops = gradient.resolvedStops
-                    val c0 = stops.firstOrNull()?.second ?: style.backgroundColor
-                    val c1 = stops.lastOrNull()?.second ?: c0
-                    val rad = (gradient.angleDegrees - 90f) * (3.1415927f / 180f)
-                    val cx = x + w * 0.5f
-                    val cy = y + h * 0.5f
-                    val halfSpan = max(w, h) * 0.5f
-                    val x0 = cx - cos(rad) * halfSpan
-                    val y0 = cy - sin(rad) * halfSpan
-                    val x1 = cx + cos(rad) * halfSpan
-                    val y1 = cy + sin(rad) * halfSpan
-                    if (radii.any { it > 0.5f }) {
-                        ctx.save()
-                        beginCornerRoundedPath(ctx, x, y, w, h, radii)
-                        ctx.clip()
-                        ctx.fillLinearGradient(x0, y0, x1, y1, c0, c1, x, y, w, h)
-                        ctx.restore()
-                    } else {
-                        ctx.fillLinearGradient(x0, y0, x1, y1, c0, c1, x, y, w, h)
-                    }
-                }
-                is RadialGradient -> {
-                    val stops = gradient.resolvedStops
-                    val outer = stops.lastOrNull()?.second ?: style.backgroundColor
-                    val inner = stops.firstOrNull()?.second ?: outer
-                    ctx.setFillColor(outer)
-                    fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
-                    ctx.setFillColor(inner)
-                    fillCornerRoundedRect(ctx, x + w * 0.15f, y + h * 0.15f, w * 0.7f, h * 0.7f, radii[0], radii[1], radii[2], radii[3])
-                }
-                else -> {
-                    val mid = gradient.interpolateAt(0.5f)
-                    ctx.setFillColor(mid)
-                    fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
-                }
-            }
-        } else if (style.backgroundColor.a > 0) {
+        // 3. Background Gradient, Solid Color, and Multi-Layer Background Images
+        if (style.backgroundColor.a > 0) {
             ctx.setFillColor(style.backgroundColor)
             fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
         }
 
-        // 3b. CSS Background Image (`background-image: url(...)`, `background-size`, `background-repeat`, `background-position`)
-        if (!style.backgroundImageUrl.isNullOrBlank()) {
-            paintBackgroundImage(ctx, x, y, w, h, r, style)
+        val bgLayers = style.backgroundImage?.layers?.takeIf { it.isNotEmpty() }
+        if (bgLayers != null) {
+            for (layer in bgLayers.asReversed()) {
+                paintSingleBackgroundLayer(ctx, x, y, w, h, radii, layer, style)
+            }
+        } else {
+            val gradient = style.backgroundGradient ?: style.backgroundImage?.gradient
+            if (gradient != null) {
+                paintMultiStopGradient(ctx, x, y, w, h, radii, gradient, style.backgroundColor)
+            }
+            val directBuf = style.backgroundImage?.resolveImageBuffer()
+            if (directBuf != null) {
+                paintResolvedImageBufferBackground(ctx, x, y, w, h, radii, directBuf, style)
+            } else if (!style.backgroundImageUrl.isNullOrBlank()) {
+                paintBackgroundImage(ctx, x, y, w, h, r, style)
+            }
         }
 
         // 3c. Inset Box Shadows (inside background, behind border)
@@ -575,12 +563,14 @@ object AlienBootstrapPainter {
 
         loadingUrls.add(cleanUrl)
         return try {
-            val loaded = runCatching {
+            val loaded = try {
                 ImageCacheManager.loadCachedOrFetch(cleanUrl)
                     ?: cleanUrl.substringBefore('?').substringBefore('#').takeIf { it != cleanUrl }?.let { stripped ->
                         ImageCacheManager.loadCachedOrFetch(stripped)
                     }
-            }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
             if (loaded != null && loaded.width > 0 && loaded.height > 0) {
                 val rgba = loaded.asRgba8888()
                 backgroundImages[cleanUrl] = rgba
@@ -720,6 +710,8 @@ object AlienBootstrapPainter {
         ctx.save()
         ctx.setGlobalAlpha(style.opacity.coerceIn(0f, 1f))
         ctx.setFont(style.fontFamily, style.fontSizePx, style.fontWeight, style.italic)
+        ctx.letterSpacingPx = style.letterSpacingPx
+        ctx.wordSpacingPx = style.wordSpacingPx
         ctx.setFillColor(style.textColor)
 
         // Apply CSS `text-shadow` if specified (e.g. `0 0 2px #000`)
@@ -745,13 +737,20 @@ object AlienBootstrapPainter {
             ctx.clearShadow()
         }
 
+        val fontMetrics = PlatformFontEngine.fontMetrics(
+            fontFamily = style.fontFamily,
+            fontSizePx = style.fontSizePx,
+            fontWeight = style.fontWeight,
+            fontStyle = if (style.italic) com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferFontStyle.ITALIC else com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferFontStyle.NORMAL
+        )
+        val effectiveMaxLines = maxLines ?: style.lineClamp
         val maxW = contentBounds.width.toFloat().coerceAtLeast(1f)
-        val isSingleLine = maxLines == 1 || style.whiteSpace.equals("nowrap", ignoreCase = true) ||
+        val isSingleLine = effectiveMaxLines == 1 || style.whiteSpace.equals("nowrap", ignoreCase = true) ||
             style.whiteSpace.equals("pre", ignoreCase = true)
         val indentOffset = if (style.textAlign == "left" || style.textAlign == "start") style.textIndentPx else 0f
 
         if (isSingleLine && '\n' !in transformed) {
-            val displayLine = if (style.textOverflow == "ellipsis") {
+            val displayLine = if (style.textOverflow == "ellipsis" || style.lineClamp != null) {
                 ellipsizeToWidth(ctx, transformed, (maxW - indentOffset).coerceAtLeast(1f))
             } else {
                 transformed
@@ -763,24 +762,36 @@ object AlienBootstrapPainter {
                 else -> contentBounds.x.toFloat() + indentOffset
             }
             val drawY = if (verticalCenter) {
-                contentBounds.y + (contentBounds.height + style.fontSizePx * 0.68f) * 0.5f
+                contentBounds.y + (contentBounds.height + fontMetrics.ascent - fontMetrics.descent) * 0.5f
             } else {
-                contentBounds.y + style.fontSizePx
+                contentBounds.y + fontMetrics.ascent
             }
             ctx.fillText(displayLine, drawX, drawY)
             paintTextDecorationLine(ctx, drawX, drawY, measuredW, style.fontSizePx, style.textDecoration)
         } else {
             val preserveWhitespace = style.whiteSpace.equals("pre", ignoreCase = true) ||
                 style.whiteSpace.equals("pre-wrap", ignoreCase = true)
+            val breakAll = style.wordBreak == CssWordBreak.BREAK_ALL || style.wordBreak == CssWordBreak.BREAK_WORD
             val wrapWidth = if (style.whiteSpace.equals("pre", ignoreCase = true)) Float.MAX_VALUE else maxW
-            val lines = wrapTextLines(ctx, transformed, wrapWidth, maxLines, preserveWhitespace)
-            val lineHeight = style.lineHeightPx?.coerceAtLeast(style.fontSizePx)
-                ?: (style.fontSizePx * 1.35f).coerceAtLeast(style.fontSizePx + 2f)
+            val allLines = wrapTextLines(ctx, transformed, wrapWidth, maxLines = null, preserveWhitespace = preserveWhitespace, breakWords = breakAll)
+            val lines = if (effectiveMaxLines != null && effectiveMaxLines > 0 && allLines.size > effectiveMaxLines) {
+                val truncated = allLines.take(effectiveMaxLines).toMutableList()
+                if (style.textOverflow == "ellipsis" || style.lineClamp != null) {
+                    val lastIdx = truncated.lastIndex
+                    truncated[lastIdx] = ellipsizeToWidth(ctx, truncated[lastIdx].trimEnd() + "...", wrapWidth)
+                }
+                truncated
+            } else {
+                allLines
+            }
+            val naturalLineH = fontMetrics.lineHeight.coerceAtLeast(style.fontSizePx * 1.15f)
+            val lineHeight = style.lineHeightPx?.coerceAtLeast(style.fontSizePx * 0.8f) ?: naturalLineH
+            val halfLeading = ((lineHeight - (fontMetrics.ascent + fontMetrics.descent)) * 0.5f).coerceAtLeast(0f)
             val totalBlockH = lines.size * lineHeight
             var cursorY = if (verticalCenter && totalBlockH < contentBounds.height) {
-                contentBounds.y + (contentBounds.height - totalBlockH) * 0.5f + style.fontSizePx * 0.85f
+                contentBounds.y + (contentBounds.height - totalBlockH) * 0.5f + halfLeading + fontMetrics.ascent
             } else {
-                contentBounds.y + style.fontSizePx * 0.9f
+                contentBounds.y + halfLeading + fontMetrics.ascent
             }
             for ((lineIdx, line) in lines.withIndex()) {
                 val measuredW = ctx.measureTextWidth(line)
@@ -892,6 +903,184 @@ object AlienBootstrapPainter {
         ctx.fillRect(drawX, lineY, width, 1f)
     }
 
+    private fun paintSingleBackgroundLayer(
+        ctx: ImageBuffer2DContext,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radii: FloatArray,
+        layer: CssBackgroundImage,
+        style: AlienResolvedVisualStyle
+    ) {
+        if (layer.isNone) return
+        layer.gradient?.let { grad ->
+            paintMultiStopGradient(ctx, x, y, w, h, radii, grad, style.backgroundColor)
+        }
+        val buf = layer.resolveImageBuffer() ?: layer.urlOrPath?.let { resolveBackgroundImage(it) }
+        if (buf != null) {
+            paintResolvedImageBufferBackground(ctx, x, y, w, h, radii, buf, style)
+        }
+    }
+
+    private fun paintResolvedImageBufferBackground(
+        ctx: ImageBuffer2DContext,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radii: FloatArray,
+        img: ImageBuffer,
+        style: AlienResolvedVisualStyle
+    ) {
+        val imgW = img.width.toFloat().coerceAtLeast(1f)
+        val imgH = img.height.toFloat().coerceAtLeast(1f)
+        val sizeMode = style.backgroundSize.trim().lowercase()
+        val (tileW, tileH) = when {
+            sizeMode == "cover" -> {
+                val scale = max(w / imgW, h / imgH)
+                (imgW * scale).coerceAtLeast(1f) to (imgH * scale).coerceAtLeast(1f)
+            }
+            sizeMode == "contain" -> {
+                val scale = min(w / imgW, h / imgH)
+                (imgW * scale).coerceAtLeast(1f) to (imgH * scale).coerceAtLeast(1f)
+            }
+            sizeMode == "100% 100%" || sizeMode == "100%" || sizeMode == "fill" -> {
+                w.coerceAtLeast(1f) to h.coerceAtLeast(1f)
+            }
+            else -> imgW to imgH
+        }
+        ctx.save()
+        beginCornerRoundedPath(ctx, x, y, w, h, radii)
+        ctx.clip()
+        ctx.drawImage(img, x + (w - tileW) * 0.5f, y + (h - tileH) * 0.5f, tileW, tileH)
+        ctx.restore()
+    }
+
+    private fun paintMultiStopGradient(
+        ctx: ImageBuffer2DContext,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radii: FloatArray,
+        gradient: Gradient,
+        fallbackColor: RgbaColor
+    ) {
+        if (w <= 0f || h <= 0f) return
+        val stops = gradient.resolvedStops
+        if (stops.isEmpty()) {
+            ctx.setFillColor(fallbackColor)
+            fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
+            return
+        }
+        when (gradient) {
+            is LinearGradient -> {
+                val rad = (gradient.angleDegrees.toDouble() * PI) / 180.0
+                val dirX = sin(rad).toFloat()
+                val dirY = (-cos(rad)).toFloat()
+                val lineLen = (abs(w * dirX) + abs(h * dirY)).coerceAtLeast(1f)
+                val cx = x + w * 0.5f
+                val cy = y + h * 0.5f
+                val x0 = cx - dirX * (lineLen * 0.5f)
+                val y0 = cy - dirY * (lineLen * 0.5f)
+                val x1 = cx + dirX * (lineLen * 0.5f)
+                val y1 = cy + dirY * (lineLen * 0.5f)
+                val grad = ctx.createLinearGradient(x0, y0, x1, y1)
+                addCssStopsToGradient(grad, stops, gradient.repeating)
+                ctx.save()
+                ctx.setFillGradient(grad)
+                fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
+                ctx.restore()
+            }
+            is RadialGradient -> {
+                val cx = x + gradient.centerX * w
+                val cy = y + gradient.centerY * h
+                val rx = (gradient.radiusX * w).coerceAtLeast(1f)
+                val ry = (gradient.radiusY * h).coerceAtLeast(1f)
+                val baseR = if (gradient.shape == RadialGradientShape.CIRCLE) max(rx, ry) else rx
+                val grad = ctx.createRadialGradient(
+                    x0 = if (gradient.shape == RadialGradientShape.ELLIPSE && abs(rx - ry) > 0.5f) 0f else cx,
+                    y0 = if (gradient.shape == RadialGradientShape.ELLIPSE && abs(rx - ry) > 0.5f) 0f else cy,
+                    r0 = 0f,
+                    x1 = if (gradient.shape == RadialGradientShape.ELLIPSE && abs(rx - ry) > 0.5f) 0f else cx,
+                    y1 = if (gradient.shape == RadialGradientShape.ELLIPSE && abs(rx - ry) > 0.5f) 0f else cy,
+                    r1 = baseR
+                )
+                addCssStopsToGradient(grad, stops, gradient.repeating)
+                ctx.save()
+                ctx.setFillGradient(grad)
+                if (gradient.shape == RadialGradientShape.ELLIPSE && abs(rx - ry) > 0.5f) {
+                    beginCornerRoundedPath(ctx, x, y, w, h, radii)
+                    ctx.clip()
+                    ctx.translate(cx, cy)
+                    ctx.scale(1f, ry / rx)
+                    val spanR = max(w, h) * 1.5f
+                    ctx.fillRect(-spanR, -spanR, spanR * 2f, spanR * 2f)
+                } else {
+                    fillCornerRoundedRect(ctx, x, y, w, h, radii[0], radii[1], radii[2], radii[3])
+                }
+                ctx.restore()
+            }
+            else -> {
+                // Sample custom gradient (including conic-gradient) across box UV into raster buffer
+                val bw = w.roundToInt().coerceIn(1, 1024)
+                val bh = h.roundToInt().coerceIn(1, 1024)
+                val bytes = ByteArray(bw * bh * 4)
+                for (py in 0 until bh) {
+                    val v = (py + 0.5f) / bh.toFloat()
+                    for (px in 0 until bw) {
+                        val u = (px + 0.5f) / bw.toFloat()
+                        val c = gradient.sampleAt(u, v)
+                        val off = (py * bw + px) * 4
+                        bytes[off] = c.r.toByte()
+                        bytes[off + 1] = c.g.toByte()
+                        bytes[off + 2] = c.b.toByte()
+                        bytes[off + 3] = c.a.toByte()
+                    }
+                }
+                val img = ImageBuffer(bw, bh, PixelFormat.RGBA_8888, bytes = bytes)
+                ctx.save()
+                beginCornerRoundedPath(ctx, x, y, w, h, radii)
+                ctx.clip()
+                ctx.drawImage(img, x, y, w, h)
+                ctx.restore()
+            }
+        }
+    }
+
+    private fun addCssStopsToGradient(
+        grad: com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferGradient2D,
+        stops: List<Pair<Float, RgbaColor>>,
+        repeating: Boolean
+    ) {
+        if (!repeating || stops.size < 2) {
+            for ((pos, color) in stops) {
+                grad.addColorStop(pos.coerceIn(0f, 1f), color)
+            }
+            return
+        }
+        val firstP = stops.first().first
+        val lastP = stops.last().first
+        val span = (lastP - firstP).takeIf { it > 0.01f }
+        if (span == null || span >= 0.99f) {
+            for ((pos, color) in stops) {
+                grad.addColorStop(pos.coerceIn(0f, 1f), color)
+            }
+            return
+        }
+        var base = firstP - ceil(firstP / span) * span
+        while (base < 1f) {
+            for ((pos, color) in stops) {
+                val p = base + (pos - firstP)
+                if (p in -0.05f..1.05f) {
+                    grad.addColorStop(p.coerceIn(0f, 1f), color)
+                }
+            }
+            base += span
+        }
+    }
+
     private fun paintTypedBoxShadows(
         ctx: ImageBuffer2DContext,
         x: Float,
@@ -903,55 +1092,52 @@ object AlienBootstrapPainter {
         fontSizePx: Float,
         insetOnly: Boolean
     ) {
-        val r = radii[0]
-        if (insetOnly) {
-            ctx.save()
-            beginCornerRoundedPath(ctx, x, y, w, h, radii)
-            ctx.clip()
-            for (shadow in shadowList.shadows) {
-                if (!shadow.inset) continue
-                val ox = shadow.offsetX.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
-                val oy = shadow.offsetY.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
-                val blur = (shadow.blurRadius.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f).coerceAtLeast(0f)
-                val spread = shadow.spreadRadius.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
-                val thickness = max(1f, spread + blur * 0.5f + kotlin.math.abs(ox) * 0.5f + kotlin.math.abs(oy) * 0.5f)
-                ctx.setStrokeColor(shadow.color)
-                ctx.setLineWidth(thickness)
-                strokeCornerRoundedRect(
-                    ctx,
-                    x + ox * 0.5f,
-                    y + oy * 0.5f,
-                    w,
-                    h,
-                    radii[0],
-                    radii[1],
-                    radii[2],
-                    radii[3]
-                )
-            }
-            ctx.restore()
-            return
+        val shadowsToPaint = if (insetOnly) {
+            shadowList.shadows.filter { it.inset }
+        } else {
+            shadowList.shadows.filter { !it.inset }.asReversed()
         }
-        for (shadow in shadowList.shadows) {
-            if (shadow.inset) continue
+        for (shadow in shadowsToPaint) {
             val ox = shadow.offsetX.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
             val oy = shadow.offsetY.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
             val blur = (shadow.blurRadius.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f).coerceAtLeast(0f)
             val spread = shadow.spreadRadius.resolvePx(fontSizePx, 16f, fontSizePx) ?: 0f
-            val expand = spread + blur * 0.35f
-            ctx.setFillColor(shadow.color)
-            fillCornerRoundedRect(
-                ctx,
-                x + ox - expand,
-                y + oy - expand,
-                (w + expand * 2f).coerceAtLeast(0f),
-                (h + expand * 2f).coerceAtLeast(0f),
-                (radii[0] + expand).coerceAtLeast(0f),
-                (radii[1] + expand).coerceAtLeast(0f),
-                (radii[2] + expand).coerceAtLeast(0f),
-                (radii[3] + expand).coerceAtLeast(0f)
+            paintGaussianRoundedBoxShadow(
+                ctx = ctx,
+                boxX = x,
+                boxY = y,
+                boxW = w,
+                boxH = h,
+                boxRadii = radii,
+                offsetX = ox,
+                offsetY = oy,
+                blurPx = blur,
+                spreadPx = spread,
+                color = shadow.color,
+                inset = shadow.inset
             )
         }
+    }
+
+    private fun parseBoxShadowList(raw: String): List<CssShadow> {
+        val parts = mutableListOf<String>()
+        val cur = StringBuilder()
+        var depth = 0
+        for (ch in raw) {
+            when {
+                ch == '(' -> { depth++; cur.append(ch) }
+                ch == ')' -> { depth = (depth - 1).coerceAtLeast(0); cur.append(ch) }
+                ch == ',' && depth == 0 -> {
+                    val part = cur.toString().trim()
+                    if (part.isNotEmpty()) parts.add(part)
+                    cur.clear()
+                }
+                else -> cur.append(ch)
+            }
+        }
+        val tail = cur.toString().trim()
+        if (tail.isNotEmpty()) parts.add(tail)
+        return parts.mapNotNull { CssShadow.parse(it) }
     }
 
     private fun paintSoftBoxShadow(
@@ -963,14 +1149,216 @@ object AlienBootstrapPainter {
         r: Float,
         shadowCss: String
     ) {
-        val isLarge = shadowCss.contains("48px") || shadowCss.contains("16px")
-        val layers = if (isLarge) 3 else 2
-        for (i in layers downTo 1) {
-            val spread = i * 2f
-            val offsetY = i * 1.5f
-            ctx.setFillColor(RgbaColor(0, 0, 0, (24 / i).coerceAtLeast(6)))
-            fillRoundedRect(ctx, x - spread * 0.5f, y + offsetY, w + spread, h + spread, r + spread * 0.5f)
+        val parsedShadows = parseBoxShadowList(shadowCss)
+        if (parsedShadows.isNotEmpty()) {
+            val radii = floatArrayOf(r, r, r, r)
+            for (shadow in parsedShadows.filter { !it.inset }.asReversed()) {
+                val ox = shadow.offsetX.resolvePx(16f, 16f, 16f) ?: 0f
+                val oy = shadow.offsetY.resolvePx(16f, 16f, 16f) ?: 0f
+                val blur = (shadow.blurRadius.resolvePx(16f, 16f, 16f) ?: 0f).coerceAtLeast(0f)
+                val spread = shadow.spreadRadius.resolvePx(16f, 16f, 16f) ?: 0f
+                paintGaussianRoundedBoxShadow(ctx, x, y, w, h, radii, ox, oy, blur, spread, shadow.color, inset = false)
+            }
+            return
         }
+        val blur = when {
+            shadowCss.contains("48px") -> 48f
+            shadowCss.contains("16px") -> 16f
+            else -> 4f
+        }
+        val oy = when {
+            shadowCss.contains("48px") -> 16f
+            shadowCss.contains("16px") -> 8f
+            else -> 2f
+        }
+        val alpha = if (shadowCss.contains("16px")) 42 else 22
+        paintGaussianRoundedBoxShadow(
+            ctx = ctx,
+            boxX = x,
+            boxY = y,
+            boxW = w,
+            boxH = h,
+            boxRadii = floatArrayOf(r, r, r, r),
+            offsetX = 0f,
+            offsetY = oy,
+            blurPx = blur,
+            spreadPx = 0f,
+            color = RgbaColor(0, 0, 0, alpha),
+            inset = false
+        )
+    }
+
+    private fun paintGaussianRoundedBoxShadow(
+        ctx: ImageBuffer2DContext,
+        boxX: Float,
+        boxY: Float,
+        boxW: Float,
+        boxH: Float,
+        boxRadii: FloatArray,
+        offsetX: Float,
+        offsetY: Float,
+        blurPx: Float,
+        spreadPx: Float,
+        color: RgbaColor,
+        inset: Boolean
+    ) {
+        if (color.a <= 0 || boxW <= 0f || boxH <= 0f) return
+        val sigma = blurPx * 0.5f
+        val blurMargin = ceil(sigma * 3.0f).coerceAtLeast(if (blurPx > 0f) 2f else 1f)
+
+        val renderLeft: Int
+        val renderTop: Int
+        val renderRight: Int
+        val renderBottom: Int
+        if (inset) {
+            renderLeft = floor(boxX).toInt()
+            renderTop = floor(boxY).toInt()
+            renderRight = ceil(boxX + boxW).toInt()
+            renderBottom = ceil(boxY + boxH).toInt()
+        } else {
+            val shX = boxX + offsetX - spreadPx
+            val shY = boxY + offsetY - spreadPx
+            val shW = (boxW + spreadPx * 2f).coerceAtLeast(0f)
+            val shH = (boxH + spreadPx * 2f).coerceAtLeast(0f)
+            renderLeft = floor(min(boxX, shX - blurMargin)).toInt()
+            renderTop = floor(min(boxY, shY - blurMargin)).toInt()
+            renderRight = ceil(max(boxX + boxW, shX + shW + blurMargin)).toInt()
+            renderBottom = ceil(max(boxY + boxH, shY + shH + blurMargin)).toInt()
+        }
+
+        val rw = (renderRight - renderLeft).coerceAtLeast(0)
+        val rh = (renderBottom - renderTop).coerceAtLeast(0)
+        if (rw <= 0 || rh <= 0 || rw > 4096 || rh > 4096) return
+
+        val bytes = ByteArray(rw * rh * 4)
+        val rByte = color.r.toByte()
+        val gByte = color.g.toByte()
+        val bByte = color.b.toByte()
+        val baseAlpha = color.a.toFloat()
+        val invSqrt2Sigma = if (sigma > 0.25f) 1f / (sigma * 1.4142135f) else 0f
+
+        val boxHalfW = boxW * 0.5f
+        val boxHalfH = boxH * 0.5f
+        val boxCx = boxX + boxHalfW
+        val boxCy = boxY + boxHalfH
+
+        if (!inset) {
+            val shW = (boxW + spreadPx * 2f).coerceAtLeast(0f)
+            val shH = (boxH + spreadPx * 2f).coerceAtLeast(0f)
+            val shHalfW = shW * 0.5f
+            val shHalfH = shH * 0.5f
+            val shCx = boxCx + offsetX
+            val shCy = boxCy + offsetY
+            val sTl = (boxRadii[0] + spreadPx).coerceAtLeast(0f)
+            val sTr = (boxRadii[1] + spreadPx).coerceAtLeast(0f)
+            val sBr = (boxRadii[2] + spreadPx).coerceAtLeast(0f)
+            val sBl = (boxRadii[3] + spreadPx).coerceAtLeast(0f)
+
+            for (py in renderTop until renderBottom) {
+                val sampleY = py + 0.5f
+                val rowOff = (py - renderTop) * rw
+                for (px in renderLeft until renderRight) {
+                    val sampleX = px + 0.5f
+                    // Mask out interior of border-box so outer shadow only paints outside element border box
+                    val dBox = roundedRectSdf(sampleX - boxCx, sampleY - boxCy, boxHalfW, boxHalfH, boxRadii[0], boxRadii[1], boxRadii[2], boxRadii[3])
+                    if (dBox <= -0.55f) continue
+                    val outMask = if (dBox >= 0.55f) 1f else ((dBox + 0.55f) / 1.1f).coerceIn(0f, 1f)
+
+                    val dShadow = roundedRectSdf(sampleX - shCx, sampleY - shCy, shHalfW, shHalfH, sTl, sTr, sBr, sBl)
+                    val falloff = if (invSqrt2Sigma > 0f) {
+                        0.5f * erfcApprox(dShadow * invSqrt2Sigma)
+                    } else {
+                        (0.55f - dShadow).coerceIn(0f, 1f)
+                    }
+                    val cov = falloff * outMask
+                    if (cov > 0.004f) {
+                        val idx = (rowOff + (px - renderLeft)) * 4
+                        bytes[idx] = rByte
+                        bytes[idx + 1] = gByte
+                        bytes[idx + 2] = bByte
+                        bytes[idx + 3] = (baseAlpha * cov).roundToInt().coerceIn(0, 255).toByte()
+                    }
+                }
+            }
+        } else {
+            val holeW = (boxW - spreadPx * 2f).coerceAtLeast(0f)
+            val holeH = (boxH - spreadPx * 2f).coerceAtLeast(0f)
+            val holeHalfW = holeW * 0.5f
+            val holeHalfH = holeH * 0.5f
+            val holeCx = boxCx + offsetX
+            val holeCy = boxCy + offsetY
+            val hTl = (boxRadii[0] - spreadPx).coerceAtLeast(0f)
+            val hTr = (boxRadii[1] - spreadPx).coerceAtLeast(0f)
+            val hBr = (boxRadii[2] - spreadPx).coerceAtLeast(0f)
+            val hBl = (boxRadii[3] - spreadPx).coerceAtLeast(0f)
+
+            for (py in renderTop until renderBottom) {
+                val sampleY = py + 0.5f
+                val rowOff = (py - renderTop) * rw
+                for (px in renderLeft until renderRight) {
+                    val sampleX = px + 0.5f
+                    val dBox = roundedRectSdf(sampleX - boxCx, sampleY - boxCy, boxHalfW, boxHalfH, boxRadii[0], boxRadii[1], boxRadii[2], boxRadii[3])
+                    if (dBox >= 0.55f) continue
+                    val inMask = if (dBox <= -0.55f) 1f else ((0.55f - dBox) / 1.1f).coerceIn(0f, 1f)
+
+                    val dHole = roundedRectSdf(sampleX - holeCx, sampleY - holeCy, holeHalfW, holeHalfH, hTl, hTr, hBr, hBl)
+                    // Negative dHole = deep inside hole (no shadow); positive dHole = outside hole / near edge (shadow)
+                    val falloff = if (invSqrt2Sigma > 0f) {
+                        0.5f * erfcApprox((-dHole) * invSqrt2Sigma)
+                    } else {
+                        (dHole + 0.55f).coerceIn(0f, 1f)
+                    }
+                    val cov = falloff * inMask
+                    if (cov > 0.004f) {
+                        val idx = (rowOff + (px - renderLeft)) * 4
+                        bytes[idx] = rByte
+                        bytes[idx + 1] = gByte
+                        bytes[idx + 2] = bByte
+                        bytes[idx + 3] = (baseAlpha * cov).roundToInt().coerceIn(0, 255).toByte()
+                    }
+                }
+            }
+        }
+
+        val shadowBuf = ImageBuffer(rw, rh, PixelFormat.RGBA_8888, bytes = bytes)
+        ctx.drawImage(shadowBuf, renderLeft.toFloat(), renderTop.toFloat())
+    }
+
+    private fun roundedRectSdf(
+        relX: Float,
+        relY: Float,
+        halfW: Float,
+        halfH: Float,
+        rTl: Float,
+        rTr: Float,
+        rBr: Float,
+        rBl: Float
+    ): Float {
+        if (halfW <= 0f || halfH <= 0f) return hypot(relX, relY)
+        val maxR = min(halfW, halfH)
+        val r = when {
+            relX > 0f && relY > 0f -> rBr
+            relX > 0f -> rTr
+            relY > 0f -> rBl
+            else -> rTl
+        }.coerceIn(0f, maxR)
+        val dx = abs(relX) - (halfW - r)
+        val dy = abs(relY) - (halfH - r)
+        return if (dx <= 0f || dy <= 0f) {
+            max(dx, dy) - r
+        } else {
+            hypot(dx, dy) - r
+        }
+    }
+
+    private fun erfcApprox(x: Float): Float {
+        if (x < -4.5f) return 2f
+        if (x > 4.5f) return 0f
+        val ax = abs(x)
+        val t = 1f / (1f + 0.3275911f * ax)
+        val poly = (((((1.061405429f * t - 1.453152027f) * t + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t)
+        val erfcPos = poly * exp(-(ax * ax))
+        return if (x >= 0f) erfcPos else 2f - erfcPos
     }
 
     private fun wrapTextLines(
@@ -978,7 +1366,8 @@ object AlienBootstrapPainter {
         text: String,
         maxWidthPx: Float,
         maxLines: Int?,
-        preserveWhitespace: Boolean = false
+        preserveWhitespace: Boolean = false,
+        breakWords: Boolean = false
     ): List<String> {
         val paragraphs = text.split('\n')
         val out = mutableListOf<String>()
@@ -994,17 +1383,36 @@ object AlienBootstrapPainter {
                 out.add("")
                 continue
             }
-            var current = words[0]
-            for (i in 1 until words.size) {
-                val candidate = "$current ${words[i]}"
+            var current = ""
+            for (word in words) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
                 if (ctx.measureTextWidth(candidate) <= maxWidthPx) {
                     current = candidate
                 } else {
-                    out.add(current)
-                    current = words[i]
+                    if (current.isNotEmpty()) {
+                        out.add(current)
+                        current = ""
+                    }
+                    if (breakWords && ctx.measureTextWidth(word) > maxWidthPx) {
+                        var chunk = ""
+                        for (ch in word) {
+                            val nextChunk = chunk + ch
+                            if (chunk.isNotEmpty() && ctx.measureTextWidth(nextChunk) > maxWidthPx) {
+                                out.add(chunk)
+                                chunk = ch.toString()
+                            } else {
+                                chunk = nextChunk
+                            }
+                        }
+                        current = chunk
+                    } else {
+                        current = word
+                    }
                 }
             }
-            out.add(current)
+            if (current.isNotEmpty()) {
+                out.add(current)
+            }
         }
         return if (maxLines != null && maxLines > 0 && out.size > maxLines) {
             out.take(maxLines)

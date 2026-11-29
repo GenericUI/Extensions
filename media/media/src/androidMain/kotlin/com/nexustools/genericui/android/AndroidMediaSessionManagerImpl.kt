@@ -66,7 +66,7 @@ class AndroidMediaSessionManagerImpl(
         this.positionSec = positionSeconds.coerceAtLeast(0.0)
         this.durationSec = durationSeconds.coerceAtLeast(0.0)
         ensurePlatformSession()
-        runCatching { platformSession?.isActive = true }
+        try { platformSession?.isActive = true } catch (_: Throwable) {}
         syncMetadata()
         syncPlaybackState()
     }
@@ -123,10 +123,11 @@ class AndroidMediaSessionManagerImpl(
         val ctx = resolveContext() ?: return
         AndroidViewHandle.runOnMainThread {
             if (platformSession != null) return@runOnMainThread
-            runCatching {
+            try {
                 val created = MediaSession(ctx, sessionTag)
                 created.setCallback(sessionCallback)
                 platformSession = created
+            } catch (_: Throwable) {
             }
         }
     }
@@ -136,7 +137,7 @@ class AndroidMediaSessionManagerImpl(
         val meta = currentMetadata ?: return
         val durMs = (durationSec * 1000.0).toLong().coerceAtLeast(0L)
         AndroidViewHandle.runOnMainThread {
-            runCatching {
+            try {
                 val builder = MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, meta.title)
                 if (meta.artist.isNotEmpty()) {
@@ -149,6 +150,7 @@ class AndroidMediaSessionManagerImpl(
                     builder.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs)
                 }
                 session.setMetadata(builder.build())
+            } catch (_: Throwable) {
             }
         }
     }
@@ -165,12 +167,13 @@ class AndroidMediaSessionManagerImpl(
         val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         val rate = if (isPlaying) 1.0f else 0.0f
         AndroidViewHandle.runOnMainThread {
-            runCatching {
+            try {
                 val pbState = PlaybackState.Builder()
                     .setActions(actions)
                     .setState(stateCode, posMs, rate)
                     .build()
                 session.setPlaybackState(pbState)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -182,10 +185,11 @@ class AndroidMediaSessionManagerImpl(
         platformSession = null
         if (session != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching {
+                try {
                     session.isActive = false
                     session.setCallback(null)
                     session.release()
+                } catch (_: Throwable) {
                 }
             }
         }

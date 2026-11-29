@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * Internal BinaryJson-backed IPC message envelope transported across desktop IPC (`IpcPacket`),
@@ -11,27 +11,27 @@ internal data class ServiceWorkerEnvelope(
     val correlationId: Long = 0L,
     val clientId: String = "",
     val typeId: String = "",
-    val payload: PreferenceElement = PreferenceElement.Null,
+    val payload: BinaryValue = BinaryValue.Null,
     val error: String = "",
     val targetFragmentId: String? = null,
     val sourceFragmentId: String? = null
 ) {
-    fun toPreferenceElement(): PreferenceElement {
-        val fields = linkedMapOf<String, PreferenceElement>(
-            FIELD_KIND to PreferenceElement.ofByte(kind),
-            FIELD_CORRELATION_ID to PreferenceElement.ofLong(correlationId),
-            FIELD_CLIENT_ID to PreferenceElement.ofString(clientId),
-            FIELD_TYPE_ID to PreferenceElement.ofString(typeId),
+    fun toBinaryValue(): BinaryValue {
+        val fields = linkedMapOf<String, BinaryValue>(
+            FIELD_KIND to BinaryValue.ofByte(kind),
+            FIELD_CORRELATION_ID to BinaryValue.ofLong(correlationId),
+            FIELD_CLIENT_ID to BinaryValue.ofString(clientId),
+            FIELD_TYPE_ID to BinaryValue.ofString(typeId),
             FIELD_PAYLOAD to payload,
-            FIELD_ERROR to PreferenceElement.ofString(error)
+            FIELD_ERROR to BinaryValue.ofString(error)
         )
         if (targetFragmentId != null) {
-            fields[FIELD_TARGET_FRAGMENT_ID] = PreferenceElement.ofString(targetFragmentId)
+            fields[FIELD_TARGET_FRAGMENT_ID] = BinaryValue.ofString(targetFragmentId)
         }
         if (sourceFragmentId != null) {
-            fields[FIELD_SOURCE_FRAGMENT_ID] = PreferenceElement.ofString(sourceFragmentId)
+            fields[FIELD_SOURCE_FRAGMENT_ID] = BinaryValue.ofString(sourceFragmentId)
         }
-        return PreferenceElement.ofObject(fields)
+        return BinaryValue.ofObject(fields)
     }
 
     companion object {
@@ -65,18 +65,18 @@ internal data class ServiceWorkerEnvelope(
         private const val FIELD_TARGET_FRAGMENT_ID: String = "targetFragmentId"
         private const val FIELD_SOURCE_FRAGMENT_ID: String = "sourceFragmentId"
 
-        fun fromPreferenceElement(element: PreferenceElement): ServiceWorkerEnvelope? {
-            if (!element.isObject && !element.isMap) return null
-            val kindElem = element[FIELD_KIND] ?: return null
+        fun fromBinaryValue(value: BinaryValue): ServiceWorkerEnvelope? {
+            if (!value.isObject && !value.isMap) return null
+            val kindElem = value[FIELD_KIND] ?: return null
             if (!kindElem.isNumber) return null
             val kind = kindElem.asByte()
-            val corrId = element[FIELD_CORRELATION_ID]?.asLong(0L) ?: 0L
-            val clientId = element[FIELD_CLIENT_ID]?.asString("") ?: ""
-            val typeId = element[FIELD_TYPE_ID]?.asString("") ?: ""
-            val payload = element[FIELD_PAYLOAD] ?: PreferenceElement.Null
-            val error = element[FIELD_ERROR]?.asString("") ?: ""
-            val targetFragmentId = element[FIELD_TARGET_FRAGMENT_ID]?.let { if (it.isNull) null else it.asString() }
-            val sourceFragmentId = element[FIELD_SOURCE_FRAGMENT_ID]?.let { if (it.isNull) null else it.asString() }
+            val corrId = value[FIELD_CORRELATION_ID]?.asLong(0L) ?: 0L
+            val clientId = value[FIELD_CLIENT_ID]?.asString("") ?: ""
+            val typeId = value[FIELD_TYPE_ID]?.asString("") ?: ""
+            val payload = value[FIELD_PAYLOAD] ?: BinaryValue.Null
+            val error = value[FIELD_ERROR]?.asString("") ?: ""
+            val targetFragmentId = value[FIELD_TARGET_FRAGMENT_ID]?.let { if (it.isNull) null else it.asString() }
+            val sourceFragmentId = value[FIELD_SOURCE_FRAGMENT_ID]?.let { if (it.isNull) null else it.asString() }
             return ServiceWorkerEnvelope(
                 kind = kind,
                 correlationId = corrId,

@@ -7,7 +7,9 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.FramePresentTarget
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.event.PointerEvent
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.IWindow
+import kotlin.math.roundToInt
 
 /**
  * Pure, background-free [LayeredContainer] implementing [OverlayHost].
@@ -176,6 +178,8 @@ open class OverlayHostBox(
     }
 
     init {
+        val initW = content?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
+        val initH = content?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
         OverlayExtension.ensureStyleSheetRegistered()
         addClass("gui-overlay-host")
         setAttribute("data-overlay-host", "true")
@@ -200,13 +204,11 @@ open class OverlayHostBox(
             wakeActiveOverlay(event)
             prevDown?.invoke(event)
         }
-        val initW = content?.widthPx ?: 0
-        val initH = content?.heightPx ?: 0
         if (initW > 0 && initH > 0) {
-            overlayRoot.widthPx = initW
-            overlayRoot.heightPx = initH
-            persistentOverlayRoot.widthPx = initW
-            persistentOverlayRoot.heightPx = initH
+            overlayRoot.style.width = CssLength.px(initW)
+            overlayRoot.style.height = CssLength.px(initH)
+            persistentOverlayRoot.style.width = CssLength.px(initW)
+            persistentOverlayRoot.style.height = CssLength.px(initH)
         }
         if (content is FramePresentTarget) {
             bindToFramePresentTarget(content)
@@ -257,8 +259,8 @@ open class OverlayHostBox(
             )
         )
         syncCursorHiddenClassFromOverlay()
-        val w = component?.widthPx ?: 0
-        val h = component?.heightPx ?: 0
+        val w = component?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
+        val h = component?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
         if (w > 0 && h > 0) {
             syncWithTargetResize(w, h)
         }
@@ -288,12 +290,18 @@ open class OverlayHostBox(
         if (!overlay.explicitWindowDragConfig) {
             overlay.applyWindowDragFromHost(windowDragEnabledBacking, onWindowDragMoveBacking)
         }
-        val targetW = overlayRoot.widthPx ?: contentComponent?.widthPx ?: widthPx ?: 0
-        val targetH = overlayRoot.heightPx ?: contentComponent?.heightPx ?: heightPx ?: 0
+        val targetW = overlayRoot.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
+        val targetH = overlayRoot.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
+        overlayRoot.addLayer(overlay, LayerConstraint.fill(zIndex = 10))
         if (targetW > 0 && targetH > 0) {
             overlay.notifyTargetResize(targetW, targetH)
         }
-        overlayRoot.addLayer(overlay, LayerConstraint.fill(zIndex = 10))
         setLayerConstraint(
             overlayRoot,
             LayerConstraint.fill(zIndex = 10, passThroughPointerEvents = false)
@@ -329,8 +337,14 @@ open class OverlayHostBox(
     }
 
     override fun syncWithTargetRender(frameTimestampMs: Long) {
-        val targetW = overlayRoot.widthPx ?: contentComponent?.widthPx ?: widthPx ?: 0
-        val targetH = overlayRoot.heightPx ?: contentComponent?.heightPx ?: heightPx ?: 0
+        val targetW = overlayRoot.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
+        val targetH = overlayRoot.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
         val target = overlay ?: defaultTitleBarOverlay
         target?.notifyTargetRenderFrame(frameTimestampMs, targetW, targetH)
     }
@@ -350,10 +364,10 @@ open class OverlayHostBox(
 
     override fun syncWithTargetResize(widthPx: Int, heightPx: Int) {
         if (widthPx > 0 && heightPx > 0) {
-            overlayRoot.widthPx = widthPx
-            overlayRoot.heightPx = heightPx
-            persistentOverlayRoot.widthPx = widthPx
-            persistentOverlayRoot.heightPx = heightPx
+            overlayRoot.style.width = CssLength.px(widthPx)
+            overlayRoot.style.height = CssLength.px(heightPx)
+            persistentOverlayRoot.style.width = CssLength.px(widthPx)
+            persistentOverlayRoot.style.height = CssLength.px(heightPx)
         }
         overlay?.notifyTargetResize(widthPx, heightPx)
         if (overlay == null) {
@@ -433,8 +447,14 @@ open class OverlayHostBox(
         if (themeColorHexBacking != null) {
             defOverlay.themeColorHex = themeColorHexBacking
         }
-        val targetW = overlayRoot.widthPx ?: contentComponent?.widthPx ?: widthPx ?: 0
-        val targetH = overlayRoot.heightPx ?: contentComponent?.heightPx ?: heightPx ?: 0
+        val targetW = overlayRoot.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
+        val targetH = overlayRoot.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: contentComponent?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
         if (targetW > 0 && targetH > 0) {
             defOverlay.notifyTargetResize(targetW, targetH)
         }

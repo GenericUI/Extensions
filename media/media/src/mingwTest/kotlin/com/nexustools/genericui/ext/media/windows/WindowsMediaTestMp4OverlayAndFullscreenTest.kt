@@ -23,11 +23,9 @@ import platform.posix.fclose
 import platform.posix.fopen
 import platform.windows.InvalidateRect
 import platform.windows.UpdateWindow
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
 /**
  * End-to-end Win32 + `:extensions:media` tests using the real `extensions/media/test.mp4` video asset.
@@ -35,31 +33,33 @@ import kotlin.test.assertTrue
  * Verifies live `libvlc` decoding inside a Win32 `Window` with an attached stage HUD overlay,
  * atomic overlay + video frame composition, and fullscreen enter/exit while `test.mp4` is playing.
  */
-class WindowsMediaTestMp4OverlayAndFullscreenTest {
 
-    private fun resolveMediaExtensionTestMp4Path(): String {
-        val candidates = listOf(
-            "test.mp4",
-            "extensions\\media\\media\\test.mp4",
-            "extensions/media/media/test.mp4",
-            "../extensions/media/media/test.mp4",
-            "../../extensions/media/media/test.mp4",
-            "../../../extensions/media/media/test.mp4",
-            "..\\..\\test.mp4",
-            "..\\..\\..\\test.mp4"
-        )
-        for (path in candidates) {
-            val fp = fopen(path, "rb")
-            if (fp != null) {
-                fclose(fp)
-                return path
-            }
+private fun resolveMediaExtensionTestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions\\media\\media\\test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4",
+        "..\\..\\test.mp4",
+        "..\\..\\..\\test.mp4"
+    )
+    for (path in candidates) {
+        val fp = fopen(path, "rb")
+        if (fp != null) {
+            fclose(fp)
+            return path
         }
-        return "extensions/media/media/test.mp4"
     }
+    return "extensions/media/media/test.mp4"
+}
 
-    @Test
-    fun testLiveTestMp4PlaybackWithOverlayAndFullscreenExitInWin32Window() {
+@JestSuite
+val windowsMediaTestMp4OverlayAndFullscreenSuite: JestSuiteNode = jestSuite("WindowsMediaTestMp4OverlayAndFullscreenTest") {
+
+    it("testLiveTestMp4PlaybackWithOverlayAndFullscreenExitInWin32Window") {
+
         val prevFactory = GenericUI.activeFactory
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         val prevVisualTest = Win32NativeWindowHost.visualTestMode
@@ -124,12 +124,12 @@ class WindowsMediaTestMp4OverlayAndFullscreenTest {
             DesktopStageOverlaySpec().attachTo(overlayNativeWidget)
 
             val hwnd = Win32NativeWindowHost.activeHwnd
-            assertNotNull(hwnd, "Expected active Win32 HWND for test.mp4 playback window")
+            expect(hwnd).toBeNotNull(); if (hwnd == null) throw AssertionError("Expected hwnd to be non-null")
             Win32NativeWindowHost.pumpVisualWindowEvents(32L)
 
             val testMp4Path = resolveMediaExtensionTestMp4Path()
             val fp = fopen(testMp4Path, "rb")
-            assertNotNull(fp, "Expected test.mp4 at $testMp4Path")
+            expect(fp).toBeNotNull(); if (fp == null) throw AssertionError("Expected fp to be non-null")
             fclose(fp)
 
             videoPlayer.isMuted = true
@@ -143,8 +143,8 @@ class WindowsMediaTestMp4OverlayAndFullscreenTest {
                 UpdateWindow(hwnd)
                 prerollAttempts++
             }
-            assertFalse(videoPlayer.isPlaying, "Expected videoPlayer.isPlaying to remain false during paused first-frame preload")
-            assertTrue(videoPlayer.isMediaReady, "Expected videoPlayer.isMediaReady to become true from paused first-frame preload")
+            expect(videoPlayer.isPlaying).toBe(false)
+            expect(videoPlayer.isMediaReady).toBe(true)
 
             videoPlayer.play()
 
@@ -156,39 +156,28 @@ class WindowsMediaTestMp4OverlayAndFullscreenTest {
                 attempts++
             }
 
-            assertTrue(
-                Win32NativeWindowHost.lastRenderedVideoSwapCount > 0L,
-                "Expected VideoPlayer to decode and render live frames from $testMp4Path in Win32 window (swapCount=${Win32NativeWindowHost.lastRenderedVideoSwapCount})"
-            )
+            expect(Win32NativeWindowHost.lastRenderedVideoSwapCount > 0L).toBe(true)
 
             // Enter fullscreen on videoStageStack while test.mp4 is playing
             videoStageStack.requestFullscreen()
             Win32NativeWindowHost.pumpVisualWindowEvents(32L)
             InvalidateRect(hwnd, null, 1)
             UpdateWindow(hwnd)
-            assertTrue(videoStageStack.isFullscreen(), "Expected videoStageStack to be in fullscreen")
-            assertTrue(window.isFullscreen(), "Expected hosting Window to report fullscreen")
+            expect(videoStageStack.isFullscreen()).toBe(true)
+            expect(window.isFullscreen()).toBe(true)
 
             // Exit fullscreen while test.mp4 is playing and verify full windowed layout is repainted
             videoStageStack.exitFullscreen()
             Win32NativeWindowHost.pumpVisualWindowEvents(32L)
-            assertFalse(videoStageStack.isFullscreen(), "Expected videoStageStack to exit fullscreen")
-            assertFalse(window.isFullscreen(), "Expected hosting Window to exit fullscreen")
+            expect(videoStageStack.isFullscreen()).toBe(false)
+            expect(window.isFullscreen()).toBe(false)
 
             Win32NativeWindowHost.resetFrameMetrics()
             InvalidateRect(hwnd, null, 1)
             UpdateWindow(hwnd)
             val metricsAfterExit = Win32NativeWindowHost.getFrameMetricsSnapshot()
-            assertEquals(
-                0,
-                metricsAfterExit.videoStageOnlyPaints,
-                "Full window repaint after exiting fullscreen during test.mp4 playback must not be trapped in videoStageOnly fast path (metrics=$metricsAfterExit)"
-            )
-            assertEquals(
-                1,
-                metricsAfterExit.fullWindowPaints,
-                "Full window repaint after exiting fullscreen during test.mp4 playback must execute a fullWindowPaint (metrics=$metricsAfterExit)"
-            )
+            expect(metricsAfterExit.videoStageOnlyPaints).toEqual(0)
+            expect(metricsAfterExit.fullWindowPaints).toEqual(1)
         } finally {
             videoPlayer.pause()
             window.close()
@@ -201,5 +190,6 @@ class WindowsMediaTestMp4OverlayAndFullscreenTest {
                 GenericUI.activeFactory = null
             }
         }
+
     }
 }

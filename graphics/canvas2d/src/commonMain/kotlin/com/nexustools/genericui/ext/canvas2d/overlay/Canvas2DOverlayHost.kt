@@ -4,6 +4,8 @@ import com.nexustools.genericui.component.media.Canvas2D
 import com.nexustools.genericui.ext.canvas2d.Canvas2DExtension
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.ext.overlay.OverlayHostBox
+import com.nexustools.genericui.style.css.CssLength
+import kotlin.math.roundToInt
 
 /**
  * Generic overlay host wrapping a [Canvas2D] and extending [OverlayHostBox].
@@ -35,18 +37,18 @@ open class Canvas2DOverlayHost(
      * Synchronizes [overlayRoot] and any attached [activeOverlay] dimensions to match [canvas].
      */
     fun syncOverlayBoundsToCanvas() {
-        val w = canvas.widthPx
-        val h = canvas.heightPx
+        val w = canvas.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val h = canvas.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         if (w != null && h != null) {
             syncWithTargetResize(w, h)
         } else {
             if (w != null) {
-                overlayRoot.widthPx = w
-                overlay?.widthPx = w
+                overlayRoot.style.width = CssLength.px(w)
+                overlay?.style?.width = CssLength.px(w)
             }
             if (h != null) {
-                overlayRoot.heightPx = h
-                overlay?.heightPx = h
+                overlayRoot.style.height = CssLength.px(h)
+                overlay?.style?.height = CssLength.px(h)
             }
         }
     }

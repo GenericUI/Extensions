@@ -125,13 +125,16 @@ class IosPipBackend : PipBackend {
         val ctrl = pipController ?: return
         val enabled = helper.isEffectivelyEnabled()
         val config = helper.resolveEffectiveConfig()
-        val supportsAutoInline = runCatching {
+        val supportsAutoInline = try {
             ctrl.respondsToSelector(sel_registerName("setCanStartPictureInPictureAutomaticallyFromInline:"))
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
         if (supportsAutoInline) {
-            runCatching {
+            try {
                 ctrl.canStartPictureInPictureAutomaticallyFromInline =
                     config.autoEnterOnBackground && enabled
+            } catch (_: Throwable) {
             }
         }
     }
@@ -145,10 +148,11 @@ class IosPipBackend : PipBackend {
         ensureControllerForTarget(helper.resolveEffectiveTarget())
 
         val ctrl = pipController ?: return false
-        if (isInPipMode || runCatching { ctrl.pictureInPictureActive }.getOrDefault(false)) {
+        val ctrlActive = try { ctrl.pictureInPictureActive } catch (_: Throwable) { false }
+        if (isInPipMode || ctrlActive) {
             return true
         }
-        val possible = runCatching { ctrl.pictureInPicturePossible }.getOrDefault(false)
+        val possible = try { ctrl.pictureInPicturePossible } catch (_: Throwable) { false }
         if (!possible) {
             return false
         }
@@ -156,25 +160,28 @@ class IosPipBackend : PipBackend {
         restoreRequestedForStop = false
         programmaticStopRequested = false
         helper.markEnteringPip(true)
-        return runCatching {
+        return try {
             ctrl.startPictureInPicture()
             true
-        }.onFailure {
+        } catch (_: Throwable) {
             helper.markEnteringPip(false)
-        }.getOrDefault(false)
+            false
+        }
     }
 
     override fun exitPip(): Boolean {
         val ctrl = pipController ?: return false
-        val active = isInPipMode || runCatching { ctrl.pictureInPictureActive }.getOrDefault(false)
+        val ctrlActive = try { ctrl.pictureInPictureActive } catch (_: Throwable) { false }
+        val active = isInPipMode || ctrlActive
         if (!active) return false
         programmaticStopRequested = true
-        return runCatching {
+        return try {
             ctrl.stopPictureInPicture()
             true
-        }.onFailure {
+        } catch (_: Throwable) {
             programmaticStopRequested = false
-        }.getOrDefault(false)
+            false
+        }
     }
 
     private fun ensureControllerForTarget(target: AbstractComponent?) {
@@ -199,7 +206,7 @@ class IosPipBackend : PipBackend {
             return
         }
         configurePlaybackAudioSession()
-        val created = runCatching {
+        val created = try {
             val c = AVPictureInPictureController(playerLayer = layer)
             if ((c as Any?) != null) {
                 c.delegate = controllerDelegate
@@ -207,18 +214,21 @@ class IosPipBackend : PipBackend {
             } else {
                 null
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         pipController = created
     }
 
     private fun configurePlaybackAudioSession() {
-        runCatching {
+        try {
             val session = AVAudioSession.sharedInstance()
             session.setCategory(AVAudioSessionCategoryPlayback, error = null)
             session.setActive(true, error = null)
+        } catch (_: Throwable) {
         }
     }
 
     private fun isPipSupportedBySystem(): Boolean =
-        runCatching { AVPictureInPictureController.isPictureInPictureSupported() }.getOrDefault(false)
+        try { AVPictureInPictureController.isPictureInPictureSupported() } catch (_: Throwable) { false }
 }

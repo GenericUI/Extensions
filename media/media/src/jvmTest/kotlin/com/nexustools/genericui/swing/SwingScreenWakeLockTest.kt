@@ -4,51 +4,53 @@ import com.nexustools.genericui.component.media.AudioPlayer
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingScreenWakeLockTest {
+@JestSuite
+val swingScreenWakeLockSuite: JestSuiteNode = jestSuite("SwingScreenWakeLockTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         MediaScreenWakeController.releaseAll()
         SwingMediaExtensionProvider.install()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaScreenWakeController.releaseAll()
+
     }
 
-    @Test
-    fun testSwingScreenWakeLockAcquiresDuringPlaybackAndReleasesWhenStoppedOrDisabled() {
+
+    it("testSwingScreenWakeLockAcquiresDuringPlaybackAndReleasesWhenStoppedOrDisabled") {
+
         val video = VideoPlayer("https://example.com/movie.mp4")
         val audio = AudioPlayer()
 
-        assertTrue(video.keepScreenOn)
-        assertTrue(audio.keepScreenOn)
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(video.keepScreenOn).toBe(true)
+        expect(audio.keepScreenOn).toBe(true)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         video.play()
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         audio.play()
         video.pause()
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         audio.keepScreenOn = false
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         audio.keepScreenOn = true
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         audio.stop()
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         video.dispose()
         audio.dispose()
+
     }
 }

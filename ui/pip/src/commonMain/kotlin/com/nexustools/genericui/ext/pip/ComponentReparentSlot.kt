@@ -10,6 +10,7 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssLength
+import kotlin.math.roundToInt
 
 /**
  * Safely moves an [AbstractComponent] from its original parent [AbstractContainer] into a
@@ -148,22 +149,24 @@ class ComponentReparentSlot {
 
     private fun createPlaceholderFor(target: AbstractComponent): Container {
         val bounds = target.getBounds()
-        val preferred = target.getPreferredSize()
+        val prefWidthPx = (target.style.width ?: target.computedStyle?.width)?.resolvePx()?.roundToInt()
+        val prefHeightPx = (target.style.height ?: target.computedStyle?.height)?.resolvePx()?.roundToInt()
         return Container("genericui:pip-placeholder", "pip-reparent-placeholder").apply {
             addClass("pip-reparent-placeholder")
             setAttribute("data-pip-placeholder", "true")
             val w = when {
-                preferred != null && preferred.width > 0 -> preferred.width
+                prefWidthPx != null && prefWidthPx > 0 -> prefWidthPx
                 bounds.width > 0 -> bounds.width
                 else -> 0
             }
             val h = when {
-                preferred != null && preferred.height > 0 -> preferred.height
+                prefHeightPx != null && prefHeightPx > 0 -> prefHeightPx
                 bounds.height > 0 -> bounds.height
                 else -> 0
             }
             if (w > 0 && h > 0) {
-                setPreferredSize(Size(w, h))
+                style.width = CssLength.px(w)
+                style.height = CssLength.px(h)
             } else {
                 target.style.width?.let { style.width = it }
                 target.style.height?.let { style.height = it }

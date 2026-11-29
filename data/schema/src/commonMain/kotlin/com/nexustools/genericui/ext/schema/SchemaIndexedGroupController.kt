@@ -12,7 +12,10 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssLength
 
 internal class SchemaIndexedGroupController(
     private val indexedSpec: SchemaIndexedGroupSpec,
@@ -53,7 +56,7 @@ internal class SchemaIndexedGroupController(
 
     override val labelComponent: Label? = if (initialLabel.isNotBlank()) Label(initialLabel) else null
     override val labelHeaderContainer: HStack = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         labelComponent?.let { addChild(it, weight = 1f) }
         addChild(indexSelect)
     }
@@ -61,7 +64,7 @@ internal class SchemaIndexedGroupController(
     override val descriptionLabel: Text? = if (!indexedSpec.description.isNullOrBlank()) {
         Text(indexedSpec.description).apply {
             addClass("form-text")
-            textColorType = BootstrapType.SECONDARY
+            bootstrap.textColorType = BootstrapType.SECONDARY
         }
     } else {
         null
@@ -88,7 +91,8 @@ internal class SchemaIndexedGroupController(
         rootComponent = if (indexedSpec.bordered) {
             StyledContainer(classPrefix = "gui-schema-indexed-group").apply {
                 addClass("p-2")
-                setBorder(1, RgbaColor(200, 200, 200, 120), radiusPx = 4)
+                style.setBorder(CssLength.px(1), CssBorderStyle.SOLID, RgbaColor(200, 200, 200, 120))
+                style.borderRadius = CssCornerRadii.px(4)
                 addChild(inner)
             }
         } else {

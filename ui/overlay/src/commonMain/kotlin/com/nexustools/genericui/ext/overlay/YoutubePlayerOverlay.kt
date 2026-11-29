@@ -103,10 +103,7 @@ open class YoutubePlayerOverlay(
         id = "player-overlay-controls-layer"
         addClass("player-overlay-controls-layer")
         setAttribute("data-overlay-role", "controls-layer")
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.COLUMN
-        justifyContent = JustifyContent.BETWEEN
-        getBootstrap().apply {
+        bootstrap.apply {
             padding = SpacingScale.S0
             width = BootstrapWidth.W_100
             height = BootstrapHeight.H_100
@@ -145,12 +142,12 @@ open class YoutubePlayerOverlay(
 
     val topBadgesContainer: HStack = HStack(gapPx = 6).apply {
         addClass("player-overlay-top-badges")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val topRightActionsRow: HStack = HStack(gapPx = 8).apply {
         addClass("player-overlay-top-actions")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val topBar: StyledContainer = StyledContainer(
@@ -158,10 +155,10 @@ open class YoutubePlayerOverlay(
     ).apply {
         addClass("player-overlay-top")
         setAttribute("data-overlay-role", "top-bar")
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.ROW
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.BETWEEN
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.ROW
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.BETWEEN
         isVisible = config.showTopBar
         addChild(titleStack)
         addChild(topBadgesContainer)
@@ -237,8 +234,8 @@ open class YoutubePlayerOverlay(
 
     val centerTransportRow: HStack = HStack(gapPx = 20).apply {
         id = "center-transport-row"
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.CENTER
         isVisible = config.showCenterTransport
         addChild(centerPreviousButton)
         addChild(centerRewindButton)
@@ -252,8 +249,8 @@ open class YoutubePlayerOverlay(
         id = "player-overlay-center"
         addClass("player-overlay-center flex-grow-1 w-100")
         setAttribute("data-overlay-role", "center-zone")
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.CENTER
         addChild(centerTransportRow)
     }
 
@@ -282,9 +279,9 @@ open class YoutubePlayerOverlay(
         id = "player-timeline-container"
         addClass("player-timeline-container")
         setAttribute("data-overlay-role", "seek-container")
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.COLUMN
-        getBootstrap().width = BootstrapWidth.W_100
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.COLUMN
+        bootstrap.width = BootstrapWidth.W_100
     }
 
     private val timelineSpacer: Spacer = Spacer.vertical(6)
@@ -340,12 +337,12 @@ open class YoutubePlayerOverlay(
 
     val leftAccessoryContainer: HStack = HStack(gapPx = 8).apply {
         addClass("player-left-accessories")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val timeAccessoryContainer: HStack = HStack(gapPx = 6).apply {
         addClass("player-time-accessories")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val timePillContainer: StyledContainer = OverlayControlButtons.createTimePill(
@@ -362,7 +359,7 @@ open class YoutubePlayerOverlay(
     val leftControlsRow: HStack = HStack(gapPx = 8).apply {
         addClass("player-controls-left")
         setAttribute("data-overlay-role", "controls-left")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         addChild(previousButton)
         addChild(playPauseButton)
         addChild(stopButton)
@@ -375,12 +372,12 @@ open class YoutubePlayerOverlay(
 
     val rightBadgesContainer: HStack = HStack(gapPx = 6).apply {
         addClass("player-right-badges")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val rightPillAccessoryRow: HStack = HStack(gapPx = 4).apply {
         addClass("player-right-pill-accessories")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val fullscreenButton: OverlayFullscreenButton = OverlayControlButtons.fullscreenToggle(
@@ -403,7 +400,7 @@ open class YoutubePlayerOverlay(
     val rightControlsRow: HStack = HStack(gapPx = 8).apply {
         addClass("player-controls-right")
         setAttribute("data-overlay-role", "controls-right")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         addChild(rightBadgesContainer)
         addChild(rightControlsPill)
     }
@@ -411,7 +408,7 @@ open class YoutubePlayerOverlay(
     val controlsRow: HStack = HStack(gapPx = 8).apply {
         addClass("player-controls-row")
         setAttribute("data-overlay-role", "controls-row")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         addChild(leftControlsRow)
         addChild(Spacer(widthPx = 8, weight = 1f).apply { addClass("ms-auto") })
         addChild(rightControlsRow)
@@ -422,8 +419,8 @@ open class YoutubePlayerOverlay(
     ).apply {
         addClass("player-overlay-bottom")
         setAttribute("data-overlay-role", "bottom-bar")
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.COLUMN
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.COLUMN
     }
 
     init {
@@ -696,7 +693,7 @@ open class YoutubePlayerOverlay(
         if (seekHoverLabel.text != label) {
             seekHoverLabel.text = label
         }
-        seekHoverBubble.getStyle().setLeft(CssLength.percent(pct))
+        seekHoverBubble.style.left = CssLength.percent(pct)
         seekHoverBubble.setAttribute("layerLeftPercent", "${pctTenths / 10}.${pctTenths % 10}")
         if (!seekHoverBubble.isVisible) {
             seekHoverBubble.isVisible = true
@@ -963,8 +960,8 @@ open class YoutubePlayerOverlay(
     override fun syncTopBarWindowTitleBarOffset() {
         val offsetPx = windowTitleBar.effectiveHeightPx
         val targetMargin = if (offsetPx > 0) CssLength.px(offsetPx) else CssLength.ZERO
-        if (topBar.getStyle().marginTop != targetMargin) {
-            topBar.getStyle().setMarginTop(targetMargin)
+        if (topBar.style.marginTop != targetMargin) {
+            topBar.style.marginTop = targetMargin
         }
         topBar.setAttribute("data-titlebar-offset-px", offsetPx.toString())
         super.syncTopBarWindowTitleBarOffset()

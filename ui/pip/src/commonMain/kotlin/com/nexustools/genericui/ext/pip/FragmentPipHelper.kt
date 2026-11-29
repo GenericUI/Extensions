@@ -278,7 +278,10 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
     override fun dispose() {
         if (isDisposed) return
         if (isInPipMode || backend?.isInPipMode == true) {
-            runCatching { exitPip() }
+            try {
+                exitPip()
+            } catch (_: Throwable) {
+            }
         }
         isDisposed = true
         unbindWindow()

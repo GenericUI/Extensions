@@ -199,9 +199,9 @@ object OverlayControlButtons {
         if (!role.isNullOrBlank()) {
             setAttribute("data-overlay-role", role)
         }
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.ROW
-        alignItems = AlignItems.CENTER
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.ROW
+        bootstrap.alignItems = AlignItems.CENTER
         if (backdropFilter != null) {
             addClass("player-btn-frosted")
             setAttribute("data-frosted", "true")
@@ -226,9 +226,9 @@ object OverlayControlButtons {
                 this.id = id
             }
             setAttribute("data-overlay-role", "time-readout")
-            setDisplay(DisplayMode.FLEX)
-            flexDirection = FlexDirection.ROW
-            alignItems = AlignItems.CENTER
+            bootstrap.display = DisplayMode.FLEX
+            bootstrap.flexDirection = FlexDirection.ROW
+            bootstrap.alignItems = AlignItems.CENTER
             if (backdropFilter != null) {
                 addClass("player-btn-frosted")
                 setAttribute("data-frosted", "true")

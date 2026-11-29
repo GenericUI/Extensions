@@ -3,14 +3,14 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.shell.ContextMenu
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.component.system.SystemTrayIcon
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
-import com.nexustools.genericui.ext.ipc.IpcConnection
-import com.nexustools.genericui.ext.ipc.IpcServer
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcConnection
+import com.nexustools.knode.ipc.IpcServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -204,7 +204,7 @@ internal class DesktopServiceWorkerHost(
             ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                 typeId = ServiceWorkerEnvelope.CONTROL_OPEN_MAIN_WINDOW,
-                payload = route?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null
+                payload = route?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null
             )
         )
 
@@ -269,7 +269,7 @@ internal class DesktopServiceWorkerHost(
             ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                 typeId = ServiceWorkerEnvelope.CONTROL_CLOSE_MAIN_WINDOW,
-                payload = PreferenceElement.Null
+                payload = BinaryValue.Null
             )
         )
         for (conn in withMainWindowLock { sessionsById.values.toList() }) {
@@ -378,7 +378,7 @@ internal class DesktopServiceWorkerHost(
             ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                 typeId = ServiceWorkerEnvelope.CONTROL_EXIT_APP,
-                payload = PreferenceElement.ofInt(exitCode)
+                payload = BinaryValue.ofInt(exitCode)
             )
         )
         for (conn in withMainWindowLock { sessionsById.values.toList() }) {
@@ -536,7 +536,7 @@ internal class DesktopServiceWorkerHost(
                                 ServiceWorkerEnvelope(
                                     kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                                     typeId = ServiceWorkerEnvelope.CONTROL_OPEN_MAIN_WINDOW,
-                                    payload = routeToDeliver?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null
+                                    payload = routeToDeliver?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null
                                 )
                             )
                         )
@@ -584,7 +584,7 @@ internal class DesktopServiceWorkerHost(
                                     correlationId = env.correlationId,
                                     clientId = cid,
                                     typeId = ServiceWorkerEnvelope.CONTROL_QUERY_SHOULD_OPEN_MAIN_WINDOW,
-                                    payload = PreferenceElement.ofBoolean(shouldOpen)
+                                    payload = BinaryValue.ofBoolean(shouldOpen)
                                 )
                             )
                         )

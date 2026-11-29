@@ -1,8 +1,8 @@
 # `:extensions:ui:codeeditor` & `:extensions:ui:codeeditor:dsl` — Multi-Language IDE Code Editor & Minimap
 
-> **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
+> **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**WYSIWYG (`wysiwyg.md`)**](wysiwyg.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
 
-`:extensions:ui:codeeditor` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) built atop [`:extensions:graphics:canvas2d`](canvas2d.md) (`Canvas2D`) and `:common`. It provides a hardware-accelerated IDE code editor (**`IdeCodeEditor`**) and synchronized overview minimap (**`CodeMinimap`**) with multi-language lexical syntax highlighting, gutter line numbers, interactive breakpoints, `{ ... }` code folding, compiler/linter diagnostic squiggle underlines, hover diagnostic popovers, find & replace, undo/redo history, and context-aware IntelliSense autocomplete.
+`:extensions:ui:codeeditor` is a **Single Consolidated KMP Project** (`src/commonMain` across all **10 GenericUI targets**) rewritten natively atop [`:extensions:ui:wysiwyg`](wysiwyg.md) (**`WysiwygEditor`** in `WysiwygEditMode.PROGRAMMATIC_STYLED`) and `:common`—with **zero `canvas2d`, `imageprocessing`, `overlay`, `alien`, or `gpu` dependencies**. It provides a virtualized IDE code editor (**`IdeCodeEditor : Composite`**) and synchronized overview minimap (**`CodeMinimap`**) with multi-language lexical syntax highlighting (`CodeSyntaxWysiwygDecorator`), gutter line numbers, interactive breakpoints, `{ ... }` code folding, compiler/linter diagnostic squiggle underlines, hover diagnostic popovers, find & replace, undo/redo history, and context-aware IntelliSense autocomplete.
 
 ---
 
@@ -11,33 +11,31 @@
 ```mermaid
 flowchart LR
     Doc["CodeDocumentBuffer<br/>(Lines, CursorPosition, Selection, Undo/Redo, Folding, Find/Replace)"]
-    Tokenizer["SyntaxTokenizer<br/>(Kotlin, JS, TS, GLSL, Python, JSON, HTML, CSS, Markdown)"]
-    Editor["IdeCodeEditor<br/>(Gutter, Breakpoints, Folding, Diagnostics, Autocomplete)"]
-    Minimap["CodeMinimap<br/>(Synchronized Bird's-Eye Viewport)"]
-    Canvas2D["Canvas2D<br/>(:extensions:graphics:canvas2d VBlank Rendering)"]
+    Tokenizer["SyntaxTokenizer<br/>(Kotlin, JS, TS, SCSS, GLSL, Python, JSON, HTML, CSS, Markdown)"]
+    Decorator["CodeSyntaxWysiwygDecorator<br/>(WysiwygTextDecorator)"]
+    Wysiwyg["WysiwygEditor<br/>(:extensions:ui:wysiwyg PROGRAMMATIC_STYLED LazyColumn)"]
+    Editor["IdeCodeEditor : Composite<br/>(CodeGutterColumn, Breakpoints, Folding, Popovers, CodeMinimap)"]
 
     Doc --> Editor
-    Tokenizer --> Editor
-    Doc --> Minimap
-    Tokenizer --> Minimap
-    Editor --> Canvas2D
-    Minimap --> Canvas2D
+    Tokenizer --> Decorator
+    Decorator --> Wysiwyg
+    Wysiwyg --> Editor
 ```
 
 ### Supported `CodeLanguage` Modes (`SyntaxTokenizer`)
 - **`CodeLanguage.KOTLIN`** — Kotlin keywords, annotations (`@GenericUiDslMarker`), string templates, comments, numbers, and declarations.
-- **`CodeLanguage.JAVASCRIPT`** & **`CodeLanguage.TYPESCRIPT`** — ES2024+ / TypeScript types, decorators, template literals, and async/await keywords.
+- **`CodeLanguage.JAVASCRIPT`** & **`CodeLanguage.TYPESCRIPT`** — ES2020+ / TypeScript types, decorators, template literals, and async/await keywords.
 - **`CodeLanguage.GLSL`** — Vulkan `#version 450` and OpenGL ES `#version 300 es` shaders (`vec2`, `vec3`, `vec4`, `mat4`, `sampler2D`, `uniform`, `layout`).
 - **`CodeLanguage.PYTHON`** — Python 3 keywords, decorators, docstrings, and built-ins.
 - **`CodeLanguage.JSON`** — JSON keys, strings, booleans, and numeric literals.
-- **`CodeLanguage.HTML`** & **`CodeLanguage.CSS`** — Tags, attributes, selectors, and CSS properties.
+- **`CodeLanguage.HTML`**, **`CodeLanguage.CSS`**, & **`ScssLanguageSupport`** — Tags, attributes, selectors, SCSS variables/mixins, and CSS properties.
 - **`CodeLanguage.MARKDOWN`** & **`CodeLanguage.PLAIN_TEXT`** — Headings, fenced code blocks, emphasis, and plain text.
 
 ---
 
 ## 2. Gradle Plugin Configuration
 
-Enabling `codeEditor()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) wires `:extensions:ui:codeeditor`, `:extensions:graphics:canvas2d`, `:extensions:ui:overlay`, `:extensions:graphics:imageprocessing`, `:extensions:graphics:gpu`, and (when `dsl()` is active) `:extensions:ui:codeeditor:dsl`:
+Enabling `codeEditor()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) wires `:extensions:ui:codeeditor`, `:extensions:ui:wysiwyg`, and (when `dsl()` is active) `:extensions:ui:codeeditor:dsl` and `:extensions:ui:wysiwyg:dsl`—with **zero `canvas2d` or `gpu` dependencies**:
 
 ```kotlin
 plugins {
@@ -50,7 +48,7 @@ genericui {
     }
     extensions {
         dsl()        // Enables :extensions:ui:dsl + :extensions:ui:codeeditor:dsl
-        codeEditor() // Includes :extensions:ui:codeeditor and canvas2d()
+        codeEditor() // Includes :extensions:ui:codeeditor -> :extensions:ui:wysiwyg (zero canvas2d/gpu)
     }
 }
 ```
@@ -61,15 +59,17 @@ genericui {
 
 | Class / Interface / Enum | Package | Description & Key Members |
 | :--- | :--- | :--- |
-| `IdeCodeEditor` | `ext.codeeditor` | Full IDE code editor widget extending `Container`. Key members: `document: CodeDocumentBuffer`, `tokenizer: SyntaxTokenizer`, `theme: CodeEditorTheme`, `language: CodeLanguage`, `readOnly: Boolean`, `fontFamily: String`, `fontSizePx: Float`, `lineHeightPx: Float`, `gutterWidthPx: Float`, `breakpoints: MutableSet<Int>`, `completionProvider: CodeCompletionProvider?`, `editorCanvas: Canvas2D`, `minimap: CodeMinimap`, `getText(): String`, `setText(text: String)`, `setDiagnostics(diagnostics: List<CodeDiagnostic>)`, `getDiagnostics()`, `scrollToLine(lineIndex)`, `find(query, ignoreCase): List<TextRange>`, `replaceNext(query, replacement, ignoreCase): Boolean`, `replaceAll(query, replacement, ignoreCase): Int`, `triggerAutocomplete()`, `acceptSelectedCompletion()`, `setOnTextChanged(listener)`, `setOnCursorChanged(listener)`. |
+| `IdeCodeEditor` | `ext.codeeditor` | Full IDE code editor `Composite` backed by `WysiwygEditor` (`wysiwygEditor: WysiwygEditor`, `syntaxDecorator: CodeSyntaxWysiwygDecorator`, `gutterColumn: CodeGutterColumn`, `minimap: CodeMinimap`, `diagnosticHoverPopover: CodeDiagnosticHoverPopover`, `completionPopover: CodeCompletionPopover`). Key members: `document: CodeDocumentBuffer`, `tokenizer: SyntaxTokenizer`, `theme: CodeEditorTheme`, `language: CodeLanguage`, `readOnly: Boolean`, `breakpoints: MutableSet<Int>`, `completionProvider: CodeCompletionProvider?`, `getText()`, `setText(text)`, `setDiagnostics(...)`, `scrollToLine(lineIndex)`, `find(...)`, `replaceNext(...)`, `replaceAll(...)`, `triggerAutocomplete()`, `acceptSelectedCompletion()`. |
+| `CodeSyntaxWysiwygDecorator` | `ext.codeeditor` | `WysiwygTextDecorator` translating `SyntaxToken`s, `CodeDiagnostic` underlines, bracket matches, caret, and search highlights into `WysiwygEditor` spans. |
+| `CodeGutterColumn` | `ext.codeeditor` | Line-number, breakpoint, diagnostic marker, and `{ ... }` folding gutter widget. |
 | `CodeDocumentBuffer` | `ext.codeeditor` | Multi-line text buffer with undo/redo stack, bracket matching, and folding detection: `lineCount`, `primaryCursor: CursorPosition`, `selectionRange: TextRange?`, `tabSize: Int`, `getLine(index)`, `insertTextAtCursor(text)`, `insertNewLineWithAutoIndent()`, `deleteBackward()`, `deleteForward()`, `undo()`, `redo()`, `findMatchingBracket(cursor)`, `detectFoldingRegions(): List<CodeFoldingRegion>`, `findAll(query, ignoreCase)`. |
 | `CodeEditorTheme` | `ext.codeeditor` | Color scheme for editor surface, gutter, syntax tokens, and diagnostics. Built-in presets: `CodeEditorTheme.DARK_IDE` and `CodeEditorTheme.LIGHT_IDE`. |
 | `CodeLanguage` | `ext.codeeditor` | Enum: `KOTLIN`, `JAVASCRIPT`, `TYPESCRIPT`, `GLSL`, `PYTHON`, `JSON`, `HTML`, `CSS`, `MARKDOWN`, `PLAIN_TEXT`. |
-| `SyntaxTokenizer` / `SyntaxToken` / `SyntaxTokenType` | `ext.codeeditor` | Lexical tokenizer splitting lines into `SyntaxToken(type, text, startColumn, endColumn)` (`KEYWORD`, `TYPE`, `STRING`, `NUMBER`, `COMMENT`, `ANNOTATION`, `FUNCTION`, `OPERATOR`, `PUNCTUATION`, `IDENTIFIER`, `WHITESPACE`). |
-| `CodeDiagnostic` / `CodeDiagnosticSeverity` | `ext.codeeditor` | Compiler/linter diagnostic marker (`range: TextRange`, `message: String`, `severity: CodeDiagnosticSeverity` — `ERROR`, `WARNING`, `INFO`, `HINT`, `code: String?`). |
-| `CodeFoldingRegion` | `ext.codeeditor` | Collapsible block range (`startLine: Int`, `endLine: Int`, `isCollapsed: Boolean`, `placeholder: String = "..."`). |
-| `CodeCompletionProvider` / `CompletionItem` / `CompletionItemKind` | `ext.codeeditor` | Functional interface `computeCompletions(document, cursor, prefix): List<CompletionItem>` with item kinds (`KEYWORD`, `FUNCTION`, `CLASS`, `PROPERTY`, `VARIABLE`, `SNIPPET`). |
-| `CodeMinimap` | `ext.codeeditor` | Synchronized bird's-eye overview widget rendering token bars, viewport slider, and diagnostic ticks (`onScrollToLineRequested`). |
+| `SyntaxTokenizer` / `SyntaxToken` / `SyntaxTokenType` | `ext.codeeditor` | Lexical tokenizer splitting lines into `SyntaxToken(type, text, startColumn, endColumn)`. |
+| `CodeDiagnostic` / `CodeDiagnosticSeverity` | `ext.codeeditor` | Compiler/linter diagnostic marker (`range: TextRange`, `message: String`, `severity: CodeDiagnosticSeverity`, `code: String?`). |
+| `CodeFoldingRegion` | `ext.codeeditor` | Collapsible block range (`startLine`, `endLine`, `isCollapsed`, `placeholder`). |
+| `CodeCompletionProvider` / `CompletionItem` / `CompletionItemKind` | `ext.codeeditor` | Functional interface `computeCompletions(document, cursor, prefix): List<CompletionItem>` rendered in `CodeCompletionPopover`. |
+| `CodeMinimap` | `ext.codeeditor` | Pure-GenericUI synchronized bird's-eye overview widget rendering token bars, viewport slider, and diagnostic ticks. |
 | `CursorPosition` / `TextRange` | `ext.codeeditor` | Zero-based `(line: Int, column: Int)` coordinate and normalized `[start .. end]` document span. |
 | `codeEditor` / `ideCodeEditor` / `codeMinimap` | `ext.codeeditor.dsl` | Declarative DSL builders in `:extensions:ui:codeeditor:dsl`. |
 
@@ -234,7 +234,7 @@ val shaderWorkbench = buildDiv(classes = "p-3") {
 ## 6. Related Extensions & Cross-References
 
 - **Related Extensions**:
-  - [`:extensions:graphics:canvas2d` (`canvas2d.md`)](canvas2d.md) — Provides the hardware-accelerated `Canvas2D` surface powering `IdeCodeEditor` and `CodeMinimap`.
+  - [`:extensions:ui:wysiwyg` (`wysiwyg.md`)](wysiwyg.md) — Pure-GenericUI `WysiwygEditor` foundation powering `IdeCodeEditor` without `Canvas2D` or `Gpu`.
   - [`:extensions:ui:aichat` (`aichat.md`)](aichat.md) — Uses `:extensions:ui:codeeditor` to render syntax-highlighted code blocks and diffs inside AI chat messages.
   - [`:extensions:ui:webview` (`webview.md`)](webview.md) — Combine `IdeCodeEditor` with `WebView` for live side-by-side HTML/CSS/JS preview.
   - [`:extensions:ui:dsl` (`dsl.md`)](dsl.md) — Base declarative Kotlin UI & Style DSL.

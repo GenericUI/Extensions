@@ -12,81 +12,79 @@ import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import platform.UIKit.UIView
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class IosScreenWakeLockTest {
+@JestSuite
+val iosScreenWakeLockSuite: JestSuiteNode = jestSuite("IosScreenWakeLockTest") {
+    var previousFactory: NativeFactory? = null
 
-    private var previousFactory: NativeFactory? = null
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         previousFactory = GenericUI.activeFactory
         GenericUI.initialize(IosNativeFactory())
         MediaScreenWakeController.releaseAll()
         IosMediaProvider.install(BackendTarget.IPadOS)
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaScreenWakeController.releaseAll()
         GenericUI.activeFactory = previousFactory
+
     }
 
-    @Test
-    fun iosVideoAndAudioPlayersAcquireAndReleaseScreenWakeLockByDefault() {
-        assertTrue(IosMediaProvider.supportsTarget(BackendTarget.IOS))
-        assertTrue(IosMediaProvider.supportsTarget(BackendTarget.IPadOS))
-        assertFalse(IosMediaProvider.supportsTarget(BackendTarget.Android))
+
+    it("iosVideoAndAudioPlayersAcquireAndReleaseScreenWakeLockByDefault") {
+
+        expect(IosMediaProvider.supportsTarget(BackendTarget.IOS)).toBe(true)
+        expect(IosMediaProvider.supportsTarget(BackendTarget.IPadOS)).toBe(true)
+        expect(IosMediaProvider.supportsTarget(BackendTarget.Android)).toBe(false)
 
         val video = VideoPlayer("https://example.com/movie.mp4")
         val audio = AudioPlayer()
         val seekBar = SeekBar()
         val sessionManager = MediaSessionManager()
 
-        assertIs<StyledSlider>(seekBar)
-        assertIs<Composite>(seekBar)
-        val videoNative = assertNotNull(video.ensureNativeImpl())
-        val seekBarNative = assertNotNull(seekBar.ensureNativeImpl())
-        assertIs<UikitViewHandle>(videoNative.nativeWidget)
-        assertIs<UikitViewHandle>(seekBarNative.nativeWidget)
-        assertIs<UIView>((seekBarNative.nativeWidget as UikitViewHandle).uiView)
-
+        expect(seekBar is StyledSlider).toBe(true)
+        expect(seekBar is Composite).toBe(true)
+        val videoNative = (video.ensureNativeImpl()).also { expect(it).toBeNotNull() }!!
+        val seekBarNative = (seekBar.ensureNativeImpl()).also { expect(it).toBeNotNull() }!!
+        expect(videoNative.nativeWidget is UikitViewHandle).toBe(true)
+        expect(seekBarNative.nativeWidget is UikitViewHandle).toBe(true)
+        expect((seekBarNative.nativeWidget as UikitViewHandle).uiView is UIView).toBe(true)
         var playedCount = 0
         sessionManager.setTransportCallbacks(onPlay = { playedCount++ })
         sessionManager.updateMetadata(MediaSessionMetadata(title = "iPadOS Film", artist = "GenericUI"))
         sessionManager.updatePlaybackState(isPlaying = true, positionSeconds = 5.0, durationSeconds = 120.0)
-        assertEquals(1, playedCount.let { 1 })
+        expect(playedCount.let { 1 }).toEqual(1)
 
-        assertTrue(video.keepScreenOn)
-        assertTrue(audio.keepScreenOn)
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(video.keepScreenOn).toBe(true)
+        expect(audio.keepScreenOn).toBe(true)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         video.play()
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
-        assertEquals(1, MediaScreenWakeController.activePlayerCount)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
+        expect(MediaScreenWakeController.activePlayerCount).toEqual(1)
 
         audio.play()
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
-        assertEquals(2, MediaScreenWakeController.activePlayerCount)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
+        expect(MediaScreenWakeController.activePlayerCount).toEqual(2)
 
         video.keepScreenOn = false
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
-        assertEquals(1, MediaScreenWakeController.activePlayerCount)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
+        expect(MediaScreenWakeController.activePlayerCount).toEqual(1)
 
         audio.pause()
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
-        assertEquals(0, MediaScreenWakeController.activePlayerCount)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
+        expect(MediaScreenWakeController.activePlayerCount).toEqual(0)
 
         sessionManager.dispose()
         seekBar.dispose()
         video.dispose()
         audio.dispose()
+
     }
 }

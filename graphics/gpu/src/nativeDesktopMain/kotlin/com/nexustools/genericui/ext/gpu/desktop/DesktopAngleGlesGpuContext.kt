@@ -7,12 +7,15 @@ import com.nexustools.genericui.component.media.GLProgram
 import com.nexustools.genericui.component.media.GLTexture
 import com.nexustools.genericui.component.media.GLTextureFormat
 import com.nexustools.genericui.component.media.GLTextureTarget
+import com.nexustools.genericui.component.media.VKComputeCapabilities
 import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
 import com.nexustools.genericui.enums.media.ShaderType
+import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.genericui.ext.gpu.GpuOffscreenContext
 import com.nexustools.genericui.ext.gpu.GpuShaderProgram
 import com.nexustools.genericui.ext.gpu.GpuShaderStage
@@ -32,6 +35,17 @@ class DesktopAngleGlesGpuContext(
     override val deviceName: String get() = glContext.contextInfo.renderer
     override val apiVersion: String get() = glContext.contextInfo.version.name
     override val vkContext: VKContext? = null
+
+    override val graphicsExecutionMode: GpuExecutionMode
+        get() = if (glContext.contextInfo.acceleration == GpuAcceleration.HARDWARE) {
+            GpuExecutionMode.HARDWARE
+        } else {
+            GpuExecutionMode.SOFTWARE
+        }
+
+    override val computeExecutionMode: GpuExecutionMode = GpuExecutionMode.UNAVAILABLE
+
+    override val computeCapabilities: VKComputeCapabilities = VKComputeCapabilities()
 
     private var nextId = 1L
     private val textureCache = mutableMapOf<Long, ImageBuffer>()

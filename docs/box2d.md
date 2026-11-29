@@ -2,15 +2,16 @@
 
 > **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
 
-`:extensions:physics:box2d` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) providing a deterministic 2D rigid-body physics engine (`World2D`, `Body2D`, `Fixture2D`, collision shapes, constraints/joints, raycasting, and contact listeners) integrated with [`:extensions:graphics:canvas2d`](canvas2d.md) (`Canvas2D`) and [`:extensions:graphics:canvas3d`](canvas3d.md) via `Box2DDebugDrawer`. Its companion `:extensions:physics:box2d:dsl` module provides declarative `box2dDebugCanvas { ... }` and `world2D { ... }` builders.
+`:extensions:physics:box2d` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) providing a deterministic 2D rigid-body physics engine (`World2D`, `Body2D`, `Fixture2D`, collision shapes, constraints/joints, raycasting, and contact listeners) powered by **hardware Vulkan compute (`VulkanComputeBox2DBackend` 6-pass GLSL 450 SSBO solver)** with automatic **`SoftwareVulkanComputeContext` / `CpuBox2DBackend` fallback**, integrated with [`:extensions:graphics:canvas2d`](canvas2d.md) (`Canvas2D`) and [`:extensions:graphics:canvas3d`](canvas3d.md) via `Box2DDebugDrawer`. Its companion `:extensions:physics:box2d:dsl` module provides declarative `box2dDebugCanvas { ... }` and `world2D { ... }` builders.
 
 ---
 
-## 1. Architecture & VBlank Simulation Loop
+## 1. Architecture, Vulkan Compute Pipeline, & VBlank Loop
 
 ```mermaid
 flowchart LR
-    World["World2D(gravity = Vec2(0f, -9.81f))<br/>(step(dt, velocityIterations, positionIterations))"]
+    World["World2D(gravity = Vec2(0f, -9.81f), config = World2DConfig(enableVulkan = true))"]
+    Solver["Physics2DSolverBackend<br/>(VulkanComputeBox2DBackend 6-Pass GLSL 450 -> SoftwareVulkanComputeContext / CpuBox2DBackend)"]
     Bodies["Body2D (STATIC, KINEMATIC, DYNAMIC)<br/>+ Fixture2D (CircleShape2D, PolygonShape2D, EdgeShape2D, ChainShape2D)"]
     Joints["Joint2D Constraints<br/>(RevoluteJoint2D, PrismaticJoint2D, DistanceJoint2D, WeldJoint2D, MouseJoint2D)"]
     Contacts["ContactListener2D & RayCast<br/>(beginContact, endContact, preSolve, postSolve, rayCast)"]
@@ -18,15 +19,16 @@ flowchart LR
 
     Bodies --> World
     Joints --> World
+    World --> Solver
     World --> Contacts
     World --> Drawer
 ```
 
 ---
 
-## 2. Gradle Plugin Configuration
+## 2. Gradle Plugin Configuration (`box2d { ... }`)
 
-Enabling `box2d()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:physics:box2d`, `:extensions:graphics:canvas2d`, `:extensions:graphics:canvas3d`, `:extensions:ui:overlay`, `:extensions:graphics:imageprocessing`, `:extensions:graphics:gpu`, and (when `dsl()` is active) `:extensions:physics:box2d:dsl`:
+Enabling `box2d()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:physics:box2d`, `:extensions:graphics:canvas2d`, `:extensions:graphics:canvas3d`, `:extensions:ui:overlay`, `:extensions:graphics:imageprocessing`, `:extensions:graphics:gpu`, and (when `dsl()` is active) `:extensions:physics:box2d:dsl`, defaulting **`enableVulkan = true`**:
 
 ```kotlin
 plugins {
@@ -39,7 +41,10 @@ genericui {
     }
     extensions {
         dsl()   // Enables :extensions:ui:dsl + :extensions:physics:box2d:dsl
-        box2d() // Includes :extensions:physics:box2d, canvas2d(), canvas3d()
+        box2d { // Includes :extensions:physics:box2d, canvas2d(), canvas3d()
+            enableVulkan = true       // Default true: 6-pass GLSL 450 Vulkan compute + CPU fallback
+            preferGpuProcess = false  // Optional: step physics inside -gpu subprocess when gpuProcess() active
+        }
     }
 }
 ```

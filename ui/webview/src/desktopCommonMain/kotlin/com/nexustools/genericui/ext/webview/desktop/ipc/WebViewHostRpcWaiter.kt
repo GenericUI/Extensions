@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.ext.ipc.IpcPacket
+import com.nexustools.knode.ipc.IpcPacket
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull

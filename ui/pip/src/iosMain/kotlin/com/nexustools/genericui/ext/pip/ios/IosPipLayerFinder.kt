@@ -18,7 +18,11 @@ object IosPipLayerFinder {
 
     fun findPlayerLayer(component: AbstractComponent?): AVPlayerLayer? {
         if (component == null) return null
-        val impl = runCatching { component.ensureNativeImpl() }.getOrNull() ?: return null
+        val impl = try {
+            component.ensureNativeImpl()
+        } catch (_: Throwable) {
+            null
+        } ?: return null
         val handle = impl.nativeWidget as? UikitViewHandle ?: return null
         return findPlayerLayer(handle.uiView)
     }

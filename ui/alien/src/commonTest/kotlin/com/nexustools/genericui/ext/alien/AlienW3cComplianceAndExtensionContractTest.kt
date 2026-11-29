@@ -28,192 +28,131 @@ import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AlienW3cComplianceAndExtensionContractTest {
+private class W3cTestHostFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendName: String = "w3c-test-alien-host"
 
-    private class W3cTestHostFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Windows
-        override val backendName: String = "w3c-test-alien-host"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
-
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createContainer(classPrefix: String) = delegate.createContainer(classPrefix)
-        override fun createContainer(classPrefix: String, tagName: String) = delegate.createContainer(classPrefix, tagName)
-        override fun createStyledContainer(classPrefix: String, tagName: String) = delegate.createStyledContainer(classPrefix, tagName)
-        override fun createStyledComponent(classPrefix: String, tagName: String) = delegate.createStyledComponent(classPrefix, tagName)
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
-        override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) = delegate.createCheckbox(switchStyle, radioStyle)
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createContainer(classPrefix: String) = delegate.createContainer(classPrefix)
+    override fun createContainer(classPrefix: String, tagName: String) = delegate.createContainer(classPrefix, tagName)
+    override fun createStyledContainer(classPrefix: String, tagName: String) = delegate.createStyledContainer(classPrefix, tagName)
+    override fun createStyledComponent(classPrefix: String, tagName: String) = delegate.createStyledComponent(classPrefix, tagName)
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
+    override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) = delegate.createCheckbox(switchStyle, radioStyle)
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+private class DummyExtWidget(classPrefix: String = "dummy-ext") :
+    AbstractComponent(componentClassPrefix = classPrefix, htmlTag = "div") {
+    override fun createNativeImpl(factory: NativeFactory): NativeImpl<*> =
+        factory.createExtensionNativeImpl(this) ?: DummyHostExtImpl()
+}
+private class DummyExtAlienImpl(
+    session: AlienRenderSession?
+) : AlienImpl(componentClassPrefix = "dummy-ext", tagName = "div", session = session)
+private class DummyHostExtImpl : NativeImpl<Any?> {
+    override val nativeWidget: Any? = Any()
+    override val componentClassPrefix: String = "dummy-host-ext"
+    override fun setClass(className: String) {}
+    override fun getClass(): String = ""
+    override fun getClasses(): Set<String> = emptySet()
+    override fun addClass(className: String) {}
+    override fun removeClass(className: String) {}
+    override fun hasClass(className: String): Boolean = false
+    override fun setVisible(visible: Boolean) {}
+    override fun isVisible(): Boolean = true
+    override fun setEnabled(enabled: Boolean) {}
+    override fun isEnabled(): Boolean = true
+    override fun setTooltipText(tooltip: String?) {}
+    override fun getTooltipText(): String? = null
+    override fun getBounds(): Rect = Rect(0, 0, 0, 0)
+    override fun applyComputedStyle(style: ComputedStyle) {}
+    override fun setOnClick(listener: (() -> Unit)?) {}
+    override fun setOnDoubleClick(listener: (() -> Unit)?) {}
+    override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) {}
+    override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) {}
+    override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) {}
+    override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) {}
+    override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) {}
+    override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) {}
+    override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) {}
+    override fun dispose() {}
+}
+private fun precompiledSheet(name: String, css: String): PrecompiledStyleSheet {
+    val parsed = CssStyleSheet.parse(css)
+    return object : PrecompiledStyleSheet {
+        override val name: String = name
+        override val styleSheet: CssStyleSheet = parsed
+        override val rawCss: String = css
+        override val keyframes: Map<String, Map<String, Map<String, String>>>
+            get() = parsed.keyframes
     }
-
-    private class DummyExtWidget(classPrefix: String = "dummy-ext") :
-        AbstractComponent(componentClassPrefix = classPrefix, htmlTag = "div") {
-        override fun createNativeImpl(factory: NativeFactory): NativeImpl<*> =
-            factory.createExtensionNativeImpl(this) ?: DummyHostExtImpl()
+}
+private fun node(
+    session: AlienRenderSession,
+    tagName: String = "div",
+    id: String? = null,
+    vararg classes: String
+): AlienWidgetNode {
+    val w = AlienWidgetNode(componentClassPrefix = "", tagName = tagName, session = session)
+    if (!id.isNullOrEmpty()) w.attributes["id"] = id
+    if (classes.isNotEmpty()) {
+        w.styleSnapshot = w.styleSnapshot.copy(customClasses = LinkedHashSet(classes.toList()))
     }
+    return w
+}
 
-    private class DummyExtAlienImpl(
-        session: AlienRenderSession?
-    ) : AlienImpl(componentClassPrefix = "dummy-ext", tagName = "div", session = session)
+@JestSuite
+val alienW3cComplianceAndExtensionContractSuite: JestSuiteNode = jestSuite("AlienW3cComplianceAndExtensionContractTest") {
+    lateinit var hostFactory: W3cTestHostFactory
 
-    private class DummyHostExtImpl : NativeImpl<Any?> {
-        override val nativeWidget: Any? = Any()
-        override val componentClassPrefix: String = "dummy-host-ext"
-        override fun setClass(className: String) {}
-        override fun getClass(): String = ""
-        override fun getClasses(): Set<String> = emptySet()
-        override fun addClass(className: String) {}
-        override fun removeClass(className: String) {}
-        override fun hasClass(className: String): Boolean = false
-        override fun setType(type: BootstrapType?) {}
-        override fun getType(): BootstrapType? = null
-        override fun setOutline(outline: Boolean) {}
-        override fun isOutline(): Boolean = false
-        override fun setSize(size: BootstrapSize?) {}
-        override fun getSize(): BootstrapSize? = null
-        override fun setBackgroundType(type: BootstrapType?) {}
-        override fun getBackgroundType(): BootstrapType? = null
-        override fun setTextColorType(type: BootstrapType?) {}
-        override fun getTextColorType(): BootstrapType? = null
-        override fun setBorderType(type: BootstrapType?) {}
-        override fun getBorderType(): BootstrapType? = null
-        override fun setTextAlignment(alignment: TextAlignment?) {}
-        override fun getTextAlignment(): TextAlignment? = null
-        override fun setFontWeight(weight: FontWeight?) {}
-        override fun getFontWeight(): FontWeight? = null
-        override fun setTextTransform(transform: TextTransform?) {}
-        override fun getTextTransform(): TextTransform? = null
-        override fun setTextOverflow(overflow: TextOverflow?) {}
-        override fun getTextOverflow(): TextOverflow? = null
-        override fun setBorderRadius(radius: BorderRadiusStyle?) {}
-        override fun getBorderRadius(): BorderRadiusStyle? = null
-        override fun setShadow(shadow: ShadowElevation?) {}
-        override fun getShadow(): ShadowElevation? = null
-        override fun setDisplay(display: DisplayMode?) {}
-        override fun getDisplay(): DisplayMode? = null
-        override fun setFlexDirection(direction: FlexDirection?) {}
-        override fun getFlexDirection(): FlexDirection? = null
-        override fun setFlexWrap(wrap: FlexWrap?) {}
-        override fun getFlexWrap(): FlexWrap? = null
-        override fun setJustifyContent(justify: JustifyContent?) {}
-        override fun getJustifyContent(): JustifyContent? = null
-        override fun setAlignItems(align: AlignItems?) {}
-        override fun getAlignItems(): AlignItems? = null
-        override fun setAlignSelf(align: AlignSelf?) {}
-        override fun getAlignSelf(): AlignSelf? = null
-        override fun setOverflow(overflow: OverflowBehavior?) {}
-        override fun getOverflow(): OverflowBehavior? = null
-        override fun setPosition(position: PositionMode?) {}
-        override fun getPosition(): PositionMode? = null
-        override fun setMarginAll(scale: SpacingScale?) {}
-        override fun getMarginAll(): SpacingScale? = null
-        override fun setPaddingAll(scale: SpacingScale?) {}
-        override fun getPaddingAll(): SpacingScale? = null
-        override fun setVisible(visible: Boolean) {}
-        override fun isVisible(): Boolean = true
-        override fun setEnabled(enabled: Boolean) {}
-        override fun isEnabled(): Boolean = true
-        override fun setOpacity(opacity: Float) {}
-        override fun getOpacity(): Float = 1f
-        override fun setTooltipText(tooltip: String?) {}
-        override fun getTooltipText(): String? = null
-        override fun setPreferredSize(size: Size?) {}
-        override fun getBounds(): Rect = Rect(0, 0, 0, 0)
-        override fun setPadding(padding: EdgeInsets) {}
-        override fun setMargin(margin: EdgeInsets) {}
-        override fun applyComputedStyle(style: ComputedStyle) {}
-        override fun setOnClick(listener: (() -> Unit)?) {}
-        override fun setOnDoubleClick(listener: (() -> Unit)?) {}
-        override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) {}
-        override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) {}
-        override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) {}
-        override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) {}
-        override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) {}
-        override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) {}
-        override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) {}
-        override fun dispose() {}
-    }
-
-    private lateinit var hostFactory: W3cTestHostFactory
-
-    @BeforeTest
-    fun setUp() {
-        AlienExtension.useSystemCanvasRenderer()
-        AlienExtension.clearAlienExtensionImplsForTests()
-        hostFactory = W3cTestHostFactory()
-        GenericUI.initialize(hostFactory, "W3cAlienComplianceTest")
-    }
-
-    @AfterTest
-    fun tearDown() {
-        AlienExtension.clearAlienExtensionImplsForTests()
-    }
-
-    private fun precompiledSheet(name: String, css: String): PrecompiledStyleSheet {
-        val parsed = CssStyleSheet.parse(css)
-        return object : PrecompiledStyleSheet {
-            override val name: String = name
-            override val styleSheet: CssStyleSheet = parsed
-            override val rawCss: String = css
-            override val keyframes: Map<String, Map<String, Map<String, String>>>
-                get() = parsed.keyframes
-        }
-    }
-
-    private fun newPureCssSession(
+    fun newPureCssSession(
         css: String,
         width: Int = 600,
         height: Int = 400
@@ -224,22 +163,24 @@ class AlienW3cComplianceAndExtensionContractTest {
         return session
     }
 
-    private fun node(
-        session: AlienRenderSession,
-        tagName: String = "div",
-        id: String? = null,
-        vararg classes: String
-    ): AlienWidgetNode {
-        val w = AlienWidgetNode(componentClassPrefix = "", tagName = tagName, session = session)
-        if (!id.isNullOrEmpty()) w.attributes["id"] = id
-        if (classes.isNotEmpty()) {
-            w.styleSnapshot = w.styleSnapshot.copy(customClasses = LinkedHashSet(classes.toList()))
-        }
-        return w
+    beforeEach {
+
+        AlienExtension.useSystemCanvasRenderer()
+        AlienExtension.clearAlienExtensionImplsForTests()
+        hostFactory = W3cTestHostFactory()
+        GenericUI.initialize(hostFactory, "W3cAlienComplianceTest")
+
     }
 
-    @Test
-    fun testExtensionImplProviderContractAndDirectContainerAttachment() {
+    afterEach {
+
+        AlienExtension.clearAlienExtensionImplsForTests()
+
+    }
+
+
+    it("testExtensionImplProviderContractAndDirectContainerAttachment") {
+
         val session = AlienRenderSession(hostFactory, 320, 240, offscreenOnly = true)
         val alienFactory = AlienFactory(hostFactory, session)
         val parentImpl = ContainerAlienImpl(componentClassPrefix = "container", tagName = "div", session = session)
@@ -265,34 +206,37 @@ class AlienW3cComplianceAndExtensionContractTest {
         AlienExtension.registerAlienExtensionImpl(provider)
 
         val selfRenderedChild = DummyExtWidget("alien-supported")
-        val selfRenderedImpl = alienFactory.createExtensionNativeImpl(selfRenderedChild)
-        assertNotNull(selfRenderedImpl)
-        assertTrue(selfRenderedImpl is DummyExtAlienImpl)
-        assertEquals(1, callCount, "Duplicate provider registration must remain idempotent")
-        assertSame(session, seenSession)
-        assertSame(hostFactory, seenFactory)
+        val rawSelfRenderedImpl = alienFactory.createExtensionNativeImpl(selfRenderedChild)
+        expect(rawSelfRenderedImpl).toBeNotNull()
+        expect(rawSelfRenderedImpl is DummyExtAlienImpl).toBe(true)
+        val selfRenderedImpl = rawSelfRenderedImpl as DummyExtAlienImpl
+        expect(callCount).toEqual(1)
+        expect(seenSession === session).toBe(true)
+        expect(seenFactory === hostFactory).toBe(true)
 
         // ContainerAlienImpl must attach AlienImpl extension children directly without an underlay slot
         parentImpl.addChildNative(selfRenderedImpl, -1)
-        assertTrue(session.underlaySlots.isEmpty(), "Self-rendered AlienImpl must NOT create underlay slot")
-        assertTrue(parentImpl.node.children.contains(selfRenderedImpl.node))
+        expect(session.underlaySlots.isEmpty()).toBe(true)
+        expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(true)
 
         // Unmatched extension widget falls back to non-Alien impl -> underlay slot created cleanly
         val underlayFallbackWidget = DummyExtWidget("needs-host-underlay")
-        assertNull(alienFactory.createExtensionNativeImpl(underlayFallbackWidget))
+        expect(alienFactory.createExtensionNativeImpl(underlayFallbackWidget)).toBeNull()
         val fallbackImpl = DummyHostExtImpl()
         parentImpl.addChildNative(fallbackImpl, -1)
-        assertEquals(1, session.underlaySlots.size, "Non-Alien host extension impl must keep underlay slot fallback")
+        expect(session.underlaySlots.size).toEqual(1)
 
         parentImpl.removeChildNative(selfRenderedImpl)
-        assertFalse(parentImpl.node.children.contains(selfRenderedImpl.node))
+        expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(false)
 
         AlienExtension.unregisterAlienExtensionImpl(provider)
-        assertNull(alienFactory.createExtensionNativeImpl(selfRenderedChild))
+        expect(alienFactory.createExtensionNativeImpl(selfRenderedChild)).toBeNull()
+
     }
 
-    @Test
-    fun testOffscreenRenderSessionAndDirtyTileExtraction() {
+
+    it("testOffscreenRenderSessionAndDirtyTileExtraction") {
+
         val session = newPureCssSession(
             """
             #stage { width: 128px; height: 96px; background-color: #102030; }
@@ -303,10 +247,10 @@ class AlienW3cComplianceAndExtensionContractTest {
             height = 96
         )
 
-        assertTrue(session.offscreenOnly)
-        assertNull(session.canvas2D.nativeImpl, "offscreenOnly session must not attach a native Canvas2D widget")
-        assertEquals(128, session.offscreenBuffer.width)
-        assertEquals(96, session.offscreenBuffer.height)
+        expect(session.offscreenOnly).toBe(true)
+        expect(session.canvas2D.nativeImpl).toBeNull()
+        expect(session.offscreenBuffer.width).toEqual(128)
+        expect(session.offscreenBuffer.height).toEqual(96)
 
         val stage = node(session, "div", "stage")
         val box = node(session, "div", "box")
@@ -315,39 +259,41 @@ class AlienW3cComplianceAndExtensionContractTest {
 
         // First frame captures full viewport tiles
         val initialTiles = session.consumeDirtyTiles(tileSize = 64)
-        assertEquals(4, initialTiles.size)
+        expect(initialTiles.size).toEqual(4)
         val topLeftTile = initialTiles.first { it.x == 0 && it.y == 0 }
-        assertEquals(64, topLeftTile.width)
-        assertEquals(64, topLeftTile.height)
+        expect(topLeftTile.width).toEqual(64)
+        expect(topLeftTile.height).toEqual(64)
         // Pixel (10, 10) inside #box should be solid red
         val p10 = (10 * topLeftTile.width + 10) * 4
-        assertEquals(255, topLeftTile.rgbaBytes[p10].toInt() and 0xFF)
-        assertEquals(0, topLeftTile.rgbaBytes[p10 + 1].toInt() and 0xFF)
+        expect(topLeftTile.rgbaBytes[p10].toInt() and 0xFF).toEqual(255)
+        expect(topLeftTile.rgbaBytes[p10 + 1].toInt() and 0xFF).toEqual(0)
 
         // Clean frame must emit zero dirty tiles
         val cleanTiles = session.consumeDirtyTiles(tileSize = 64)
-        assertTrue(cleanTiles.isEmpty(), "Unchanged frame should emit zero dirty tiles")
+        expect(cleanTiles.isEmpty()).toBe(true)
 
         // Mutating box inside top-left tile repaints only tile(s) intersecting box
         box.styleSnapshot = box.styleSnapshot.copy(customClasses = linkedSetOf("green"))
         box.invalidateBounds()
         val mutatedTiles = session.consumeDirtyTiles(tileSize = 64)
-        assertEquals(1, mutatedTiles.size)
-        assertEquals(0, mutatedTiles[0].x)
-        assertEquals(0, mutatedTiles[0].y)
-        assertEquals(0, mutatedTiles[0].rgbaBytes[p10].toInt() and 0xFF)
-        assertEquals(255, mutatedTiles[0].rgbaBytes[p10 + 1].toInt() and 0xFF)
+        expect(mutatedTiles.size).toEqual(1)
+        expect(mutatedTiles[0].x).toEqual(0)
+        expect(mutatedTiles[0].y).toEqual(0)
+        expect(mutatedTiles[0].rgbaBytes[p10].toInt() and 0xFF).toEqual(0)
+        expect(mutatedTiles[0].rgbaBytes[p10 + 1].toInt() and 0xFF).toEqual(255)
 
         // Resizing viewport resizes offscreenBuffer and triggers full tile sync
         session.resizeViewport(160, 110)
-        assertEquals(160, session.offscreenBuffer.width)
-        assertEquals(110, session.offscreenBuffer.height)
+        expect(session.offscreenBuffer.width).toEqual(160)
+        expect(session.offscreenBuffer.height).toEqual(110)
         val resizedTiles = session.consumeDirtyTiles(tileSize = 64)
-        assertEquals(6, resizedTiles.size)
+        expect(resizedTiles.size).toEqual(6)
+
     }
 
-    @Test
-    fun testFlexboxRowReverseOrderGrowShrinkAndWrapAlignContent() {
+
+    it("testFlexboxRowReverseOrderGrowShrinkAndWrapAlignContent") {
+
         val session = newPureCssSession(
             """
             #flex-row {
@@ -396,22 +342,24 @@ class AlienW3cComplianceAndExtensionContractTest {
 
         // Order sorts #b (order 1) before #a (order 2), then row-reverse places #b on the right!
         // Free space = 300 - (40 + 80) = 180; a gets +60 => 100, b gets +120 => 200
-        assertEquals(200, b.bounds.width)
-        assertEquals(100, a.bounds.width)
-        assertEquals(100, b.bounds.x, "row-reverse places first visual item (#b) on the right")
-        assertEquals(0, a.bounds.x)
-        assertEquals(60, a.bounds.height, "stretch expands cross axis to 60px")
-        assertEquals(60, b.bounds.height)
+        expect(b.bounds.width).toEqual(200)
+        expect(a.bounds.width).toEqual(100)
+        expect(b.bounds.x).toEqual(100)
+        expect(a.bounds.x).toEqual(0)
+        expect(a.bounds.height).toEqual(60)
+        expect(b.bounds.height).toEqual(60)
 
         // Wrapped container: 50 + 10 + 50 = 110 fits row 1; c3 wraps to row 2 at bottom due to align-content: space-between
-        assertEquals(wrap.bounds.y, c1.bounds.y)
-        assertEquals(c1.bounds.x + 60, c2.bounds.x)
-        assertEquals(wrap.bounds.x, c3.bounds.x)
-        assertEquals(wrap.bounds.y + 75, c3.bounds.y)
+        expect(c1.bounds.y).toEqual(wrap.bounds.y)
+        expect(c2.bounds.x).toEqual(c1.bounds.x + 60)
+        expect(c3.bounds.x).toEqual(wrap.bounds.x)
+        expect(c3.bounds.y).toEqual(wrap.bounds.y + 75)
+
     }
 
-    @Test
-    fun testCssGridFrTracksTemplateAreasAndAutoFillSpan() {
+
+    it("testCssGridFrTracksTemplateAreasAndAutoFillSpan") {
+
         val session = newPureCssSession(
             """
             #grid-main {
@@ -478,29 +426,31 @@ class AlienW3cComplianceAndExtensionContractTest {
         session.layoutEngine.performLayout(session.rootNode, 500, 500)
 
         // Tracks: 100px + 10 gap + 67px (1fr of 200) + 10 gap + 133px (2fr of 200) = 320
-        assertEquals(0, gSpan.bounds.x)
-        assertTrue(gSpan.bounds.width in 176..178, "Span across 100 + 10 + 67 expected ~177, got ${gSpan.bounds.width}")
-        assertEquals(40, gSpan.bounds.height)
-        assertEquals(110, gThird.bounds.height, "40 + 10 + 60 row span = 110")
-        assertEquals(0, gCell.bounds.x, "Auto-placed cell lands at col 1 row 2")
-        assertEquals(gridMain.bounds.y + 50, gCell.bounds.y)
+        expect(gSpan.bounds.x).toEqual(0)
+        expect(gSpan.bounds.width in 176..178).toBe(true)
+        expect(gSpan.bounds.height).toEqual(40)
+        expect(gThird.bounds.height).toEqual(110)
+        expect(gCell.bounds.x).toEqual(0)
+        expect(gCell.bounds.y).toEqual(gridMain.bounds.y + 50)
 
         // Template areas
-        assertEquals(200, hdr.bounds.width)
-        assertEquals(30, hdr.bounds.height)
-        assertEquals(60, nav.bounds.width)
-        assertEquals(gridAreas.bounds.y + 30, nav.bounds.y)
-        assertEquals(gridAreas.bounds.x + 60, main.bounds.x)
-        assertEquals(140, main.bounds.width)
+        expect(hdr.bounds.width).toEqual(200)
+        expect(hdr.bounds.height).toEqual(30)
+        expect(nav.bounds.width).toEqual(60)
+        expect(nav.bounds.y).toEqual(gridAreas.bounds.y + 30)
+        expect(main.bounds.x).toEqual(gridAreas.bounds.x + 60)
+        expect(main.bounds.width).toEqual(140)
 
         // Auto-fill 200px / 90px => 2 columns of 100px each; 3rd child wraps to row 2
-        assertEquals(100, af1.bounds.width)
-        assertEquals(gridAuto.bounds.x + 100, af2.bounds.x)
-        assertEquals(gridAuto.bounds.y + 25, af3.bounds.y)
+        expect(af1.bounds.width).toEqual(100)
+        expect(af2.bounds.x).toEqual(gridAuto.bounds.x + 100)
+        expect(af3.bounds.y).toEqual(gridAuto.bounds.y + 25)
+
     }
 
-    @Test
-    fun testHtmlTableLayoutColspanRowspanAndBoxSizingContentBoxVsBorderBox() {
+
+    it("testHtmlTableLayoutColspanRowspanAndBoxSizingContentBoxVsBorderBox") {
+
         val session = newPureCssSession(
             """
             #tbl { display: table; width: 300px; border-collapse: collapse; }
@@ -549,23 +499,25 @@ class AlienW3cComplianceAndExtensionContractTest {
 
         session.layoutEngine.performLayout(session.rootNode, 500, 400)
 
-        assertEquals(thSpan.bounds.right, th3.bounds.x)
-        assertEquals(300, thSpan.bounds.width + th3.bounds.width)
-        assertEquals(td1b.bounds.width + td1c.bounds.width, tbl.bounds.width - tdRowSpan.bounds.width)
-        assertEquals(55, tdRowSpan.bounds.height, "rowspan=2 must cover row1(30) + row2(25)")
-        assertEquals(td1b.bounds.x, td2b.bounds.x, "rowspan in col 0 shifts row 2 cells into cols 1 and 2")
+        expect(th3.bounds.x).toEqual(thSpan.bounds.right)
+        expect(thSpan.bounds.width + th3.bounds.width).toEqual(300)
+        expect(tbl.bounds.width - tdRowSpan.bounds.width).toEqual(td1b.bounds.width + td1c.bounds.width)
+        expect(tdRowSpan.bounds.height).toEqual(55)
+        expect(td2b.bounds.x).toEqual(td1b.bounds.x)
 
-        assertEquals(CssBoxSizing.CONTENT_BOX, cbox.resolveVisualStyle().boxSizing)
-        assertEquals(130, cbox.bounds.width, "Pure W3C content-box adds padding(20)+border(10) to 100")
-        assertEquals(80, cbox.bounds.height)
+        expect(cbox.resolveVisualStyle().boxSizing).toEqual(CssBoxSizing.CONTENT_BOX)
+        expect(cbox.bounds.width).toEqual(130)
+        expect(cbox.bounds.height).toEqual(80)
 
-        assertEquals(CssBoxSizing.BORDER_BOX, bbox.resolveVisualStyle().boxSizing)
-        assertEquals(100, bbox.bounds.width)
-        assertEquals(50, bbox.bounds.height)
+        expect(bbox.resolveVisualStyle().boxSizing).toEqual(CssBoxSizing.BORDER_BOX)
+        expect(bbox.bounds.width).toEqual(100)
+        expect(bbox.bounds.height).toEqual(50)
+
     }
 
-    @Test
-    fun testCustomVarsStickyPositionTransformHitTestAndWheelScroll() {
+
+    it("testCustomVarsStickyPositionTransformHitTestAndWheelScroll") {
+
         val session = newPureCssSession(
             """
             #vars-parent {
@@ -646,34 +598,36 @@ class AlienW3cComplianceAndExtensionContractTest {
 
         session.layoutEngine.performLayout(session.rootNode, 500, 600)
 
-        assertEquals(160, varsChild.bounds.width, "calc(100% - var(--gap-w)) on 200px parent => 160px")
-        assertEquals(70, varsChild.bounds.height, "clamp(20px, 50%, 70px) on 200px parent => 70px")
+        expect(varsChild.bounds.width).toEqual(160)
+        expect(varsChild.bounds.height).toEqual(70)
 
         // Scroll down 60px via WheelEvent and relayout
-        assertEquals(OverflowBehavior.AUTO, scroller.resolveVisualStyle().overflowY)
+        expect(scroller.resolveVisualStyle().overflowY).toEqual(OverflowBehavior.AUTO)
         val scrollerCenterX = scroller.bounds.x + 20f
         val scrollerCenterY = scroller.bounds.y + 20f
-        assertTrue(session.eventDispatcher.dispatchWheel(WheelEvent(x = scrollerCenterX, y = scrollerCenterY, deltaX = 0f, deltaY = 60f)))
-        assertEquals(60, scroller.scrollOffsetY)
+        expect(session.eventDispatcher.dispatchWheel(WheelEvent(x = scrollerCenterX, y = scrollerCenterY, deltaX = 0f, deltaY = 60f))).toBe(true)
+        expect(scroller.scrollOffsetY).toEqual(60)
         session.layoutEngine.performLayout(session.rootNode, 500, 600)
-        assertEquals(scroller.bounds.y + 10, sticky.bounds.y, "position: sticky pins top edge at top: 10px during scroll")
+        expect(sticky.bounds.y).toEqual(scroller.bounds.y + 10)
 
         // overflow: hidden must prevent hit-testing outside clipper bounds (x + 120 > clipper.right)
-        assertNull(session.eventDispatcher.elementFromPoint(clipper.bounds.x + 120f, overflowedChild.bounds.y + 10f))
-        assertSame(overflowedChild, session.eventDispatcher.elementFromPoint(clipper.bounds.x + 10f, overflowedChild.bounds.y + 10f))
+        expect(session.eventDispatcher.elementFromPoint(clipper.bounds.x + 120f, overflowedChild.bounds.y + 10f)).toBeNull()
+        expect(session.eventDispatcher.elementFromPoint(clipper.bounds.x + 10f, overflowedChild.bounds.y + 10f) === overflowedChild).toBe(true)
 
         // opacity: 0 MUST still receive pointer hit tests per W3C spec; visibility: hidden MUST NOT
-        assertSame(opZero, session.eventDispatcher.elementFromPoint(opZero.bounds.x + 10f, opZero.bounds.y + 10f))
+        expect(session.eventDispatcher.elementFromPoint(opZero.bounds.x + 10f, opZero.bounds.y + 10f) === opZero).toBe(true)
         val visHit = session.eventDispatcher.elementFromPoint(visHidden.bounds.x + 10f, visHidden.bounds.y + 10f)
-        assertFalse(visHit === visHidden, "visibility: hidden node must not be returned by elementFromPoint")
+        expect(visHit === visHidden).toBe(false)
 
         // Move pointer-events: none node right on top of overflowedChild and confirm passthrough
         ghostOverlay.bounds = Rect(overflowedChild.bounds.x, overflowedChild.bounds.y, 40, 40)
-        assertSame(overflowedChild, session.eventDispatcher.elementFromPoint(overflowedChild.bounds.x + 15f, overflowedChild.bounds.y + 15f))
+        expect(session.eventDispatcher.elementFromPoint(overflowedChild.bounds.x + 15f, overflowedChild.bounds.y + 15f) === overflowedChild).toBe(true)
+
     }
 
-    @Test
-    fun testPseudoElementsKeyframesAndClippedCustomPaint() {
+
+    it("testPseudoElementsKeyframesAndClippedCustomPaint") {
+
         val session = newPureCssSession(
             """
             @keyframes fadeShift {
@@ -720,15 +674,16 @@ class AlienW3cComplianceAndExtensionContractTest {
         // Resolve and step keyframes across two frames
         session.renderFrameToBuffer(deltaMs = 0f)
         val badgeStyle = badge.resolveVisualStyle()
-        assertNotNull(badgeStyle.beforeStyle)
-        assertEquals("★", badgeStyle.beforeStyle?.content)
+        expect(badgeStyle.beforeStyle).toBeNotNull()
+        expect(badgeStyle.beforeStyle?.content).toEqual("★")
 
         val bufAfterHalf = session.renderFrameToBuffer(deltaMs = 100f)
         // Center pixel of badge at (30, 30) should carry blue channel from srcImg
         val rgba = bufAfterHalf.readPixelsRgba(0, 0, 100, 100)
         val centerIdx = (30 * 100 + 30) * 4
-        assertTrue((rgba[centerIdx + 2].toInt() and 0xFF) > 0, "CustomPaint buffer should blit blue channel into center")
+        expect((rgba[centerIdx + 2].toInt() and 0xFF) > 0).toBe(true)
         // Top-left extreme corner (0, 0) is outside 20px rounded corner clip -> must stay transparent
-        assertEquals(0, rgba[3].toInt() and 0xFF, "Rounded clip must keep outer corner (0, 0) transparent")
+        expect(rgba[3].toInt() and 0xFF).toEqual(0)
+
     }
 }

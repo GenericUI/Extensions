@@ -19,7 +19,7 @@ internal class CompoundNumberSchemaFieldController(
 
     private val slotFields = mutableListOf<NumberField>()
     private val rowContainer = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         addClass("input-group")
     }
 

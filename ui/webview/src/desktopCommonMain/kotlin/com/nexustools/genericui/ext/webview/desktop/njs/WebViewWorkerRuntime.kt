@@ -3,12 +3,19 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
 import com.nexustools.genericui.ext.alien.AlienDirtyTile
+import com.nexustools.genericui.ext.webview.WebViewContextMenuTarget
+import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap
+import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
+import com.nexustools.genericui.ext.webview.desktop.devtools.WebViewDevToolsAgent
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
+import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
 import com.nexustools.njs.compiler.RuntimeCompiler
+import com.nexustools.njs.compiler.cache.NjsCompilationCache
+import com.nexustools.njs.compiler.cache.NjsSha256Hasher
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.GenericObject
@@ -41,11 +48,15 @@ class WebViewWorkerRuntime(
     private val onJavaScriptError: (String) -> Unit,
     private val onPageFinished: (url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onWebMessageToHost: (String) -> Unit,
-    private val onHostBridgeCall: (name: String, payloadJson: String) -> String
+    private val onHostBridgeCall: (name: String, payloadJson: String) -> String,
+    njsCompilationCache: NjsCompilationCache? = null,
+    private val onDevToolsEvent: (method: String, paramsJson: String) -> Unit = { _, _ -> },
+    private val onInspectNodeRequested: (nodeId: Int, x: Float, y: Float) -> Unit = { _, _, _ -> }
 ) {
     companion object {
         private const val DEFAULT_PAGE_SCRIPT_BUDGET_MS: Long = 8_000L
         private const val PROGRESSIVE_FRAME_INTERVAL_MS: Long = 150L
+        private const val MAX_PREPROCESSED_CACHE_ENTRIES: Int = 128
     }
 
     val engine: WebAlienDocumentEngine = WebAlienDocumentEngine(
@@ -56,7 +67,15 @@ class WebViewWorkerRuntime(
     ).apply {
         scriptingEnabled = enableJavaScript
     }
-    private val global: Global = Global(RuntimeCompiler()).apply { initStandards() }
+    val activeNjsCompilationCache: NjsCompilationCache = njsCompilationCache
+        ?: RuntimeCompiler.compilationCache
+        ?: WebViewDiskNjsCompilationCache()
+    val runtimeCompiler: RuntimeCompiler = RuntimeCompiler(activeNjsCompilationCache).also { compiler ->
+        NjsPlatformCompilerBootstrap.ensureInitialized(activeNjsCompilationCache)
+        compiler.compilationCache = activeNjsCompilationCache
+    }
+    private val preprocessedScriptCache = LinkedHashMap<String, String>(32)
+    private val global: Global = Global(runtimeCompiler).apply { initStandards() }
     private val scheduler: NjsEventScheduler = NjsEventScheduler()
     private val events: NjsDomEventSystem = NjsDomEventSystem(global, scheduler)
     private val windowObj: GenericObject = global
@@ -68,6 +87,7 @@ class WebViewWorkerRuntime(
     private val mediaAndAudio: NjsMediaAndAudioBridge
     private val bom: NjsBomApisBridge
     private val networkAndBridge: NjsNetworkAndHostBridge
+    internal val devToolsAgent: WebViewDevToolsAgent
 
     var onFaviconChanged: ((String?) -> Unit)? = null
     var onProgressiveFrame: ((List<AlienDirtyTile>) -> Unit)? = null
@@ -91,10 +111,10 @@ class WebViewWorkerRuntime(
     init {
         engine.resourceLoader.isAbortedProvider = { stopRequested.load() }
         engine.onDiagnosticMessage = { level, msg ->
-            onConsoleMessage(level, msg, engine.document.url, 0)
+            emitConsoleMessage(level, msg, engine.document.url, 0)
         }
         scheduler.onError = { t ->
-            onJavaScriptError(formatJsThrowable(t))
+            emitJsError(formatJsThrowable(t))
         }
 
         NjsEs6Polyfills.install(global, scheduler)
@@ -148,7 +168,7 @@ class WebViewWorkerRuntime(
             userAgentOverride = userAgentOverride,
             onNavigateRequest = { url -> loadUrl(url) },
             onReloadRequest = { reload() },
-            onConsoleLog = { lvl, msg -> onConsoleMessage(lvl, msg, engine.document.url, 0) }
+            onConsoleLog = { lvl, msg -> emitConsoleMessage(lvl, msg, engine.document.url, 0) }
         ).also {
             it.install()
         }
@@ -160,15 +180,72 @@ class WebViewWorkerRuntime(
             registry = registry,
             bomBridge = bom,
             windowObj = windowObj,
-            onConsoleLog = { lvl, msg -> onConsoleMessage(lvl, msg, engine.document.url, 0) },
+            onConsoleLog = { lvl, msg -> emitConsoleMessage(lvl, msg, engine.document.url, 0) },
             onPostMessageToHost = onWebMessageToHost,
             onHostBridgeCall = onHostBridgeCall
         ).also {
             it.install()
         }
 
+        devToolsAgent = WebViewDevToolsAgent(
+            engine = engine,
+            jsGlobal = global,
+            domNodeRegistry = registry,
+            preprocessAndCompileEval = { expr ->
+                val code = preprocessScript(expr)
+                val s = Scope(global)
+                global.compiler?.compile(code, engine.document.url, false)?.exec(global, s) ?: Undefined
+            },
+            pumpAfterEval = { pumpCycle(consumeElapsedMs(), pumpIterations = 2) },
+            renderAfterMutation = {
+                val dirty = renderDirtyTiles()
+                if (dirty.isNotEmpty()) {
+                    onProgressiveFrame?.invoke(dirty)
+                }
+            },
+            onNavigate = { targetUrl ->
+                val dirty = loadUrl(targetUrl)
+                if (dirty.isNotEmpty()) {
+                    onProgressiveFrame?.invoke(dirty)
+                }
+            },
+            onReload = {
+                val dirty = reload()
+                if (dirty.isNotEmpty()) {
+                    onProgressiveFrame?.invoke(dirty)
+                }
+            },
+            preprocessedCacheCountProvider = { preprocessedScriptCache.size },
+            njsCacheStatsProvider = {
+                val disk = activeNjsCompilationCache as? WebViewDiskNjsCompilationCache
+                (disk?.l1Hits?.toLong() ?: 0L) to (disk?.l2Hits?.toLong() ?: 0L)
+            },
+            emitCdpEvent = onDevToolsEvent,
+            onInspectNodeRequested = onInspectNodeRequested
+        )
+
         loadHtmlDocument("<html><head></head><body></body></html>", "about:blank", recordHistory = false, emitFinished = false)
     }
+
+    private fun emitConsoleMessage(level: String, message: String, sourceId: String, line: Int) {
+        onConsoleMessage(level, message, sourceId, line)
+        devToolsAgent.onConsoleMessage(level, message, sourceId, line)
+    }
+
+    private fun emitJsError(errorText: String) {
+        onJavaScriptError(errorText)
+        devToolsAgent.onJavaScriptError(errorText)
+    }
+
+    fun setDevToolsAttached(attached: Boolean) {
+        devToolsAgent.setAttached(attached)
+    }
+
+    fun handleDevToolsCommand(method: String, paramsJson: String): String =
+        devToolsAgent.handleCommand(method, paramsJson)
+
+    fun hitTestContextMenu(x: Float, y: Float): WebViewContextMenuTarget =
+        devToolsAgent.hitTestContextMenu(x, y)
 
     val currentUrl: String get() = engine.document.url
     val currentTitle: String get() = engine.document.title
@@ -197,21 +274,51 @@ class WebViewWorkerRuntime(
         lastLoadedUrl = target
         stopRequested.store(false)
 
+        val navReqId = devToolsAgent.networkDomain.beginRequest(target, method = "GET", resourceType = "Document")
+        val navStartMark = TimeSource.Monotonic.markNow()
         val res = try {
             engine.resourceLoader.loadSync(target, engine.document.url)
         } catch (t: Throwable) {
             val detail = t.message ?: t::class.simpleName ?: "Network Error"
-            onConsoleMessage("error", "Navigation error for '$target': $detail", target, 0)
+            devToolsAgent.networkDomain.failRequest(
+                navReqId,
+                detail,
+                navStartMark.elapsedNow().inWholeMicroseconds / 1000.0
+            )
+            emitConsoleMessage("error", "Navigation error for '$target': $detail", target, 0)
             return buildAndLoadFallbackErrorPage(target, "Page Load Error", detail)
         }
         val finalUrl = res.url.ifBlank { target }
         lastLoadedUrl = finalUrl
+        val navElapsedMs = navStartMark.elapsedNow().inWholeMicroseconds / 1000.0
         if (!res.ok) {
             val detail = "HTTP ${res.status} ${res.statusText}".trim()
-            onConsoleMessage("error", "HTTP navigation failure for '$finalUrl': $detail", finalUrl, 0)
+            devToolsAgent.networkDomain.completeRequest(
+                requestId = navReqId,
+                status = res.status,
+                statusText = res.statusText,
+                mimeType = res.mimeType.ifBlank { "text/html" },
+                headers = res.headers,
+                body = res.decodeUtf8Text(),
+                fromDiskCache = false,
+                fromMemoryCache = false,
+                elapsedMs = navElapsedMs
+            )
+            emitConsoleMessage("error", "HTTP navigation failure for '$finalUrl': $detail", finalUrl, 0)
             return buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail)
         }
         val html = res.decodeUtf8Text()
+        devToolsAgent.networkDomain.completeRequest(
+            requestId = navReqId,
+            status = res.status.takeIf { it > 0 } ?: 200,
+            statusText = res.statusText.ifBlank { "OK" },
+            mimeType = res.mimeType.ifBlank { "text/html" },
+            headers = res.headers,
+            body = html,
+            fromDiskCache = res.status == 304,
+            fromMemoryCache = finalUrl.startsWith("data:") || finalUrl.startsWith("about:"),
+            elapsedMs = navElapsedMs
+        )
         return try {
             loadHtmlDocument(html, finalUrl, recordHistory = true, emitFinished = true)
         } catch (t: Throwable) {
@@ -311,10 +418,26 @@ class WebViewWorkerRuntime(
         return loadUrl(nextUrl)
     }
 
+    private fun preprocessScript(rawCode: String): String {
+        val cacheKey = "v${NjsEs6Preprocessor.PREPROCESSOR_VERSION}:${NjsSha256Hasher.sha256Hex(rawCode)}"
+        preprocessedScriptCache[cacheKey]?.let {
+            preprocessedScriptCache.remove(cacheKey)
+            preprocessedScriptCache[cacheKey] = it
+            return it
+        }
+        val preprocessed = NjsEs6Preprocessor.preprocess(rawCode)
+        preprocessedScriptCache[cacheKey] = preprocessed
+        while (preprocessedScriptCache.size > MAX_PREPROCESSED_CACHE_ENTRIES) {
+            val eldest = preprocessedScriptCache.keys.firstOrNull() ?: break
+            preprocessedScriptCache.remove(eldest)
+        }
+        return preprocessed
+    }
+
     fun evaluateJavaScript(script: String): Pair<Boolean, String?> {
         if (!enableJavaScript) return false to null
         val result = try {
-            val code = NjsEs6Preprocessor.preprocess(script)
+            val code = preprocessScript(script)
             val s = Scope(global)
             global.compiler?.compile(code, engine.document.url, false)?.exec(global, s) ?: Undefined
         } catch (t: Throwable) {
@@ -346,6 +469,9 @@ class WebViewWorkerRuntime(
     }
 
     fun handlePointerEvent(kind: String, x: Float, y: Float, button: Int): List<AlienDirtyTile> {
+        if (devToolsAgent.interceptPointerEvent(kind, x, y)) {
+            return renderDirtyTiles()
+        }
         val px = x.toDouble()
         val py = y.toDouble()
         val hit = engine.hitTestElement(px, py)
@@ -501,8 +627,15 @@ class WebViewWorkerRuntime(
     }
 
     fun renderDirtyTiles(): List<AlienDirtyTile> {
+        val layoutMark = TimeSource.Monotonic.markNow()
         engine.ensureLayoutSynced()
-        return engine.renderAndConsumeDirtyTiles(fullFrame = false)
+        val layoutMs = layoutMark.elapsedNow().inWholeMicroseconds / 1000.0
+        devToolsAgent.prepareOverlayForRender()
+        val paintMark = TimeSource.Monotonic.markNow()
+        val tiles = engine.renderAndConsumeDirtyTiles(fullFrame = false)
+        val paintMs = paintMark.elapsedNow().inWholeMicroseconds / 1000.0
+        devToolsAgent.recordFrameTiming(layoutMs, paintMs, compositeMs = paintMs * 0.25, dirtyTiles = tiles.size)
+        return tiles
     }
 
     fun dispose() {
@@ -531,15 +664,21 @@ class WebViewWorkerRuntime(
         pointerButtonsDown.clear()
         faviconCheckNeeded = false
 
-        val parsedDoc = WebHtml5Parser.parseDocument(html, url, allowStorage = capabilities.storage)
+        val parsedDoc = WebDomHtmlParser.toWebDomDocument(
+            DomHandler.parseDocument(html, WebDomHtmlParser.HTML_OPTIONS),
+            url = url,
+            allowStorage = capabilities.storage
+        )
         parsedDoc.readyState = "loading"
         engine.replaceDocument(parsedDoc)
+        devToolsAgent.onDocumentPrepared(parsedDoc)
         parsedDoc.onElementConnected = { el ->
             customElements.onElementConnected(el)
             val tag = el.lowerTagName
             if (tag == "link" || tag == "base" || tag == "head") {
                 faviconCheckNeeded = true
             }
+            el.parentNode?.let { parent -> devToolsAgent.onDomChildInserted(parent, el) }
         }
         parsedDoc.onElementDisconnected = { el ->
             customElements.onElementDisconnected(el)
@@ -547,6 +686,7 @@ class WebViewWorkerRuntime(
             if (tag == "link" || tag == "base") {
                 faviconCheckNeeded = true
             }
+            el.parentNode?.let { parent -> devToolsAgent.onDomChildRemoved(parent, el) }
         }
         parsedDoc.onAttributeChanged = { el, attrName, oldVal, newVal ->
             customElements.onAttributeChanged(el, attrName, oldVal, newVal)
@@ -554,6 +694,7 @@ class WebViewWorkerRuntime(
             if ((tag == "link" || tag == "base") && (attrName == "href" || attrName == "rel")) {
                 faviconCheckNeeded = true
             }
+            devToolsAgent.onDomAttributeModified(el, attrName, newVal)
         }
         cssomAndGeometry.resetStylesheets()
         bom.syncForNewDocument(url, resetHistory = recordHistory && historyEmptyAfterResetCheck(url))
@@ -562,6 +703,11 @@ class WebViewWorkerRuntime(
         windowObj.setHidden("document", docJs)
 
         refreshFaviconIfChanged(forceNotify = true)
+        devToolsAgent.onDocumentStylesCollected(parsedDoc)
+        devToolsAgent.networkDomain.recordStaticDocumentSubresources()
+        if (lastWasHtml) {
+            devToolsAgent.networkDomain.recordInlineDocumentLoad(url, html, 0.5)
+        }
 
         engine.resourceLoader.beginSubresourceSession()
         var abortedOrStopped = false
@@ -574,6 +720,16 @@ class WebViewWorkerRuntime(
             }
 
             val scripts = if (enableJavaScript) collectDocumentScripts(parsedDoc) else emptyList()
+            val blockingScripts = scripts.filter { sc ->
+                val isAsync = sc.hasAttribute("async")
+                val isDefer = sc.hasAttribute("defer") && !sc.getAttribute("src").isNullOrBlank()
+                !isAsync && !isDefer
+            }
+            val deferScripts = scripts.filter { sc ->
+                !sc.hasAttribute("async") && sc.hasAttribute("defer") && !sc.getAttribute("src").isNullOrBlank()
+            }
+            val asyncScripts = scripts.filter { sc -> sc.hasAttribute("async") }
+
             if (scripts.isNotEmpty() && !stopRequested.load()) {
                 val initDirty = try {
                     engine.renderAndConsumeDirtyTiles(fullFrame = true)
@@ -588,7 +744,7 @@ class WebViewWorkerRuntime(
             if (enableJavaScript && !stopRequested.load()) {
                 val scriptBudgetStart = TimeSource.Monotonic.markNow()
                 var lastProgressiveMark = TimeSource.Monotonic.markNow()
-                for (sc in scripts) {
+                suspendOrRunList@ for (sc in blockingScripts + deferScripts) {
                     if (stopRequested.load()) {
                         abortedOrStopped = true
                         break
@@ -631,6 +787,13 @@ class WebViewWorkerRuntime(
                     events.dispatchSimpleEvent(parsedDoc, "DOMContentLoaded", bubbles = true, cancelable = false)
                 } catch (t: Throwable) {
                     onJavaScriptError(formatJsThrowable(t))
+                }
+            }
+
+            if (enableJavaScript && !stopRequested.load() && asyncScripts.isNotEmpty()) {
+                for (sc in asyncScripts) {
+                    if (stopRequested.load()) break
+                    executeScriptElement(sc)
                 }
             }
 
@@ -735,7 +898,10 @@ class WebViewWorkerRuntime(
         val prevCurrentScript = engine.document.currentScript
         engine.document.currentScript = scriptEl
         try {
-            val preprocessed = NjsEs6Preprocessor.preprocess(rawCode)
+            val cacheKey = "v${NjsEs6Preprocessor.PREPROCESSOR_VERSION}:${NjsSha256Hasher.sha256Hex(rawCode)}"
+            val preprocessedHit = preprocessedScriptCache.containsKey(cacheKey)
+            val preprocessed = preprocessScript(rawCode)
+            devToolsAgent.onScriptExecuted(sourceId, rawCode, isInline = srcAttr.isNullOrEmpty(), cacheHit = preprocessedHit)
             if (stopRequested.load()) return
             val s = Scope(global)
             val compiled = global.compiler?.compile(preprocessed, sourceId, false)
@@ -745,7 +911,7 @@ class WebViewWorkerRuntime(
                 scheduler.drainMicrotasks()
             }
         } catch (t: Throwable) {
-            onJavaScriptError(formatJsThrowable(t))
+            emitJsError(formatJsThrowable(t))
         } finally {
             engine.document.currentScript = prevCurrentScript
         }
@@ -761,8 +927,7 @@ class WebViewWorkerRuntime(
     private fun pumpAndRenderDirtyTiles(deltaMs: Float): List<AlienDirtyTile> {
         pumpCycle(deltaMs, pumpIterations = 3)
         refreshFaviconIfChanged(forceNotify = false)
-        engine.ensureLayoutSynced()
-        return engine.renderAndConsumeDirtyTiles(fullFrame = false)
+        return renderDirtyTiles()
     }
 
     private fun refreshFaviconIfChanged(forceNotify: Boolean = false) {

@@ -2,17 +2,15 @@ package com.nexustools.genericui.ext.svg
 
 import com.nexustools.genericui.style.color.RgbaColor
 import kotlin.math.abs
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SvgDocumentAndMutationTest {
+@JestSuite
+val svgDocumentAndMutationSuite: JestSuiteNode = jestSuite("SvgDocumentAndMutationTest") {
 
-    @Test
-    fun parseFullSvgDocumentQueryAndRoundTrip() {
+    it("parseFullSvgDocumentQueryAndRoundTrip") {
+
         val markup = """
             <svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 120 60" preserveAspectRatio="xMinYMid meet">
               <defs>
@@ -35,60 +33,63 @@ class SvgDocumentAndMutationTest {
         """.trimIndent()
 
         val svg = Svg.fromXml(markup)
-        assertEquals(240f, svg.svgWidth)
-        assertEquals(120f, svg.svgHeight)
-        assertEquals(SvgViewBox(0f, 0f, 120f, 60f), svg.viewBox)
-        assertEquals(
-            SvgPreserveAspectRatio(SvgPreserveAspectRatio.Align.X_MIN_Y_MID, SvgPreserveAspectRatio.MeetOrSlice.MEET),
-            svg.preserveAspectRatio
-        )
+        expect(svg.svgWidth).toEqual(240f)
+        expect(svg.svgHeight).toEqual(120f)
+        expect(svg.viewBox).toEqual(SvgViewBox(0f, 0f, 120f, 60f))
+        expect(svg.preserveAspectRatio).toEqual(SvgPreserveAspectRatio(SvgPreserveAspectRatio.Align.X_MIN_Y_MID, SvgPreserveAspectRatio.MeetOrSlice.MEET))
 
-        val grad = assertIs<SvgLinearGradient>(svg.findById("bg-grad"))
-        assertEquals(2, grad.stops.size)
-        assertEquals(RgbaColor(255, 0, 0, 255), grad.stops[0].color)
-        assertEquals(1f, grad.stops[1].offset)
-        assertEquals(0, grad.stops[1].color.r)
-        assertEquals(255, grad.stops[1].color.b)
-        assertTrue(abs(grad.stops[1].opacity - 0.5f) < 0.02f || grad.stops[1].color.a in 126..129)
+        val grad = (svg.findById("bg-grad")).also { expect(it is SvgLinearGradient).toBe(true) } as SvgLinearGradient
+        expect(grad.stops.size).toEqual(2)
+        expect(grad.stops[0].color).toEqual(RgbaColor(255, 0, 0, 255))
+        expect(grad.stops[1].offset).toEqual(1f)
+        expect(grad.stops[1].color.r).toEqual(0)
+        expect(grad.stops[1].color.b).toEqual(255)
+        expect(abs(grad.stops[1].opacity - 0.5f) < 0.02f || grad.stops[1].color.a in 126..129).toBe(true)
 
-        assertNotNull(svg.findById("half-clip"))
-        val layer = assertIs<SvgGroup>(svg.querySelector("g.scene.primary"))
-        assertEquals(2, layer.transformList.size)
+        expect(svg.findById("half-clip")).toBeNotNull()
+        val layer = (svg.querySelector("g.scene.primary")).also { expect(it is SvgGroup).toBe(true) } as SvgGroup
+        expect(layer.transformList.size).toEqual(2)
 
-        val hero = assertIs<SvgRect>(svg.querySelector("g > rect.card#hero-box"))
-        assertEquals(2f, hero.x)
-        assertEquals("bg-grad", assertIs<SvgPaint.GradientRef>(hero.fill).cleanId)
-        assertEquals("half-clip", hero.clipPathId)
+        val hero = (svg.querySelector("g > rect.card#hero-box")).also { expect(it is SvgRect).toBe(true) } as SvgRect
+        expect(hero.x).toEqual(2f)
+        expect(hero.fill is SvgPaint.GradientRef).toBe(true)
+        expect((hero.fill as SvgPaint.GradientRef).cleanId).toEqual("bg-grad")
+        expect(hero.clipPathId).toEqual("half-clip")
 
-        val badge = assertIs<SvgCircle>(svg.querySelector(".badge"))
-        assertEquals(SvgPaint.SolidColor(RgbaColor(0, 255, 0, 255)), badge.fill)
-        assertEquals(2f, badge.strokeWidth)
+        val badge = (svg.querySelector(".badge")).also { expect(it is SvgCircle).toBe(true) } as SvgCircle
+        expect(badge.fill).toEqual(SvgPaint.SolidColor(RgbaColor(0, 255, 0, 255)))
+        expect(badge.strokeWidth).toEqual(2f)
 
-        val curve = assertIs<SvgPath>(svg.findById("curve"))
-        assertTrue(curve.commands.size >= 4)
+        val curve = (svg.findById("curve")).also { expect(it is SvgPath).toBe(true) } as SvgPath
+        expect(curve.commands.size >= 4).toBe(true)
 
-        val label = assertIs<SvgText>(svg.findById("label"))
-        assertEquals("HI", label.text)
-        assertEquals(14f, label.fontSize)
-        assertEquals("middle", label.textAnchor)
+        val label = (svg.findById("label")).also { expect(it is SvgText).toBe(true) } as SvgText
+        expect(label.text).toEqual("HI")
+        expect(label.fontSize).toEqual(14f)
+        expect(label.textAnchor).toEqual("middle")
 
-        val use = assertIs<SvgUse>(svg.findById("dup"))
-        assertEquals("badge-dot", use.targetId)
-        assertEquals(15f, use.x)
+        val use = (svg.findById("dup")).also { expect(it is SvgUse).toBe(true) } as SvgUse
+        expect(use.targetId).toEqual("badge-dot")
+        expect(use.x).toEqual(15f)
 
-        assertEquals(2, svg.querySelectorAll(".shape").size)
-        assertEquals(2, svg.queryByTag("rect").size)
+        expect(svg.querySelectorAll(".shape").size).toEqual(2)
+        expect(svg.queryByTag("rect").size).toEqual(2)
 
         val xml = svg.toXml(pretty = true)
         val reparsed = Svg.fromXml(xml)
-        assertEquals(svg.viewBox, reparsed.viewBox)
-        assertEquals("HI", assertIs<SvgText>(reparsed.findById("label")).text)
-        assertEquals(2, assertIs<SvgLinearGradient>(reparsed.findById("bg-grad")).stops.size)
-        assertIs<SvgRect>(reparsed.findById("hero-box"))
+        expect(reparsed.viewBox).toEqual(svg.viewBox)
+        val reparsedLabel = reparsed.findById("label")
+        expect(reparsedLabel is SvgText).toBe(true)
+        expect((reparsedLabel as SvgText).text).toEqual("HI")
+        val reparsedGrad = reparsed.findById("bg-grad")
+        expect(reparsedGrad is SvgLinearGradient).toBe(true)
+        expect((reparsedGrad as SvgLinearGradient).stops.size).toEqual(2)
+        expect(reparsed.findById("hero-box") is SvgRect).toBe(true)
     }
 
-    @Test
-    fun liveDomMutationsTrackSceneDirtyAndTransformInverse() {
+
+    it("liveDomMutationsTrackSceneDirtyAndTransformInverse") {
+
         val svg = Svg(viewBox = SvgViewBox(0f, 0f, 100f, 100f))
         val group = SvgGroup()
         val circle = SvgCircle(cx = 20f, cy = 30f, r = 10f).apply { id = "dot" }
@@ -100,41 +101,44 @@ class SvgDocumentAndMutationTest {
         val v0 = svg.sceneVersion
 
         circle.cx = 40f
-        assertEquals(v0 + 1, svg.sceneVersion)
-        assertEquals(1, dirtyCount)
+        expect(svg.sceneVersion).toEqual(v0 + 1)
+        expect(dirtyCount).toEqual(1)
 
         circle.classList.add("highlighted")
-        assertEquals(v0 + 2, svg.sceneVersion)
+        expect(svg.sceneVersion).toEqual(v0 + 2)
 
         group.transformList.add(SvgTransform.Translate(15f, -5f))
         group.transformList.add(SvgTransform.Rotate(90f))
-        assertEquals(v0 + 4, svg.sceneVersion)
+        expect(svg.sceneVersion).toEqual(v0 + 4)
 
         val composed = SvgTransform.composeMatrix(group.transformList)
         val mapped = composed.mapPoint(SvgPoint(10f, 0f))
         val inverse = composed.inverse()
-        assertNotNull(inverse)
+        expect(inverse).toBeNotNull(); if (inverse == null) throw AssertionError("Expected inverse to be non-null")
         val roundTrip = inverse.mapPoint(mapped)
-        assertTrue(abs(roundTrip.x - 10f) < 1e-3f)
-        assertTrue(abs(roundTrip.y - 0f) < 1e-3f)
+        expect(abs(roundTrip.x - 10f) < 1e-3f).toBe(true)
+        expect(abs(roundTrip.y - 0f) < 1e-3f).toBe(true)
 
         val path = SvgPath("M 0 0 L 10 0 L 10 10 Z").apply { id = "tri" }
         svg.addChild(path)
         path.d = "M 0 0 H 20 V 20 Z"
-        assertTrue(path.commands.size >= 4)
+        expect(path.commands.size >= 4).toBe(true)
 
         svg.removeChild(path)
-        assertNull(svg.findById("tri"))
+        expect(svg.findById("tri")).toBeNull()
+
     }
 
-    @Test
-    fun parseSvgColorsAndTransformsAllVariants() {
-        assertEquals(RgbaColor(255, 0, 170, 255), SvgColorParser.parse("#f0a"))
-        assertEquals(RgbaColor(17, 34, 51, 136), SvgColorParser.parse("#11223388"))
-        assertEquals(RgbaColor(255, 0, 0, 255), SvgColorParser.parse("hsl(0, 100%, 50%)"))
-        assertEquals(RgbaColor(255, 0, 0, 255), SvgColorParser.parse("crimson".let { "red" }))
-        assertEquals(RgbaColor(0, 0, 0, 0), SvgColorParser.parse("transparent"))
-        assertEquals(SvgPaint.None, SvgPaint.parse("none"))
-        assertEquals(SvgPaint.CurrentColor, SvgPaint.parse("currentColor"))
+
+    it("parseSvgColorsAndTransformsAllVariants") {
+
+        expect(SvgColorParser.parse("#f0a")).toEqual(RgbaColor(255, 0, 170, 255))
+        expect(SvgColorParser.parse("#11223388")).toEqual(RgbaColor(17, 34, 51, 136))
+        expect(SvgColorParser.parse("hsl(0, 100%, 50%)")).toEqual(RgbaColor(255, 0, 0, 255))
+        expect(SvgColorParser.parse("crimson".let { "red" })).toEqual(RgbaColor(255, 0, 0, 255))
+        expect(SvgColorParser.parse("transparent")).toEqual(RgbaColor(0, 0, 0, 0))
+        expect(SvgPaint.parse("none")).toEqual(SvgPaint.None)
+        expect(SvgPaint.parse("currentColor")).toEqual(SvgPaint.CurrentColor)
+
     }
 }

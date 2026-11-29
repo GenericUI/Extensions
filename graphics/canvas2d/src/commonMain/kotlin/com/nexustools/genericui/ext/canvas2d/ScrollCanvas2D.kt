@@ -13,6 +13,7 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.nativeimpl.media.ScrollCanvas2DNativeImpl
+import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.roundToInt
 
 /**
@@ -108,11 +109,14 @@ open class ScrollCanvas2D(
             setContentSize(currentContentWidth, value)
         }
 
-    var scrollX: Int = 0
-        private set
+    private var scrollXState: Int = 0
+    private var scrollYState: Int = 0
 
-    var scrollY: Int = 0
-        private set
+    override val scrollX: Int
+        get() = scrollXState
+
+    override val scrollY: Int
+        get() = scrollYState
 
     val maxScrollX: Int
         get() = (currentContentWidth - currentViewportWidth).coerceAtLeast(0)
@@ -144,8 +148,8 @@ open class ScrollCanvas2D(
 
     init {
         htmlTag = "genericui:scrollcanvas2d"
-        widthPx = currentViewportWidth
-        heightPx = currentViewportHeight
+        style.width = CssLength.px(currentViewportWidth)
+        style.height = CssLength.px(currentViewportHeight)
 
         addChild(viewportCanvas)
         addChild(rightScrollBar)
@@ -180,11 +184,11 @@ open class ScrollCanvas2D(
         currentContentWidth = safeW
         currentContentHeight = safeH
 
-        val clampedX = scrollX.coerceIn(0, maxScrollX)
-        val clampedY = scrollY.coerceIn(0, maxScrollY)
-        val scrollChanged = clampedX != scrollX || clampedY != scrollY
-        scrollX = clampedX
-        scrollY = clampedY
+        val clampedX = scrollXState.coerceIn(0, maxScrollX)
+        val clampedY = scrollYState.coerceIn(0, maxScrollY)
+        val scrollChanged = clampedX != scrollXState || clampedY != scrollYState
+        scrollXState = clampedX
+        scrollYState = clampedY
 
         syncScrollBarRangesAndValues()
         activeScrollNative()?.let { impl ->
@@ -206,16 +210,16 @@ open class ScrollCanvas2D(
         val changed = safeW != currentViewportWidth || safeH != currentViewportHeight
         currentViewportWidth = safeW
         currentViewportHeight = safeH
-        widthPx = safeW
-        heightPx = safeH
-        viewportCanvas.widthPx = safeW
-        viewportCanvas.heightPx = safeH
+        style.width = CssLength.px(safeW)
+        style.height = CssLength.px(safeH)
+        viewportCanvas.style.width = CssLength.px(safeW)
+        viewportCanvas.style.height = CssLength.px(safeH)
 
-        val clampedX = scrollX.coerceIn(0, maxScrollX)
-        val clampedY = scrollY.coerceIn(0, maxScrollY)
-        val scrollChanged = clampedX != scrollX || clampedY != scrollY
-        scrollX = clampedX
-        scrollY = clampedY
+        val clampedX = scrollXState.coerceIn(0, maxScrollX)
+        val clampedY = scrollYState.coerceIn(0, maxScrollY)
+        val scrollChanged = clampedX != scrollXState || clampedY != scrollYState
+        scrollXState = clampedX
+        scrollYState = clampedY
 
         syncScrollBarRangesAndValues()
         activeScrollNative()?.let { impl ->
@@ -234,9 +238,9 @@ open class ScrollCanvas2D(
     fun scrollTo(x: Int, y: Int) {
         val targetX = x.coerceIn(0, maxScrollX)
         val targetY = y.coerceIn(0, maxScrollY)
-        val changed = targetX != scrollX || targetY != scrollY
-        scrollX = targetX
-        scrollY = targetY
+        val changed = targetX != scrollXState || targetY != scrollYState
+        scrollXState = targetX
+        scrollYState = targetY
         syncScrollBarRangesAndValues()
         activeScrollNative()?.setScrollPosition(scrollX, scrollY)
         if (changed) {
@@ -372,9 +376,9 @@ open class ScrollCanvas2D(
         impl.setOnScrollListener { newScrollX, newScrollY ->
             val clampedX = newScrollX.coerceIn(0, maxScrollX)
             val clampedY = newScrollY.coerceIn(0, maxScrollY)
-            if (clampedX != scrollX || clampedY != scrollY) {
-                scrollX = clampedX
-                scrollY = clampedY
+            if (clampedX != scrollXState || clampedY != scrollYState) {
+                scrollXState = clampedX
+                scrollYState = clampedY
                 syncScrollBarRangesAndValues()
                 dispatchScrollChanged()
             }

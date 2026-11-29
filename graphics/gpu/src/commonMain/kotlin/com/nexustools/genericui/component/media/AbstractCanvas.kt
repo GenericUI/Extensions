@@ -3,6 +3,7 @@ package com.nexustools.genericui.component.media
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.ext.gpu.VBlankWatcher
 import com.nexustools.genericui.nativeimpl.media.AbstractCanvasNativeImpl
+import kotlin.math.roundToInt
 
 /**
  * Abstract base class for all GenericUI hardware-accelerated canvases:
@@ -27,10 +28,14 @@ abstract class AbstractCanvas<C> : AbstractComponent() {
         }
 
     val surfaceWidth: Int
-        get() = typedCanvasNative()?.getSurfaceWidth() ?: widthPx ?: 0
+        get() = typedCanvasNative()?.getSurfaceWidth()
+            ?: style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
 
     val surfaceHeight: Int
-        get() = typedCanvasNative()?.getSurfaceHeight() ?: heightPx ?: 0
+        get() = typedCanvasNative()?.getSurfaceHeight()
+            ?: style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: 0
 
     val devicePixelRatio: Float
         get() = typedCanvasNative()?.getDevicePixelRatio() ?: 1f

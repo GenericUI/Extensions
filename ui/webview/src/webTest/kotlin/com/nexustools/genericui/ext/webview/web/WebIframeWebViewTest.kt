@@ -5,58 +5,61 @@ import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewEngineType
 import com.nexustools.genericui.ext.webview.WebViewExtension
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebIframeWebViewTest {
+@JestSuite
+val webIframeWebViewSuite: JestSuiteNode = jestSuite("WebIframeWebViewTest") {
 
-    @Test
-    fun testWebIframeEngineTypeAndElementTag() {
+    it("testWebIframeEngineTypeAndElementTag") {
+
         WebWebViewExtensionProvider.install()
-        assertEquals(WebViewEngineType.WEB_IFRAME, WebViewExtension.activeEngineType)
-        assertFalse(WebViewExtension.activeEngineType.usesNjsJitRuntime)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.WEB_IFRAME)
+        expect(WebViewExtension.activeEngineType.usesNjsJitRuntime).toBe(false)
 
         val impl = WebNativeIframeWebViewImpl()
-        assertEquals("iframe", impl.nativeWidget.tagName)
-        assertTrue(impl.nativeWidget.enumClasses.contains("webview-iframe"))
+        expect(impl.nativeWidget.tagName).toEqual("iframe")
+        expect(impl.nativeWidget.enumClasses.contains("webview-iframe")).toBe(true)
+
     }
 
-    @Test
-    fun testIframeUrlNavigationAndHistory() {
+
+    it("testIframeUrlNavigationAndHistory") {
+
         WebWebViewExtensionProvider.install()
         val impl = WebNativeIframeWebViewImpl()
         val finishedUrls = ArrayList<String>()
         impl.setOnPageFinished { finishedUrls.add(it) }
 
-        assertFalse(impl.canGoBack())
-        assertFalse(impl.canGoForward())
+        expect(impl.canGoBack()).toBe(false)
+        expect(impl.canGoForward()).toBe(false)
 
         impl.loadUrl("https://example.com/page1")
-        assertEquals("https://example.com/page1", impl.getUrl())
-        assertEquals("https://example.com/page1", impl.nativeWidget.getAttribute("src"))
+        expect(impl.getUrl()).toEqual("https://example.com/page1")
+        expect(impl.nativeWidget.getAttribute("src")).toEqual("https://example.com/page1")
 
         impl.loadUrl("https://example.com/page2")
-        assertEquals("https://example.com/page2", impl.getUrl())
-        assertTrue(impl.canGoBack())
-        assertFalse(impl.canGoForward())
+        expect(impl.getUrl()).toEqual("https://example.com/page2")
+        expect(impl.canGoBack()).toBe(true)
+        expect(impl.canGoForward()).toBe(false)
 
         impl.goBack()
-        assertEquals("https://example.com/page1", impl.getUrl())
-        assertEquals("https://example.com/page1", impl.nativeWidget.getAttribute("src"))
-        assertFalse(impl.canGoBack())
-        assertTrue(impl.canGoForward())
+        expect(impl.getUrl()).toEqual("https://example.com/page1")
+        expect(impl.nativeWidget.getAttribute("src")).toEqual("https://example.com/page1")
+        expect(impl.canGoBack()).toBe(false)
+        expect(impl.canGoForward()).toBe(true)
 
         impl.goForward()
-        assertEquals("https://example.com/page2", impl.getUrl())
-        assertEquals("https://example.com/page2", impl.nativeWidget.getAttribute("src"))
-        assertEquals(4, finishedUrls.size)
+        expect(impl.getUrl()).toEqual("https://example.com/page2")
+        expect(impl.nativeWidget.getAttribute("src")).toEqual("https://example.com/page2")
+        expect(finishedUrls.size).toEqual(4)
+
     }
 
-    @Test
-    fun testIframeSrcdocScriptEvaluationAndBidirectionalBridge() {
+
+    it("testIframeSrcdocScriptEvaluationAndBidirectionalBridge") {
+
         WebWebViewExtensionProvider.install()
         val impl = WebNativeIframeWebViewImpl()
 
@@ -93,40 +96,43 @@ class WebIframeWebViewTest {
             baseUrl = "https://app.local/frame.html"
         )
 
-        assertEquals("https://app.local/frame.html", impl.getUrl())
-        assertTrue(impl.nativeWidget.getAttribute("srcdoc")?.contains("Iframe Test") == true)
-        assertTrue(consoleLogs.any { it.message.contains("iframe inline script running") })
-        assertTrue(receivedMessages.contains("iframe-ready"))
-        assertTrue(jsErrors.isEmpty())
+        expect(impl.getUrl()).toEqual("https://app.local/frame.html")
+        expect(impl.nativeWidget.getAttribute("srcdoc")?.contains("Iframe Test") == true).toBe(true)
+        expect(consoleLogs.any { it.message.contains("iframe inline script running") }).toBe(true)
+        expect(receivedMessages.contains("iframe-ready")).toBe(true)
+        expect(jsErrors.isEmpty()).toBe(true)
 
         var statusText: String? = null
         impl.evaluateJavascript("document.getElementById('status').textContent") { statusText = it }
-        assertEquals("formatted:42", statusText)
+        expect(statusText).toEqual("formatted:42")
 
         var mathRes: String? = null
         impl.evaluateJavascript("6 * 7") { mathRes = it }
-        assertEquals("42", mathRes)
+        expect(mathRes).toEqual("42")
 
         var guestRes: String? = null
         impl.callCommunicationFunction("guestReverse", "abcde") { guestRes = it }
-        assertEquals("edcba", guestRes)
+        expect(guestRes).toEqual("edcba")
 
         // Verify disabled JS config blocks evaluation
         val disabledImpl = WebNativeIframeWebViewImpl(WebViewConfig(enableJavaScript = false))
         var blockedRes: String? = "non-null"
         disabledImpl.evaluateJavascript("1 + 1") { blockedRes = it }
-        assertNull(blockedRes)
+        expect(blockedRes).toBeNull()
+
     }
 
-    @Test
-    fun testHighLevelWebViewComponentWithWebIframeProvider() {
+
+    it("testHighLevelWebViewComponentWithWebIframeProvider") {
+
         WebWebViewExtensionProvider.install()
         val webView = WebView()
-        assertEquals(WebViewEngineType.WEB_IFRAME, webView.engineType)
+        expect(webView.engineType).toEqual(WebViewEngineType.WEB_IFRAME)
 
         webView.registerCommunicationFunction("ping") { "pong:$it" }
         var evalOut: String? = null
         webView.evaluateJavascript("window.genericUi.call('ping', 'web')") { evalOut = it }
-        assertEquals("pong:web", evalOut)
+        expect(evalOut).toEqual("pong:web")
+
     }
 }

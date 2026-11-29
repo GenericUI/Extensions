@@ -77,10 +77,13 @@ abstract class IosAbstractCanvasImpl<C>(
 
     private fun ensureDisplayLinkStarted() {
         if (displayLink != null) {
-            runCatching { displayLink?.paused = false }
+            try {
+                displayLink?.paused = false
+            } catch (_: Throwable) {
+            }
             return
         }
-        runCatching {
+        try {
             val target = DisplayLinkTarget { ts -> onDisplayLinkTick(ts) }.also {
                 displayLinkTarget = it
             }
@@ -90,13 +93,15 @@ abstract class IosAbstractCanvasImpl<C>(
             )
             link.addToRunLoop(NSRunLoop.mainRunLoop, forMode = NSRunLoopCommonModes)
             displayLink = link
+        } catch (_: Throwable) {
         }
     }
 
     private fun stopDisplayLink() {
-        runCatching {
+        try {
             displayLink?.paused = true
             displayLink?.invalidate()
+        } catch (_: Throwable) {
         }
         displayLink = null
         displayLinkTarget = null

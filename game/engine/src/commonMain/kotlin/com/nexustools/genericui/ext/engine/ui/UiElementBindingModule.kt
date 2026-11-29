@@ -3,14 +3,16 @@ package com.nexustools.genericui.ext.engine.ui
 import com.nexustools.genericui.component.content.ImageView
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.css.CssPosition
+import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.enums.css.CssVisibility
 import com.nexustools.genericui.ext.engine.scene.EntityBehavior
 import com.nexustools.genericui.ext.engine.scene.SceneEntity
 import com.nexustools.genericui.ext.engine.svg.Skeleton2D
-import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
-import com.nexustools.genericui.style.transition.CssTransform2D
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -22,8 +24,8 @@ import kotlin.math.roundToInt
  */
 class UiElementBindingModule(
     val component: AbstractComponent,
-    var widthPx: Int? = component.widthPx,
-    var heightPx: Int? = component.heightPx,
+    var widthPx: Int? = component.style.width?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt(),
+    var heightPx: Int? = component.style.height?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt(),
     var backgroundColor: RgbaColor? = null,
     var opacity: Float = 1.0f,
     var useMarginPositioning: Boolean = false,
@@ -73,41 +75,39 @@ class UiElementBindingModule(
             lastSyncExecutedOnUiThread = GenericUiThreading.isOnUiThread()
             uiSyncCount++
 
-            val style = component.getStyle()
+            val style = component.style
             if (useMarginPositioning) {
-                component.setMargin(EdgeInsets(top = y.roundToInt(), left = x.roundToInt()))
+                style.margin = CssEdgeLengths.px(
+                    topPx = y.roundToInt(),
+                    rightPx = 0,
+                    bottomPx = 0,
+                    leftPx = x.roundToInt()
+                )
             } else {
-                style.setPosition(CssPosition.ABSOLUTE)
-                style.setLeft(CssLength.px(x))
-                style.setTop(CssLength.px(y))
+                style.position = CssPosition.ABSOLUTE
+                style.left = CssLength.px(x)
+                style.top = CssLength.px(y)
             }
 
             if (targetW != null) {
-                component.widthPx = targetW
-                style.setWidthPx(targetW)
+                style.width = CssLength.px(targetW)
             }
             if (targetH != null) {
-                component.heightPx = targetH
-                style.setHeightPx(targetH)
+                style.height = CssLength.px(targetH)
             }
             if (targetBg != null) {
-                style.setBackgroundColor(targetBg)
+                style.backgroundColor = targetBg
             }
             if (syncRotationAndScale) {
-                style.setTransform(
-                    CssTransform2D(
-                        translateX = 0f,
-                        translateY = 0f,
-                        scaleX = sx,
-                        scaleY = sy,
-                        rotateDeg = rotDeg
-                    )
+                style.transform = CssTransform.of(
+                    CssTransformOp.Scale(sx, sy),
+                    CssTransformOp.Rotate(CssLength.deg(rotDeg))
                 )
             }
-            component.opacity = targetOpacity
+            style.opacity = targetOpacity
             if (syncVisibility) {
                 component.isVisible = active
-                style.setVisibility(if (active) CssVisibility.VISIBLE else CssVisibility.HIDDEN)
+                style.visibility = if (active) CssVisibility.VISIBLE else CssVisibility.HIDDEN
             }
             if (svgDataUri != null && component is ImageView) {
                 component.sourceUrl = svgDataUri

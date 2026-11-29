@@ -162,7 +162,7 @@ class AndroidPipSourceRectTracker(
 
     private fun resolveComponentView(component: AbstractComponent?): View? {
         if (component == null) return null
-        val impl = runCatching { component.ensureNativeImpl() }.getOrNull() as? AndroidBaseNativeImpl
+        val impl = try { component.ensureNativeImpl() } catch (_: Throwable) { null } as? AndroidBaseNativeImpl
         return impl?.nativeWidget?.androidView
     }
 
@@ -187,13 +187,13 @@ class AndroidPipSourceRectTracker(
     private fun detachVtoListeners() {
         val savedVto = observedVto
         if (savedVto != null && savedVto.isAlive) {
-            runCatching { savedVto.removeOnScrollChangedListener(scrollChangedListener) }
-            runCatching { savedVto.removeOnGlobalLayoutListener(globalLayoutListener) }
+            try { savedVto.removeOnScrollChangedListener(scrollChangedListener) } catch (_: Throwable) {}
+            try { savedVto.removeOnGlobalLayoutListener(globalLayoutListener) } catch (_: Throwable) {}
         }
         val currentVto = observedView?.viewTreeObserver
         if (currentVto != null && currentVto !== savedVto && currentVto.isAlive) {
-            runCatching { currentVto.removeOnScrollChangedListener(scrollChangedListener) }
-            runCatching { currentVto.removeOnGlobalLayoutListener(globalLayoutListener) }
+            try { currentVto.removeOnScrollChangedListener(scrollChangedListener) } catch (_: Throwable) {}
+            try { currentVto.removeOnGlobalLayoutListener(globalLayoutListener) } catch (_: Throwable) {}
         }
         observedVto = null
     }
@@ -201,8 +201,8 @@ class AndroidPipSourceRectTracker(
     private fun detachObservedListeners() {
         detachVtoListeners()
         observedView?.let { v ->
-            runCatching { v.removeOnLayoutChangeListener(layoutChangeListener) }
-            runCatching { v.removeOnAttachStateChangeListener(attachStateListener) }
+            try { v.removeOnLayoutChangeListener(layoutChangeListener) } catch (_: Throwable) {}
+            try { v.removeOnAttachStateChangeListener(attachStateListener) } catch (_: Throwable) {}
         }
         observedView = null
     }
@@ -220,11 +220,11 @@ class AndroidPipSourceRectTracker(
     private fun detachFallbackListeners() {
         val savedVto = fallbackVto
         if (savedVto != null && savedVto.isAlive) {
-            runCatching { savedVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) }
+            try { savedVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) } catch (_: Throwable) {}
         }
         val currentVto = fallbackView?.viewTreeObserver
         if (currentVto != null && currentVto !== savedVto && currentVto.isAlive) {
-            runCatching { currentVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) }
+            try { currentVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) } catch (_: Throwable) {}
         }
         fallbackVto = null
         fallbackView = null

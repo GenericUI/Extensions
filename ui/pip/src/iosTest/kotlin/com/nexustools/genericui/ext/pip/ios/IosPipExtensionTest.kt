@@ -25,87 +25,87 @@ import platform.AVKit.AVPictureInPictureController
 import platform.CoreGraphics.CGRectMake
 import platform.QuartzCore.CALayer
 import platform.UIKit.UIView
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class IosPipExtensionTest {
-
-    private class TestVideoTargetComponent(
-        private val customView: UIView
-    ) : AbstractComponent("video-player") {
-        override fun createNativeImpl(factory: NativeFactory): NativeImpl<*> =
-            IosBaseNativeImpl(UikitViewHandle(customView), "video-player")
+private class TestVideoTargetComponent(
+    private val customView: UIView
+) : AbstractComponent("video-player") {
+    override fun createNativeImpl(factory: NativeFactory): NativeImpl<*> =
+        IosBaseNativeImpl(UikitViewHandle(customView), "video-player")
+}
+private class TestVideoFragment(
+    target: AbstractComponent
+) : Fragment() {
+    val pipHelper = FragmentPipHelper(this).apply {
+        pipTarget = target
     }
 
-    private class TestVideoFragment(
-        target: AbstractComponent
-    ) : Fragment() {
-        val pipHelper = FragmentPipHelper(this).apply {
-            pipTarget = target
-        }
-
-        init {
-            addChild(target)
-        }
+    init {
+        addChild(target)
     }
+}
 
-    private var savedFactory: NativeFactory? = null
+@JestSuite
+val iosPipExtensionSuite: JestSuiteNode = jestSuite("IosPipExtensionTest") {
+    var savedFactory: NativeFactory? = null
 
-    @BeforeTest
-    fun setUp() {
+    beforeEach {
+
         savedFactory = GenericUI.activeFactory
         Application.current?.dispose()
         UikitEnvironment.registeredKeyWindow = null
         UikitEnvironment.registeredRootViewController = null
         FragmentPipRegistry.clearForTest()
         PipRegistry.resetForTest()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Application.current?.dispose()
         UikitEnvironment.registeredKeyWindow = null
         UikitEnvironment.registeredRootViewController = null
         FragmentPipRegistry.clearForTest()
         PipRegistry.resetForTest()
         GenericUI.activeFactory = savedFactory
+
     }
 
-    @Test
-    fun iosPipProviderRegistersBackendAndReportsDeviceCapabilitiesSafely() {
+
+    it("iosPipProviderRegistersBackendAndReportsDeviceCapabilitiesSafely") {
+
         IosPipProvider.register()
         IosPipProvider.register()
-        assertTrue(PipRegistry.hasRegisteredFactory())
+        expect(PipRegistry.hasRegisteredFactory()).toBe(true)
 
         val backend = PipRegistry.createBackend()
-        assertNotNull(backend)
-        assertTrue(backend is IosPipBackend)
+        expect(backend).toBeNotNull(); if (backend == null) throw AssertionError("Expected backend to be non-null")
+        expect(backend is IosPipBackend).toBe(true)
 
-        val expectedSupported = runCatching {
+        val expectedSupported = try {
             AVPictureInPictureController.isPictureInPictureSupported()
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
 
         val caps = PipRegistry.capabilities()
-        assertEquals(expectedSupported, caps.isSupported)
-        assertFalse(caps.supportsInPlaceWindowPip)
-        assertFalse(caps.supportsCustomControlOverlay)
-        assertEquals(expectedSupported, caps.supportsAutoEnterOnBackground)
+        expect(caps.isSupported).toEqual(expectedSupported)
+        expect(caps.supportsInPlaceWindowPip).toBe(false)
+        expect(caps.supportsCustomControlOverlay).toBe(false)
+        expect(caps.supportsAutoEnterOnBackground).toEqual(expectedSupported)
         if (expectedSupported) {
-            assertEquals(setOf(PipContentType.VIDEO), caps.supportedContentTypes)
+            expect(caps.supportedContentTypes).toEqual(setOf(PipContentType.VIDEO))
         } else {
-            assertTrue(caps.supportedContentTypes.isEmpty())
+            expect(caps.supportedContentTypes.isEmpty()).toBe(true)
         }
+
     }
 
-    @Test
-    fun layerFinderDiscoversNestedAvPlayerLayerAndRejectsNonVideoComponents() {
+
+    it("layerFinderDiscoversNestedAvPlayerLayerAndRejectsNonVideoComponents") {
+
         IosPipProvider.register()
         val factory = IosNativeFactory()
         GenericUI.initialize(factory)
@@ -118,12 +118,12 @@ class IosPipExtensionTest {
         innerView.layer.addSublayer(intermediateLayer)
         outerView.addSubview(innerView)
 
-        assertSame(playerLayer, IosPipLayerFinder.findPlayerLayer(outerView))
-        assertSame(playerLayer, IosPipLayerFinder.findPlayerLayer(innerView.layer))
+        expect(IosPipLayerFinder.findPlayerLayer(outerView) === playerLayer).toBe(true)
+        expect(IosPipLayerFinder.findPlayerLayer(innerView.layer) === playerLayer).toBe(true)
 
         val plainView = UIView(CGRectMake(0.0, 0.0, 100.0, 100.0))
         plainView.layer.addSublayer(CALayer())
-        assertNull(IosPipLayerFinder.findPlayerLayer(plainView))
+        expect(IosPipLayerFinder.findPlayerLayer(plainView)).toBeNull()
 
         val videoTarget = TestVideoTargetComponent(outerView)
         val nonVideoButton = Button("Not a Video")
@@ -136,23 +136,25 @@ class IosPipExtensionTest {
         window.show(factory)
 
         val backend = IosPipBackend()
-        assertTrue(backend.supportsComponent(videoTarget))
-        assertFalse(backend.supportsComponent(nonVideoButton))
-        assertFalse(backend.supportsComponent(rootContainer))
+        expect(backend.supportsComponent(videoTarget)).toBe(true)
+        expect(backend.supportsComponent(nonVideoButton)).toBe(false)
+        expect(backend.supportsComponent(rootContainer)).toBe(false)
 
         // Unsupported non-video target must fail enterPip gracefully
         val nonVideoFragment = TestVideoFragment(Button("Static"))
         val nonVideoBackend = IosPipBackend()
         nonVideoBackend.attachHost(window, nonVideoFragment, nonVideoFragment.pipHelper)
-        assertFalse(nonVideoBackend.enterPip())
+        expect(nonVideoBackend.enterPip()).toBe(false)
         nonVideoBackend.detachHost()
 
         window.close()
         window.dispose()
+
     }
 
-    @Test
-    fun controllerDelegateTransitionsModeAndDistinguishesRestoreFromClose() {
+
+    it("controllerDelegateTransitionsModeAndDistinguishesRestoreFromClose") {
+
         IosPipProvider.register()
         val factory = IosNativeFactory()
         GenericUI.initialize(factory)
@@ -174,10 +176,17 @@ class IosPipExtensionTest {
         window.show(factory)
         fragment.pipHelper.bindWindow(window)
 
-        val supported = runCatching { AVPictureInPictureController.isPictureInPictureSupported() }.getOrDefault(false)
+        val supported = try {
+            AVPictureInPictureController.isPictureInPictureSupported()
+        } catch (_: Throwable) {
+            false
+        }
         val controller = if (supported) {
-            runCatching { AVPictureInPictureController(playerLayer = playerLayer) }.getOrNull()
-                ?.takeIf { (it as Any?) != null }
+            try {
+                AVPictureInPictureController(playerLayer = playerLayer)
+            } catch (_: Throwable) {
+                null
+            }?.takeIf { (it as Any?) != null }
         } else {
             null
         }
@@ -189,8 +198,8 @@ class IosPipExtensionTest {
             // Start -> Restore path should NOT trigger pauseOnCloseButton
             backend.controllerDelegate.pictureInPictureControllerWillStartPictureInPicture(controller)
             backend.controllerDelegate.pictureInPictureControllerDidStartPictureInPicture(controller)
-            assertTrue(backend.isInPipMode)
-            assertTrue(fragment.pipHelper.isInPipMode)
+            expect(backend.isInPipMode).toBe(true)
+            expect(fragment.pipHelper.isInPipMode).toBe(true)
 
             var completionResult: Boolean? = null
             backend.controllerDelegate.pictureInPictureController(
@@ -199,22 +208,22 @@ class IosPipExtensionTest {
                     completionResult = restored
                 }
             )
-            assertEquals(true, completionResult)
+            expect(completionResult).toEqual(true)
             backend.controllerDelegate.pictureInPictureControllerWillStopPictureInPicture(controller)
             backend.controllerDelegate.pictureInPictureControllerDidStopPictureInPicture(controller)
-            assertFalse(backend.isInPipMode)
-            assertFalse(fragment.pipHelper.isInPipMode)
-            assertEquals(0, pauseRequests)
+            expect(backend.isInPipMode).toBe(false)
+            expect(fragment.pipHelper.isInPipMode).toBe(false)
+            expect(pauseRequests).toEqual(0)
 
             // Start -> Close (no restoreUserInterface callback) SHOULD dispatch close -> onPauseRequested
             backend.controllerDelegate.pictureInPictureControllerWillStartPictureInPicture(controller)
             backend.controllerDelegate.pictureInPictureControllerDidStartPictureInPicture(controller)
-            assertTrue(backend.isInPipMode)
+            expect(backend.isInPipMode).toBe(true)
             backend.controllerDelegate.pictureInPictureControllerWillStopPictureInPicture(controller)
             backend.controllerDelegate.pictureInPictureControllerDidStopPictureInPicture(controller)
-            assertFalse(backend.isInPipMode)
-            assertEquals(1, pauseRequests)
-            assertEquals(listOf(true, false, true, false), modeChanges)
+            expect(backend.isInPipMode).toBe(false)
+            expect(pauseRequests).toEqual(1)
+            expect(modeChanges).toEqual(listOf(true, false, true, false))
             backend.detachHost()
         }
 
@@ -222,5 +231,6 @@ class IosPipExtensionTest {
         fragment.pipHelper.dispose()
         window.close()
         window.dispose()
+
     }
 }

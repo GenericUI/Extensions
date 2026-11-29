@@ -47,7 +47,7 @@ class AndroidScreenWakeLockImpl : ScreenWakeLockNativeImpl {
             val ctx = AndroidViewHandle.activeContext
             val activity = unwrapActivity(ctx)
             AndroidViewHandle.runOnMainThread {
-                runCatching {
+                try {
                     val window = activity?.window
                     if (window != null) {
                         if (targetEnabled) {
@@ -56,12 +56,13 @@ class AndroidScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         }
                     }
+                } catch (_: Throwable) {
                 }
             }
 
             if (targetEnabled) {
                 if (cpuWakeLock == null && ctx != null) {
-                    cpuWakeLock = runCatching {
+                    cpuWakeLock = try {
                         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                         pm?.newWakeLock(
                             PowerManager.PARTIAL_WAKE_LOCK,
@@ -69,18 +70,22 @@ class AndroidScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                         )?.apply {
                             setReferenceCounted(false)
                         }
-                    }.getOrNull()
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
-                runCatching {
+                try {
                     if (cpuWakeLock?.isHeld == false) {
                         cpuWakeLock?.acquire()
                     }
+                } catch (_: Throwable) {
                 }
             } else {
-                runCatching {
+                try {
                     if (cpuWakeLock?.isHeld == true) {
                         cpuWakeLock?.release()
                     }
+                } catch (_: Throwable) {
                 }
             }
         }

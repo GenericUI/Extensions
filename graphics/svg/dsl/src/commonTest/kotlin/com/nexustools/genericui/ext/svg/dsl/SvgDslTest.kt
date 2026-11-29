@@ -3,17 +3,16 @@ package com.nexustools.genericui.ext.svg.dsl
 import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.svg.*
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SvgDslTest {
+@JestSuite
+val svgDslSuite: JestSuiteNode = jestSuite("SvgDslTest") {
 
-    @Test
-    fun buildStandaloneSvgWithDefsTransformsAndRender() {
+    it("buildStandaloneSvgWithDefsTransformsAndRender") {
+
         val vector = buildSvg(width = 100f, height = 100f, id = "logo") {
             viewBox(0f, 0f, 100f, 100f)
             defs {
@@ -44,23 +43,24 @@ class SvgDslTest {
             }
         }
 
-        assertEquals(2, vector.defs.children.size)
-        assertIs<SvgCircle>(vector.findById("orb"))
-        assertIs<SvgPolygon>(vector.findById("tri"))
-
+        expect(vector.defs.children.size).toEqual(2)
+        expect(vector.findById("orb") is SvgCircle).toBe(true)
+        expect(vector.findById("tri") is SvgPolygon).toBe(true)
         val buf = vector.renderToImageBuffer(100, 100)
         // Left gradient clipped area vs clipped-out area at x = 90
-        assertTrue(buf.getPixel(5, 95).r > 200)
-        assertEquals(0, buf.getPixel(90, 95).a)
+        expect(buf.getPixel(5, 95).r > 200).toBe(true)
+        expect(buf.getPixel(90, 95).a).toEqual(0)
 
         // Green orb translated by (10, 10) from cx=20, cy=20 -> (30, 30)
-        assertTrue(buf.getPixel(30, 30).g > 240)
-        assertSame(vector.findById("orb"), vector.hitTest(30f, 30f, 100f, 100f))
-        assertNull(vector.hitTest(90f, 95f, 100f, 100f))
+        expect(buf.getPixel(30, 30).g > 240).toBe(true)
+        expect(vector.hitTest(30f, 30f, 100f, 100f) === vector.findById("orb")).toBe(true)
+        expect(vector.hitTest(90f, 95f, 100f, 100f)).toBeNull()
+
     }
 
-    @Test
-    fun mountSvgInsideGenericUiContainerDsl() {
+
+    it("mountSvgInsideGenericUiContainerDsl") {
+
         val container = buildDiv(id = "root") {
             svg(viewBox = SvgViewBox(0f, 0f, 50f, 50f), id = "inline-icon", widthPx = 50, heightPx = 50) {
                 path("M 5 5 L 45 5 L 45 45 Z", id = "wing") {
@@ -73,14 +73,14 @@ class SvgDslTest {
             }
         }
 
-        assertEquals(2, container.children.size)
-        val first = assertIs<Svg>(container.children[0])
-        assertEquals("inline-icon", first.id)
-        assertEquals(50, first.widthPx)
-        assertIs<SvgPath>(first.findById("wing"))
+        expect(container.children.size).toEqual(2)
+        val first = (container.children[0]).also { expect(it is Svg).toBe(true) } as Svg
+        expect(first.id).toEqual("inline-icon")
+        expect(first.style.width).toEqual(CssLength.px(50))
+        expect(first.findById("wing") is SvgPath).toBe(true)
+        val second = (container.children[1]).also { expect(it is Svg).toBe(true) } as Svg
+        val dot = (second.findById("dot")).also { expect(it is SvgCircle).toBe(true) } as SvgCircle
+        expect(dot.r).toEqual(8f)
 
-        val second = assertIs<Svg>(container.children[1])
-        val dot = assertIs<SvgCircle>(second.findById("dot"))
-        assertEquals(8f, dot.r)
     }
 }

@@ -1,9 +1,22 @@
 package com.nexustools.genericui.ext.alien
 
+import com.nexustools.genericui.enums.bootstrap.JustifyContent
+import com.nexustools.genericui.enums.css.CssAlignContent
 import com.nexustools.genericui.enums.css.CssBoxSizing
+import com.nexustools.genericui.enums.css.CssGridAutoFlow
+import com.nexustools.genericui.enums.css.CssJustifyItems
+import com.nexustools.genericui.enums.css.CssJustifySelf
+import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
-import com.nexustools.genericui.style.css.CssMathEvaluator
+import com.nexustools.genericui.style.css.CssGridArea
+import com.nexustools.genericui.style.css.CssGridLine
+import com.nexustools.genericui.style.css.CssGridPlacement
+import com.nexustools.genericui.style.css.CssGridRepeatCount
+import com.nexustools.genericui.style.css.CssGridTemplateAreas
+import com.nexustools.genericui.style.css.CssGridTrackList
+import com.nexustools.genericui.style.css.CssGridTrackSize
+import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -17,11 +30,18 @@ import kotlin.math.roundToInt
 internal object AlienGridLayoutSolver {
 
     private sealed class TrackSizeSpec {
-        data class FixedPx(val px: Float) : TrackSizeSpec()
-        data class Percent(val pct: Float) : TrackSizeSpec()
-        data class FlexFr(val fr: Float) : TrackSizeSpec()
-        data class MinMax(val minSpec: TrackSizeSpec, val maxSpec: TrackSizeSpec) : TrackSizeSpec()
-        data object Auto : TrackSizeSpec()
+        open val isAutoFit: Boolean = false
+        data class FixedPx(val px: Float, override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class Percent(val pct: Float, override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class FlexFr(val fr: Float, override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class MinMax(val minSpec: TrackSizeSpec, val maxSpec: TrackSizeSpec, override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class Auto(override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class MinContent(override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class MaxContent(override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data class FitContent(val limitSpec: TrackSizeSpec, override val isAutoFit: Boolean = false) : TrackSizeSpec()
+        data object CollapsedZero : TrackSizeSpec() {
+            override val isAutoFit: Boolean = true
+        }
     }
 
     private data class NamedArea(
@@ -81,17 +101,67 @@ internal object AlienGridLayoutSolver {
         val solution = solveGrid(engine, style, flowChildren, contentW, contentH, gapRow, gapCol)
 
         val colOffsets = IntArray(solution.colWidths.size)
-        var cx = 0
+        val activeCols = solution.colWidths.count { it > 0 }.coerceAtLeast(1)
+        val effectiveGridW = solution.colWidths.sum() + gapCol * (activeCols - 1).coerceAtLeast(0)
+        val freeGridW = (contentW - effectiveGridW).coerceAtLeast(0)
+        var cxStart = 0
+        var extraColGap = 0f
+        if (freeGridW > 0) {
+            when (style.justifyContent) {
+                JustifyContent.CENTER -> cxStart = freeGridW / 2
+                JustifyContent.END -> cxStart = freeGridW
+                JustifyContent.BETWEEN -> if (activeCols > 1) extraColGap = freeGridW.toFloat() / (activeCols - 1)
+                JustifyContent.AROUND -> {
+                    val step = freeGridW.toFloat() / activeCols
+                    cxStart = (step * 0.5f).roundToInt()
+                    extraColGap = step
+                }
+                JustifyContent.EVENLY -> {
+                    val step = freeGridW.toFloat() / (activeCols + 1)
+                    cxStart = step.roundToInt()
+                    extraColGap = step
+                }
+                else -> {}
+            }
+        }
+        var cx = cxStart.toFloat()
         for (c in solution.colWidths.indices) {
-            colOffsets[c] = cx
-            cx += solution.colWidths[c] + gapCol
+            colOffsets[c] = cx.roundToInt()
+            if (solution.colWidths[c] > 0) {
+                cx += solution.colWidths[c] + gapCol + extraColGap
+            }
         }
 
         val rowOffsets = IntArray(solution.rowHeights.size)
-        var cy = 0
+        val activeRows = solution.rowHeights.count { it > 0 }.coerceAtLeast(1)
+        val effectiveGridH = solution.rowHeights.sum() + gapRow * (activeRows - 1).coerceAtLeast(0)
+        val freeGridH = (contentH - effectiveGridH).coerceAtLeast(0)
+        var cyStart = 0
+        var extraRowGap = 0f
+        if (freeGridH > 0) {
+            when (style.alignContent) {
+                CssAlignContent.CENTER -> cyStart = freeGridH / 2
+                CssAlignContent.FLEX_END -> cyStart = freeGridH
+                CssAlignContent.SPACE_BETWEEN -> if (activeRows > 1) extraRowGap = freeGridH.toFloat() / (activeRows - 1)
+                CssAlignContent.SPACE_AROUND -> {
+                    val step = freeGridH.toFloat() / activeRows
+                    cyStart = (step * 0.5f).roundToInt()
+                    extraRowGap = step
+                }
+                CssAlignContent.SPACE_EVENLY -> {
+                    val step = freeGridH.toFloat() / (activeRows + 1)
+                    cyStart = step.roundToInt()
+                    extraRowGap = step
+                }
+                else -> {}
+            }
+        }
+        var cy = cyStart.toFloat()
         for (r in solution.rowHeights.indices) {
-            rowOffsets[r] = cy
-            cy += solution.rowHeights[r] + gapRow
+            rowOffsets[r] = cy.roundToInt()
+            if (solution.rowHeights[r] > 0) {
+                cy += solution.rowHeights[r] + gapRow + extraRowGap
+            }
         }
 
         for (item in solution.items) {
@@ -126,7 +196,7 @@ internal object AlienGridLayoutSolver {
                 val p = engine.resolveCssDimensionPx(w, availItemW, cs.fontSizePx)
                 if (p != null && cs.boxSizing == CssBoxSizing.CONTENT_BOX) p + padBorderH else p
             }
-            val jMode = if (cs.justifySelf != "auto") cs.justifySelf else style.justifyItems
+            val jMode = if (cs.justifySelf != CssJustifySelf.AUTO) cs.justifySelf.cssValue else style.justifyItems.cssValue
             val finalW = when {
                 explicitW != null -> explicitW.coerceAtLeast(1)
                 jMode == "stretch" -> availItemW
@@ -193,36 +263,36 @@ internal object AlienGridLayoutSolver {
         gapRow: Int,
         gapCol: Int
     ): GridSolution {
-        val areas = parseTemplateAreas(style.gridTemplateAreas)
+        val areas = resolveTemplateAreas(style.gridTemplateAreas)
         val areaMaxCols = areas.values.maxOfOrNull { it.colEnd } ?: 0
         val areaMaxRows = areas.values.maxOfOrNull { it.rowEnd } ?: 0
 
-        val explicitCols = parseTrackList(
-            raw = style.gridTemplateColumns,
+        val explicitCols = resolveTrackList(
+            trackList = style.gridTemplateColumns,
             availPx = availW,
             gapPx = gapCol,
             fontSizePx = style.fontSizePx,
             vw = style.viewportWidthPx,
             vh = style.viewportHeightPx
         )
-        val explicitRows = parseTrackList(
-            raw = style.gridTemplateRows,
+        val explicitRows = resolveTrackList(
+            trackList = style.gridTemplateRows,
             availPx = availH,
             gapPx = gapRow,
             fontSizePx = style.fontSizePx,
             vw = style.viewportWidthPx,
             vh = style.viewportHeightPx
         )
-        val autoColSpecs = parseTrackList(
-            raw = style.gridAutoColumns,
+        val autoColSpecs = resolveTrackList(
+            trackList = style.gridAutoColumns,
             availPx = availW,
             gapPx = gapCol,
             fontSizePx = style.fontSizePx,
             vw = style.viewportWidthPx,
             vh = style.viewportHeightPx
         )
-        val autoRowSpecs = parseTrackList(
-            raw = style.gridAutoRows,
+        val autoRowSpecs = resolveTrackList(
+            trackList = style.gridAutoRows,
             availPx = availH,
             gapPx = gapRow,
             fontSizePx = style.fontSizePx,
@@ -232,43 +302,64 @@ internal object AlienGridLayoutSolver {
 
         val colCountBase = max(explicitCols.size, areaMaxCols).coerceAtLeast(1)
         val rowCountBase = max(explicitRows.size, areaMaxRows)
-        val flowParts = style.gridAutoFlow.lowercase().split(Regex("\\s+"))
-        val columnFlow = "column" in flowParts
-        val denseFlow = "dense" in flowParts
+        val columnFlow = style.gridAutoFlow == CssGridAutoFlow.COLUMN || style.gridAutoFlow == CssGridAutoFlow.COLUMN_DENSE
+        val denseFlow = style.gridAutoFlow == CssGridAutoFlow.DENSE ||
+            style.gridAutoFlow == CssGridAutoFlow.ROW_DENSE ||
+            style.gridAutoFlow == CssGridAutoFlow.COLUMN_DENSE
 
         val items = placeGridItems(flowChildren, areas, colCountBase, rowCountBase, columnFlow, denseFlow)
         val totalCols = max(colCountBase, items.maxOfOrNull { it.colEnd } ?: 1)
         val totalRows = max(rowCountBase, items.maxOfOrNull { it.rowEnd } ?: 1).coerceAtLeast(1)
 
+        val colOccupied = BooleanArray(totalCols)
+        val rowOccupied = BooleanArray(totalRows)
+        for (item in items) {
+            for (c in item.colStart until item.colEnd) {
+                if (c in colOccupied.indices) colOccupied[c] = true
+            }
+            for (r in item.rowStart until item.rowEnd) {
+                if (r in rowOccupied.indices) rowOccupied[r] = true
+            }
+        }
+
         val finalColSpecs = List(totalCols) { c ->
-            when {
+            val raw = when {
                 c < explicitCols.size -> explicitCols[c]
                 autoColSpecs.isNotEmpty() -> autoColSpecs[c % autoColSpecs.size]
-                else -> TrackSizeSpec.Auto
+                else -> TrackSizeSpec.Auto()
             }
+            if (raw.isAutoFit && !colOccupied[c]) TrackSizeSpec.CollapsedZero else raw
         }
         val finalRowSpecs = List(totalRows) { r ->
-            when {
+            val raw = when {
                 r < explicitRows.size -> explicitRows[r]
                 autoRowSpecs.isNotEmpty() -> autoRowSpecs[r % autoRowSpecs.size]
-                else -> TrackSizeSpec.Auto
+                else -> TrackSizeSpec.Auto()
             }
+            if (raw.isAutoFit && !rowOccupied[r]) TrackSizeSpec.CollapsedZero else raw
         }
 
-        // Measure intrinsic contributions per track (single-span items first, then span items)
+        // Measure intrinsic (min-content / max-content) contributions per track
         val colIntrinsic = IntArray(totalCols)
+        val colMinContent = IntArray(totalCols)
         for (item in items) {
-            val outerW = item.node.measuredSize.width + item.style.margin.left + item.style.margin.right
+            val marginH = item.style.margin.left + item.style.margin.right
+            val outerMaxW = (item.node.customMeasure?.invoke(Int.MAX_VALUE / 4, availH, item.style)?.width
+                ?: item.node.measuredSize.width) + marginH
+            val outerMinW = (item.node.customMeasure?.invoke(1, availH, item.style)?.width
+                ?: item.node.intrinsicWidth.roundToInt().coerceAtLeast(0)) + marginH
             val span = (item.colEnd - item.colStart).coerceAtLeast(1)
             if (span == 1) {
-                colIntrinsic[item.colStart] = max(colIntrinsic[item.colStart], outerW)
+                colIntrinsic[item.colStart] = max(colIntrinsic[item.colStart], outerMaxW)
+                colMinContent[item.colStart] = max(colMinContent[item.colStart], outerMinW)
             }
         }
 
-        val colWidths = resolveTracks(finalColSpecs, availW, gapCol, colIntrinsic, itemSpans = items, isCol = true)
+        val colWidths = resolveTracks(finalColSpecs, availW, gapCol, colIntrinsic, colMinContent, itemSpans = items, isCol = true)
 
         // Second pass on items whose height changes with resolved column width
         val rowIntrinsic = IntArray(totalRows)
+        val rowMinContent = IntArray(totalRows)
         for (item in items) {
             var itemTrackW = 0
             for (c in item.colStart until item.colEnd) {
@@ -282,18 +373,22 @@ internal object AlienGridLayoutSolver {
             val outerH = item.node.measuredSize.height + item.style.margin.top + item.style.margin.bottom
             if (item.rowEnd - item.rowStart == 1) {
                 rowIntrinsic[item.rowStart] = max(rowIntrinsic[item.rowStart], outerH)
+                rowMinContent[item.rowStart] = max(rowMinContent[item.rowStart], outerH)
             } else {
                 val perRow = (outerH / (item.rowEnd - item.rowStart)).coerceAtLeast(1)
                 for (r in item.rowStart until item.rowEnd) {
                     rowIntrinsic[r] = max(rowIntrinsic[r], perRow)
+                    rowMinContent[r] = max(rowMinContent[r], perRow)
                 }
             }
         }
 
-        val rowHeights = resolveTracks(finalRowSpecs, availH, gapRow, rowIntrinsic, itemSpans = items, isCol = false)
+        val rowHeights = resolveTracks(finalRowSpecs, availH, gapRow, rowIntrinsic, rowMinContent, itemSpans = items, isCol = false)
 
-        val totalW = colWidths.sum() + gapCol * (totalCols - 1).coerceAtLeast(0)
-        val totalH = rowHeights.sum() + gapRow * (totalRows - 1).coerceAtLeast(0)
+        val nonCollapsedCols = finalColSpecs.count { it !== TrackSizeSpec.CollapsedZero }.coerceAtLeast(1)
+        val nonCollapsedRows = finalRowSpecs.count { it !== TrackSizeSpec.CollapsedZero }.coerceAtLeast(1)
+        val totalW = colWidths.sum() + gapCol * (nonCollapsedCols - 1).coerceAtLeast(0)
+        val totalH = rowHeights.sum() + gapRow * (nonCollapsedRows - 1).coerceAtLeast(0)
         return GridSolution(colWidths, rowHeights, totalW, totalH, items)
     }
 
@@ -302,6 +397,7 @@ internal object AlienGridLayoutSolver {
         availPx: Int,
         gapPx: Int,
         intrinsicSizes: IntArray,
+        minContentSizes: IntArray,
         itemSpans: List<PlacedGridItem>,
         isCol: Boolean
     ): IntArray {
@@ -309,28 +405,51 @@ internal object AlienGridLayoutSolver {
         val sizes = IntArray(count)
         var totalFr = 0f
 
+        fun resolveNonFlexSize(spec: TrackSizeSpec, idx: Int): Int = when (spec) {
+            is TrackSizeSpec.CollapsedZero -> 0
+            is TrackSizeSpec.FixedPx -> spec.px.roundToInt().coerceAtLeast(0)
+            is TrackSizeSpec.Percent -> ((availPx * spec.pct / 100f).roundToInt()).coerceAtLeast(0)
+            is TrackSizeSpec.MinContent -> minContentSizes[idx]
+            is TrackSizeSpec.MaxContent -> intrinsicSizes[idx]
+            is TrackSizeSpec.FitContent -> {
+                val lim = resolveNonFlexSize(spec.limitSpec, idx)
+                min(intrinsicSizes[idx], max(minContentSizes[idx], lim))
+            }
+            is TrackSizeSpec.Auto -> intrinsicSizes[idx]
+            is TrackSizeSpec.FlexFr -> intrinsicSizes[idx]
+            is TrackSizeSpec.MinMax -> resolveNonFlexSize(spec.minSpec, idx)
+        }
+
         for (i in 0 until count) {
             when (val spec = specs[i]) {
+                is TrackSizeSpec.CollapsedZero -> sizes[i] = 0
                 is TrackSizeSpec.FixedPx -> sizes[i] = spec.px.roundToInt().coerceAtLeast(0)
                 is TrackSizeSpec.Percent -> sizes[i] = ((availPx * spec.pct / 100f).roundToInt()).coerceAtLeast(0)
                 is TrackSizeSpec.Auto -> sizes[i] = intrinsicSizes[i]
+                is TrackSizeSpec.MinContent -> sizes[i] = minContentSizes[i]
+                is TrackSizeSpec.MaxContent -> sizes[i] = intrinsicSizes[i]
+                is TrackSizeSpec.FitContent -> {
+                    val lim = resolveNonFlexSize(spec.limitSpec, i)
+                    sizes[i] = min(intrinsicSizes[i], max(minContentSizes[i], lim))
+                }
                 is TrackSizeSpec.FlexFr -> {
-                    sizes[i] = intrinsicSizes[i]
+                    sizes[i] = minContentSizes[i]
                     totalFr += spec.fr
                 }
                 is TrackSizeSpec.MinMax -> {
-                    val minPx = when (val m = spec.minSpec) {
-                        is TrackSizeSpec.FixedPx -> m.px.roundToInt()
-                        is TrackSizeSpec.Percent -> (availPx * m.pct / 100f).roundToInt()
-                        else -> intrinsicSizes[i]
-                    }
+                    val minPx = resolveNonFlexSize(spec.minSpec, i)
                     sizes[i] = max(minPx, 0)
-                    if (spec.maxSpec is TrackSizeSpec.FlexFr) {
-                        totalFr += spec.maxSpec.fr
-                    } else if (spec.maxSpec is TrackSizeSpec.Auto) {
-                        sizes[i] = max(sizes[i], intrinsicSizes[i])
-                    } else if (spec.maxSpec is TrackSizeSpec.FixedPx) {
-                        sizes[i] = max(sizes[i], min(spec.maxSpec.px.roundToInt(), max(minPx, intrinsicSizes[i])))
+                    when (val mx = spec.maxSpec) {
+                        is TrackSizeSpec.FlexFr -> totalFr += mx.fr
+                        is TrackSizeSpec.Auto, is TrackSizeSpec.MaxContent ->
+                            sizes[i] = max(sizes[i], intrinsicSizes[i])
+                        is TrackSizeSpec.MinContent ->
+                            sizes[i] = max(sizes[i], minContentSizes[i])
+                        is TrackSizeSpec.FixedPx ->
+                            sizes[i] = max(sizes[i], min(mx.px.roundToInt(), max(minPx, intrinsicSizes[i])))
+                        is TrackSizeSpec.Percent ->
+                            sizes[i] = max(sizes[i], min((availPx * mx.pct / 100f).roundToInt(), max(minPx, intrinsicSizes[i])))
+                        else -> {}
                     }
                 }
             }
@@ -351,12 +470,15 @@ internal object AlienGridLayoutSolver {
             if (itemOuter > spanned) {
                 val extra = itemOuter - spanned
                 val per = extra / (end - start)
-                for (k in start until end) sizes[k] += per
+                for (k in start until end) {
+                    if (specs[k] !== TrackSizeSpec.CollapsedZero) sizes[k] += per
+                }
             }
         }
 
         if (totalFr > 0f && availPx > 0) {
-            val totalGap = gapPx * (count - 1).coerceAtLeast(0)
+            val activeCount = specs.count { it !== TrackSizeSpec.CollapsedZero }.coerceAtLeast(1)
+            val totalGap = gapPx * (activeCount - 1).coerceAtLeast(0)
             var fixedSum = 0
             for (i in 0 until count) {
                 val spec = specs[i]
@@ -373,9 +495,7 @@ internal object AlienGridLayoutSolver {
                 }
                 if (frVal != null) {
                     val share = ((freeForFr * (frVal / totalFr)).roundToInt())
-                    val minFloor = if (spec is TrackSizeSpec.MinMax && spec.minSpec is TrackSizeSpec.FixedPx) {
-                        spec.minSpec.px.roundToInt()
-                    } else 0
+                    val minFloor = if (spec is TrackSizeSpec.MinMax) resolveNonFlexSize(spec.minSpec, i) else 0
                     sizes[i] = max(share, minFloor)
                 }
             }
@@ -430,15 +550,26 @@ internal object AlienGridLayoutSolver {
         // Pass 1: Explicitly placed items (`grid-area`, `grid-column`+`grid-row`)
         for (child in styledChildren) {
             val cs = child.resolveVisualStyle()
-            val named = cs.gridArea?.trim()?.let { areas[it] }
+            val named = (cs.gridArea as? CssGridArea.Named)?.name?.trim()?.let { areas[it] }
             if (named != null) {
                 markOccupied(named.rowStart, named.rowEnd, named.colStart, named.colEnd)
                 result.add(PlacedGridItem(child, cs, named.colStart, named.colEnd, named.rowStart, named.rowEnd))
                 continue
             }
 
-            val colLine = parseLinePlacement(cs.gridColumn, cs.gridColumnStart, cs.gridColumnEnd, explicitCols)
-            val rowLine = parseLinePlacement(cs.gridRow, cs.gridRowStart, cs.gridRowEnd, max(explicitRows, 1))
+            val areaLines = cs.gridArea as? CssGridArea.Lines
+            val colLine = resolveLinePlacement(
+                placement = cs.gridColumn,
+                explicitStart = cs.gridColumnStart ?: areaLines?.columnStart,
+                explicitEnd = cs.gridColumnEnd ?: areaLines?.columnEnd,
+                explicitLineCount = explicitCols
+            )
+            val rowLine = resolveLinePlacement(
+                placement = cs.gridRow,
+                explicitStart = cs.gridRowStart ?: areaLines?.rowStart,
+                explicitEnd = cs.gridRowEnd ?: areaLines?.rowEnd,
+                explicitLineCount = max(explicitRows, 1)
+            )
             if (colLine.start != null && rowLine.start != null) {
                 val c0 = colLine.start
                 val c1 = c0 + colLine.span
@@ -458,8 +589,9 @@ internal object AlienGridLayoutSolver {
         val gridRowsLimit = max(explicitRows, result.maxOfOrNull { it.rowEnd } ?: 1).coerceAtLeast(1)
 
         for ((child, cs, spans) in unplaced) {
-            val colLine = parseLinePlacement(cs.gridColumn, cs.gridColumnStart, cs.gridColumnEnd, gridColsLimit)
-            val rowLine = parseLinePlacement(cs.gridRow, cs.gridRowStart, cs.gridRowEnd, gridRowsLimit)
+            val areaLines = cs.gridArea as? CssGridArea.Lines
+            val colLine = resolveLinePlacement(cs.gridColumn, cs.gridColumnStart ?: areaLines?.columnStart, cs.gridColumnEnd ?: areaLines?.columnEnd, gridColsLimit)
+            val rowLine = resolveLinePlacement(cs.gridRow, cs.gridRowStart ?: areaLines?.rowStart, cs.gridRowEnd ?: areaLines?.rowEnd, gridRowsLimit)
             val cSpan = colLine.span.coerceIn(1, max(gridColsLimit, colLine.span))
             val rSpan = rowLine.span.coerceAtLeast(1)
 
@@ -516,48 +648,46 @@ internal object AlienGridLayoutSolver {
 
     private data class LinePlacement(val start: Int?, val span: Int)
 
-    private fun parseLinePlacement(
-        shorthand: String?,
-        explicitStart: String?,
-        explicitEnd: String?,
+    private fun resolveLinePlacement(
+        placement: CssGridPlacement?,
+        explicitStart: CssGridLine?,
+        explicitEnd: CssGridLine?,
         explicitLineCount: Int
     ): LinePlacement {
-        val parts = shorthand?.split('/')?.map { it.trim() }.orEmpty()
-        val sTok = explicitStart ?: parts.getOrNull(0)
-        val eTok = explicitEnd ?: parts.getOrNull(1)
-        if (sTok.isNullOrBlank() && eTok.isNullOrBlank()) return LinePlacement(null, 1)
+        val sLine = explicitStart ?: placement?.start
+        val eLine = explicitEnd ?: placement?.end
+        if (sLine == null && eLine == null) return LinePlacement(null, 1)
 
-        fun resolveLineNum(raw: String): Int? {
-            val n = raw.toIntOrNull() ?: return null
-            return if (n > 0) n - 1 else if (n < 0) (explicitLineCount + 1 + n).coerceAtLeast(0) else null
+        fun resolveIndex(line: CssGridLine): Int? = when (line) {
+            is CssGridLine.Index -> if (line.line > 0) line.line - 1 else (explicitLineCount + 1 + line.line).coerceAtLeast(0)
+            is CssGridLine.Named -> line.index?.let { n ->
+                if (n > 0) n - 1 else (explicitLineCount + 1 + n).coerceAtLeast(0)
+            }
+            else -> null
         }
 
-        if (sTok != null && sTok.startsWith("span ", ignoreCase = true)) {
-            val span = sTok.substring(5).trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-            return LinePlacement(null, span)
+        if (sLine is CssGridLine.Span) {
+            return LinePlacement(null, sLine.count.coerceAtLeast(1))
         }
 
-        val start0 = sTok?.let(::resolveLineNum)
-        val span = when {
-            eTok == null -> 1
-            eTok.startsWith("span ", ignoreCase = true) -> eTok.substring(5).trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val start0 = sLine?.let(::resolveIndex)
+        val span = when (eLine) {
+            null -> 1
+            is CssGridLine.Span -> eLine.count.coerceAtLeast(1)
             else -> {
-                val end0 = resolveLineNum(eTok)
+                val end0 = resolveIndex(eLine)
                 if (start0 != null && end0 != null) (end0 - start0).coerceAtLeast(1) else 1
             }
         }
         return LinePlacement(start0, span)
     }
 
-    private fun parseTemplateAreas(raw: String?): Map<String, NamedArea> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        val rowRegex = Regex("""["']([^"']+)["']""")
+    private fun resolveTemplateAreas(areas: CssGridTemplateAreas?): Map<String, NamedArea> {
+        if (areas == null || areas.isNone) return emptyMap()
         val out = linkedMapOf<String, NamedArea>()
-        var rowIdx = 0
-        for (match in rowRegex.findAll(raw)) {
-            val cells = match.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            for ((colIdx, name) in cells.withIndex()) {
-                if (name == "." || name.all { it == '.' }) continue
+        for ((rowIdx, row) in areas.rows.withIndex()) {
+            for ((colIdx, name) in row.withIndex()) {
+                if (name.isNullOrBlank()) continue
                 val existing = out[name]
                 out[name] = if (existing == null) {
                     NamedArea(colIdx, colIdx + 1, rowIdx, rowIdx + 1)
@@ -570,34 +700,44 @@ internal object AlienGridLayoutSolver {
                     )
                 }
             }
-            rowIdx++
         }
         return out
     }
 
-    private fun parseTrackList(
-        raw: String?,
+    private fun resolveTrackList(
+        trackList: CssGridTrackList?,
         availPx: Int,
         gapPx: Int,
         fontSizePx: Float,
         vw: Float,
         vh: Float
     ): List<TrackSizeSpec> {
-        if (raw.isNullOrBlank() || raw.trim().equals("none", ignoreCase = true)) return emptyList()
-        val tokens = splitGridTokens(raw.trim())
+        if (trackList == null || trackList.isNone || trackList.tracks.isEmpty()) return emptyList()
         val out = mutableListOf<TrackSizeSpec>()
-        for (tok in tokens) {
-            val lower = tok.lowercase()
-            if (lower.startsWith("repeat(") && lower.endsWith(")")) {
-                val inner = tok.substring(tok.indexOf('(') + 1, tok.length - 1).trim()
-                val commaIdx = inner.indexOf(',')
-                if (commaIdx > 0) {
-                    val countTok = inner.substring(0, commaIdx).trim().lowercase()
-                    val patternRaw = inner.substring(commaIdx + 1).trim()
-                    val patternSpecs = parseTrackList(patternRaw, availPx, gapPx, fontSizePx, vw, vh)
+        appendTrackEntries(trackList.tracks, out, availPx, gapPx, fontSizePx, vw, vh)
+        return out
+    }
+
+    private fun appendTrackEntries(
+        tracks: List<CssGridTrackSize>,
+        out: MutableList<TrackSizeSpec>,
+        availPx: Int,
+        gapPx: Int,
+        fontSizePx: Float,
+        vw: Float,
+        vh: Float,
+        markAutoFit: Boolean = false
+    ) {
+        for (entry in tracks) {
+            when (entry) {
+                is CssGridTrackSize.Repeat -> {
+                    val patternSpecs = mutableListOf<TrackSizeSpec>()
+                    val isAutoFitRepeat = entry.count is CssGridRepeatCount.AutoFit
+                    appendTrackEntries(entry.tracks, patternSpecs, availPx, gapPx, fontSizePx, vw, vh, markAutoFit = isAutoFitRepeat || markAutoFit)
                     if (patternSpecs.isEmpty()) continue
-                    val repCount = when (countTok) {
-                        "auto-fill", "auto-fit" -> {
+                    val repCount = when (val c = entry.count) {
+                        is CssGridRepeatCount.AutoFill,
+                        is CssGridRepeatCount.AutoFit -> {
                             val minTrackW = patternSpecs.sumOf { spec ->
                                 when (spec) {
                                     is TrackSizeSpec.FixedPx -> spec.px.roundToInt()
@@ -609,90 +749,43 @@ internal object AlienGridLayoutSolver {
                                 ((availPx + gapPx) / (minTrackW + gapPx)).coerceAtLeast(1)
                             } else 1
                         }
-                        else -> countTok.toIntOrNull()?.coerceIn(1, 64) ?: 1
+                        is CssGridRepeatCount.Fixed -> c.count.coerceIn(1, 64)
                     }
                     repeat(repCount) { out.addAll(patternSpecs) }
                 }
-            } else {
-                parseSingleTrackSpec(tok, availPx, fontSizePx, vw, vh)?.let { out.add(it) }
+                is CssGridTrackSize.Fixed -> {
+                    out.add(resolveLengthAsTrackSpec(entry.length, availPx, fontSizePx, vw, vh, markAutoFit))
+                }
+                is CssGridTrackSize.MinMax -> {
+                    val minSpec = resolveLengthAsTrackSpec(entry.min, availPx, fontSizePx, vw, vh, markAutoFit)
+                    val maxSpec = resolveLengthAsTrackSpec(entry.max, availPx, fontSizePx, vw, vh, markAutoFit)
+                    out.add(TrackSizeSpec.MinMax(minSpec, maxSpec, isAutoFit = markAutoFit))
+                }
+                is CssGridTrackSize.FitContent -> {
+                    val limitSpec = resolveLengthAsTrackSpec(entry.limit, availPx, fontSizePx, vw, vh, markAutoFit)
+                    out.add(TrackSizeSpec.FitContent(limitSpec, isAutoFit = markAutoFit))
+                }
             }
         }
-        return out
     }
 
-    private fun parseSingleTrackSpec(
-        raw: String,
+    private fun resolveLengthAsTrackSpec(
+        len: CssLength,
         availPx: Int,
         fontSizePx: Float,
         vw: Float,
-        vh: Float
-    ): TrackSizeSpec? {
-        val lower = raw.trim().lowercase()
-        if (lower.isEmpty()) return null
-        if (lower == "auto" || lower == "min-content" || lower == "max-content") return TrackSizeSpec.Auto
-        if (lower.endsWith("fr")) {
-            val fr = lower.removeSuffix("fr").trim().toFloatOrNull() ?: return null
-            return TrackSizeSpec.FlexFr(fr.coerceAtLeast(0f))
+        vh: Float,
+        isAutoFit: Boolean = false
+    ): TrackSizeSpec = when {
+        len.unit == CssUnit.MIN_CONTENT -> TrackSizeSpec.MinContent(isAutoFit)
+        len.unit == CssUnit.MAX_CONTENT -> TrackSizeSpec.MaxContent(isAutoFit)
+        len.unit == CssUnit.FIT_CONTENT -> TrackSizeSpec.FitContent(TrackSizeSpec.Auto(isAutoFit), isAutoFit)
+        len.isAuto -> TrackSizeSpec.Auto(isAutoFit)
+        len.unit == CssUnit.FR -> TrackSizeSpec.FlexFr(len.value.coerceAtLeast(0f), isAutoFit)
+        len.unit == CssUnit.PERCENT && len.calc == null -> TrackSizeSpec.Percent(len.value, isAutoFit)
+        else -> {
+            val px = len.resolvePx(availPx.toFloat(), 16f, fontSizePx, vw, vh)
+            if (px != null) TrackSizeSpec.FixedPx(px, isAutoFit) else TrackSizeSpec.Auto(isAutoFit)
         }
-        if (lower.startsWith("minmax(") && lower.endsWith(")")) {
-            val inner = raw.substring(raw.indexOf('(') + 1, raw.length - 1).trim()
-            val commaIdx = findTopLevelComma(inner)
-            if (commaIdx > 0) {
-                val minSpec = parseSingleTrackSpec(inner.substring(0, commaIdx), availPx, fontSizePx, vw, vh)
-                    ?: TrackSizeSpec.Auto
-                val maxSpec = parseSingleTrackSpec(inner.substring(commaIdx + 1), availPx, fontSizePx, vw, vh)
-                    ?: TrackSizeSpec.FlexFr(1f)
-                return TrackSizeSpec.MinMax(minSpec, maxSpec)
-            }
-        }
-        if (lower.endsWith("%") && !CssMathEvaluator.isMathFunction(lower)) {
-            val pct = lower.removeSuffix("%").trim().toFloatOrNull() ?: return null
-            return TrackSizeSpec.Percent(pct)
-        }
-        val px = AlienCssStyleResolver.parseLengthPx(lower, fontSizePx, availPx.toFloat(), vw, vh)
-        return px?.let { TrackSizeSpec.FixedPx(it) } ?: TrackSizeSpec.Auto
-    }
-
-    private fun splitGridTokens(raw: String): List<String> {
-        val out = mutableListOf<String>()
-        val sb = StringBuilder()
-        var depth = 0
-        for (ch in raw) {
-            when {
-                ch == '(' || ch == '[' -> {
-                    depth++
-                    sb.append(ch)
-                }
-                ch == ')' || ch == ']' -> {
-                    if (depth > 0) depth--
-                    sb.append(ch)
-                }
-                ch.isWhitespace() && depth == 0 -> {
-                    if (sb.isNotEmpty()) {
-                        val s = sb.toString()
-                        if (!s.startsWith("[")) out.add(s)
-                        sb.clear()
-                    }
-                }
-                else -> sb.append(ch)
-            }
-        }
-        if (sb.isNotEmpty()) {
-            val s = sb.toString()
-            if (!s.startsWith("[")) out.add(s)
-        }
-        return out
-    }
-
-    private fun findTopLevelComma(input: String): Int {
-        var depth = 0
-        for (i in input.indices) {
-            when (input[i]) {
-                '(' -> depth++
-                ')' -> if (depth > 0) depth--
-                ',' -> if (depth == 0) return i
-            }
-        }
-        return -1
     }
 }

@@ -15,12 +15,13 @@ import javax.swing.JPanel
 
 /**
  * Custom Swing viewport panel (without `JEditorPane`) that composites RGBA framebuffer pixels
- * delivered by the isolated worker JVM process over `:extensions:system:ipc` and forwards
+ * delivered by the isolated worker JVM process over `knode:extensions:ipc` and forwards
  * resize, pointer, wheel, focus, and keyboard events back to the worker.
  */
 class WebViewSwingPanel(
     private val session: WebViewWorkerHostSession
 ) : JPanel() {
+    var onContextMenuRequested: ((x: Float, y: Float) -> Unit)? = null
     private var backingImage: BufferedImage? = null
     private var argbScratch: IntArray = IntArray(0)
 
@@ -55,10 +56,16 @@ class WebViewSwingPanel(
                     requestFocusInWindow()
                 }
                 session.dispatchPointerEventSmart("down", e.x.toFloat(), e.y.toFloat(), swingButtonToDom(e.button))
+                if (e.isPopupTrigger) {
+                    onContextMenuRequested?.invoke(e.x.toFloat(), e.y.toFloat())
+                }
             }
 
             override fun mouseReleased(e: MouseEvent) {
                 session.dispatchPointerEventSmart("up", e.x.toFloat(), e.y.toFloat(), swingButtonToDom(e.button))
+                if (e.isPopupTrigger || e.button == MouseEvent.BUTTON3) {
+                    onContextMenuRequested?.invoke(e.x.toFloat(), e.y.toFloat())
+                }
             }
 
             override fun mouseMoved(e: MouseEvent) {

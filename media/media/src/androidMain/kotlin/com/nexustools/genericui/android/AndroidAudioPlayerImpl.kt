@@ -43,9 +43,9 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
             return
         }
         val mp = mediaPlayer ?: return
-        runCatching {
+        try {
             val sessionId = mp.audioSessionId
-            if (sessionId <= 0) return@runCatching
+            if (sessionId <= 0) return
             releaseVisualizer()
             val viz = Visualizer(sessionId)
             val range = Visualizer.getCaptureSizeRange()
@@ -80,13 +80,15 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
             )
             viz.enabled = true
             visualizer = viz
+        } catch (_: Throwable) {
         }
     }
 
     private fun releaseVisualizer() {
-        runCatching {
+        try {
             visualizer?.enabled = false
             visualizer?.release()
+        } catch (_: Throwable) {
         }
         visualizer = null
     }
@@ -95,7 +97,7 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
         sourceUrl = url
         currentPositionSeconds = seekOffsetSeconds.coerceAtLeast(0.0)
         mediaReady = url.isNotBlank()
-        runCatching {
+        try {
             releaseVisualizer()
             mediaPlayer?.release()
             mediaPlayer = null
@@ -103,7 +105,7 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
                 val mp = MediaPlayer()
                 if (keepScreenOnState) {
                     AndroidViewHandle.activeContext?.let { ctx ->
-                        runCatching { mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK) }
+                        try { mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK) } catch (_: Throwable) {}
                     }
                 }
                 mp.setDataSource(url)
@@ -141,6 +143,7 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
                 mediaPlayer = mp
                 mp.prepareAsync()
             }
+        } catch (_: Throwable) {
         }
         if (mediaReady) {
             onMediaReady?.invoke()
@@ -150,9 +153,10 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun play() {
         playing = true
         syncWakeLockState()
-        runCatching {
+        try {
             mediaPlayer?.start()
             attachVisualizerIfPossible()
+        } catch (_: Throwable) {
         }
         onPlayingStateChanged?.invoke(true)
     }
@@ -160,10 +164,11 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun pause() {
         playing = false
         syncWakeLockState()
-        runCatching {
+        try {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.pause()
             }
+        } catch (_: Throwable) {
         }
         onPlayingStateChanged?.invoke(false)
     }
@@ -173,24 +178,28 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
         currentPositionSeconds = 0.0
         syncWakeLockState()
         releaseVisualizer()
-        runCatching {
+        try {
             mediaPlayer?.stop()
+        } catch (_: Throwable) {
         }
         onPlayingStateChanged?.invoke(false)
     }
 
     override fun seekTo(seconds: Double) {
         currentPositionSeconds = seconds.coerceAtLeast(0.0)
-        runCatching {
+        try {
             mediaPlayer?.seekTo((currentPositionSeconds * 1000.0).toInt())
+        } catch (_: Throwable) {
         }
         onTimeUpdate?.invoke(currentPositionSeconds)
     }
 
     override fun getCurrentTimeSeconds(): Double {
-        val posMs = runCatching {
+        val posMs = try {
             if (mediaPlayer?.isPlaying == true) mediaPlayer?.currentPosition ?: -1 else -1
-        }.getOrDefault(-1)
+        } catch (_: Throwable) {
+            -1
+        }
         if (posMs >= 0) {
             currentPositionSeconds = posMs / 1000.0
         }
@@ -198,7 +207,7 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
     }
 
     override fun getDurationSeconds(): Double {
-        val durMs = runCatching { mediaPlayer?.duration ?: -1 }.getOrDefault(-1)
+        val durMs = try { mediaPlayer?.duration ?: -1 } catch (_: Throwable) { -1 }
         if (durMs > 0) {
             durationSeconds = durMs / 1000.0
         }
@@ -209,8 +218,9 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
 
     override fun setVolume(volume: Float) {
         this.volume = volume.coerceIn(0f, 1f)
-        runCatching {
+        try {
             mediaPlayer?.setVolume(this.volume, this.volume)
+        } catch (_: Throwable) {
         }
     }
 
@@ -257,8 +267,9 @@ class AndroidAudioPlayerImpl : AudioPlayerNativeImpl {
         playing = false
         MediaScreenWakeController.releaseToken(screenWakeToken)
         releaseVisualizer()
-        runCatching {
+        try {
             mediaPlayer?.release()
+        } catch (_: Throwable) {
         }
         mediaPlayer = null
     }

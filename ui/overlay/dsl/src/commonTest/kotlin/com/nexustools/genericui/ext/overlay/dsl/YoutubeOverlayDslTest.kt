@@ -13,17 +13,15 @@ import com.nexustools.genericui.ext.overlay.YoutubeTimelinePlacement
 import com.nexustools.genericui.ext.overlay.res.R
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class YoutubeOverlayDslTest {
+@JestSuite
+val youtubeOverlayDslSuite: JestSuiteNode = jestSuite("YoutubeOverlayDslTest") {
 
-    @Test
-    fun testYoutubePlayerOverlayAndButtonDslBuilders() {
+    it("testYoutubePlayerOverlayAndButtonDslBuilders") {
+
         val root = Container("root")
         var toggledFs: Boolean? = null
         var playPauseCount = 0
@@ -47,19 +45,19 @@ class YoutubeOverlayDslTest {
             id = "dsl-next"
         )
 
-        assertNull(playBtn.tooltipText)
-        assertNull(fsBtn.tooltipText)
-        assertNull(nextBtn.tooltipText)
-        assertEquals(R.drawable.ic_play, playBtn.iconRes)
-        assertEquals(R.drawable.ic_fullscreen_enter, fsBtn.iconRes)
-        assertEquals(R.drawable.ic_next, nextBtn.iconRes)
+        expect(playBtn.tooltipText).toBeNull()
+        expect(fsBtn.tooltipText).toBeNull()
+        expect(nextBtn.tooltipText).toBeNull()
+        expect(playBtn.iconRes).toEqual(R.drawable.ic_play)
+        expect(fsBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(nextBtn.iconRes).toEqual(R.drawable.ic_next)
 
         playBtn.triggerClick()
-        assertEquals(1, playPauseCount)
+        expect(playPauseCount).toEqual(1)
 
         fsBtn.triggerClick()
-        assertEquals(true, toggledFs)
-        assertEquals(R.drawable.ic_fullscreen_exit, fsBtn.iconRes)
+        expect(toggledFs).toEqual(true)
+        expect(fsBtn.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
 
         val standalone = buildYoutubePlayerOverlay(
             state = OverlayState(title = "DSL Video", durationSec = 180.0),
@@ -68,23 +66,20 @@ class YoutubeOverlayDslTest {
             val controller = hybridOverlayDifference(
                 initialMode = HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT
             )
-            assertTrue(controller.isCompactMode)
+            expect(controller.isCompactMode).toBe(true)
         }
-        assertEquals("DSL Video", standalone.titleLabel.text)
-        assertEquals(YoutubeTimelinePlacement.BELOW_CONTROLS, standalone.timelinePlacement)
+        expect(standalone.titleLabel.text).toEqual("DSL Video")
+        expect(standalone.timelinePlacement).toEqual(YoutubeTimelinePlacement.BELOW_CONTROLS)
         standalone.applyStyleSheet(OverlayExtension.defaultStyleSheet())
-        assertTrue(standalone.centerPlayPauseButton.isFrosted)
-        assertEquals(
-            CssFilter(blur = CssLength.px(16f), saturate = 1.2f),
-            standalone.centerPlayPauseButton.computedStyle?.backdropFilter
-        )
-        assertFalse(standalone.playPauseButton.isVisible)
+        expect(standalone.centerPlayPauseButton.isFrosted).toBe(true)
+        expect(standalone.centerPlayPauseButton.computedStyle?.backdropFilter).toEqual(CssFilter(blur = CssLength.px(16f), saturate = 1.2f))
+        expect(standalone.playPauseButton.isVisible).toBe(false)
 
         val mounted = root.youtubePlayerOverlay(
             actions = OverlayActions(onPlayPause = { playPauseCount++ }),
             id = "mounted-yt"
         )
-        assertEquals(4, root.children.size)
+        expect(root.children.size).toEqual(4)
 
         val host = OverlayHostBox(content = Container("video-surface"))
         val attached = host.attachYoutubePlayerOverlay(
@@ -92,14 +87,15 @@ class YoutubeOverlayDslTest {
             windowTitleBarConfig = OverlayWindowTitleBarConfig(enabled = true, heightPx = 32, title = "Attached YT"),
             id = "host-yt"
         )
-        assertSame(attached, host.overlay)
-        assertTrue(attached.windowTitleBarEnabled)
-        assertTrue(host.windowTitleBarEnabled)
-        assertEquals("Attached YT", attached.windowTitleBarConfig.title)
-        assertEquals("0:00 / --:--", attached.timeReadoutLabel.text)
+        expect(host.overlay === attached).toBe(true)
+        expect(attached.windowTitleBarEnabled).toBe(true)
+        expect(host.windowTitleBarEnabled).toBe(true)
+        expect(attached.windowTitleBarConfig.title).toEqual("Attached YT")
+        expect(attached.timeReadoutLabel.text).toEqual("0:00 / --:--")
 
         standalone.dispose()
         mounted.dispose()
         host.dispose()
+
     }
 }

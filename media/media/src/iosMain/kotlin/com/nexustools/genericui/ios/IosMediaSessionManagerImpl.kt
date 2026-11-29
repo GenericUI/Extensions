@@ -65,7 +65,7 @@ class IosMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
     }
 
     private fun ensurePlaybackAudioSessionActive(active: Boolean) {
-        runCatching {
+        try {
             val session = AVAudioSession.sharedInstance()
             if (active) {
                 session.setCategory(AVAudioSessionCategoryPlayback, error = null)
@@ -73,6 +73,7 @@ class IosMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
             } else {
                 session.setActive(false, error = null)
             }
+        } catch (_: Throwable) {
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.nexustools.genericui.ext.alien
 
+import com.nexustools.genericui.enums.css.CssAnimationDirection
+import com.nexustools.genericui.enums.css.CssAnimationFillMode
 import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.style.color.RgbaColor
@@ -7,14 +9,16 @@ import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssAnimationSpec
 import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssFilter
+import com.nexustools.genericui.style.css.CssIterationCount
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssShadow
 import com.nexustools.genericui.style.css.CssShadowList
 import com.nexustools.genericui.style.css.CssStyleSheet
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransitionProperty
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
 import com.nexustools.genericui.style.sass.CssDeclarationApplyUtil
 import com.nexustools.genericui.style.transition.CssTimingFunction
-import com.nexustools.genericui.style.transition.CssTransform2D
 import com.nexustools.genericui.style.transition.CssTransitionSpec
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -67,7 +71,8 @@ class AlienTransitionAnimator {
         fun isActive(): Boolean {
             if (spec.isPaused || spec.durationMs <= 0f || stops.isEmpty()) return false
             if (spec.isInfinite) return true
-            val totalDuration = spec.delayMs.coerceAtLeast(0f) + spec.durationMs * spec.iterationCount.coerceAtLeast(0f)
+            val count = (spec.iterationCount as? CssIterationCount.Finite)?.count?.coerceAtLeast(0f) ?: 1f
+            val totalDuration = spec.delayMs.coerceAtLeast(0f) + spec.durationMs * count
             return elapsedMs < totalDuration
         }
 
@@ -75,18 +80,19 @@ class AlienTransitionAnimator {
             if (spec.durationMs <= 0f || stops.isEmpty()) return null
             val delay = spec.delayMs.coerceAtLeast(0f)
             if (elapsedMs < delay) {
-                val fillBack = spec.fillMode.equals(CssAnimationSpec.FILL_BACKWARDS, true) ||
-                    spec.fillMode.equals(CssAnimationSpec.FILL_BOTH, true)
+                val fillBack = spec.fillMode == CssAnimationFillMode.BACKWARDS ||
+                    spec.fillMode == CssAnimationFillMode.BOTH
                 return if (fillBack) directionalProgress(0f, 0) else null
             }
             val activeTime = elapsedMs - delay
-            val maxTime = if (spec.isInfinite) Float.POSITIVE_INFINITY else spec.durationMs * spec.iterationCount.coerceAtLeast(0f)
+            val rawCount = (spec.iterationCount as? CssIterationCount.Finite)?.count ?: 1f
+            val maxTime = if (spec.isInfinite) Float.POSITIVE_INFINITY else spec.durationMs * rawCount.coerceAtLeast(0f)
             if (activeTime >= maxTime && !spec.isInfinite) {
-                val fillFwd = spec.fillMode.equals(CssAnimationSpec.FILL_FORWARDS, true) ||
-                    spec.fillMode.equals(CssAnimationSpec.FILL_BOTH, true)
+                val fillFwd = spec.fillMode == CssAnimationFillMode.FORWARDS ||
+                    spec.fillMode == CssAnimationFillMode.BOTH
                 if (!fillFwd) return null
-                val iterIdx = (spec.iterationCount.coerceAtLeast(1f) - 1f).toInt().coerceAtLeast(0)
-                val endFrac = spec.iterationCount - iterIdx
+                val iterIdx = (rawCount.coerceAtLeast(1f) - 1f).toInt().coerceAtLeast(0)
+                val endFrac = rawCount - iterIdx
                 return directionalProgress(endFrac.coerceIn(0f, 1f), iterIdx)
             }
             val rawIter = (activeTime / spec.durationMs)
@@ -96,11 +102,11 @@ class AlienTransitionAnimator {
         }
 
         private fun directionalProgress(fraction: Float, iterationIndex: Int): Float {
-            val reversed = when (spec.direction.lowercase()) {
-                CssAnimationSpec.DIRECTION_REVERSE -> true
-                CssAnimationSpec.DIRECTION_ALTERNATE -> iterationIndex % 2 == 1
-                CssAnimationSpec.DIRECTION_ALTERNATE_REVERSE -> iterationIndex % 2 == 0
-                else -> false
+            val reversed = when (spec.direction) {
+                CssAnimationDirection.REVERSE -> true
+                CssAnimationDirection.ALTERNATE -> iterationIndex % 2 == 1
+                CssAnimationDirection.ALTERNATE_REVERSE -> iterationIndex % 2 == 0
+                CssAnimationDirection.NORMAL -> false
             }
             val dirFrac = if (reversed) 1f - fraction else fraction
             return spec.timingFunction.evaluate(dirFrac.coerceIn(0f, 1f))
@@ -224,10 +230,10 @@ class AlienTransitionAnimator {
 
             val defaultSpec = if (enableDefaultBootstrapHoverTransition) {
                 CssTransitionSpec(
-                    property = "all",
-                    durationMs = 150f,
+                    property = CssTransitionProperty.All,
+                    duration = CssLength.ms(150f),
                     timingFunction = CssTimingFunction.EASE_IN_OUT,
-                    delayMs = 0f
+                    delay = CssLength.ms(0f)
                 )
             } else {
                 null
@@ -257,7 +263,7 @@ class AlienTransitionAnimator {
             if (fromSnap.opacity != targetStyle.opacity) {
                 findSpec("opacity", defaultSpec)?.let { startTransition("opacity", it) }
             }
-            if (fromSnap.transform2D != targetStyle.transform2D) {
+            if (fromSnap.transform != targetStyle.transform) {
                 findSpec("transform", null)?.let { startTransition("transform", it) }
             }
             if (fromSnap.focusRingSpreadPx != targetStyle.focusRingSpreadPx ||
@@ -410,12 +416,12 @@ class AlienTransitionAnimator {
             },
             cornerRadii = if (radiusT < 1f) lerpCornerRadii(start.cornerRadii, targetStyle.cornerRadii, radiusT) else targetStyle.cornerRadii,
             opacity = if (opacityT < 1f) lerpFloat(start.opacity, targetStyle.opacity, opacityT) else targetStyle.opacity,
-            transform2D = if (transformT < 1f) start.transform2D.interpolateTo(targetStyle.transform2D, transformT) else targetStyle.transform2D,
+            transform = if (transformT < 1f) start.transform.interpolateTo(targetStyle.transform, transformT) else targetStyle.transform,
             focusRingSpreadPx = if (shadowT < 1f) lerpFloat(start.focusRingSpreadPx, targetStyle.focusRingSpreadPx, shadowT) else targetStyle.focusRingSpreadPx,
             boxShadowList = interpolatedBoxShadows,
-            boxShadowCss = if (shadowT < 1f && interpolatedBoxShadows != null) interpolatedBoxShadows.toCssString() else targetStyle.boxShadowCss,
+            boxShadowCss = if (shadowT < 1f && interpolatedBoxShadows != null) null else targetStyle.boxShadowCss,
             textShadow = interpolatedTextShadow,
-            textShadowCss = if (textShadowT < 1f && interpolatedTextShadow != null) interpolatedTextShadow.toCssString() else targetStyle.textShadowCss,
+            textShadowCss = if (textShadowT < 1f && interpolatedTextShadow != null) null else targetStyle.textShadowCss,
             fontSizePx = if (fontSizeT < 1f) lerpFloat(start.fontSizePx, targetStyle.fontSizePx, fontSizeT) else targetStyle.fontSizePx,
             fontWeight = if (fontWeightT < 1f) lerpInt(start.fontWeight, targetStyle.fontWeight, fontWeightT).coerceIn(100, 900) else targetStyle.fontWeight,
             lineHeightPx = if (lineHeightT < 1f && (start.lineHeightPx != null || targetStyle.lineHeightPx != null)) {
@@ -490,18 +496,18 @@ class AlienTransitionAnimator {
         val fgTo = to.textColor ?: base.textColor
         val bcFrom = from.borderColor ?: base.borderColor
         val bcTo = to.borderColor ?: base.borderColor
-        val tfFrom = from.transform2D ?: base.transform2D
-        val tfTo = to.transform2D ?: base.transform2D
-        val radFrom = from.borderRadiusPx ?: base.borderRadiusPx
-        val radTo = to.borderRadiusPx ?: base.borderRadiusPx
-        val fsFrom = from.fontSizePx ?: base.fontSizePx
-        val fsTo = to.fontSizePx ?: base.fontSizePx
+        val tfFrom = from.transform ?: base.transform
+        val tfTo = to.transform ?: base.transform
+        val radFrom = from.borderRadius?.topLeft?.resolvePx(base.fontSizePx, 16f, base.fontSizePx) ?: base.borderRadiusPx
+        val radTo = to.borderRadius?.topLeft?.resolvePx(base.fontSizePx, 16f, base.fontSizePx) ?: base.borderRadiusPx
+        val fsFrom = from.fontSize?.resolvePx(base.fontSizePx, 16f, base.fontSizePx) ?: base.fontSizePx
+        val fsTo = to.fontSize?.resolvePx(base.fontSizePx, 16f, base.fontSizePx) ?: base.fontSizePx
         return base.copy(
             opacity = lerpFloat(opFrom, opTo, t).coerceIn(0f, 1f),
             backgroundColor = lerpColor(bgFrom, bgTo, t),
             textColor = lerpColor(fgFrom, fgTo, t),
             borderColor = lerpColor(bcFrom, bcTo, t),
-            transform2D = tfFrom.interpolateTo(tfTo, t),
+            transform = tfFrom.interpolateTo(tfTo, t),
             borderRadiusPx = lerpFloat(radFrom, radTo, t),
             fontSizePx = lerpFloat(fsFrom, fsTo, t)
         )
@@ -638,9 +644,23 @@ class AlienTransitionAnimator {
             val parsedA = CssLength.parse(from)
             val parsedB = CssLength.parse(to)
             if (parsedA != null && parsedB != null && !parsedA.isAuto && !parsedA.isNone && !parsedB.isAuto && !parsedB.isNone) {
-                return lerpCssLength(parsedA, parsedB, t).toCssString()
+                return formatCssLength(lerpCssLength(parsedA, parsedB, t))
             }
             return if (t < 0.5f) from else to
+        }
+
+        private fun formatCssLength(len: CssLength): String = when {
+            len.isAuto -> "auto"
+            len.isNone -> "none"
+            len.isNormal -> "normal"
+            len.unit == CssUnit.MIN_CONTENT -> "min-content"
+            len.unit == CssUnit.MAX_CONTENT -> "max-content"
+            len.unit == CssUnit.FIT_CONTENT -> "fit-content"
+            else -> {
+                val rounded = len.value.roundToInt()
+                val num = if (kotlin.math.abs(len.value - rounded) < 1e-4f) rounded.toString() else len.value.toString()
+                "$num${len.unit.symbol}"
+            }
         }
     }
 }

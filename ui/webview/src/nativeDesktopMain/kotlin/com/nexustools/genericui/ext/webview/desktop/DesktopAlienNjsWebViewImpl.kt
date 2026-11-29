@@ -11,13 +11,14 @@ import com.nexustools.genericui.event.WheelEvent
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerHostSession
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
+import kotlin.math.roundToInt
 
 /**
  * Native desktop (`:windows`, `:macos`, `:gtk`, `:kde`) [WebViewNativeImpl] backed by an isolated
  * per-instance `genericui-webview-process` worker binary running Alien + Companion Extensions +
- * `NJS` over `:extensions:system:ipc` and compositing incoming RGBA tiles onto a
+ * `NJS` over `knode:extensions:ipc` and compositing incoming RGBA tiles onto a
  * [DesktopInteractiveSurfaceSpec].
  */
 class DesktopAlienNjsWebViewImpl(
@@ -68,7 +69,15 @@ class DesktopAlienNjsWebViewImpl(
         }
         super.setOnPointerUp { ev ->
             workerSession.dispatchPointerEventSmart("up", ev.x, ev.y, ev.button)
+            if (ev.button == 2 && workerSession.onWebViewContextMenuRequested != null) {
+                workerSession.dispatchContextMenuHitTestSmart(ev.x, ev.y)
+            }
             userPointerUp?.invoke(ev)
+        }
+        super.setOnContextMenu { ev ->
+            if (workerSession.onWebViewContextMenuRequested != null) {
+                workerSession.dispatchContextMenuHitTestSmart(ev.x, ev.y)
+            }
         }
         super.setOnWheel { ev ->
             workerSession.dispatchWheelEventSmart(ev.x, ev.y, ev.deltaX, ev.deltaY)
@@ -104,10 +113,12 @@ class DesktopAlienNjsWebViewImpl(
         workerSession.ensureStartedSmart()
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
-            workerSession.resizeSmart(size.width, size.height)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<DesktopBaseNativeImpl>.applyComponentStyle(style)
+        val w = style.width?.resolvePx()?.roundToInt()
+        val h = style.height?.resolvePx()?.roundToInt()
+        if (w != null && h != null && w > 0 && h > 0) {
+            workerSession.resizeSmart(w, h)
         }
     }
 
@@ -242,6 +253,32 @@ class DesktopAlienNjsWebViewImpl(
     override fun setViewportRedrawListener(listener: (() -> Unit)?) {
         viewportRedrawListener = listener
     }
+
+    override suspend fun sendDevToolsCommand(method: String, paramsJson: String): String =
+        workerSession.sendDevToolsCommand(method, paramsJson)
+
+    override fun setDevToolsAttached(attached: Boolean) {
+        workerSession.setDevToolsAttached(attached)
+    }
+
+    override fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        workerSession.addDevToolsEventListener(listener)
+    }
+
+    override fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        workerSession.removeDevToolsEventListener(listener)
+    }
+
+    override fun setOnInspectNodeRequested(listener: ((nodeId: Int, x: Float, y: Float) -> Unit)?) {
+        workerSession.onInspectNodeRequested = listener
+    }
+
+    override fun setOnWebViewContextMenuRequested(listener: ((com.nexustools.genericui.ext.webview.WebViewContextMenuTarget) -> Unit)?) {
+        workerSession.onWebViewContextMenuRequested = listener
+    }
+
+    override fun requestContextMenuHitTest(x: Float, y: Float): com.nexustools.genericui.ext.webview.WebViewContextMenuTarget? =
+        workerSession.requestContextMenuHitTest(x, y)
 
     override fun dispose() {
         workerSession.disposeSmart()

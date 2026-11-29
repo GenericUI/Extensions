@@ -46,13 +46,13 @@ internal class SchemaGroupController(
 
     override val labelComponent: Label?
     override val labelHeaderContainer: HStack = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
     override val errorLabel: Label? = null
     override val descriptionLabel: Text? = if (!groupSpec.description.isNullOrBlank()) {
         Text(groupSpec.description).apply {
             addClass("form-text")
-            textColorType = BootstrapType.SECONDARY
+            bootstrap.textColorType = BootstrapType.SECONDARY
         }
     } else {
         null

@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.svg.web
 
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.ext.svg.*
-import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.web.WebBaseNativeImpl
 import com.nexustools.genericui.web.WebDomElement
 
@@ -29,7 +29,6 @@ class WebSvgNativeImpl(
 
     private var lastSyncedVersion: Long = -1L
     private var dirty: Boolean = true
-    private var preferredSizeVal: Size? = null
     private var componentClickListener: (() -> Unit)? = null
 
     init {
@@ -45,9 +44,8 @@ class WebSvgNativeImpl(
         }
     }
 
-    override fun setPreferredSize(size: Size?) {
-        preferredSizeVal = size
-        super.setPreferredSize(size)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super.applyComponentStyle(style)
         syncRootSizingStyles()
     }
 
@@ -79,14 +77,16 @@ class WebSvgNativeImpl(
     override fun hitTestViewport(viewportX: Float, viewportY: Float): SvgElement? {
         val bounds = getBounds()
         val intrinsic = svgComponent.resolveIntrinsicPixelSize()
+        val styleW = svgComponent.style.width?.resolvePx()?.takeIf { it > 0f }
+        val styleH = svgComponent.style.height?.resolvePx()?.takeIf { it > 0f }
         val vw = when {
             bounds.width > 0 -> bounds.width.toFloat()
-            preferredSizeVal != null && preferredSizeVal!!.width > 0 -> preferredSizeVal!!.width.toFloat()
+            styleW != null -> styleW
             else -> intrinsic.width.toFloat()
         }
         val vh = when {
             bounds.height > 0 -> bounds.height.toFloat()
-            preferredSizeVal != null && preferredSizeVal!!.height > 0 -> preferredSizeVal!!.height.toFloat()
+            styleH != null -> styleH
             else -> intrinsic.height.toFloat()
         }
         return svgComponent.hitTest(viewportX, viewportY, vw, vh)
@@ -107,8 +107,8 @@ class WebSvgNativeImpl(
     }
 
     private fun syncRootSizingStyles() {
-        val explicitW = svgComponent.widthPx != null || (preferredSizeVal?.width ?: 0) > 0
-        val explicitH = svgComponent.heightPx != null || (preferredSizeVal?.height ?: 0) > 0
+        val explicitW = svgComponent.style.width != null
+        val explicitH = svgComponent.style.height != null
         if (isBrowser && liveRootHandle > 0) {
             if (explicitW) {
                 WebSvgDomBridge.setStyleProperty(liveRootHandle, "width", "100%")

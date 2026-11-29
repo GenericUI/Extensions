@@ -38,7 +38,9 @@ internal object AlienFlexLayoutSolver {
         var resolvedMain: Int = baseMain,
         var resolvedCross: Int = baseCross,
         val marginMainStartAuto: Boolean = false,
-        val marginMainEndAuto: Boolean = false
+        val marginMainEndAuto: Boolean = false,
+        val marginCrossStartAuto: Boolean = false,
+        val marginCrossEndAuto: Boolean = false
     )
 
     private data class FlexLine(
@@ -294,15 +296,23 @@ internal object AlienFlexLayoutSolver {
                 val alignMode = resolveEffectiveItemAlign(style.alignItems, item.style.alignSelf)
                 val hasFixedCrossSize = if (isRow) item.style.heightCss != null else item.style.widthCss != null
                 val availItemCross = (lineCrossH - item.marginCrossStart - item.marginCrossEnd).coerceAtLeast(1)
+                val crossHasAutoMargin = item.marginCrossStartAuto || item.marginCrossEndAuto
                 val finalCross = when {
-                    alignMode == AlignItems.STRETCH && !hasFixedCrossSize ->
+                    !crossHasAutoMargin && alignMode == AlignItems.STRETCH && !hasFixedCrossSize ->
                         clampAxis(availItemCross, item.minCross, item.maxCross)
                     else -> item.resolvedCross.coerceAtLeast(1)
                 }
 
-                val itemCrossOffset = when (alignMode) {
-                    AlignItems.CENTER -> baseCrossPos + item.marginCrossStart + ((availItemCross - finalCross) / 2).coerceAtLeast(0)
-                    AlignItems.END -> baseCrossPos + (lineCrossH - item.marginCrossEnd - finalCross).coerceAtLeast(item.marginCrossStart)
+                val freeItemCross = (lineCrossH - finalCross - item.marginCrossStart - item.marginCrossEnd).coerceAtLeast(0)
+                val itemCrossOffset = when {
+                    item.marginCrossStartAuto && item.marginCrossEndAuto ->
+                        baseCrossPos + item.marginCrossStart + freeItemCross / 2
+                    item.marginCrossStartAuto ->
+                        baseCrossPos + item.marginCrossStart + freeItemCross
+                    item.marginCrossEndAuto ->
+                        baseCrossPos + item.marginCrossStart
+                    alignMode == AlignItems.CENTER -> baseCrossPos + item.marginCrossStart + ((availItemCross - finalCross) / 2).coerceAtLeast(0)
+                    alignMode == AlignItems.END -> baseCrossPos + (lineCrossH - item.marginCrossEnd - finalCross).coerceAtLeast(item.marginCrossStart)
                     else -> baseCrossPos + item.marginCrossStart
                 }
 
@@ -362,7 +372,9 @@ internal object AlienFlexLayoutSolver {
                 }
             } ?: if (isRow) child.measuredSize.width else child.measuredSize.height
 
-            val minMain = resolveOuterAxisDim(engine, if (isRow) cs.minWidthCss else cs.minHeightCss, mainAvail, cs, padBorderMain) ?: 0
+            val explicitMinMain = resolveOuterAxisDim(engine, if (isRow) cs.minWidthCss else cs.minHeightCss, mainAvail, cs, padBorderMain)
+            val explicitMainCss = if (isRow) cs.widthCss else cs.heightCss
+            val minMain = explicitMinMain ?: computeAutoMinMain(child, cs, isRow, basisPx, padBorderMain)
             val maxMain = resolveOuterAxisDim(engine, if (isRow) cs.maxWidthCss else cs.maxHeightCss, mainAvail, cs, padBorderMain)
             val clampedMain = clampAxis(basisPx, minMain, maxMain).coerceAtLeast(0)
 
@@ -388,8 +400,10 @@ internal object AlienFlexLayoutSolver {
                 maxCross = maxCross,
                 resolvedMain = clampedMain,
                 resolvedCross = clampedCross,
-                marginMainStartAuto = if (isRow) cs.marginLeftAuto else false,
-                marginMainEndAuto = if (isRow) cs.marginRightAuto else false
+                marginMainStartAuto = if (isRow) cs.marginLeftAuto else cs.marginTopAuto,
+                marginMainEndAuto = if (isRow) cs.marginRightAuto else cs.marginBottomAuto,
+                marginCrossStartAuto = if (isRow) cs.marginTopAuto else cs.marginLeftAuto,
+                marginCrossEndAuto = if (isRow) cs.marginBottomAuto else cs.marginRightAuto
             )
         }
     }
@@ -431,35 +445,140 @@ internal object AlienFlexLayoutSolver {
         return lines
     }
 
+    private fun computeAutoMinMain(
+        child: AlienWidgetNode,
+        cs: AlienResolvedVisualStyle,
+        isRow: Boolean,
+        basisPx: Int,
+        padBorderMain: Int
+    ): Int {
+        // W3C Flexbox §4.5: automatic minimum size only applies when overflow on main axis is visible
+        val overflowMain = if (isRow) cs.overflowX else cs.overflowY
+        if (overflowMain != com.nexustools.genericui.enums.bootstrap.OverflowBehavior.VISIBLE) return 0
+        val explicitBasis = cs.flexBasisCss?.trim()?.lowercase()
+        // If explicit flex-basis: 0 / 0% / fixed < content, min(content, specified) allows shrinking down to 0
+        val intrinsic = if (isRow) {
+            child.intrinsicWidth.roundToInt().coerceAtLeast(0)
+        } else {
+            child.intrinsicHeight.roundToInt().coerceAtLeast(0)
+        }
+        val minContentSuggestion = if (intrinsic > 0) intrinsic + padBorderMain else 0
+        return if (explicitBasis != null && explicitBasis != "auto" && explicitBasis != "content") {
+            min(basisPx, minContentSuggestion)
+        } else {
+            min(minContentSuggestion, basisPx).coerceAtLeast(0)
+        }
+    }
+
+    /**
+     * W3C Flexbox §9.7 Iterative Freeze & Redistribution loop:
+     * resolves flexible main sizes while properly redistributing surplus/deficit left over whenever
+     * any item hits its `minMain` or `maxMain` clamp bound.
+     */
     private fun resolveLineMainSizes(line: FlexLine, mainAvail: Int, mainGap: Int) {
         val items = line.items
         if (items.isEmpty()) return
-        val totalBaseOuter = items.sumOf { it.baseMain + it.marginMainStart + it.marginMainEnd } +
-            mainGap * (items.size - 1).coerceAtLeast(0)
-        val delta = mainAvail - totalBaseOuter
+        val n = items.size
+        val gapTotal = mainGap * (n - 1).coerceAtLeast(0)
+        val marginTotal = items.sumOf { it.marginMainStart + it.marginMainEnd }
+        val targetMainSum = (mainAvail - gapTotal - marginTotal).coerceAtLeast(0)
 
-        if (delta > 0) {
-            val totalGrow = items.sumOf { it.style.flexGrow.toDouble() }.toFloat()
-            if (totalGrow > 0f) {
-                for (item in items) {
-                    val g = item.style.flexGrow
-                    if (g > 0f) {
-                        val grown = item.baseMain + ((delta * (g / totalGrow)).roundToInt())
-                        item.resolvedMain = clampAxis(grown, item.minMain, item.maxMain)
+        val baseOuterTotal = items.sumOf { it.baseMain }
+        val initialFree = targetMainSum - baseOuterTotal
+        if (initialFree == 0) return
+        val growing = initialFree > 0
+
+        val frozen = BooleanArray(n)
+        for (i in 0 until n) {
+            val item = items[i]
+            val factor = if (growing) item.style.flexGrow else item.style.flexShrink
+            if (factor <= 0f) {
+                item.resolvedMain = clampAxis(item.baseMain, item.minMain, item.maxMain)
+                frozen[i] = true
+            } else {
+                item.resolvedMain = item.baseMain
+            }
+        }
+
+        val unclamped = FloatArray(n)
+        val clamped = IntArray(n)
+        repeat(n + 1) {
+            var unfrozenCount = 0
+            var frozenSum = 0
+            var unfrozenBaseSum = 0
+            var totalFactor = 0.0
+            for (i in 0 until n) {
+                val item = items[i]
+                if (frozen[i]) {
+                    frozenSum += item.resolvedMain
+                } else {
+                    unfrozenCount++
+                    unfrozenBaseSum += item.baseMain
+                    totalFactor += if (growing) {
+                        item.style.flexGrow.toDouble()
+                    } else {
+                        (item.style.flexShrink * item.baseMain.coerceAtLeast(1)).toDouble()
                     }
                 }
             }
-        } else if (delta < 0) {
-            val overflow = -delta
-            val totalWeightedShrink = items.sumOf { (it.style.flexShrink * it.baseMain.coerceAtLeast(1)).toDouble() }.toFloat()
-            if (totalWeightedShrink > 0f) {
-                for (item in items) {
-                    val w = item.style.flexShrink * item.baseMain.coerceAtLeast(1)
-                    if (w > 0f) {
-                        val shrinkPx = (overflow * (w / totalWeightedShrink)).roundToInt()
-                        item.resolvedMain = clampAxis((item.baseMain - shrinkPx).coerceAtLeast(0), item.minMain, item.maxMain)
+            if (unfrozenCount == 0 || totalFactor <= 0.0) return
+
+            val remainingFree = targetMainSum - frozenSum - unfrozenBaseSum
+            if ((growing && remainingFree <= 0) || (!growing && remainingFree >= 0)) {
+                for (i in 0 until n) {
+                    if (!frozen[i]) {
+                        items[i].resolvedMain = clampAxis(items[i].baseMain, items[i].minMain, items[i].maxMain)
+                        frozen[i] = true
                     }
                 }
+                return
+            }
+
+            var totalViolation = 0
+            for (i in 0 until n) {
+                if (frozen[i]) continue
+                val item = items[i]
+                val w = if (growing) {
+                    item.style.flexGrow.toDouble()
+                } else {
+                    (item.style.flexShrink * item.baseMain.coerceAtLeast(1)).toDouble()
+                }
+                val deltaPx = remainingFree.toDouble() * (w / totalFactor)
+                val targetF = (item.baseMain.toDouble() + deltaPx).toFloat().coerceAtLeast(0f)
+                unclamped[i] = targetF
+                clamped[i] = clampAxis(targetF.roundToInt(), item.minMain, item.maxMain)
+                totalViolation += clamped[i] - targetF.roundToInt()
+            }
+
+            if (totalViolation == 0) {
+                for (i in 0 until n) {
+                    if (!frozen[i]) {
+                        items[i].resolvedMain = clamped[i]
+                        frozen[i] = true
+                    }
+                }
+                return
+            }
+
+            var frozeAny = false
+            for (i in 0 until n) {
+                if (frozen[i]) continue
+                val diff = clamped[i] - unclamped[i].roundToInt()
+                val shouldFreeze = if (totalViolation > 0) diff > 0 else diff < 0
+                if (shouldFreeze) {
+                    items[i].resolvedMain = clamped[i]
+                    frozen[i] = true
+                    frozeAny = true
+                }
+            }
+            if (!frozeAny) {
+                for (i in 0 until n) {
+                    if (!frozen[i]) {
+                        items[i].resolvedMain = clamped[i]
+                        frozen[i] = true
+                    }
+                }
+                return
             }
         }
     }

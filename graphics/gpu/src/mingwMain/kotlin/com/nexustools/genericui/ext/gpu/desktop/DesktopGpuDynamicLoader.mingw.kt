@@ -8,11 +8,14 @@ import com.nexustools.genericui.component.media.GLContextVersion
 import com.nexustools.genericui.component.media.GLShadingLanguage
 import com.nexustools.genericui.component.media.VKApiVersion
 import com.nexustools.genericui.component.media.VKBackendKind
+import com.nexustools.genericui.component.media.VKComputeCapabilities
 import com.nexustools.genericui.component.media.VKContextInfo
 import com.nexustools.genericui.component.media.VKDeviceType
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
+import com.nexustools.genericui.ext.gpu.SoftwareVulkanComputeContext
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop. CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -36,14 +39,6 @@ import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryA
 
-private typealias VkCreateInstanceFn = CPointer<CFunction<(COpaquePointer?, COpaquePointer?, CPointer<COpaquePointerVar>?) -> Int>>
-private typealias VkDestroyInstanceFn = CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>
-private typealias VkEnumeratePhysicalDevicesFn = CPointer<CFunction<(COpaquePointer?, CPointer<UIntVar>?, CPointer<COpaquePointerVar>?) -> Int>>
-private typealias VkGetPhysicalDevicePropertiesFn = CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?) -> Unit>>
-
-private typealias EglGetDisplayFn = CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>
-private typealias EglInitializeFn = CPointer<CFunction<(COpaquePointer?, CPointer<UIntVar>?, CPointer<UIntVar>?) -> Int>>
-
 actual object DesktopGpuDynamicLoader {
 
     private var probedVulkan = false
@@ -51,6 +46,29 @@ actual object DesktopGpuDynamicLoader {
     private var vulkanSoftwareAvailable = false
     private var vulkanDeviceName = "Windows Vulkan GPU"
     private var vulkanDeviceType = VKDeviceType.DISCRETE_GPU
+    private var vulkanComputeCapabilities = VKComputeCapabilities()
+
+    private fun readIntLE(buf: CPointer<ByteVar>, off: Int): Int =
+        (buf[off].toInt() and 0xFF) or
+            ((buf[off + 1].toInt() and 0xFF) shl 8) or
+            ((buf[off + 2].toInt() and 0xFF) shl 16) or
+            ((buf[off + 3].toInt() and 0xFF) shl 24)
+
+    private fun extractComputeCapabilities(propsBuf: CPointer<ByteVar>): VKComputeCapabilities =
+        VKComputeCapabilities(
+            computeSupported = true,
+            dedicatedComputeQueue = false,
+            maxWorkGroupCountX = readIntLE(propsBuf, 516),
+            maxWorkGroupCountY = readIntLE(propsBuf, 520),
+            maxWorkGroupCountZ = readIntLE(propsBuf, 524),
+            maxWorkGroupSizeX = readIntLE(propsBuf, 532),
+            maxWorkGroupSizeY = readIntLE(propsBuf, 536),
+            maxWorkGroupSizeZ = readIntLE(propsBuf, 540),
+            maxWorkGroupInvocations = readIntLE(propsBuf, 528),
+            maxComputeSharedMemoryBytes = readIntLE(propsBuf, 512),
+            maxStorageBufferRangeBytes = readIntLE(propsBuf, 324).toLong() and 0xFFFFFFFFL,
+            supportsPushConstantsBytes = readIntLE(propsBuf, 328).coerceAtLeast(128)
+        )
 
     private var probedAngle = false
     private var angleHardwareAvailable = false
@@ -98,10 +116,10 @@ actual object DesktopGpuDynamicLoader {
         val enumDevsRaw = GetProcAddress(vkModule, "vkEnumeratePhysicalDevices") ?: return
         val getPropsRaw = GetProcAddress(vkModule, "vkGetPhysicalDeviceProperties") ?: return
 
-        val vkCreateInstance: VkCreateInstanceFn = createInstanceRaw.reinterpret()
-        val vkDestroyInstance: VkDestroyInstanceFn? = destroyInstanceRaw?.reinterpret()
-        val vkEnumeratePhysicalDevices: VkEnumeratePhysicalDevicesFn = enumDevsRaw.reinterpret()
-        val vkGetPhysicalDeviceProperties: VkGetPhysicalDevicePropertiesFn = getPropsRaw.reinterpret()
+        val vkCreateInstance: CPointer<CFunction<(COpaquePointer?, COpaquePointer?, CPointer<COpaquePointerVar>?) -> Int>> = createInstanceRaw.reinterpret()
+        val vkDestroyInstance: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = destroyInstanceRaw?.reinterpret()
+        val vkEnumeratePhysicalDevices: CPointer<CFunction<(COpaquePointer?, CPointer<UIntVar>?, CPointer<COpaquePointerVar>?) -> Int>> = enumDevsRaw.reinterpret()
+        val vkGetPhysicalDeviceProperties: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?) -> Unit>> = getPropsRaw.reinterpret()
 
         memScoped {
             // VkInstanceCreateInfo is 64 bytes on 64-bit; sType = 1 (VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
@@ -136,12 +154,14 @@ actual object DesktopGpuDynamicLoader {
                                     vulkanHardwareAvailable = true
                                     vulkanDeviceType = VKDeviceType.DISCRETE_GPU
                                     if (name.isNotBlank()) vulkanDeviceName = name
+                                    vulkanComputeCapabilities = extractComputeCapabilities(propsBuf)
                                 }
                                 1 -> { // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
                                     if (!vulkanHardwareAvailable) {
                                         vulkanHardwareAvailable = true
                                         vulkanDeviceType = VKDeviceType.INTEGRATED_GPU
                                         if (name.isNotBlank()) vulkanDeviceName = name
+                                        vulkanComputeCapabilities = extractComputeCapabilities(propsBuf)
                                     }
                                 }
                                 3 -> { // VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU
@@ -149,6 +169,7 @@ actual object DesktopGpuDynamicLoader {
                                         vulkanHardwareAvailable = true
                                         vulkanDeviceType = VKDeviceType.VIRTUAL_GPU
                                         if (name.isNotBlank()) vulkanDeviceName = name
+                                        vulkanComputeCapabilities = extractComputeCapabilities(propsBuf)
                                     }
                                 }
                                 4 -> { // VK_PHYSICAL_DEVICE_TYPE_CPU
@@ -156,6 +177,7 @@ actual object DesktopGpuDynamicLoader {
                                     if (!vulkanHardwareAvailable && name.isNotBlank()) {
                                         vulkanDeviceName = name
                                         vulkanDeviceType = VKDeviceType.CPU
+                                        vulkanComputeCapabilities = extractComputeCapabilities(propsBuf)
                                     }
                                 }
                             }
@@ -205,8 +227,8 @@ actual object DesktopGpuDynamicLoader {
             val initializeRaw = GetProcAddress(eglMod, "eglInitialize")
             val glClearRaw = GetProcAddress(glesMod, "glClear")
             if (getDisplayRaw != null && initializeRaw != null && glClearRaw != null) {
-                val eglGetDisplay: EglGetDisplayFn = getDisplayRaw.reinterpret()
-                val eglInitialize: EglInitializeFn = initializeRaw.reinterpret()
+                val eglGetDisplay: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>> = getDisplayRaw.reinterpret()
+                val eglInitialize: CPointer<CFunction<(COpaquePointer?, CPointer<UIntVar>?, CPointer<UIntVar>?) -> Int>> = initializeRaw.reinterpret()
                 memScoped {
                     val display = eglGetDisplay(null)
                     if (display != null) {
@@ -253,12 +275,18 @@ actual object DesktopGpuDynamicLoader {
         apiVersion: VKApiVersion
     ): VKContextInfo {
         ensureVulkanProbed()
+        val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !vulkanHardwareAvailable
+        val name = if (isSoftware) "SwiftShader / CPU Vulkan" else vulkanDeviceName
         return VKContextInfo(
             backend = VKBackendKind.VULKAN_NATIVE,
             apiVersion = apiVersion,
-            deviceName = if (acceleration == GpuAcceleration.SOFTWARE) "SwiftShader / CPU Vulkan" else vulkanDeviceName,
-            deviceType = if (acceleration == GpuAcceleration.SOFTWARE) VKDeviceType.CPU else vulkanDeviceType,
-            acceleration = acceleration
+            deviceName = name,
+            deviceType = if (isSoftware) VKDeviceType.CPU else vulkanDeviceType,
+            acceleration = acceleration,
+            graphicsExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
+            computeExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
+            adapterName = name,
+            computeCapabilities = if (isSoftware) SoftwareVulkanComputeContext.defaultSoftwareCapabilities() else vulkanComputeCapabilities
         )
     }
 

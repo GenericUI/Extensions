@@ -5,6 +5,7 @@ import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.ext.alien.impl.AlienUnderlayExtensionSlotNode
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
 import kotlin.math.min
 
@@ -149,8 +150,8 @@ class AlienRenderSession(
         viewportWidth = safeW
         viewportHeight = safeH
         rootNode.bounds = Rect(0, 0, safeW, safeH)
-        canvas2D.widthPx = safeW
-        canvas2D.heightPx = safeH
+        canvas2D.style.width = CssLength.px(safeW)
+        canvas2D.style.height = CssLength.px(safeH)
         canvas2D.getContext().resizeSurface(safeW, safeH)
         isLayoutDirty = true
         fullTileSyncPending = true

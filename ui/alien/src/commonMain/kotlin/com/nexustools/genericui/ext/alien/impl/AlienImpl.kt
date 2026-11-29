@@ -90,161 +90,6 @@ abstract class AlienImpl(
         return trimmed.isNotEmpty() && trimmed in node.styleSnapshot.customClasses
     }
 
-    // Bootstrap Enum Helper API
-    override fun setType(type: BootstrapType?) {
-        node.styleSnapshot = node.styleSnapshot.copy(type = type)
-        node.invalidateBounds()
-    }
-
-    override fun getType(): BootstrapType? = node.styleSnapshot.type
-
-    override fun setOutline(outline: Boolean) {
-        node.styleSnapshot = node.styleSnapshot.copy(outline = outline)
-        node.invalidateBounds()
-    }
-
-    override fun isOutline(): Boolean = node.styleSnapshot.outline
-
-    override fun setSize(size: BootstrapSize?) {
-        node.styleSnapshot = node.styleSnapshot.copy(size = size)
-        node.markLayoutDirty()
-    }
-
-    override fun getSize(): BootstrapSize? = node.styleSnapshot.size
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        node.styleSnapshot = node.styleSnapshot.copy(backgroundType = type)
-        node.invalidateBounds()
-    }
-
-    override fun getBackgroundType(): BootstrapType? = node.styleSnapshot.backgroundType
-
-    override fun setTextColorType(type: BootstrapType?) {
-        node.styleSnapshot = node.styleSnapshot.copy(textColorType = type)
-        node.invalidateBounds()
-    }
-
-    override fun getTextColorType(): BootstrapType? = node.styleSnapshot.textColorType
-
-    override fun setBorderType(type: BootstrapType?) {
-        node.styleSnapshot = node.styleSnapshot.copy(borderType = type)
-        node.invalidateBounds()
-    }
-
-    override fun getBorderType(): BootstrapType? = node.styleSnapshot.borderType
-
-    override fun setTextAlignment(alignment: TextAlignment?) {
-        node.styleSnapshot = node.styleSnapshot.copy(textAlignment = alignment)
-        node.invalidateBounds()
-    }
-
-    override fun getTextAlignment(): TextAlignment? = node.styleSnapshot.textAlignment
-
-    override fun setFontWeight(weight: FontWeight?) {
-        node.styleSnapshot = node.styleSnapshot.copy(fontWeight = weight)
-        node.markLayoutDirty()
-    }
-
-    override fun getFontWeight(): FontWeight? = node.styleSnapshot.fontWeight
-
-    override fun setTextTransform(transform: TextTransform?) {
-        node.styleSnapshot = node.styleSnapshot.copy(textTransform = transform)
-        node.markLayoutDirty()
-    }
-
-    override fun getTextTransform(): TextTransform? = node.styleSnapshot.textTransform
-
-    override fun setTextOverflow(overflow: TextOverflow?) {
-        node.styleSnapshot = node.styleSnapshot.copy(textOverflow = overflow)
-        node.invalidateBounds()
-    }
-
-    override fun getTextOverflow(): TextOverflow? = node.styleSnapshot.textOverflow
-
-    override fun setBorderRadius(radius: BorderRadiusStyle?) {
-        node.styleSnapshot = node.styleSnapshot.copy(borderRadius = radius)
-        node.invalidateBounds()
-    }
-
-    override fun getBorderRadius(): BorderRadiusStyle? = node.styleSnapshot.borderRadius
-
-    override fun setShadow(shadow: ShadowElevation?) {
-        node.styleSnapshot = node.styleSnapshot.copy(shadow = shadow)
-        node.invalidateBounds()
-    }
-
-    override fun getShadow(): ShadowElevation? = node.styleSnapshot.shadow
-
-    override fun setDisplay(display: DisplayMode?) {
-        node.styleSnapshot = node.styleSnapshot.copy(display = display)
-        node.markLayoutDirty()
-    }
-
-    override fun getDisplay(): DisplayMode? = node.styleSnapshot.display
-
-    override fun setFlexDirection(direction: FlexDirection?) {
-        node.styleSnapshot = node.styleSnapshot.copy(flexDirection = direction)
-        node.markLayoutDirty()
-    }
-
-    override fun getFlexDirection(): FlexDirection? = node.styleSnapshot.flexDirection
-
-    override fun setFlexWrap(wrap: FlexWrap?) {
-        node.styleSnapshot = node.styleSnapshot.copy(flexWrap = wrap)
-        node.markLayoutDirty()
-    }
-
-    override fun getFlexWrap(): FlexWrap? = node.styleSnapshot.flexWrap
-
-    override fun setJustifyContent(justify: JustifyContent?) {
-        node.styleSnapshot = node.styleSnapshot.copy(justifyContent = justify)
-        node.markLayoutDirty()
-    }
-
-    override fun getJustifyContent(): JustifyContent? = node.styleSnapshot.justifyContent
-
-    override fun setAlignItems(align: AlignItems?) {
-        node.styleSnapshot = node.styleSnapshot.copy(alignItems = align)
-        node.markLayoutDirty()
-    }
-
-    override fun getAlignItems(): AlignItems? = node.styleSnapshot.alignItems
-
-    override fun setAlignSelf(align: AlignSelf?) {
-        node.styleSnapshot = node.styleSnapshot.copy(alignSelf = align)
-        node.markLayoutDirty()
-    }
-
-    override fun getAlignSelf(): AlignSelf? = node.styleSnapshot.alignSelf
-
-    override fun setOverflow(overflow: OverflowBehavior?) {
-        node.styleSnapshot = node.styleSnapshot.copy(overflow = overflow)
-        node.invalidateBounds()
-    }
-
-    override fun getOverflow(): OverflowBehavior? = node.styleSnapshot.overflow
-
-    override fun setPosition(position: PositionMode?) {
-        node.styleSnapshot = node.styleSnapshot.copy(position = position)
-        node.markLayoutDirty()
-    }
-
-    override fun getPosition(): PositionMode? = node.styleSnapshot.position
-
-    override fun setMarginAll(scale: SpacingScale?) {
-        node.styleSnapshot = node.styleSnapshot.copy(marginAll = scale)
-        node.markLayoutDirty()
-    }
-
-    override fun getMarginAll(): SpacingScale? = node.styleSnapshot.marginAll
-
-    override fun setPaddingAll(scale: SpacingScale?) {
-        node.styleSnapshot = node.styleSnapshot.copy(paddingAll = scale)
-        node.markLayoutDirty()
-    }
-
-    override fun getPaddingAll(): SpacingScale? = node.styleSnapshot.paddingAll
-
     // Geometry, Visibility, State & Custom CSS
     override fun setVisible(visible: Boolean) {
         if (node.visible != visible) {
@@ -268,16 +113,6 @@ abstract class AlienImpl(
 
     override fun isEnabled(): Boolean = node.enabled
 
-    override fun setOpacity(opacity: Float) {
-        val clamped = opacity.coerceIn(0f, 1f)
-        if (node.opacity != clamped) {
-            node.opacity = clamped
-            node.invalidateBounds()
-        }
-    }
-
-    override fun getOpacity(): Float = node.opacity
-
     override fun setTooltipText(tooltip: String?) {
         node.tooltipText = tooltip
     }
@@ -295,14 +130,6 @@ abstract class AlienImpl(
             }
         }
         node.invalidateBounds()
-    }
-
-    override fun setPreferredSize(size: Size?) {
-        node.preferredSize = size
-        if (size != null && size.width > 0 && size.height > 0) {
-            node.bounds = Rect(node.bounds.x, node.bounds.y, size.width, size.height)
-        }
-        node.markLayoutDirty()
     }
 
     private fun findRootNode(): AlienWidgetNode {
@@ -336,21 +163,12 @@ abstract class AlienImpl(
         return node.bounds
     }
 
-    override fun setPadding(padding: EdgeInsets) {
-        node.padding = padding
-        node.markLayoutDirty()
-    }
-
-    override fun setMargin(margin: EdgeInsets) {
-        node.margin = margin
-        node.markLayoutDirty()
-    }
-
     override fun applyComputedStyle(style: ComputedStyle) {
         node.computedStyle = style
-        style.customCursor?.let { node.customCursor = it }
-        style.transition?.let { raw ->
-            node.transitionAnimator.configureTransitions(CssTransitionSpec.parseList(raw))
+        style.cursor?.let { node.customCursor = it }
+        val specs = style.resolveEffectiveTransitions()
+        if (specs.isNotEmpty()) {
+            node.transitionAnimator.configureTransitions(specs)
         }
         node.markLayoutDirty()
         node.invalidateBounds()
@@ -358,10 +176,10 @@ abstract class AlienImpl(
 
     override fun applyComponentStyle(style: ComponentStyle) {
         node.inlineComponentStyle = style
-        style.getBackgroundImage()?.gradient?.let { node.backgroundGradient = it }
-        style.getOpacity()?.let { node.opacity = it.coerceIn(0f, 1f) }
-        style.getCursor()?.let { node.customCursor = it }
-        val specs = style.getTransitions()
+        style.backgroundImage?.gradient?.let { node.backgroundGradient = it }
+        style.opacity?.let { node.opacity = it.coerceIn(0f, 1f) }
+        style.cursor?.let { node.customCursor = it }
+        val specs = style.transitions
         if (!specs.isNullOrEmpty()) {
             node.transitionAnimator.configureTransitions(specs)
         }
@@ -378,18 +196,6 @@ abstract class AlienImpl(
         node.markLayoutDirty()
         node.invalidateBounds()
     }
-
-    override fun setCustomCursor(cursor: CssCursorValue?) {
-        node.customCursor = cursor
-        node.invalidateBounds()
-    }
-
-    override fun setBackgroundGradient(gradient: Gradient?) {
-        node.backgroundGradient = gradient
-        node.invalidateBounds()
-    }
-
-    override fun getBackgroundGradient(): Gradient? = node.backgroundGradient
 
     override fun setHoveredState(hovered: Boolean) {
         if (node.hoveredState != hovered) {

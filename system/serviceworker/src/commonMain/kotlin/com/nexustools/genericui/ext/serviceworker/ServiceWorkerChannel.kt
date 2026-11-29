@@ -3,10 +3,10 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.shell.Application
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.codecs.BinaryValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -171,7 +171,7 @@ class ServiceWorkerChannel internal constructor(
 
     internal suspend fun sendControl(
         typeId: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         targetFragmentId: String? = null,
         sourceFragmentId: String? = null
     ): Boolean {
@@ -196,7 +196,7 @@ class ServiceWorkerChannel internal constructor(
 
     internal fun sendControlAsync(
         typeId: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         targetFragmentId: String? = null,
         sourceFragmentId: String? = null
     ) {

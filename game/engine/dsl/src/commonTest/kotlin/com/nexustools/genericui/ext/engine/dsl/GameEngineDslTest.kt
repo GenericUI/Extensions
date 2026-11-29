@@ -7,14 +7,15 @@ import com.nexustools.genericui.ext.engine.scene.FixedStepAccumulator
 import com.nexustools.genericui.ext.gamepad.GamepadAxis
 import com.nexustools.genericui.ext.gamepad.GamepadButton
 import com.nexustools.genericui.ext.gamepad.GamepadFrameSnapshot
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GameEngineDslTest {
-    @Test
-    fun engineDslBuildsSceneEntitiesUiStageHostSkeletonAndGamepadBindings() {
+@JestSuite
+val gameEngineDslSuite: JestSuiteNode = jestSuite("GameEngineDslTest") {
+
+    it("engineDslBuildsSceneEntitiesUiStageHostSkeletonAndGamepadBindings") {
+
         val root = Container()
         val label = Label("Player")
         var ticksObserved = 0
@@ -38,7 +39,7 @@ class GameEngineDslTest {
                     bone("root", lengthPx = 20f)
                     bone("arm", parentName = "root", lengthPx = 18f)
                 }
-                assertNotNull(rig.getBone("arm"))
+                expect(rig.getBone("arm")).toBeNotNull()
                 uiBinding(label, skeleton2D = rig)
                 behavior {
                     onTick { _ ->
@@ -60,11 +61,12 @@ class GameEngineDslTest {
         host.stepVBlankFrame(1L, 0.0)
         host.stepVBlankFrame(2L, 500.0)
 
-        assertEquals(1, ticksObserved)
-        assertTrue(host.scene.actionMap.isActionActive("fire", host.scene.input))
-        assertEquals(0.6f, host.scene.actionMap.readAxis1D("throttle", host.scene.input), 1e-4f)
-        assertEquals(0.5f, animProgress, 0.02f)
-        assertEquals(1, root.children.size)
+        expect(ticksObserved).toEqual(1)
+        expect(host.scene.actionMap.isActionActive("fire", host.scene.input)).toBe(true)
+        expect(kotlin.math.abs((host.scene.actionMap.readAxis1D("throttle", host.scene.input)) - (0.6f)) <= (1e-4f)).toBe(true)
+        expect(kotlin.math.abs((animProgress) - (0.5f)) <= (0.02f)).toBe(true)
+        expect(root.children.size).toEqual(1)
         host.dispose()
+
     }
 }

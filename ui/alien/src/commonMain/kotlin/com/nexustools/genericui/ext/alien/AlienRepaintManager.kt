@@ -1,10 +1,16 @@
 package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
+import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuContext2DBackend
+import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
+import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferCompositeOperation
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.style.color.RgbaColor
-import com.nexustools.genericui.style.transition.CssTransform2D
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -153,8 +159,9 @@ class AlienRepaintManager(
         val effectiveOpacity = (style.opacity * filterOpacity * inheritedOpacity).coerceIn(0f, 1f)
         if (effectiveOpacity <= 0.001f) return
 
-        val transform = style.transform2D
-        if (transform.scaleX == 0f || transform.scaleY == 0f) return
+        val transform = style.transform
+        val scale = transform.resolveScale()
+        if (scale.first == 0f || scale.second == 0f) return
 
         // If this node is an underlay slot (`UnalienContainer` or extension widget below the Canvas2D):
         if (node.isUnderlayExtensionSlot) {
@@ -177,22 +184,30 @@ class AlienRepaintManager(
             return
         }
 
+        val hasTransformNonIdentity = !transform.isIdentity
+        val needsGroupBuffer = AlienStackingContext.needsOffscreenGroupBuffer(node, style, effectiveOpacity)
+        if (needsGroupBuffer && node.bounds.width > 0 && node.bounds.height > 0 && ctx.width > 0 && ctx.height > 0) {
+            paintNodeOffscreenGroup(ctx, node, style, clipRegion, effectiveOpacity, inheritedOpacity)
+            return
+        }
+
         ctx.save()
-        if (transform != CssTransform2D.IDENTITY) {
+        if (hasTransformNonIdentity) {
             val isPositioned = style.position == "absolute" || style.position == "fixed"
-            val m = transform.resolveAffineMatrix(node.bounds.width, node.bounds.height)
+            val m = transform.toAffineMatrix2D(node.bounds.width.toFloat(), node.bounds.height.toFloat())
+            val hasMatrixOp = transform.operations.any { it is CssTransformOp.Matrix }
             // Positioned nodes already have `translate(dx, dy)` applied to `node.bounds` in AlienLayoutEngine
-            val tx = if (isPositioned && !transform.hasMatrix) 0f else m[4]
-            val ty = if (isPositioned && !transform.hasMatrix) 0f else m[5]
+            val tx = if (isPositioned && !hasMatrixOp) 0f else m.tx
+            val ty = if (isPositioned && !hasMatrixOp) 0f else m.ty
             val ox = node.bounds.x + (style.transformOriginXPxOffset
                 ?: ((style.transformOriginXPercent / 100f) * node.bounds.width))
             val oy = node.bounds.y + (style.transformOriginYPxOffset
                 ?: ((style.transformOriginYPercent / 100f) * node.bounds.height))
-            val hasLinearTransform = m[0] != 1f || m[1] != 0f || m[2] != 0f || m[3] != 1f
+            val hasLinearTransform = m.a != 1f || m.b != 0f || m.c != 0f || m.d != 1f
             if (tx != 0f || ty != 0f || hasLinearTransform) {
                 ctx.translate(ox + tx, oy + ty)
                 if (hasLinearTransform) {
-                    ctx.transform(m[0], m[1], m[2], m[3], 0f, 0f)
+                    ctx.transform(m.a, m.b, m.c, m.d, 0f, 0f)
                 }
                 ctx.translate(-ox, -oy)
             }
@@ -204,8 +219,13 @@ class AlienRepaintManager(
             style
         }
 
-        val hasTransformNonIdentity = transform != CssTransform2D.IDENTITY
         if (style.visible && (rectsIntersect(node.bounds, clipRegion) || hasTransformNonIdentity)) {
+            // Apply CSS `backdrop-filter` onto underlying canvas pixels before painting the node's box surface
+            val bf = effectiveStyle.backdropFilter
+            if (bf != null && bf.hasActiveEffects && node.bounds.width > 0 && node.bounds.height > 0) {
+                applyBackdropFilterRegion(ctx, node.bounds, effectiveStyle, bf)
+            }
+
             // Paint standard Bootstrap 5.3 box surface (shadow, focus ring, background/gradient, border, outline)
             AlienBootstrapPainter.paintBoxSurface(ctx, node.bounds, effectiveStyle)
 
@@ -225,8 +245,7 @@ class AlienRepaintManager(
             node.customPaint?.let { painter ->
                 ctx.save()
                 ctx.setGlobalAlpha(effectiveOpacity)
-                val clipsSelf = effectiveStyle.overflow != OverflowBehavior.VISIBLE ||
-                    effectiveStyle.overflowX != OverflowBehavior.VISIBLE ||
+                val clipsSelf = effectiveStyle.overflowX != OverflowBehavior.VISIBLE ||
                     effectiveStyle.overflowY != OverflowBehavior.VISIBLE ||
                     effectiveStyle.borderRadiusPx > 0f ||
                     effectiveStyle.cornerRadii != null
@@ -271,8 +290,8 @@ class AlienRepaintManager(
         }
 
         if (node.children.isNotEmpty()) {
-            val clipsX = style.overflow != OverflowBehavior.VISIBLE || style.overflowX != OverflowBehavior.VISIBLE
-            val clipsY = style.overflow != OverflowBehavior.VISIBLE || style.overflowY != OverflowBehavior.VISIBLE
+            val clipsX = style.overflowX != OverflowBehavior.VISIBLE
+            val clipsY = style.overflowY != OverflowBehavior.VISIBLE
             val hasOverflowClip = clipsX || clipsY
 
             var childClipRegion: Rect? = clipRegion
@@ -308,11 +327,9 @@ class AlienRepaintManager(
             }
 
             if (childClipRegion != null) {
-                val sortedChildren = node.children
-                    .filter { it.visible }
-                    .sortedBy { it.resolveVisualStyle().zIndex }
-                for (child in sortedChildren) {
-                    paintNodeHierarchy(ctx, child, childClipRegion, effectiveOpacity)
+                val orderedEntries = AlienStackingContext.partitionChildren(node.children)
+                for (entry in orderedEntries) {
+                    paintNodeHierarchy(ctx, entry.node, childClipRegion, effectiveOpacity)
                 }
             }
 
@@ -322,11 +339,138 @@ class AlienRepaintManager(
         }
 
         if (style.visible && (rectsIntersect(node.bounds, clipRegion) || hasTransformNonIdentity)) {
+            AlienScrollbarPainter.shared.paintScrollbars(ctx, node, effectiveStyle)
+        }
+
+        if (style.visible && (rectsIntersect(node.bounds, clipRegion) || hasTransformNonIdentity)) {
             effectiveStyle.afterStyle?.let { aStyle ->
                 AlienBootstrapPainter.paintPseudoElementBox(ctx, node.bounds, aStyle, isAfter = true)
             }
         }
 
+        ctx.restore()
+    }
+
+    private fun paintNodeOffscreenGroup(
+        parentCtx: ImageBuffer2DContext,
+        node: AlienWidgetNode,
+        style: AlienResolvedVisualStyle,
+        clipRegion: Rect,
+        effectiveOpacity: Float,
+        inheritedOpacity: Float
+    ) {
+        val blurRadius = style.filter?.blur?.resolvePx(style.fontSizePx, 16f, 0f) ?: 0f
+        val blurPad = ceil(blurRadius * 2.5f).toInt().coerceIn(0, 64)
+        val rawX0 = max(clipRegion.x - blurPad, min(node.bounds.x, clipRegion.x) - blurPad).coerceIn(0, parentCtx.width - 1)
+        val rawY0 = max(clipRegion.y - blurPad, min(node.bounds.y, clipRegion.y) - blurPad).coerceIn(0, parentCtx.height - 1)
+        val rawX1 = min(clipRegion.right + blurPad, parentCtx.width).coerceAtLeast(rawX0 + 1)
+        val rawY1 = min(clipRegion.bottom + blurPad, parentCtx.height).coerceAtLeast(rawY0 + 1)
+        val groupW = (rawX1 - rawX0).coerceIn(1, 2048)
+        val groupH = (rawY1 - rawY0).coerceIn(1, 2048)
+
+        val offBuf = DefaultCpuImageBuffer(groupW, groupH)
+        val offCtx = DefaultCpuContext2DBackend(offBuf)
+        offCtx.save()
+        offCtx.translate(-rawX0.toFloat(), -rawY0.toFloat())
+
+        // Render owner + subtree cleanly with local opacity=1 so group opacity/filter/mix-blend applies once
+        val localStyle = style.copy(
+            opacity = 1.0f,
+            filter = null,
+            backdropFilter = null,
+            mixBlendMode = ImageBufferCompositeOperation.SOURCE_OVER
+        )
+        val localBoundsRect = Rect(rawX0, rawY0, groupW, groupH)
+        val bf = style.backdropFilter
+        if (bf != null && bf.hasActiveEffects) {
+            applyBackdropFilterRegion(parentCtx, node.bounds, style, bf)
+        }
+        paintSingleLocalSubtree(offCtx, node, localStyle, localBoundsRect)
+        offCtx.restore()
+
+        val filteredBuf = style.filter?.let { f ->
+            if (f.hasActiveEffects) f.applyToImageBuffer(offBuf) else offBuf
+        } ?: offBuf
+
+        parentCtx.save()
+        parentCtx.setGlobalAlpha((style.opacity * (style.filter?.opacity ?: 1f) * inheritedOpacity).coerceIn(0f, 1f))
+        parentCtx.setGlobalCompositeOperation(style.mixBlendMode)
+        parentCtx.drawImage(filteredBuf, rawX0.toFloat(), rawY0.toFloat())
+        parentCtx.restore()
+    }
+
+    private fun paintSingleLocalSubtree(
+        ctx: ImageBuffer2DContext,
+        node: AlienWidgetNode,
+        localStyle: AlienResolvedVisualStyle,
+        clipRegion: Rect
+    ) {
+        ctx.save()
+        val hasTransformNonIdentity = !localStyle.transform.isIdentity
+        if (hasTransformNonIdentity) {
+            val isPositioned = localStyle.position == "absolute" || localStyle.position == "fixed"
+            val m = localStyle.transform.toAffineMatrix2D(node.bounds.width.toFloat(), node.bounds.height.toFloat())
+            val hasMatrixOp = localStyle.transform.operations.any { it is CssTransformOp.Matrix }
+            val tx = if (isPositioned && !hasMatrixOp) 0f else m.tx
+            val ty = if (isPositioned && !hasMatrixOp) 0f else m.ty
+            val ox = node.bounds.x + (localStyle.transformOriginXPxOffset
+                ?: ((localStyle.transformOriginXPercent / 100f) * node.bounds.width))
+            val oy = node.bounds.y + (localStyle.transformOriginYPxOffset
+                ?: ((localStyle.transformOriginYPercent / 100f) * node.bounds.height))
+            val hasLinearTransform = m.a != 1f || m.b != 0f || m.c != 0f || m.d != 1f
+            if (tx != 0f || ty != 0f || hasLinearTransform) {
+                ctx.translate(ox + tx, oy + ty)
+                if (hasLinearTransform) ctx.transform(m.a, m.b, m.c, m.d, 0f, 0f)
+                ctx.translate(-ox, -oy)
+            }
+        }
+        if (localStyle.visible && (rectsIntersect(node.bounds, clipRegion) || hasTransformNonIdentity)) {
+            AlienBootstrapPainter.paintBoxSurface(ctx, node.bounds, localStyle)
+            localStyle.beforeStyle?.let { AlienBootstrapPainter.paintPseudoElementBox(ctx, node.bounds, it, isAfter = false) }
+            node.customPaint?.let { painter -> painter(ctx, node.bounds, localStyle) }
+        }
+        val orderedEntries = AlienStackingContext.partitionChildren(node.children)
+        for (entry in orderedEntries) {
+            paintNodeHierarchy(ctx, entry.node, clipRegion, inheritedOpacity = 1f)
+        }
+        if (localStyle.visible) {
+            AlienScrollbarPainter.shared.paintScrollbars(ctx, node, localStyle)
+            localStyle.afterStyle?.let { AlienBootstrapPainter.paintPseudoElementBox(ctx, node.bounds, it, isAfter = true) }
+        }
+        ctx.restore()
+    }
+
+    private fun applyBackdropFilterRegion(
+        ctx: ImageBuffer2DContext,
+        bounds: Rect,
+        style: AlienResolvedVisualStyle,
+        backdropFilter: com.nexustools.genericui.style.css.CssFilter
+    ) {
+        val bx = bounds.x.coerceIn(0, ctx.width - 1)
+        val by = bounds.y.coerceIn(0, ctx.height - 1)
+        val bw = (min(bounds.right, ctx.width) - bx).coerceAtLeast(0)
+        val bh = (min(bounds.bottom, ctx.height) - by).coerceAtLeast(0)
+        if (bw <= 0 || bh <= 0) return
+
+        val snap = ctx.getImageData(0, 0, ctx.width, ctx.height)
+        val radii = AlienBootstrapPainter.resolveCornerRadii(bounds.width.toFloat(), bounds.height.toFloat(), style)
+        val filtered = backdropFilter.applyBackdropToImageBufferRegion(
+            buffer = snap,
+            regionX = bx,
+            regionY = by,
+            regionWidth = bw,
+            regionHeight = bh,
+            cornerRadiusPx = radii[0]
+        )
+        ctx.save()
+        ctx.beginPath()
+        if (radii.any { it > 0.5f }) {
+            ctx.roundRect(bounds.x.toFloat(), bounds.y.toFloat(), bounds.width.toFloat(), bounds.height.toFloat(), radii[0], radii[1], radii[2], radii[3])
+        } else {
+            ctx.rect(bounds.x.toFloat(), bounds.y.toFloat(), bounds.width.toFloat(), bounds.height.toFloat())
+        }
+        ctx.clip()
+        ctx.drawImage(filtered, bx.toFloat(), by.toFloat(), bw.toFloat(), bh.toFloat(), bx.toFloat(), by.toFloat(), bw.toFloat(), bh.toFloat())
         ctx.restore()
     }
 

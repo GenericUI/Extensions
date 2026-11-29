@@ -9,14 +9,15 @@ import com.nexustools.genericui.ext.dsl.RgbaColor
 import com.nexustools.genericui.ext.dsl.bootstrap
 import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.dsl.style
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class CodeEditorDslTest {
+@JestSuite
+val codeEditorDslSuite: JestSuiteNode = jestSuite("CodeEditorDslTest") {
 
-    @Test
-    fun testCodeEditorDslBuilder() {
+    it("testCodeEditorDslBuilder") {
+
         val root = buildDiv {
             codeEditor(
                 initialText = "fun main() = println(\"Hello\")",
@@ -33,14 +34,15 @@ class CodeEditorDslTest {
                 }
             }
         }
-        assertEquals(1, root.children.size)
+        expect(root.children.size).toEqual(1)
         val editor = root.children[0] as IdeCodeEditor
-        assertEquals("main-editor", editor.id)
-        assertEquals(CodeLanguage.KOTLIN, editor.language)
-        assertEquals("fun main() = println(\"Hello\")", editor.getText())
-        assertEquals(RgbaColor(30, 30, 46, 1.0), editor.getStyle().getBackgroundColor())
-        assertEquals(BorderRadiusStyle.LARGE, editor.getBootstrap().getBorderRadius())
-        assertEquals(SpacingScale.TWO, editor.getBootstrap().getPadding())
-        assertFalse(editor.hasClass("rounded-3"))
+        expect(editor.id).toEqual("main-editor")
+        expect(editor.language).toEqual(CodeLanguage.KOTLIN)
+        expect(editor.getText()).toEqual("fun main() = println(\"Hello\")")
+        expect(editor.style.backgroundColor).toEqual(RgbaColor(30, 30, 46, 1.0))
+        expect(editor.bootstrap.borderRadius).toEqual(BorderRadiusStyle.LARGE)
+        expect(editor.bootstrap.padding).toEqual(SpacingScale.TWO)
+        expect(editor.hasClass("rounded-3")).toBe(false)
+
     }
 }

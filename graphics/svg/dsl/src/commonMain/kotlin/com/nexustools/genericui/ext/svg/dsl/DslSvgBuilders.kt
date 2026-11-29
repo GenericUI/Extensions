@@ -4,6 +4,7 @@ import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 import com.nexustools.genericui.ext.svg.*
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssLength
 
 @PublishedApi
 internal inline fun <T : SvgElement> mountSvgElement(
@@ -54,8 +55,8 @@ inline fun buildSvg(
     )
     if (!classes.isNullOrBlank()) component.addClass(classes)
     if (!id.isNullOrBlank()) component.id = id
-    if (widthPx != null) component.widthPx = widthPx
-    if (heightPx != null) component.heightPx = heightPx
+    if (widthPx != null) component.style.width = CssLength.px(widthPx)
+    if (heightPx != null) component.style.height = CssLength.px(heightPx)
     component.block()
     return component
 }
@@ -75,8 +76,8 @@ inline fun svgFromXml(
     val component = Svg.fromXml(svgMarkup)
     if (!classes.isNullOrBlank()) component.addClass(classes)
     if (!id.isNullOrBlank()) component.id = id
-    if (widthPx != null) component.widthPx = widthPx
-    if (heightPx != null) component.heightPx = heightPx
+    if (widthPx != null) component.style.width = CssLength.px(widthPx)
+    if (heightPx != null) component.style.height = CssLength.px(heightPx)
     component.block()
     return component
 }

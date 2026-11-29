@@ -169,7 +169,7 @@ class IosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     private fun configureAudioSessionForPlayback(active: Boolean) {
-        runCatching {
+        try {
             val session = AVAudioSession.sharedInstance()
             if (active) {
                 session.setCategory(AVAudioSessionCategoryPlayback, error = null)
@@ -177,6 +177,7 @@ class IosMediaControlsImpl : MediaControlsNativeImpl {
             } else {
                 session.setActive(false, error = null)
             }
+        } catch (_: Throwable) {
         }
     }
 }

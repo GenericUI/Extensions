@@ -7,7 +7,128 @@
     border-radius: 4px;
 }
 
+.ide-code-viewport-row {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+.ide-code-wysiwyg {
+    flex: 1 1 auto;
+    height: 100%;
+    padding: 4px 8px;
+}
+
+.code-gutter {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    border-right: 1px solid rgba(148, 163, 184, 0.18);
+    padding: 4px 0px;
+}
+
+.code-gutter-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    padding: 0px 4px;
+    width: 100%;
+}
+
+.code-gutter-bp {
+    width: 12px;
+    min-width: 12px;
+    padding: 0px;
+    border-width: 0px;
+    background-color: transparent;
+    cursor: pointer;
+}
+
+.code-gutter-line-num {
+    text-align: right;
+    font-family: monospace;
+    font-size: 12px;
+    padding-right: 4px;
+    cursor: pointer;
+}
+
+.code-gutter-fold-btn {
+    width: 14px;
+    min-width: 14px;
+    padding: 0px;
+    border-width: 0px;
+    background-color: transparent;
+    cursor: pointer;
+}
+
+.code-gutter-diag {
+    font-weight: 700;
+    font-size: 11px;
+    padding: 0px 2px;
+}
+
+.code-fold-chip {
+    padding: 0px 6px;
+    margin-left: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 4px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
 .code-minimap {
     flex-shrink: 0;
     cursor: pointer;
+    border-left: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.code-minimap-line {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+}
+
+.code-minimap-token {
+    border-radius: 1px;
+    opacity: 0.85;
+}
+
+.code-minimap-diag {
+    margin-left: auto;
+    border-radius: 1px;
+}
+
+.code-minimap-viewport {
+    border-radius: 2px;
+    pointer-events: none;
+}
+
+.code-diagnostic-popover {
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.code-completion-popover {
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.code-completion-item {
+    text-align: left;
+    padding: 3px 8px;
+    border-radius: 4px;
+    border-width: 0px;
+    cursor: pointer;
+}
+
+.code-search-match {
+    background-color: rgba(234, 179, 8, 0.35);
+    border-radius: 2px;
+}
+
+.code-bracket-match {
+    border-radius: 2px;
 }

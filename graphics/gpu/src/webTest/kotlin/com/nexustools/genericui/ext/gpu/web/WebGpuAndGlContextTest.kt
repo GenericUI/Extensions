@@ -22,36 +22,37 @@ import com.nexustools.genericui.web.WebAbstractCanvasImpl
 import com.nexustools.genericui.web.WebBrowserDomBridge
 import com.nexustools.genericui.web.WebGLContextImpl
 import com.nexustools.genericui.web.WebGl2BrowserBridge
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebGpuAndGlContextTest {
+@JestSuite
+val webGpuAndGlContextSuite: JestSuiteNode = jestSuite("WebGpuAndGlContextTest") {
 
-    @Test
-    fun testWebGpuProviderSupportDetectionAndFallback() {
+    it("testWebGpuProviderSupportDetectionAndFallback") {
+
         WebGpuProvider.install(enableWebGpu = false, enableWebGl2 = true)
 
         val vkSupport = WebGpuProvider.detectSupport(GpuBackendType.VULKAN)
         val glSupport = WebGpuProvider.detectSupport(GpuBackendType.OPENGL_ES)
 
-        assertFalse(vkSupport.hardwareAvailable)
-        assertTrue(vkSupport.softwareAvailable)
-        assertTrue(glSupport.hardwareAvailable)
-        assertTrue(glSupport.softwareAvailable)
+        expect(vkSupport.hardwareAvailable).toBe(false)
+        expect(vkSupport.softwareAvailable).toBe(true)
+        expect(glSupport.hardwareAvailable).toBe(true)
+        expect(glSupport.softwareAvailable).toBe(true)
 
         val acquired = WebGpuProvider.acquireWebContext(preferWebGpu = false)
-        assertEquals(GpuBackendType.OPENGL_ES, acquired.backendType)
-        assertNotNull(acquired.glContext)
+        expect(acquired.backendType).toEqual(GpuBackendType.OPENGL_ES)
+        expect(acquired.glContext).toBeNotNull()
 
         // Restore default headless configuration
         WebGpuProvider.install()
+
     }
 
-    @Test
-    fun testWebAbstractCanvasSingleFlightRafAndDomResize() {
+
+    it("testWebAbstractCanvasSingleFlightRafAndDomResize") {
+
         var resizedCount = 0
         var lastResizedW = 0
         var lastResizedH = 0
@@ -71,39 +72,41 @@ class WebGpuAndGlContextTest {
         canvas.setVBlankLoopActive(true) {
             frameCount++
         }
-        assertTrue(canvas.isRafScheduled)
-        assertEquals("true", canvas.nativeWidget.getAttribute("data-raf-scheduled"))
+        expect(canvas.isRafScheduled).toBe(true)
+        expect(canvas.nativeWidget.getAttribute("data-raf-scheduled")).toEqual("true")
 
         // Simulate DOM layout size change on the <canvas> element before frame steps
         canvas.nativeWidget.clientWidth = 1280
         canvas.nativeWidget.clientHeight = 720
 
         canvas.stepRequestAnimationFrame(16.67)
-        assertEquals(1, frameCount)
-        assertEquals(1, resizedCount)
-        assertEquals(1280, lastResizedW)
-        assertEquals(720, lastResizedH)
-        assertEquals(1280, canvas.getSurfaceWidth())
-        assertEquals(720, canvas.getSurfaceHeight())
-        assertTrue(canvas.isRafScheduled)
+        expect(frameCount).toEqual(1)
+        expect(resizedCount).toEqual(1)
+        expect(lastResizedW).toEqual(1280)
+        expect(lastResizedH).toEqual(720)
+        expect(canvas.getSurfaceWidth()).toEqual(1280)
+        expect(canvas.getSurfaceHeight()).toEqual(720)
+        expect(canvas.isRafScheduled).toBe(true)
 
         // Stepping again with the same clientWidth/clientHeight does not trigger redundant resize
         canvas.stepRequestAnimationFrame(33.34)
-        assertEquals(2, frameCount)
-        assertEquals(1, resizedCount)
+        expect(frameCount).toEqual(2)
+        expect(resizedCount).toEqual(1)
 
         canvas.setVBlankLoopActive(false) {}
-        assertFalse(canvas.isRafScheduled)
-        assertEquals("false", canvas.nativeWidget.getAttribute("data-raf-scheduled"))
+        expect(canvas.isRafScheduled).toBe(false)
+        expect(canvas.nativeWidget.getAttribute("data-raf-scheduled")).toEqual("false")
+
     }
 
-    @Test
-    fun testWebGlContextFullPipelineAndFboRendering() {
+
+    it("testWebGlContextFullPipelineAndFboRendering") {
+
         val gl = WebGLContextImpl(initialWidth = 64, initialHeight = 64)
         if (WebBrowserDomBridge.isBrowserEnvironment && WebGl2BrowserBridge.isWebGl2Supported()) {
-            assertTrue(gl.hwContextId > 0, "Expected real browser WebGL2 hardware context ID > 0")
+            expect(gl.hwContextId > 0).toBe(true)
         } else {
-            assertEquals(0, gl.hwContextId)
+            expect(gl.hwContextId).toEqual(0)
         }
 
         gl.viewport(0, 0, 64, 64)
@@ -135,15 +138,15 @@ class WebGpuAndGlContextTest {
             }
             """.trimIndent()
         )
-        assertTrue(vs.compileStatus.success)
-        assertTrue(fs.compileStatus.success)
+        expect(vs.compileStatus.success).toBe(true)
+        expect(fs.compileStatus.success).toBe(true)
 
         val program = gl.createProgram(vs, fs)
-        assertTrue(program.linkStatus.success)
+        expect(program.linkStatus.success).toBe(true)
         gl.useProgram(program)
 
         val uScale = gl.getUniformLocation(program, "uScale")
-        assertNotNull(uScale)
+        expect(uScale).toBeNotNull(); if (uScale == null) throw AssertionError("Expected uScale to be non-null")
         gl.uniform1f(uScale, 1.0f)
 
         val vbo = gl.createBuffer()
@@ -180,13 +183,13 @@ class WebGpuAndGlContextTest {
             tex,
             0
         )
-        assertEquals(GLFramebufferStatus.COMPLETE, gl.checkFramebufferStatus(GLFramebufferTarget.FRAMEBUFFER))
+        expect(gl.checkFramebufferStatus(GLFramebufferTarget.FRAMEBUFFER)).toEqual(GLFramebufferStatus.COMPLETE)
 
         gl.drawArrays(GLPrimitive.TRIANGLE_STRIP, 0, 4)
         gl.bindFramebuffer(GLFramebufferTarget.FRAMEBUFFER, null)
 
         val pixels = gl.readPixels(0, 0, 64, 64, GLReadFormat.RGBA8)
-        assertEquals(64 * 64 * 4, pixels.size)
+        expect(pixels.size).toEqual(64 * 64 * 4)
 
         gl.deleteFramebuffer(fbo)
         gl.deleteTexture(tex)
@@ -195,5 +198,6 @@ class WebGpuAndGlContextTest {
         gl.deleteShader(vs)
         gl.deleteShader(fs)
         gl.destroyContext()
+
     }
 }

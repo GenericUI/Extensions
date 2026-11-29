@@ -1,12 +1,14 @@
 package com.nexustools.genericui.ext.alien.impl
 
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.ext.alien.AlienExtensionLayerMode
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.AlienWidgetNode
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.style.transition.ContainerAnimationFrameState
+import kotlin.math.max
 
 /**
  * Self-rendered container implementation (`ContainerAlienImpl`) implementing [ContainerNativeImpl].
@@ -75,6 +77,42 @@ open class ContainerAlienImpl(
 
     fun getUnderlaySlotFor(childImpl: NativeImpl<*>): AlienUnderlayExtensionSlotNode? =
         underlayWrappers[childImpl]
+
+    override fun syncOverflowPolicy(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        if ((node.session?.insertApplicationStyleSheets ?: 1) < 0) {
+            node.inlineOverflowOverrideX = null
+            node.inlineOverflowOverrideY = null
+            return
+        }
+        node.inlineOverflowOverrideX = overflowX
+        node.inlineOverflowOverrideY = overflowY
+        if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) {
+            node.scrollOffsetX = 0
+        }
+        if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) {
+            node.scrollOffsetY = 0
+        }
+        node.markLayoutDirty()
+        node.invalidateBounds()
+    }
+
+    override fun setScrollPosition(x: Int, y: Int, smooth: Boolean) {
+        node.scrollTo(x, y, smooth)
+    }
+
+    override fun getScrollX(): Int = node.scrollOffsetX
+
+    override fun getScrollY(): Int = node.scrollOffsetY
+
+    override fun getScrollWidth(): Int =
+        max(node.scrollWidth, if (node.viewportContentWidth > 0) node.viewportContentWidth else node.bounds.width)
+
+    override fun getScrollHeight(): Int =
+        max(node.scrollHeight, if (node.viewportContentHeight > 0) node.viewportContentHeight else node.bounds.height)
+
+    override fun setOnScroll(listener: ((scrollX: Int, scrollY: Int) -> Unit)?) {
+        node.onScroll = listener
+    }
 
     override fun enableHardwareLayerCache(enabled: Boolean) {
         node.hardwareLayerCacheEnabled = enabled

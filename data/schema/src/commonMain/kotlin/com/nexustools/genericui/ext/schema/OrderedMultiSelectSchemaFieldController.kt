@@ -68,7 +68,7 @@ internal class OrderedMultiSelectSchemaFieldController(
     init {
         labelHeaderContainer.addChild(capacityBadge)
         val pickerRow = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
             addChild(pickerSelect, weight = 1f)
             addChild(addButton)
         }
@@ -284,7 +284,7 @@ internal class OrderedMultiSelectSchemaFieldController(
         if (cap != null && cap >= 0) {
             val remaining = (cap - selectedItems.size).coerceAtLeast(0)
             capacityBadge.text = "$remaining Left"
-            capacityBadge.type = if (remaining == 0) BootstrapType.WARNING else BootstrapType.SECONDARY
+            capacityBadge.bootstrap.type = if (remaining == 0) BootstrapType.WARNING else BootstrapType.SECONDARY
             capacityBadge.isVisible = true
         } else {
             capacityBadge.isVisible = false
@@ -325,9 +325,9 @@ internal class OrderedMultiSelectSchemaFieldController(
             val sepTitle = separatorProvider?.invoke(index + 1)
             if (!sepTitle.isNullOrBlank()) {
                 val sepRow = HStack(SpacingScale.S2).apply {
-                    alignItems = AlignItems.CENTER
+                    bootstrap.alignItems = AlignItems.CENTER
                     addClass("gui-schema-item-separator")
-                    addChild(Label(sepTitle).apply { textColorType = BootstrapType.SECONDARY })
+                    addChild(Label(sepTitle).apply { bootstrap.textColorType = BootstrapType.SECONDARY })
                     addChild(Divider(), weight = 1f)
                 }
                 itemsContainer.addChild(sepRow)
@@ -335,7 +335,7 @@ internal class OrderedMultiSelectSchemaFieldController(
 
             val displayLabel = optionLabelsByValue[itemValue] ?: itemValue
             val row = HStack(SpacingScale.S1).apply {
-                alignItems = AlignItems.CENTER
+                bootstrap.alignItems = AlignItems.CENTER
                 addClass("gui-schema-multiselect-row")
                 addChild(Label(displayLabel), weight = 1f)
             }

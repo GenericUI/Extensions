@@ -1,12 +1,12 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.shell.ContextMenu
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.web.WebServiceWorkerClientBridge
 import com.nexustools.genericui.web.WebWorkerGlobalBridge
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * Web (`js` / `wasmJs`) [ServiceWorkerPlatformRuntime] handling both:
@@ -163,7 +163,7 @@ internal class WebServiceWorkerRuntime : ServiceWorkerPlatformRuntime, ServiceWo
         val env = ServiceWorkerEnvelope(
             kind = ServiceWorkerEnvelope.KIND_MESSAGE,
             typeId = ServiceWorkerEnvelope.CONTROL_OPEN_MAIN_WINDOW,
-            payload = route?.takeIf { it.isNotBlank() }?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null
+            payload = route?.takeIf { it.isNotBlank() }?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null
         )
         if (WebWorkerGlobalBridge.isWorkerGlobalScope) {
             val openUrl = if (route.isNullOrBlank()) "./" else "./?route=${encodePercentQuery(route)}"
@@ -193,7 +193,7 @@ internal class WebServiceWorkerRuntime : ServiceWorkerPlatformRuntime, ServiceWo
         val env = ServiceWorkerEnvelope(
             kind = ServiceWorkerEnvelope.KIND_MESSAGE,
             typeId = ServiceWorkerEnvelope.CONTROL_CLOSE_MAIN_WINDOW,
-            payload = PreferenceElement.Null
+            payload = BinaryValue.Null
         )
         if (WebWorkerGlobalBridge.isWorkerGlobalScope) {
             WebWorkerGlobalBridge.broadcastToClients(ServiceWorkerFrameCodec.encodeWebText(env))

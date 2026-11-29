@@ -1,61 +1,66 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.FragmentBundle
-import com.nexustools.genericui.component.system.PreferenceElement
-import com.nexustools.genericui.util.BinaryJson
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.codecs.BinaryJson
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ServiceWorkerCodecBackcompatAndControlPayloadTest {
+@JestSuite
+val serviceWorkerCodecBackcompatAndControlPayloadSuite: JestSuiteNode = jestSuite("ServiceWorkerCodecBackcompatAndControlPayloadTest") {
 
-    @Test
-    fun encodesBinaryJsonTypeObjectRejectsRawTextJsonAndDecodesOmittedRoutingFields() {
-        val minimalObject = PreferenceElement.ofObject(
+    it("encodesBinaryJsonTypeObjectRejectsRawTextJsonAndDecodesOmittedRoutingFields") {
+
+        val minimalObject = BinaryValue.ofObject(
             mapOf(
-                "kind" to PreferenceElement.ofByte(ServiceWorkerEnvelope.KIND_REQUEST),
-                "correlationId" to PreferenceElement.ofLong(42L),
-                "clientId" to PreferenceElement.ofString("client-1"),
-                "typeId" to PreferenceElement.ofString("test.Minimal"),
-                "payload" to PreferenceElement.ofObject(
-                    mapOf("hello" to PreferenceElement.ofString("world"))
+                "kind" to BinaryValue.ofByte(ServiceWorkerEnvelope.KIND_REQUEST),
+                "correlationId" to BinaryValue.ofLong(42L),
+                "clientId" to BinaryValue.ofString("client-1"),
+                "typeId" to BinaryValue.ofString("test.Minimal"),
+                "payload" to BinaryValue.ofObject(
+                    mapOf("hello" to BinaryValue.ofString("world"))
                 ),
-                "error" to PreferenceElement.ofString("")
+                "error" to BinaryValue.ofString("")
             )
         )
-        val minimalBytes = BinaryJson.encodeElement(minimalObject)
-        assertEquals(BinaryJson.TYPE_OBJECT, minimalBytes[0])
+        val minimalBytes = BinaryJson.encodeValue(minimalObject)
+        expect(minimalBytes[0]).toEqual(BinaryJson.TYPE_OBJECT)
 
         val decodedMinimal = ServiceWorkerFrameCodec.decodeBinaryBody(minimalBytes)
-        assertNotNull(decodedMinimal)
-        assertEquals(ServiceWorkerEnvelope.KIND_REQUEST, decodedMinimal.kind)
-        assertEquals(42L, decodedMinimal.correlationId)
-        assertEquals("client-1", decodedMinimal.clientId)
-        assertEquals("test.Minimal", decodedMinimal.typeId)
-        assertEquals("world", decodedMinimal.payload["hello"]?.asString())
-        assertEquals("", decodedMinimal.error)
-        assertNull(decodedMinimal.targetFragmentId)
-        assertNull(decodedMinimal.sourceFragmentId)
+        expect(decodedMinimal).toBeNotNull(); if (decodedMinimal == null) throw AssertionError("Expected decodedMinimal to be non-null")
+        if (decodedMinimal == null) throw AssertionError("Expected decodedMinimal to be non-null")
+        expect(decodedMinimal.kind).toEqual(ServiceWorkerEnvelope.KIND_REQUEST)
+        expect(decodedMinimal.correlationId).toEqual(42L)
+        expect(decodedMinimal.clientId).toEqual("client-1")
+        expect(decodedMinimal.typeId).toEqual("test.Minimal")
+        expect(decodedMinimal.payload["hello"]?.asString()).toEqual("world")
+        expect(decodedMinimal.error).toEqual("")
+        expect(decodedMinimal.targetFragmentId).toBeNull()
+        expect(decodedMinimal.sourceFragmentId).toBeNull()
 
         // Raw UTF-8 JSON text must never be accepted by BinaryJson binary frame decoding.
-        assertNull(ServiceWorkerFrameCodec.decodeBinaryBody("""{"kind":5,"clientId":"c"}""".encodeToByteArray()))
-        assertFailsWith<ServiceWorkerIpcException> {
+        expect(ServiceWorkerFrameCodec.decodeBinaryBody("""{"kind":5,"clientId":"c"}""".encodeToByteArray())).toBeNull()
+        var caughtFailure1: Throwable? = null
+        try {
             ServiceWorkerFrameCodec.decodeWebText("""__gsw_frame__:{"k":1,"c":7}""")
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
+        expect(caughtFailure1 is ServiceWorkerIpcException).toBe(true)
+
     }
 
-    @Test
-    fun roundTripsTargetAndSourceFragmentRoutingAcrossBinaryAndWebCodecs() {
+
+    it("roundTripsTargetAndSourceFragmentRoutingAcrossBinaryAndWebCodecs") {
+
         val cases = listOf(
             ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                 correlationId = 101L,
                 clientId = "c-a",
                 typeId = "t.A",
-                payload = PreferenceElement.ofObject(emptyMap()),
+                payload = BinaryValue.ofObject(emptyMap()),
                 error = "",
                 targetFragmentId = "com.example.SettingsFragment",
                 sourceFragmentId = null
@@ -65,7 +70,7 @@ class ServiceWorkerCodecBackcompatAndControlPayloadTest {
                 correlationId = 202L,
                 clientId = "c-b",
                 typeId = "t.B",
-                payload = PreferenceElement.ofObject(mapOf("v" to PreferenceElement.ofInt(1))),
+                payload = BinaryValue.ofObject(mapOf("v" to BinaryValue.ofInt(1))),
                 error = "",
                 targetFragmentId = null,
                 sourceFragmentId = "com.example.MainFragment"
@@ -75,7 +80,7 @@ class ServiceWorkerCodecBackcompatAndControlPayloadTest {
                 correlationId = 303L,
                 clientId = "c-c",
                 typeId = "t.C",
-                payload = PreferenceElement.ofBoolean(true),
+                payload = BinaryValue.ofBoolean(true),
                 error = "",
                 targetFragmentId = "com.example.MainFragment",
                 sourceFragmentId = "com.example.SettingsFragment"
@@ -84,19 +89,21 @@ class ServiceWorkerCodecBackcompatAndControlPayloadTest {
 
         for (env in cases) {
             val binaryBytes = ServiceWorkerFrameCodec.encodeBinaryBody(env)
-            assertEquals(BinaryJson.TYPE_OBJECT, binaryBytes[0])
+            expect(binaryBytes[0]).toEqual(BinaryJson.TYPE_OBJECT)
             val binDecoded = ServiceWorkerFrameCodec.decodeBinaryBody(binaryBytes)
-            assertEquals(env, binDecoded)
+            expect(binDecoded).toEqual(env)
 
             val webDecoded = ServiceWorkerFrameCodec.decodeWebText(
                 ServiceWorkerFrameCodec.encodeWebText(env)
             )
-            assertEquals(env, webDecoded)
+            expect(webDecoded).toEqual(env)
         }
+
     }
 
-    @Test
-    fun roundTripsFragmentControlPayloadsIncludingArgumentsBundle() {
+
+    it("roundTripsFragmentControlPayloadsIncludingArgumentsBundle") {
+
         val args = FragmentBundle.of(
             "section" to "audio",
             "volume" to 85,
@@ -113,22 +120,22 @@ class ServiceWorkerCodecBackcompatAndControlPayloadTest {
         val decodedLaunch = ServiceWorkerFragmentLaunchRequest.fromControlPayloadElement(
             launchReq.toControlPayloadElement()
         )
-        assertNotNull(decodedLaunch)
-        assertEquals("com.example.SettingsFragment", decodedLaunch.fragmentId)
-        assertEquals("/settings", decodedLaunch.route)
-        assertEquals(true, decodedLaunch.openAdditionalWindow)
-        assertEquals(false, decodedLaunch.clearTask)
-        assertEquals(true, decodedLaunch.bringToFront)
-        assertEquals("audio", decodedLaunch.arguments?.getString("section"))
-        assertEquals(85, decodedLaunch.arguments?.getInt("volume"))
-        assertEquals(false, decodedLaunch.arguments?.getBoolean("muted", true))
+        expect(decodedLaunch).toBeNotNull(); if (decodedLaunch == null) throw AssertionError("Expected decodedLaunch to be non-null")
+        expect(decodedLaunch.fragmentId).toEqual("com.example.SettingsFragment")
+        expect(decodedLaunch.route).toEqual("/settings")
+        expect(decodedLaunch.openAdditionalWindow).toEqual(true)
+        expect(decodedLaunch.clearTask).toEqual(false)
+        expect(decodedLaunch.bringToFront).toEqual(true)
+        expect(decodedLaunch.arguments?.getString("section")).toEqual("audio")
+        expect(decodedLaunch.arguments?.getInt("volume")).toEqual(85)
+        expect(decodedLaunch.arguments?.getBoolean("muted", true)).toEqual(false)
 
         val closePayload = ServiceWorkerFragmentLaunchRequest.encodeCloseControlPayload(
             fragmentId = "com.example.SettingsFragment",
             instanceId = "inst-9"
         )
         val decodedClose = ServiceWorkerFragmentLaunchRequest.decodeCloseControlPayload(closePayload)
-        assertEquals("com.example.SettingsFragment" to "inst-9", decodedClose)
+        expect(decodedClose).toEqual("com.example.SettingsFragment" to "inst-9")
 
         val mountPayload = ServiceWorkerFragmentLaunchRequest.encodeMountControlPayload(
             fragmentId = "com.example.SettingsFragment",
@@ -136,9 +143,10 @@ class ServiceWorkerCodecBackcompatAndControlPayloadTest {
             route = "/settings"
         )
         val decodedMount = ServiceWorkerFragmentLaunchRequest.decodeMountControlPayload(mountPayload)
-        assertNotNull(decodedMount)
-        assertTrue(decodedMount.first == "com.example.SettingsFragment")
-        assertEquals("inst-9", decodedMount.second)
-        assertEquals("/settings", decodedMount.third)
+        expect(decodedMount).toBeNotNull(); if (decodedMount == null) throw AssertionError("Expected decodedMount to be non-null")
+        expect(decodedMount.first == "com.example.SettingsFragment").toBe(true)
+        expect(decodedMount.second).toEqual("inst-9")
+        expect(decodedMount.third).toEqual("/settings")
+
     }
 }

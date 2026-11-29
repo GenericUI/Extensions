@@ -145,15 +145,21 @@ actual object PlatformGamepadBackend {
                 continue
             }
             val entry = linuxSlots.getOrPut(slot) {
-                val vid = runCatching {
+                val vid = try {
                     File("/sys/class/input/js$slot/device/id/vendor").readText().trim().toInt(16)
-                }.getOrDefault(0)
-                val pid = runCatching {
+                } catch (_: Throwable) {
+                    0
+                }
+                val pid = try {
                     File("/sys/class/input/js$slot/device/id/product").readText().trim().toInt(16)
-                }.getOrDefault(0)
-                val name = runCatching {
+                } catch (_: Throwable) {
+                    0
+                }
+                val name = try {
                     File("/sys/class/input/js$slot/device/name").readText().trim()
-                }.getOrDefault("Linux JVM Gamepad #$slot")
+                } catch (_: Throwable) {
+                    "Linux JVM Gamepad #$slot"
+                }
                 val ch = FileChannel.open(jsFile.toPath(), StandardOpenOption.READ)
                 LinuxJsJvmSlot(ch, vid, pid, name)
             }
@@ -161,10 +167,12 @@ actual object PlatformGamepadBackend {
             try {
                 while (entry.channel.size() >= 0L) {
                     buf.clear()
-                    val available = runCatching {
+                    val available = try {
                         File("/dev/input/js$slot").inputStream()
+                    } catch (_: Throwable) {
+                        null
                     }
-                    available.getOrNull()?.close()
+                    available?.close()
                     // Non-destructive fixed read only when bytes are immediately buffered via FileChannel? Avoid blocking on JVM js* by checking via Process or reflection if available; use buffered skip-free check:
                     break
                 }
@@ -192,16 +200,16 @@ actual object PlatformGamepadBackend {
     }
 
     private fun pollGlfwIfPresent(maxPlayers: Int, out: MutableMap<Int, GamepadFrameSnapshot>) {
-        val glfwClass = runCatching { Class.forName("org.lwjgl.glfw.GLFW") }.getOrNull() ?: return
-        val stateClass = runCatching { Class.forName("org.lwjgl.glfw.GLFWGamepadState") }.getOrNull() ?: return
-        val presentFn = runCatching { glfwClass.getMethod("glfwJoystickPresent", Int::class.javaPrimitiveType) }.getOrNull() ?: return
-        val isGamepadFn = runCatching { glfwClass.getMethod("glfwJoystickIsGamepad", Int::class.javaPrimitiveType) }.getOrNull() ?: return
-        val getNameFn = runCatching { glfwClass.getMethod("glfwGetGamepadName", Int::class.javaPrimitiveType) }.getOrNull()
-        val getStateFn = runCatching { glfwClass.getMethod("glfwGetGamepadState", Int::class.javaPrimitiveType, stateClass) }.getOrNull() ?: return
-        val callocFn = runCatching { stateClass.getMethod("calloc") }.getOrNull() ?: return
-        val closeFn = runCatching { stateClass.getMethod("close") }.getOrNull()
-        val buttonsMethod = runCatching { stateClass.getMethod("buttons", Int::class.javaPrimitiveType) }.getOrNull() ?: return
-        val axesMethod = runCatching { stateClass.getMethod("axes", Int::class.javaPrimitiveType) }.getOrNull() ?: return
+        val glfwClass = try { Class.forName("org.lwjgl.glfw.GLFW") } catch (_: Throwable) { null } ?: return
+        val stateClass = try { Class.forName("org.lwjgl.glfw.GLFWGamepadState") } catch (_: Throwable) { null } ?: return
+        val presentFn = try { glfwClass.getMethod("glfwJoystickPresent", Int::class.javaPrimitiveType) } catch (_: Throwable) { null } ?: return
+        val isGamepadFn = try { glfwClass.getMethod("glfwJoystickIsGamepad", Int::class.javaPrimitiveType) } catch (_: Throwable) { null } ?: return
+        val getNameFn = try { glfwClass.getMethod("glfwGetGamepadName", Int::class.javaPrimitiveType) } catch (_: Throwable) { null }
+        val getStateFn = try { glfwClass.getMethod("glfwGetGamepadState", Int::class.javaPrimitiveType, stateClass) } catch (_: Throwable) { null } ?: return
+        val callocFn = try { stateClass.getMethod("calloc") } catch (_: Throwable) { null } ?: return
+        val closeFn = try { stateClass.getMethod("close") } catch (_: Throwable) { null }
+        val buttonsMethod = try { stateClass.getMethod("buttons", Int::class.javaPrimitiveType) } catch (_: Throwable) { null } ?: return
+        val axesMethod = try { stateClass.getMethod("axes", Int::class.javaPrimitiveType) } catch (_: Throwable) { null } ?: return
 
         val stateObj = callocFn.invoke(null) ?: return
         try {
@@ -232,7 +240,7 @@ actual object PlatformGamepadBackend {
                 )
             }
         } finally {
-            runCatching { closeFn?.invoke(stateObj) }
+            try { closeFn?.invoke(stateObj) } catch (_: Throwable) {}
         }
     }
 
@@ -261,7 +269,12 @@ actual object PlatformGamepadBackend {
             if (!dir.name.contains(filter)) continue
             val target = File(dir, file)
             if (target.exists() && target.canWrite()) {
-                return runCatching { target.writeText(content); true }.getOrDefault(false)
+                return try {
+                    target.writeText(content)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
             }
         }
         return false
@@ -326,10 +339,20 @@ actual object PlatformGamepadBackend {
         for (h in 0 until 16) {
             val uevent = File("/sys/class/hidraw/hidraw$h/device/uevent")
             if (!uevent.exists()) continue
-            val text = runCatching { uevent.readText().lowercase() }.getOrNull() ?: continue
+            val text = try {
+                uevent.readText().lowercase()
+            } catch (_: Throwable) {
+                null
+            } ?: continue
             if (hexVid !in text) continue
             val dev = File("/dev/hidraw$h")
-            if (runCatching { dev.writeBytes(packet); true }.getOrDefault(false)) return true
+            val wrote = try {
+                dev.writeBytes(packet)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (wrote) return true
         }
         return false
     }

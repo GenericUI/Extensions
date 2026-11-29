@@ -117,11 +117,11 @@ class AndroidMediaControlsImpl(
         state.setActive(active)
         if (active) {
             ensurePlatformSession()
-            runCatching { platformSession?.isActive = true }
+            try { platformSession?.isActive = true } catch (_: Throwable) {}
             syncPlatformMetadata()
             syncPlatformPlaybackState()
         } else {
-            runCatching { platformSession?.isActive = false }
+            try { platformSession?.isActive = false } catch (_: Throwable) {}
         }
     }
 
@@ -168,8 +168,8 @@ class AndroidMediaControlsImpl(
     }
 
     fun handleAndroidKeyEvent(event: KeyEvent): Boolean {
-        val action = runCatching { event.action }.getOrElse { return false }
-        val keyCode = runCatching { event.keyCode }.getOrElse { return false }
+        val action = try { event.action } catch (_: Throwable) { return false }
+        val keyCode = try { event.keyCode } catch (_: Throwable) { return false }
         return handleAndroidKeyCode(keyCode, action)
     }
 
@@ -251,10 +251,11 @@ class AndroidMediaControlsImpl(
         val ctx = resolveContext() ?: return
         AndroidViewHandle.runOnMainThread {
             if (platformSession != null) return@runOnMainThread
-            runCatching {
+            try {
                 val created = MediaSession(ctx, sessionTag)
                 created.setCallback(sessionCallback)
                 platformSession = created
+            } catch (_: Throwable) {
             }
         }
     }
@@ -263,7 +264,7 @@ class AndroidMediaControlsImpl(
         val session = platformSession ?: return
         val meta = state.currentMetadata
         AndroidViewHandle.runOnMainThread {
-            runCatching {
+            try {
                 val builder = MediaMetadata.Builder()
                 if (meta.title.isNotEmpty()) {
                     builder.putString(MediaMetadata.METADATA_KEY_TITLE, meta.title)
@@ -297,6 +298,7 @@ class AndroidMediaControlsImpl(
                     }
                 }
                 session.setMetadata(builder.build())
+            } catch (_: Throwable) {
             }
         }
     }
@@ -312,24 +314,27 @@ class AndroidMediaControlsImpl(
         }
         val actions = computeAllowedPlaybackActions()
         AndroidViewHandle.runOnMainThread {
-            runCatching {
+            try {
                 val pbState = PlaybackState.Builder()
                     .setActions(actions)
                     .setState(statusCode, pos, rate)
                     .build()
                 session.setPlaybackState(pbState)
+            } catch (_: Throwable) {
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun extractKeyEvent(intent: Intent): KeyEvent? = runCatching {
+    private fun extractKeyEvent(intent: Intent): KeyEvent? = try {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
         } else {
             intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
         }
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     override fun dispose() {
         if (isDisposed) return
@@ -337,10 +342,11 @@ class AndroidMediaControlsImpl(
         platformSession = null
         if (session != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching {
+                try {
                     session.isActive = false
                     session.setCallback(null)
                     session.release()
+                } catch (_: Throwable) {
                 }
             }
         }

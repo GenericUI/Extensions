@@ -16,54 +16,50 @@ import com.nexustools.genericui.ext.overlay.YoutubePlayerOverlay
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class VideoFragmentTest {
+private fun createTestWindow(
+    title: String = "Video Fragment Window",
+    capabilities: TitleCapabilities = TitleCapabilities(
+        isTitleBarRequired = true,
+        defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
+        prefersBlurredTranslucentOverlayTitleBar = true
+    )
+): Window = object : Window(title = title) {
+    override val titleCapabilities: TitleCapabilities = capabilities
+}
 
-    @BeforeTest
-    fun setUp() {
+@JestSuite
+val videoFragmentSuite: JestSuiteNode = jestSuite("VideoFragmentTest") {
+    beforeEach {
+
         UiTimerScheduler.clearAllTimers()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         UiTimerScheduler.clearAllTimers()
+
     }
 
-    private fun createTestWindow(
-        title: String = "Video Fragment Window",
-        capabilities: TitleCapabilities = TitleCapabilities(
-            isTitleBarRequired = true,
-            defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
-            prefersBlurredTranslucentOverlayTitleBar = true
-        )
-    ): Window = object : Window(title = title) {
-        override val titleCapabilities: TitleCapabilities = capabilities
-    }
 
-    @Test
-    fun testVideoFragmentImplementsPlayerContractAndTrackDelegation() {
+    it("testVideoFragmentImplementsPlayerContractAndTrackDelegation") {
+
         val fragment = VideoFragment(sourceUrl = "https://example.com/initial.mp4")
         val player: Player = fragment
 
-        assertEquals("https://example.com/initial.mp4", player.sourceUrl)
-        assertTrue(fragment.prefersUndecoratedWindow)
-        assertIs<OverlayHostBox>(fragment.overlayHost)
-        assertTrue(fragment.windowTitleBarEnabled)
-        assertEquals("0", fragment.getAttribute("borderRadiusPx"))
-        assertEquals("0", fragment.overlayHost.getAttribute("borderRadiusPx"))
+        expect(player.sourceUrl).toEqual("https://example.com/initial.mp4")
+        expect(fragment.prefersUndecoratedWindow).toBe(true)
+        expect(fragment.overlayHost is OverlayHostBox).toBe(true)
+        expect(fragment.windowTitleBarEnabled).toBe(true)
+        expect(fragment.getAttribute("borderRadiusPx")).toEqual("0")
+        expect(fragment.overlayHost.getAttribute("borderRadiusPx")).toEqual("0")
         fragment.applyStyleSheet(MediaExtension.defaultStyleSheet())
-        assertEquals(0f, fragment.borderRadiusPx)
-        assertEquals(0f, fragment.overlayHost.borderRadiusPx)
+        expect(fragment.computedStyle?.borderRadius?.topLeft?.resolvePx() ?: 0f).toEqual(0f)
+        expect(fragment.overlayHost.computedStyle?.borderRadius?.topLeft?.resolvePx() ?: 0f).toEqual(0f)
 
         var playChanges = 0
         var lastPlaying: Boolean? = null
@@ -84,56 +80,56 @@ class VideoFragmentTest {
         player.onError = { lastError = it }
 
         player.setSource("https://example.com/episode.mp4", seekOffsetSeconds = 12.0, durationOverrideSeconds = 300.0)
-        assertEquals("https://example.com/episode.mp4", player.sourceUrl)
-        assertEquals(12.0, player.seekOffsetSeconds)
-        assertEquals(300.0, player.durationOverrideSeconds)
-        assertEquals(12_000L, fragment.positionMs)
-        assertEquals(300_000L, fragment.durationMs)
-        assertEquals(300.0, lastDuration)
+        expect(player.sourceUrl).toEqual("https://example.com/episode.mp4")
+        expect(player.seekOffsetSeconds).toEqual(12.0)
+        expect(player.durationOverrideSeconds).toEqual(300.0)
+        expect(fragment.positionMs).toEqual(12_000L)
+        expect(fragment.durationMs).toEqual(300_000L)
+        expect(lastDuration).toEqual(300.0)
 
         player.play()
-        assertTrue(player.isPlaying)
-        assertTrue(fragment.videoPlayer.isPlaying)
-        assertEquals(true, lastPlaying)
-        assertTrue(playChanges >= 1)
+        expect(player.isPlaying).toBe(true)
+        expect(fragment.videoPlayer.isPlaying).toBe(true)
+        expect(lastPlaying).toEqual(true)
+        expect(playChanges >= 1).toBe(true)
 
         player.pause()
-        assertFalse(player.isPlaying)
-        assertEquals(false, lastPlaying)
+        expect(player.isPlaying).toBe(false)
+        expect(lastPlaying).toEqual(false)
 
         player.togglePlayPause()
-        assertTrue(player.isPlaying)
+        expect(player.isPlaying).toBe(true)
 
         player.seekTo(45.5)
-        assertEquals(45.5, player.currentTimeSeconds)
-        assertEquals(45.5, lastTimeUpdate)
-        assertEquals(45_500L, fragment.positionMs)
+        expect(player.currentTimeSeconds).toEqual(45.5)
+        expect(lastTimeUpdate).toEqual(45.5)
+        expect(fragment.positionMs).toEqual(45_500L)
 
         player.skipDelta(4.5)
-        assertEquals(50.0, player.currentTimeSeconds)
-        assertEquals(50_000L, fragment.positionMs)
+        expect(player.currentTimeSeconds).toEqual(50.0)
+        expect(fragment.positionMs).toEqual(50_000L)
 
         player.volume = 0.45f
-        assertEquals(0.45f, fragment.videoPlayer.volume)
+        expect(fragment.videoPlayer.volume).toEqual(0.45f)
         player.isMuted = true
-        assertTrue(fragment.videoPlayer.isMuted)
+        expect(fragment.videoPlayer.isMuted).toBe(true)
         player.playbackSpeed = 1.5f
-        assertEquals(1.5f, fragment.videoPlayer.playbackSpeed)
+        expect(fragment.videoPlayer.playbackSpeed).toEqual(1.5f)
         player.preloadMode = MediaPreloadMode.METADATA
-        assertEquals(MediaPreloadMode.METADATA, fragment.videoPlayer.preloadMode)
+        expect(fragment.videoPlayer.preloadMode).toEqual(MediaPreloadMode.METADATA)
         player.adaptivePreloadBufferingEnabled = false
-        assertFalse(fragment.videoPlayer.adaptivePreloadBufferingEnabled)
+        expect(fragment.videoPlayer.adaptivePreloadBufferingEnabled).toBe(false)
         player.keepScreenOn = false
-        assertFalse(fragment.videoPlayer.keepScreenOn)
+        expect(fragment.videoPlayer.keepScreenOn).toBe(false)
         fragment.resizeMode = VideoResizeMode.FILL
-        assertEquals(VideoResizeMode.FILL, fragment.videoPlayer.resizeMode)
+        expect(fragment.videoPlayer.resizeMode).toEqual(VideoResizeMode.FILL)
 
         player.setBufferingState(true)
-        assertTrue(player.isBuffering)
-        assertEquals(true, lastBuffering)
+        expect(player.isBuffering).toBe(true)
+        expect(lastBuffering).toEqual(true)
         player.updateBufferedRanges(listOf(0.0 to 90.0))
-        assertEquals(listOf(0.0 to 90.0), player.bufferedRanges)
-        assertEquals(90.0, player.bufferedEndSeconds)
+        expect(player.bufferedRanges).toEqual(listOf(0.0 to 90.0))
+        expect(player.bufferedEndSeconds).toEqual(90.0)
 
         // Track & subtitle helpers delegate through VideoPlayer / VideoOverlayHost
         fragment.setAudioTracks(
@@ -142,13 +138,13 @@ class VideoFragmentTest {
                 MediaTrackInfo(id = "es", label = "Spanish", language = "es", isSelected = false)
             )
         )
-        assertEquals(2, fragment.audioTracks.size)
-        assertEquals("en", fragment.getSelectedAudioTrackId())
-        assertTrue(fragment.selectAudioTrack("es"))
-        assertEquals("es", fragment.getSelectedAudioTrackId())
+        expect(fragment.audioTracks.size).toEqual(2)
+        expect(fragment.getSelectedAudioTrackId()).toEqual("en")
+        expect(fragment.selectAudioTrack("es")).toBe(true)
+        expect(fragment.getSelectedAudioTrackId()).toEqual("es")
 
         fragment.addExternalSubtitleTrack("English CC", "en", "https://example.com/en.vtt")
-        assertEquals(1, fragment.subtitleTracks.size)
+        expect(fragment.subtitleTracks.size).toEqual(1)
         fragment.loadSubtitleContent(
             """
             WEBVTT
@@ -158,119 +154,122 @@ class VideoFragmentTest {
             Delegated caption cue
             """.trimIndent()
         )
-        assertEquals("Delegated caption cue", fragment.getActiveSubtitleCueText())
-        assertTrue(fragment.subtitleCues.isNotEmpty())
-        assertTrue(fragment.selectSubtitleTrack(null))
-        assertNull(fragment.getSelectedSubtitleTrackId())
+        expect(fragment.getActiveSubtitleCueText()).toEqual("Delegated caption cue")
+        expect(fragment.subtitleCues.isNotEmpty()).toBe(true)
+        expect(fragment.selectSubtitleTrack(null)).toBe(true)
+        expect(fragment.getSelectedSubtitleTrackId()).toBeNull()
 
         player.onEnded?.invoke()
-        assertTrue(lastEnded)
+        expect(lastEnded).toBe(true)
         player.onError?.invoke("network")
-        assertEquals("network", lastError)
+        expect(lastError).toEqual("network")
 
         player.stop()
-        assertFalse(player.isPlaying)
-        assertEquals(0.0, player.currentTimeSeconds)
+        expect(player.isPlaying).toBe(false)
+        expect(player.currentTimeSeconds).toEqual(0.0)
 
         fragment.dispose()
-        assertTrue(fragment.isDisposed)
-        assertTrue(fragment.overlayHost.isDisposed)
-        assertTrue(fragment.videoPlayer.isDisposed)
+        expect(fragment.isDisposed).toBe(true)
+        expect(fragment.overlayHost.isDisposed).toBe(true)
+        expect(fragment.videoPlayer.isDisposed).toBe(true)
+
     }
 
-    @Test
-    fun testUndecoratedWindowIntegrationDefaultAndCustomOverlaysAndWindowedVsFullscreenTitleBar() {
+
+    it("testUndecoratedWindowIntegrationDefaultAndCustomOverlaysAndWindowedVsFullscreenTitleBar") {
+
         val window = createTestWindow(title = "Cinema Player").apply {
             setTitleBar(TitleBar())
         }
         val fragment = VideoFragment(sourceUrl = "https://example.com/cinema.mp4")
 
         // Detached: windowed titlebar remains hidden
-        assertFalse(fragment.windowTitleBar.isVisible)
-        assertEquals(0, fragment.windowTitleBar.effectiveHeightPx)
+        expect(fragment.windowTitleBar.isVisible).toBe(false)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(0)
 
         // Hosting VideoFragment sets undecorated=true and clears native TitleBar while embedding overlay titlebar
         window.setFragment(fragment)
-        assertTrue(window.isUndecorated)
-        assertNull(window.getTitleBar())
-        assertTrue(fragment.windowTitleBarEnabled)
-        assertTrue(fragment.windowTitleBar.isVisible)
-        assertEquals(32, fragment.windowTitleBar.effectiveHeightPx)
-        assertEquals("Cinema Player", fragment.windowTitleBar.titleLabel.text)
+        expect(window.isUndecorated).toBe(true)
+        expect(window.getTitleBar()).toBeNull()
+        expect(fragment.windowTitleBarEnabled).toBe(true)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(32)
+        expect(fragment.windowTitleBar.titleLabel.text).toEqual("Cinema Player")
         fragment.applyStyleSheet(OverlayExtension.defaultStyleSheet())
-        assertTrue(fragment.windowTitleBar.hasClass("gui-overlay-titlebar-blurred"))
-        assertEquals(CssLength.px(22f), fragment.windowTitleBar.computedStyle?.backdropFilter?.blur)
-        assertEquals(TitleBarControlsPlacement.LEADING, fragment.windowTitleBar.resolvedControlsPlacement)
-        assertNull(fragment.overlay)
+        expect(fragment.windowTitleBar.hasClass("gui-overlay-titlebar-blurred")).toBe(true)
+        expect(fragment.windowTitleBar.computedStyle?.backdropFilter?.blur).toEqual(CssLength.px(22f))
+        expect(fragment.windowTitleBar.resolvedControlsPlacement).toEqual(TitleBarControlsPlacement.LEADING)
+        expect(fragment.overlay).toBeNull()
         val mountedDefault = fragment.overlayHost.overlayRoot.children.firstOrNull() as? DefaultWindowTitleBarOverlay
-        assertNotNull(mountedDefault)
+        expect(mountedDefault).toBeNotNull(); if (mountedDefault == null) throw AssertionError("Expected mountedDefault to be non-null")
 
         // Attach YoutubePlayerOverlay via normal overlay API -> embeds same windowed titlebar and offsets topBar
         val ytOverlay = YoutubePlayerOverlay()
         val returnedHost = fragment.attachVideoOverlay(ytOverlay)
-        assertSame(fragment.overlayHost, returnedHost)
-        assertSame(ytOverlay, fragment.overlay)
-        assertSame(ytOverlay.windowTitleBar, fragment.windowTitleBar)
-        assertTrue(ytOverlay.windowTitleBarEnabled)
-        assertTrue(ytOverlay.windowTitleBar.isVisible)
-        assertEquals("32", ytOverlay.topBar.getAttribute("data-titlebar-offset-px"))
-        assertEquals(CssLength.px(32), ytOverlay.topBar.style.marginTop)
+        expect(returnedHost === fragment.overlayHost).toBe(true)
+        expect(fragment.overlay === ytOverlay).toBe(true)
+        expect(fragment.windowTitleBar === ytOverlay.windowTitleBar).toBe(true)
+        expect(ytOverlay.windowTitleBarEnabled).toBe(true)
+        expect(ytOverlay.windowTitleBar.isVisible).toBe(true)
+        expect(ytOverlay.topBar.getAttribute("data-titlebar-offset-px")).toEqual("32")
+        expect(ytOverlay.topBar.style.marginTop).toEqual(CssLength.px(32))
 
         // Fullscreen via window.setFullscreen(true) hides embedded titlebar & collapses topBar offset to 0px
         window.setFullscreen(true)
-        assertFalse(fragment.windowTitleBar.isVisible)
-        assertEquals(0, fragment.windowTitleBar.effectiveHeightPx)
-        assertEquals("0", ytOverlay.topBar.getAttribute("data-titlebar-offset-px"))
-        assertEquals(CssLength.px(0), ytOverlay.topBar.style.marginTop)
+        expect(fragment.windowTitleBar.isVisible).toBe(false)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(0)
+        expect(ytOverlay.topBar.getAttribute("data-titlebar-offset-px")).toEqual("0")
+        expect(ytOverlay.topBar.style.marginTop).toEqual(CssLength.px(0))
 
         // Exit fullscreen restores embedded titlebar & 32px topBar offset
         window.setFullscreen(false)
-        assertTrue(fragment.windowTitleBar.isVisible)
-        assertEquals(32, fragment.windowTitleBar.effectiveHeightPx)
-        assertEquals("32", ytOverlay.topBar.getAttribute("data-titlebar-offset-px"))
-        assertEquals(CssLength.px(32), ytOverlay.topBar.style.marginTop)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(32)
+        expect(ytOverlay.topBar.getAttribute("data-titlebar-offset-px")).toEqual("32")
+        expect(ytOverlay.topBar.style.marginTop).toEqual(CssLength.px(32))
 
         // Fragment.setFullscreen(true/false) and VideoPlayer.setFullscreen(true/false) also update cleanly
         fragment.setFullscreen(true)
-        assertFalse(fragment.windowTitleBar.isVisible)
+        expect(fragment.windowTitleBar.isVisible).toBe(false)
         fragment.setFullscreen(false)
-        assertTrue(fragment.windowTitleBar.isVisible)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
 
         fragment.videoPlayer.setFullscreen(true)
-        assertFalse(fragment.windowTitleBar.isVisible)
-        assertEquals(0, fragment.windowTitleBar.effectiveHeightPx)
+        expect(fragment.windowTitleBar.isVisible).toBe(false)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(0)
         fragment.setFullscreen(false)
-        assertTrue(fragment.windowTitleBar.isVisible)
-        assertEquals(32, fragment.windowTitleBar.effectiveHeightPx)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(32)
 
         // WindowState.FULLSCREEN also hides the embedded titlebar
         window.setWindowState(WindowState.FULLSCREEN)
-        assertFalse(fragment.windowTitleBar.isVisible)
+        expect(fragment.windowTitleBar.isVisible).toBe(false)
         window.setWindowState(WindowState.NORMAL)
-        assertTrue(fragment.windowTitleBar.isVisible)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
 
         // Detaching overlay preserves DefaultWindowTitleBarOverlay in windowed mode
         fragment.detachVideoOverlay()
-        assertNull(fragment.overlay)
-        assertTrue(fragment.windowTitleBar.isVisible)
-        assertEquals(32, fragment.windowTitleBar.effectiveHeightPx)
+        expect(fragment.overlay).toBeNull()
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(32)
 
         // withOverlay returns VideoFragment for fluent chaining & custom config updates live
         val chained = fragment.withOverlay(YoutubePlayerOverlay())
-        assertSame(fragment, chained)
+        expect(chained === fragment).toBe(true)
         fragment.windowTitleBarConfig = OverlayWindowTitleBarConfig(
             enabled = true,
             heightPx = 38,
             title = "Custom Stream Header"
         )
-        assertEquals(38, fragment.windowTitleBar.effectiveHeightPx)
-        assertEquals("Custom Stream Header", fragment.windowTitleBar.titleLabel.text)
+        expect(fragment.windowTitleBar.effectiveHeightPx).toEqual(38)
+        expect(fragment.windowTitleBar.titleLabel.text).toEqual("Custom Stream Header")
 
         // Transitioning back to a normal Fragment restores decorated window state
         val regularFragment = Fragment()
         window.setFragment(regularFragment)
-        assertFalse(window.isUndecorated)
+        expect(window.isUndecorated).toBe(false)
 
         window.close()
+
     }
 }

@@ -390,8 +390,8 @@ abstract class AbstractOverlay(
         targetWidthPx = widthPx
         targetHeightPx = heightPx
         if (widthPx > 0 && heightPx > 0) {
-            this.widthPx = widthPx
-            this.heightPx = heightPx
+            this.style.width = CssLength.px(widthPx)
+            this.style.height = CssLength.px(heightPx)
         }
         syncWindowTitleBar()
         onTargetResized?.invoke(widthPx, heightPx)
@@ -668,8 +668,8 @@ abstract class AbstractOverlay(
         if (node === windowTitleBar) return
         if (node !== this && node.getAttribute("data-overlay-role") == "top-bar") {
             val targetMargin = if (offsetPx > 0) CssLength.px(offsetPx) else CssLength.ZERO
-            if (node.getStyle().marginTop != targetMargin) {
-                node.getStyle().setMarginTop(targetMargin)
+            if (node.style.marginTop != targetMargin) {
+                node.style.marginTop = targetMargin
             }
             val offsetStr = offsetPx.toString()
             if (node.getAttribute("data-titlebar-offset-px") != offsetStr) {

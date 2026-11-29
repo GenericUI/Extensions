@@ -129,6 +129,7 @@ class GpuAcceleratedContext2DBackend(
     private var clipMinY: Int = 0
     private var clipMaxX: Int = Int.MAX_VALUE
     private var clipMaxY: Int = Int.MAX_VALUE
+    private var clipMask: Context2DClipMask = Context2DClipMask.unrestricted()
 
     private val currentPath = ImageBufferPath2D()
     private val stateStack = ArrayDeque<StateSnapshot>()
@@ -166,6 +167,7 @@ class GpuAcceleratedContext2DBackend(
         clipMinY = 0
         clipMaxX = Int.MAX_VALUE
         clipMaxY = Int.MAX_VALUE
+        clipMask = Context2DClipMask.unrestricted()
         currentPath.reset()
         stateStack.clear()
         imageBuffer.clearRectDirect(0, 0, width, height, RgbaColor.TRANSPARENT)
@@ -209,6 +211,7 @@ class GpuAcceleratedContext2DBackend(
                 clipMinY = clipMinY,
                 clipMaxX = clipMaxX,
                 clipMaxY = clipMaxY,
+                clipMask = clipMask.copy(),
                 antialias = antialias
             )
         )
@@ -251,6 +254,7 @@ class GpuAcceleratedContext2DBackend(
         clipMinY = prev.clipMinY
         clipMaxX = prev.clipMaxX
         clipMaxY = prev.clipMaxY
+        clipMask = prev.clipMask
         antialias = prev.antialias
     }
 
@@ -298,7 +302,33 @@ class GpuAcceleratedContext2DBackend(
         val sy0 = floor(min(ty0, ty1)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
         val sx1 = ceil(max(tx0, tx1)).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
         val sy1 = ceil(max(ty0, ty1)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
-        imageBuffer.clearRectDirect(sx0, sy0, sx1, sy1, RgbaColor.TRANSPARENT)
+        if (sx1 <= sx0 || sy1 <= sy0) return
+        if (!clipMask.hasNonRectMask) {
+            imageBuffer.clearRectDirect(sx0, sy0, sx1, sy1, RgbaColor.TRANSPARENT)
+            return
+        }
+        val bytes = imageBuffer.activeDrawBytes
+        for (py in sy0 until sy1) {
+            for (px in sx0 until sx1) {
+                val cov = clipMask.sampleCoverage(px, py)
+                if (cov <= 0.001f) continue
+                val idx = (py * this.width + px) shl 2
+                if (idx + 3 >= bytes.size) continue
+                if (cov >= 0.999f) {
+                    bytes[idx] = 0
+                    bytes[idx + 1] = 0
+                    bytes[idx + 2] = 0
+                    bytes[idx + 3] = 0
+                } else {
+                    val keep = 1f - cov
+                    bytes[idx] = ((bytes[idx].toInt() and 0xFF) * keep).roundToInt().toByte()
+                    bytes[idx + 1] = ((bytes[idx + 1].toInt() and 0xFF) * keep).roundToInt().toByte()
+                    bytes[idx + 2] = ((bytes[idx + 2].toInt() and 0xFF) * keep).roundToInt().toByte()
+                    bytes[idx + 3] = ((bytes[idx + 3].toInt() and 0xFF) * keep).roundToInt().toByte()
+                }
+            }
+        }
+        imageBuffer.markDirtyRect(sx0, sy0, sx1, sy1)
     }
 
     override fun fillRect(x: Float, y: Float, width: Float, height: Float) {
@@ -314,7 +344,7 @@ class GpuAcceleratedContext2DBackend(
 
             val c = fillStyle.color
             val effectiveAlpha = ((c.a / 255f) * globalAlpha).coerceIn(0f, 1f)
-            if (effectiveAlpha >= 0.995f && globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER) {
+            if (!clipMask.hasNonRectMask && effectiveAlpha >= 0.995f && globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER) {
                 imageBuffer.clearRectDirect(sx0, sy0, sx1, sy1, c)
                 return
             }
@@ -731,28 +761,11 @@ class GpuAcceleratedContext2DBackend(
     }
 
     override fun clip(path: ImageBufferPath2D, fillRule: ImageBufferFillRule) {
-        val subpaths = path.flattenSubpaths(currentMatrix)
-        if (subpaths.isEmpty()) return
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-        for (poly in subpaths) {
-            var i = 0
-            while (i + 1 < poly.size) {
-                val px = poly[i]
-                val py = poly[i + 1]
-                if (px < minX) minX = px
-                if (py < minY) minY = py
-                if (px > maxX) maxX = px
-                if (py > maxY) maxY = py
-                i += 2
-            }
-        }
-        clipMinX = max(clipMinX, floor(minX).toInt())
-        clipMinY = max(clipMinY, floor(minY).toInt())
-        clipMaxX = min(clipMaxX, ceil(maxX).toInt())
-        clipMaxY = min(clipMaxY, ceil(maxY).toInt())
+        clipMask = clipMask.intersectWithPath(path, currentMatrix, fillRule, width, height)
+        clipMinX = clipMask.minX
+        clipMinY = clipMask.minY
+        clipMaxX = clipMask.maxX
+        clipMaxY = clipMask.maxY
     }
 
     override fun isPointInPath(x: Float, y: Float, fillRule: ImageBufferFillRule): Boolean =
@@ -801,11 +814,12 @@ class GpuAcceleratedContext2DBackend(
         var dirtyMaxY = 0
         var touched = false
 
-        ScalableVectorFontEngine.renderText(
+        PlatformFontEngine.renderText(
             text = text,
             x = x,
             y = y,
             maxWidth = maxWidth,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -847,8 +861,9 @@ class GpuAcceleratedContext2DBackend(
     }
 
     override fun measureText(text: String): ImageBufferTextMetrics =
-        ScalableVectorFontEngine.measureText(
+        PlatformFontEngine.measureText(
             text = text,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -863,7 +878,12 @@ class GpuAcceleratedContext2DBackend(
     override fun drawImage(image: com.nexustools.genericui.image.ImageBuffer, dx: Float, dy: Float) {
         if (currentMatrix.isIdentity &&
             globalAlpha >= 0.999f &&
-            globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER
+            globalCompositeOperation == ImageBufferCompositeOperation.COPY &&
+            !clipMask.hasNonRectMask &&
+            clipMinX <= 0 &&
+            clipMinY <= 0 &&
+            clipMaxX >= width &&
+            clipMaxY >= height
         ) {
             val rgba = image.asRgba8888()
             imageBuffer.writePixelsRgba(
@@ -950,7 +970,8 @@ class GpuAcceleratedContext2DBackend(
         }
 
         val isFastSourceOver = globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER &&
-            globalAlpha >= 0.999f
+            globalAlpha >= 0.999f &&
+            !clipMask.hasNonRectMask
 
         for (py in startY until endY) {
             val v = ((py + 0.5f - minTy) * invSpanY).coerceIn(0f, 1f)
@@ -1334,21 +1355,24 @@ class GpuAcceleratedContext2DBackend(
     }
 
     private fun blendPixelDirect(px: Int, py: Int, src: RgbaColor) {
+        val clipCov = if (clipMask.hasNonRectMask) clipMask.sampleCoverage(px, py) else 1f
+        if (clipCov <= 0.001f) return
         val bytes = imageBuffer.activeDrawBytes
         val idx = (py * width + px) shl 2
         if (idx + 3 >= bytes.size) return
 
-        if (globalCompositeOperation == ImageBufferCompositeOperation.COPY) {
-            bytes[idx] = src.r.toByte()
-            bytes[idx + 1] = src.g.toByte()
-            bytes[idx + 2] = src.b.toByte()
-            bytes[idx + 3] = src.a.toByte()
+        val clippedSrc = if (clipCov < 0.999f) modulatePaintAlpha(src, clipCov) else src
+        if (globalCompositeOperation == ImageBufferCompositeOperation.COPY && clipCov >= 0.999f) {
+            bytes[idx] = clippedSrc.r.toByte()
+            bytes[idx + 1] = clippedSrc.g.toByte()
+            bytes[idx + 2] = clippedSrc.b.toByte()
+            bytes[idx + 3] = clippedSrc.a.toByte()
             return
         }
-        if (globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER && src.a == 255) {
-            bytes[idx] = src.r.toByte()
-            bytes[idx + 1] = src.g.toByte()
-            bytes[idx + 2] = src.b.toByte()
+        if (globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER && clippedSrc.a == 255) {
+            bytes[idx] = clippedSrc.r.toByte()
+            bytes[idx + 1] = clippedSrc.g.toByte()
+            bytes[idx + 2] = clippedSrc.b.toByte()
             bytes[idx + 3] = (-1).toByte()
             return
         }
@@ -1358,7 +1382,16 @@ class GpuAcceleratedContext2DBackend(
             b = bytes[idx + 2].toInt() and 0xFF,
             a = bytes[idx + 3].toInt() and 0xFF
         )
-        val out = globalCompositeOperation.blend(src, dst)
+        val out = if (globalCompositeOperation == ImageBufferCompositeOperation.COPY && clipCov < 0.999f) {
+            ImageBufferCompositeOperation.SOURCE_OVER.blend(clippedSrc, RgbaColor(
+                (dst.r * (1f - clipCov)).roundToInt().coerceIn(0, 255),
+                (dst.g * (1f - clipCov)).roundToInt().coerceIn(0, 255),
+                (dst.b * (1f - clipCov)).roundToInt().coerceIn(0, 255),
+                (dst.a * (1f - clipCov)).roundToInt().coerceIn(0, 255)
+            ))
+        } else {
+            globalCompositeOperation.blend(clippedSrc, dst)
+        }
         bytes[idx] = out.r.toByte()
         bytes[idx + 1] = out.g.toByte()
         bytes[idx + 2] = out.b.toByte()
@@ -1401,6 +1434,7 @@ class GpuAcceleratedContext2DBackend(
         val clipMinY: Int,
         val clipMaxX: Int,
         val clipMaxY: Int,
+        val clipMask: Context2DClipMask,
         val antialias: Boolean
     )
 }

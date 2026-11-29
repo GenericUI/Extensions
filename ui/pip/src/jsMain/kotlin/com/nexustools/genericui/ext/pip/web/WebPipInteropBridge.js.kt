@@ -33,9 +33,15 @@ internal actual object WebPipInteropBridge {
         val listener: dynamic = { _: dynamic ->
             onHiddenChanged(isDocumentHidden())
         }
-        runCatching { doc.addEventListener("visibilitychange", listener) }
+        try {
+            doc.addEventListener("visibilitychange", listener)
+        } catch (_: Throwable) {
+        }
         return {
-            runCatching { doc.removeEventListener("visibilitychange", listener) }
+            try {
+                doc.removeEventListener("visibilitychange", listener)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -60,7 +66,7 @@ internal actual object WebPipInteropBridge {
             promise.then(
                 { pipWin: dynamic ->
                     activeDocumentPipWin = pipWin
-                    runCatching {
+                    try {
                         val pipDoc = pipWin.document
                         if (title.isNotBlank()) {
                             pipDoc.title = title
@@ -88,6 +94,7 @@ internal actual object WebPipInteropBridge {
                             activeDocumentPipCloseCallback = null
                             cb?.invoke()
                         }
+                    } catch (_: Throwable) {
                     }
                     onEntered()
                 },
@@ -110,7 +117,10 @@ internal actual object WebPipInteropBridge {
         activeDocumentPipWin = null
         activeDocumentPipCloseCallback = null
         if (pipWin != null) {
-            runCatching { pipWin.close() }
+            try {
+                pipWin.close()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -131,11 +141,12 @@ internal actual object WebPipInteropBridge {
 
     actual fun detachInPlaceRoot(rootPeer: Any?) {
         if (!hasDomWindow() || rootPeer == null) return
-        runCatching {
+        try {
             val el = rootPeer.asDynamic()
             if (el.parentNode != null) {
                 el.parentNode.removeChild(el)
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -174,7 +185,7 @@ internal actual object WebPipInteropBridge {
                 { _: dynamic -> onEntered() },
                 { _: dynamic ->
                     if (activeVideoPipElement === el) {
-                        runCatching { el.removeEventListener("leavepictureinpicture", leaveListener) }
+                        try { el.removeEventListener("leavepictureinpicture", leaveListener) } catch (_: Throwable) {}
                         activeVideoPipElement = null
                         activeVideoPipLeaveHandler = null
                     }
@@ -195,7 +206,7 @@ internal actual object WebPipInteropBridge {
         activeVideoPipElement = null
         activeVideoPipLeaveHandler = null
         if (el != null && listener != null) {
-            runCatching { el.removeEventListener("leavepictureinpicture", listener) }
+            try { el.removeEventListener("leavepictureinpicture", listener) } catch (_: Throwable) {}
         }
         if (!hasDomWindow()) return false
         return try {

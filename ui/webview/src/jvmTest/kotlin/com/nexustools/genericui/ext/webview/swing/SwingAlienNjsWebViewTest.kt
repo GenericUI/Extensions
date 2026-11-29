@@ -5,34 +5,51 @@ import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewEngineType
 import com.nexustools.genericui.ext.webview.WebViewExtension
 import javax.swing.JEditorPane
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingAlienNjsWebViewTest {
+private fun containsJEditorPane(c: java.awt.Component): Boolean {
+    if (c is JEditorPane) return true
+    if (c is java.awt.Container) {
+        for (child in c.components) {
+            if (containsJEditorPane(child)) return true
+        }
+    }
+    return false
+}
+private fun containsPanelViewport(c: java.awt.Component): Boolean {
+    if (c is WebViewSwingPanel) return true
+    if (c is java.awt.Container) {
+        for (child in c.components) {
+            if (containsPanelViewport(child)) return true
+        }
+    }
+    return false
+}
 
-    @Test
-    fun testSwingProviderUsesAlienIpcAndDistinctWorkerPidsAndNoJEditorPane() {
+@JestSuite
+val swingAlienNjsWebViewSuite: JestSuiteNode = jestSuite("SwingAlienNjsWebViewTest") {
+
+    it("testSwingProviderUsesAlienIpcAndDistinctWorkerPidsAndNoJEditorPane") {
+
         SwingWebViewExtensionProvider.install()
-        assertEquals(WebViewEngineType.ALIEN_NJS, WebViewExtension.activeEngineType)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.ALIEN_NJS)
 
         val hostPid = ProcessHandle.current().pid()
         val impl1 = SwingAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         val impl2 = SwingAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         try {
-            assertFalse(containsJEditorPane(impl1.nativeWidget), "Swing WebView must NEVER use JEditorPane")
-            assertTrue(containsPanelViewport(impl1.nativeWidget), "Swing WebView must embed WebViewSwingPanel")
+            expect(containsJEditorPane(impl1.nativeWidget)).toBe(false)
+            expect(containsPanelViewport(impl1.nativeWidget)).toBe(true)
 
             val pid1 = impl1.getWorkerProcessId()
             val pid2 = impl2.getWorkerProcessId()
-            assertNotNull(pid1)
-            assertNotNull(pid2)
-            assertNotEquals(hostPid, pid1)
-            assertNotEquals(hostPid, pid2)
-            assertNotEquals(pid1, pid2, "Each WebView instance must own its own isolated worker process")
+            expect(pid1).toBeNotNull(); if (pid1 == null) throw AssertionError("Expected pid1 to be non-null")
+            expect(pid2).toBeNotNull(); if (pid2 == null) throw AssertionError("Expected pid2 to be non-null")
+            expect(pid1).not.toEqual(hostPid)
+            expect(pid2).not.toEqual(hostPid)
+            expect(pid2).not.toEqual(pid1)
 
             var finishedUrl: String? = null
             impl1.setOnPageFinished { finishedUrl = it }
@@ -44,23 +61,25 @@ class SwingAlienNjsWebViewTest {
                     "</body></html>",
                 "https://swing.test/"
             )
-            assertEquals("https://swing.test/", finishedUrl)
+            expect(finishedUrl).toEqual("https://swing.test/")
 
             var bridgeVal: String? = null
             impl1.evaluateJavascript("window.__bridgeOut") { bridgeVal = it }
-            assertEquals("42", bridgeVal)
+            expect(bridgeVal).toEqual("42")
 
             val rgba = impl1.captureViewportRgba()
-            assertTrue(rgba.size == 1024 * 768 * 4)
-            assertTrue(rgba.any { it != (-1).toByte() })
+            expect(rgba.size == 1024 * 768 * 4).toBe(true)
+            expect(rgba.any { it != (-1).toByte() }).toBe(true)
         } finally {
             impl1.dispose()
             impl2.dispose()
         }
+
     }
 
-    @Test
-    fun testSwingWorkerCrashTriggersAutoRestartAndDocumentReplay() {
+
+    it("testSwingWorkerCrashTriggersAutoRestartAndDocumentReplay") {
+
         SwingWebViewExtensionProvider.install()
         val impl = SwingAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         try {
@@ -69,59 +88,39 @@ class SwingAlienNjsWebViewTest {
                 "https://recovery.swing/"
             )
             val originalPid = impl.getWorkerProcessId()
-            assertNotNull(originalPid)
+            expect(originalPid).toBeNotNull(); if (originalPid == null) throw AssertionError("Expected originalPid to be non-null")
 
             val killedPid = impl.workerSession.terminateWorkerProcessForCrashRecovery()
-            assertEquals(originalPid, killedPid)
-            assertTrue(
-                impl.workerSession.waitForRestartRecovery(expectedRestartCount = 1, timeoutMs = 15_000),
-                "Swing WebView worker should auto-restart after abrupt worker termination"
-            )
+            expect(killedPid).toEqual(originalPid)
+            expect(impl.workerSession.waitForRestartRecovery(expectedRestartCount = 1, timeoutMs = 15_000)).toBe(true)
             val recoveredPid = impl.getWorkerProcessId()
-            assertNotNull(recoveredPid)
-            assertNotEquals(originalPid, recoveredPid)
-            assertTrue(impl.workerSession.workerCrashCount >= 1)
-            assertTrue(impl.workerSession.workerRestartCount >= 1)
+            expect(recoveredPid).toBeNotNull(); if (recoveredPid == null) throw AssertionError("Expected recoveredPid to be non-null")
+            expect(recoveredPid).not.toEqual(originalPid)
+            expect(impl.workerSession.workerCrashCount >= 1).toBe(true)
+            expect(impl.workerSession.workerRestartCount >= 1).toBe(true)
 
             var replayedText: String? = null
             impl.evaluateJavascript("document.getElementById('state').textContent") { replayedText = it }
-            assertEquals("survived-recovery", replayedText)
+            expect(replayedText).toEqual("survived-recovery")
         } finally {
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testPublicWebViewComponentOnSwingIsolatedWorker() {
+
+    it("testPublicWebViewComponentOnSwingIsolatedWorker") {
+
         SwingWebViewExtensionProvider.install()
         val wv = WebView(config = WebViewConfig(enableJavaScript = true))
         try {
             val msgs = ArrayList<String>()
             wv.onWebMessageReceived = { msgs.add(it) }
             wv.loadHtml("<script>window.genericUi.postMessage('swing-hello');</script>", "https://wv.swing/")
-            assertTrue(msgs.contains("swing-hello"))
+            expect(msgs.contains("swing-hello")).toBe(true)
         } finally {
             wv.dispose()
         }
-    }
 
-    private fun containsJEditorPane(c: java.awt.Component): Boolean {
-        if (c is JEditorPane) return true
-        if (c is java.awt.Container) {
-            for (child in c.components) {
-                if (containsJEditorPane(child)) return true
-            }
-        }
-        return false
-    }
-
-    private fun containsPanelViewport(c: java.awt.Component): Boolean {
-        if (c is WebViewSwingPanel) return true
-        if (c is java.awt.Container) {
-            for (child in c.components) {
-                if (containsPanelViewport(child)) return true
-            }
-        }
-        return false
     }
 }

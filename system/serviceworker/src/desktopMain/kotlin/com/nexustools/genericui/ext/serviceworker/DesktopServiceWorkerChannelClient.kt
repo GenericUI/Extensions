@@ -1,8 +1,8 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.component.system.PreferenceElement
-import com.nexustools.genericui.ext.ipc.IpcClient
-import com.nexustools.genericui.ext.ipc.IpcConnection
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcClient
+import com.nexustools.knode.ipc.IpcConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -55,7 +55,7 @@ internal class DesktopServiceWorkerChannelClient {
         val authEnv = ServiceWorkerEnvelope(
             kind = ServiceWorkerEnvelope.KIND_AUTH,
             clientId = assignedClientId,
-            payload = PreferenceElement.ofString(descriptor.token)
+            payload = BinaryValue.ofString(descriptor.token)
         )
         if (!conn.sendPacket(DesktopIpcPacketMapper.toIpcPacket(authEnv))) {
             conn.close()

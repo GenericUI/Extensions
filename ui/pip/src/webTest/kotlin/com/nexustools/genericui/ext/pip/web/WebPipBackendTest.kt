@@ -10,45 +10,42 @@ import com.nexustools.genericui.ext.pip.FragmentPipRegistry
 import com.nexustools.genericui.ext.pip.PipRegistry
 import com.nexustools.genericui.ext.pip.PipSessionConfig
 import com.nexustools.genericui.geometry.Size
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebPipBackendTest {
+@JestSuite
+val webPipBackendSuite: JestSuiteNode = jestSuite("WebPipBackendTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         PipRegistry.resetForTest()
         FragmentPipRegistry.clearForTest()
         UiTimerScheduler.clearAllTimers()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         UiTimerScheduler.clearAllTimers()
         FragmentPipRegistry.clearForTest()
         PipRegistry.resetForTest()
+
     }
 
-    @Test
-    fun webBackendEntersInPlaceFallbackAndRestoresComponentOnExit() {
+
+    it("webBackendEntersInPlaceFallbackAndRestoresComponentOnExit") {
+
         WebPipProvider.register()
-        assertTrue(PipRegistry.hasRegisteredFactory())
+        expect(PipRegistry.hasRegisteredFactory()).toBe(true)
 
         val backend = WebPipBackend()
         PipRegistry.registerBackendFactory { backend }
 
         val caps = backend.capabilities
-        assertTrue(caps.isSupported)
-        assertTrue(caps.supportsInPlaceWindowPip)
-        assertTrue(caps.supportsAutoEnterOnTabSwitch)
-        assertTrue(caps.supportsCustomControlOverlay)
+        expect(caps.isSupported).toBe(true)
+        expect(caps.supportsInPlaceWindowPip).toBe(true)
+        expect(caps.supportsAutoEnterOnTabSwitch).toBe(true)
+        expect(caps.supportsCustomControlOverlay).toBe(true)
 
         val window = Window("Web Player", Size(1024, 600))
         val fragment = Fragment()
@@ -69,24 +66,25 @@ class WebPipBackendTest {
 
         try {
             helper.bindWindow(window)
-            assertTrue(helper.enterPip())
-            assertTrue(helper.isInPipMode)
-            assertNotNull(backend.activeFloatingRoot)
-            assertFalse(stack.children.any { it === videoComp })
-            assertEquals("true", stack.children[0].getAttribute("data-pip-placeholder"))
+            expect(helper.enterPip()).toBe(true)
+            expect(helper.isInPipMode).toBe(true)
+            expect(backend.activeFloatingRoot).toBeNotNull()
+            expect(stack.children.any { it === videoComp }).toBe(false)
+            expect(stack.children[0].getAttribute("data-pip-placeholder")).toEqual("true")
 
-            val overlay = assertNotNull(backend.activeControlOverlay)
-            assertEquals("Web Stream", overlay.titleText)
+            val overlay = (backend.activeControlOverlay).also { expect(it).toBeNotNull() }!!
+            expect(overlay.titleText).toEqual("Web Stream")
             overlay.closeButton.onClick?.invoke()
 
-            assertTrue(paused)
-            assertFalse(helper.isInPipMode)
-            assertNull(backend.activeFloatingRoot)
-            assertSame(stack, videoComp.parent)
-            assertSame(videoComp, stack.children[0])
+            expect(paused).toBe(true)
+            expect(helper.isInPipMode).toBe(false)
+            expect(backend.activeFloatingRoot).toBeNull()
+            expect(videoComp.parent === stack).toBe(true)
+            expect(stack.children[0] === videoComp).toBe(true)
         } finally {
             helper.dispose()
             window.close()
         }
+
     }
 }

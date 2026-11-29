@@ -60,11 +60,12 @@ class IosNativeWebViewImpl(
         wkWebView.navigationDelegate = webKitDelegate
         if (config.enableJavaScript) {
             val ucc = wkWebView.configuration.userContentController
-            runCatching {
+            try {
                 ucc.removeScriptMessageHandlerForName(BRIDGE_MESSAGE_HANDLER_NAME)
                 ucc.addScriptMessageHandler(webKitDelegate, name = BRIDGE_MESSAGE_HANDLER_NAME)
                 ucc.removeScriptMessageHandlerForName(CONSOLE_MESSAGE_HANDLER_NAME)
                 ucc.addScriptMessageHandler(webKitDelegate, name = CONSOLE_MESSAGE_HANDLER_NAME)
+            } catch (_: Throwable) {
             }
         }
         config.userAgentOverride?.let { wkWebView.customUserAgent = it }
@@ -89,8 +90,9 @@ class IosNativeWebViewImpl(
         val nsUrl = NSURL.URLWithString(url)
         if (nsUrl != null) {
             runOnMain {
-                runCatching {
+                try {
                     wkWebView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -108,8 +110,9 @@ class IosNativeWebViewImpl(
         lastLoadedHtml = html
         val baseNsUrl = baseUrl?.let { NSURL.URLWithString(it) }
         runOnMain {
-            runCatching {
+            try {
                 wkWebView.loadHTMLString(html, baseURL = baseNsUrl)
+            } catch (_: Throwable) {
             }
         }
         pageFinishedListener?.invoke(effectiveUrl)
@@ -118,7 +121,10 @@ class IosNativeWebViewImpl(
 
     override fun reload() {
         runOnMain {
-            runCatching { wkWebView.reload() }
+            try {
+                wkWebView.reload()
+            } catch (_: Throwable) {
+            }
         }
         currentUrl?.let { pageFinishedListener?.invoke(it) }
     }
@@ -126,7 +132,10 @@ class IosNativeWebViewImpl(
     override fun goBack() {
         if (wkWebView.canGoBack) {
             runOnMain {
-                runCatching { wkWebView.goBack() }
+                try {
+                    wkWebView.goBack()
+                } catch (_: Throwable) {
+                }
             }
         }
         if (canGoBack()) {
@@ -140,7 +149,10 @@ class IosNativeWebViewImpl(
     override fun goForward() {
         if (wkWebView.canGoForward) {
             runOnMain {
-                runCatching { wkWebView.goForward() }
+                try {
+                    wkWebView.goForward()
+                } catch (_: Throwable) {
+                }
             }
         }
         if (canGoForward()) {
@@ -277,12 +289,13 @@ class IosNativeWebViewImpl(
 
     override fun dispose() {
         runOnMain {
-            runCatching {
+            try {
                 wkWebView.navigationDelegate = null
                 val ucc = wkWebView.configuration.userContentController
                 ucc.removeScriptMessageHandlerForName(BRIDGE_MESSAGE_HANDLER_NAME)
                 ucc.removeScriptMessageHandlerForName(CONSOLE_MESSAGE_HANDLER_NAME)
                 wkWebView.stopLoading()
+            } catch (_: Throwable) {
             }
         }
         super.dispose()

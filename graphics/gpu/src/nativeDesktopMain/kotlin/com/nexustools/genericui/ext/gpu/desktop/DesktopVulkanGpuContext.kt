@@ -2,9 +2,17 @@ package com.nexustools.genericui.ext.gpu.desktop
 
 import com.nexustools.genericui.component.media.GLContext
 import com.nexustools.genericui.component.media.GpuShaderStageSource
+import com.nexustools.genericui.component.media.VKBindGroupDescriptor
+import com.nexustools.genericui.component.media.VKBindGroupEntry
+import com.nexustools.genericui.component.media.VKBindingLayout
+import com.nexustools.genericui.component.media.VKBindingType
 import com.nexustools.genericui.component.media.VKBuffer
 import com.nexustools.genericui.component.media.VKBufferDescriptor
 import com.nexustools.genericui.component.media.VKBufferUsage
+import com.nexustools.genericui.component.media.VKComputeCapabilities
+import com.nexustools.genericui.component.media.VKComputePipeline
+import com.nexustools.genericui.component.media.VKComputePipelineDescriptor
+import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.component.media.VKShaderModule
 import com.nexustools.genericui.component.media.VKTexture
 import com.nexustools.genericui.component.media.VKTextureDescriptor
@@ -15,6 +23,8 @@ import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
+import com.nexustools.genericui.ext.gpu.GpuComputeFactory
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.genericui.ext.gpu.GpuOffscreenContext
 import com.nexustools.genericui.ext.gpu.GpuShaderProgram
 import com.nexustools.genericui.ext.gpu.GpuShaderStage
@@ -30,12 +40,32 @@ class DesktopVulkanGpuContext(
     override val vkContext: DesktopVKContextImpl = DesktopVKContextImpl()
 ) : GpuOffscreenContext {
     override val backendType: GpuBackendType = GpuBackendType.VULKAN
-    override val deviceName: String get() = vkContext.contextInfo.deviceName
-    override val apiVersion: String get() = vkContext.contextInfo.apiVersion.name
+    override val deviceName: String get() = computeVk.contextInfo.adapterName.ifBlank { vkContext.contextInfo.deviceName }
+    override val apiVersion: String get() = computeVk.contextInfo.apiVersion.name
     override val glContext: GLContext? = null
+
+    private val computeVk: VKContext by lazy {
+        if (vkContext.contextInfo.computeCapabilities.computeSupported) {
+            vkContext
+        } else {
+            GpuComputeFactory.createComputeContext(forceSoftware = false)
+        }
+    }
+
+    override val graphicsExecutionMode: GpuExecutionMode
+        get() = vkContext.contextInfo.graphicsExecutionMode
+
+    override val computeExecutionMode: GpuExecutionMode
+        get() = computeVk.contextInfo.computeExecutionMode
+
+    override val computeCapabilities: VKComputeCapabilities
+        get() = computeVk.contextInfo.computeCapabilities
 
     private var nextId = 1L
     private val textureCache = mutableMapOf<Long, ImageBuffer>()
+    private val computeBuffers = mutableMapOf<Long, VKBuffer>()
+    private val computeShaders = mutableMapOf<Long, VKShaderModule>()
+    private val computePipelines = mutableMapOf<String, VKComputePipeline>()
 
     override fun uploadTexture(imageBuffer: ImageBuffer): GpuTexture {
         val rgba = imageBuffer.asRgba8888()
@@ -101,12 +131,13 @@ class DesktopVulkanGpuContext(
     }
 
     override fun createBuffer(sizeBytes: Long, usage: GpuBufferUsage): GpuBuffer {
-        val vkBuf = vkContext.createBuffer(
-            VKBufferDescriptor(
-                sizeBytes = sizeBytes,
-                usage = setOf(VKBufferUsage.VERTEX, VKBufferUsage.STORAGE, VKBufferUsage.COPY_DST)
-            )
+        val desc = VKBufferDescriptor(
+            sizeBytes = sizeBytes,
+            usage = setOf(VKBufferUsage.VERTEX, VKBufferUsage.STORAGE, VKBufferUsage.COPY_SRC, VKBufferUsage.COPY_DST)
         )
+        val vkBuf = vkContext.createBuffer(desc)
+        val compBuf = if (computeVk === vkContext) vkBuf else computeVk.createBuffer(desc)
+        computeBuffers[vkBuf.id] = compBuf
         return GpuBuffer(
             id = vkBuf.id,
             sizeBytes = sizeBytes,
@@ -120,12 +151,20 @@ class DesktopVulkanGpuContext(
             VKBuffer(buffer.id, buffer.sizeBytes, setOf(VKBufferUsage.VERTEX, VKBufferUsage.STORAGE, VKBufferUsage.COPY_DST)),
             data
         )
+        val compBuf = computeBuffers[buffer.id]
+        if (compBuf != null && computeVk !== vkContext) {
+            computeVk.writeBuffer(compBuf, data)
+        }
     }
 
     override fun destroyBuffer(buffer: GpuBuffer) {
         vkContext.destroyBuffer(
             VKBuffer(buffer.id, buffer.sizeBytes, setOf(VKBufferUsage.VERTEX, VKBufferUsage.STORAGE, VKBufferUsage.COPY_DST))
         )
+        val compBuf = computeBuffers.remove(buffer.id)
+        if (compBuf != null && computeVk !== vkContext) {
+            computeVk.destroyBuffer(compBuf)
+        }
     }
 
     override fun compileComputeOrFragmentKernel(
@@ -150,7 +189,11 @@ class DesktopVulkanGpuContext(
 
     override fun destroyShaderProgram(program: GpuShaderProgram) {
         if (program.vulkanModuleHandle != 0L) {
-            vkContext.destroyShaderModule(VKShaderModule(program.vulkanModuleHandle, ShaderType.FRAGMENT))
+            if (program.stage == GpuShaderStage.COMPUTE) {
+                computeShaders.remove(program.vulkanModuleHandle)?.let { computeVk.destroyShaderModule(it) }
+            } else {
+                vkContext.destroyShaderModule(VKShaderModule(program.vulkanModuleHandle, ShaderType.FRAGMENT))
+            }
         }
     }
 
@@ -165,5 +208,95 @@ class DesktopVulkanGpuContext(
             textureCache[output.id] = firstInput
         }
         vkContext.waitIdle()
+    }
+
+    override fun createComputeProgram(
+        spirvBytes: ByteArray,
+        entryPoint: String,
+        label: String?
+    ): GpuShaderProgram {
+        val module = computeVk.createShaderModule(
+            GpuShaderStageSource(
+                stage = ShaderType.COMPUTE,
+                spirvBytes = spirvBytes
+            )
+        )
+        computeShaders[module.id] = module
+        return GpuShaderProgram(
+            id = nextId++,
+            vulkanGlsl450Source = label ?: "",
+            gles300ShaderSource = "",
+            stage = GpuShaderStage.COMPUTE,
+            backendType = GpuBackendType.VULKAN,
+            vulkanModuleHandle = module.id
+        )
+    }
+
+    override fun createComputeProgramFromGlsl(glslSource: String, label: String?): GpuShaderProgram {
+        val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        val module = computeVk.createShaderModule(
+            GpuShaderStageSource(
+                stage = ShaderType.COMPUTE,
+                glsl450Source = glslSource,
+                spirvBytes = spirv
+            )
+        )
+        computeShaders[module.id] = module
+        return GpuShaderProgram(
+            id = nextId++,
+            vulkanGlsl450Source = glslSource,
+            gles300ShaderSource = "",
+            stage = GpuShaderStage.COMPUTE,
+            backendType = GpuBackendType.VULKAN,
+            vulkanModuleHandle = module.id
+        )
+    }
+
+    override fun dispatchCompute(
+        program: GpuShaderProgram,
+        storageBuffers: Map<Int, GpuBuffer>,
+        pushConstants: ByteArray?,
+        groupX: Int,
+        groupY: Int,
+        groupZ: Int
+    ) {
+        val module = computeShaders[program.vulkanModuleHandle]
+            ?: throw IllegalStateException("Compute shader module missing for program ${program.id}")
+        val sortedBindings = storageBuffers.keys.sorted()
+        val pcLen = pushConstants?.size ?: 0
+        val cacheKey = "${program.id}:${sortedBindings.joinToString(",")}:$pcLen"
+        val pipeline = computePipelines.getOrPut(cacheKey) {
+            computeVk.createComputePipeline(
+                VKComputePipelineDescriptor(
+                    computeShader = module,
+                    bindings = sortedBindings.map { VKBindingLayout(it, VKBindingType.STORAGE_BUFFER) },
+                    pushConstantSizeBytes = pcLen
+                )
+            )
+        }
+        val entries = sortedBindings.mapNotNull { binding ->
+            val gpuBuf = storageBuffers[binding] ?: return@mapNotNull null
+            val compBuf = computeBuffers[gpuBuf.id] ?: return@mapNotNull null
+            VKBindGroupEntry(binding = binding, buffer = compBuf)
+        }
+        val bindGroup = computeVk.createBindGroup(VKBindGroupDescriptor(entries))
+        try {
+            computeVk.beginComputePass()
+            computeVk.bindComputePipeline(pipeline)
+            computeVk.bindComputeGroup(0, bindGroup)
+            if (pushConstants != null && pushConstants.isNotEmpty()) {
+                computeVk.pushComputeConstants(0, pushConstants)
+            }
+            computeVk.dispatchCompute(groupX, groupY, groupZ)
+            computeVk.endComputePass()
+            computeVk.flushAndWaitCompute()
+        } finally {
+            computeVk.destroyBindGroup(bindGroup)
+        }
+    }
+
+    override fun downloadBufferBytes(buffer: GpuBuffer, offset: Long, byteLength: Int): ByteArray {
+        val compBuf = computeBuffers[buffer.id] ?: return ByteArray(0)
+        return computeVk.readBufferBytes(compBuf, offset, byteLength)
     }
 }

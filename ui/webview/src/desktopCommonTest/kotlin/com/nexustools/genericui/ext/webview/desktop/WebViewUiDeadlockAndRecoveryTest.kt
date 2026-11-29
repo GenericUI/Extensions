@@ -11,28 +11,24 @@ import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformService
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewHostUiBridge
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewHostUiBridgeTestHooks
 import com.nexustools.genericui.ext.webview.desktop.njs.NjsEs6Preprocessor
-import com.nexustools.genericui.nativeimpl.net.DefaultHttpClientNativeImpl
-import com.nexustools.genericui.net.http.HttpResponse
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebViewUiDeadlockAndRecoveryTest {
+@JestSuite
+val webViewUiDeadlockAndRecoverySuite: JestSuiteNode = jestSuite("WebViewUiDeadlockAndRecoveryTest") {
+    afterEach {
 
-    @AfterTest
-    fun tearDown() {
         WebViewHostUiBridgeTestHooks.reset()
-        DefaultHttpClientNativeImpl.clearStaticRoutes()
+
     }
 
-    @Test
-    fun testOnPageFinishedReentrantEvaluateJavascriptAndHostUiStateWithoutDeadlock() {
+
+    it("testOnPageFinishedReentrantEvaluateJavascriptAndHostUiStateWithoutDeadlock") {
+
         DesktopWebViewTestHarness.installProvider()
         val impl = DesktopWebViewTestHarness.createDirectWebViewImpl(
             WebViewConfig(enableJavaScript = true)
@@ -68,20 +64,22 @@ class WebViewUiDeadlockAndRecoveryTest {
                 "https://reentry.test/"
             )
 
-            assertEquals("https://reentry.test/", finishedUrl)
-            assertEquals("Reentry Page", observedTitle)
-            assertEquals("Reentry Page:ok", reentrantEvalValue)
-            assertNotNull(reentrantViewportSize)
-            assertFalse(impl.isLoading())
-            assertTrue(loadingTransitions.contains(true))
-            assertEquals(false, loadingTransitions.lastOrNull())
+            expect(finishedUrl).toEqual("https://reentry.test/")
+            expect(observedTitle).toEqual("Reentry Page")
+            expect(reentrantEvalValue).toEqual("Reentry Page:ok")
+            expect(reentrantViewportSize).toBeNotNull(); if (reentrantViewportSize == null) throw AssertionError("Expected reentrantViewportSize to be non-null")
+            expect(impl.isLoading()).toBe(false)
+            expect(loadingTransitions.contains(true)).toBe(true)
+            expect(loadingTransitions.lastOrNull()).toEqual(false)
         } finally {
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testActiveUiLoopMarshalingLoadHtmlNonBlockingAndSerializedOrder() {
+
+    it("testActiveUiLoopMarshalingLoadHtmlNonBlockingAndSerializedOrder") {
+
         DesktopWebViewTestHarness.installProvider()
         val uiQueue = Channel<() -> Unit>(Channel.UNLIMITED)
         WebViewHostUiBridgeTestHooks.uiLoopActiveOverride.store(true)
@@ -90,8 +88,8 @@ class WebViewUiDeadlockAndRecoveryTest {
             uiQueue.trySend(block)
         }
 
-        assertTrue(WebViewHostUiBridge.isUiLoopActive())
-        assertFalse(WebViewHostUiBridge.isOnUiThread())
+        expect(WebViewHostUiBridge.isUiLoopActive()).toBe(true)
+        expect(WebViewHostUiBridge.isOnUiThread()).toBe(false)
 
         val impl = DesktopWebViewTestHarness.createDirectWebViewImpl(
             WebViewConfig(enableJavaScript = true)
@@ -116,7 +114,7 @@ class WebViewUiDeadlockAndRecoveryTest {
             )
 
             // Both calls must return immediately without blocking on IPC/worker completion.
-            assertTrue(finishedUrls.isEmpty(), "Interactive loadHtml must not block caller thread waiting on IPC")
+            expect(finishedUrls.isEmpty()).toBe(true)
 
             runBlocking {
                 withTimeout(25_000L) {
@@ -132,12 +130,12 @@ class WebViewUiDeadlockAndRecoveryTest {
                 }
             }
 
-            assertEquals(listOf("https://seq1.test/", "https://seq2.test/"), finishedUrls)
-            assertEquals(listOf("First", "Second"), titleUpdates)
-            assertTrue(loadingStates.contains(true))
-            assertEquals(false, loadingStates.lastOrNull())
-            assertFalse(impl.isLoading())
-            assertEquals("Second", impl.getTitle())
+            expect(finishedUrls).toEqual(listOf("https://seq1.test/", "https://seq2.test/"))
+            expect(titleUpdates).toEqual(listOf("First", "Second"))
+            expect(loadingStates.contains(true)).toBe(true)
+            expect(loadingStates.lastOrNull()).toEqual(false)
+            expect(impl.isLoading()).toBe(false)
+            expect(impl.getTitle()).toEqual("Second")
 
             impl.evaluateJavascript("document.title") { value ->
                 evalResult = value
@@ -150,15 +148,17 @@ class WebViewUiDeadlockAndRecoveryTest {
                     }
                 }
             }
-            assertEquals("Second", evalResult)
+            expect(evalResult).toEqual("Second")
         } finally {
             WebViewHostUiBridgeTestHooks.reset()
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testWorkerSubresourceFailureMalformedCssSvgAndScriptRecoverGracefully() {
+
+    it("testWorkerSubresourceFailureMalformedCssSvgAndScriptRecoverGracefully") {
+
         DesktopWebViewTestHarness.installProvider()
         val impl = DesktopWebViewTestHarness.createDirectWebViewImpl(
             WebViewConfig(enableJavaScript = true)
@@ -195,70 +195,55 @@ class WebViewUiDeadlockAndRecoveryTest {
                 "https://resilient.test/"
             )
 
-            assertEquals(listOf("https://resilient.test/"), finishedUrls)
+            expect(finishedUrls).toEqual(listOf("https://resilient.test/"))
             var survived: String? = null
             impl.evaluateJavascript("String(window.__survived)") { survived = it }
-            assertEquals("42", survived)
+            expect(survived).toEqual("42")
 
             // Unsupported scheme loadUrl must also fall back cleanly without killing the worker.
             impl.loadUrl("ftp://invalid-scheme.example/nope")
-            assertEquals(2, finishedUrls.size)
+            expect(finishedUrls.size).toEqual(2)
 
             var fallbackText: String? = null
             impl.evaluateJavascript("document.body.textContent.length > 0 ? 'hasBody' : 'empty'") {
                 fallbackText = it
             }
-            assertEquals("hasBody", fallbackText)
+            expect(fallbackText).toEqual("hasBody")
         } finally {
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testResourceLoaderSubresourceDeduplicationAndAuthorityResolution() {
-        val fs = WorkerPlatformServices.createFileSystem()
-        val http = DefaultHttpClientNativeImpl()
-        var fetchCount = 0
-        http.registerRoute("https://assets.example.com/*") { req ->
-            fetchCount++
-            HttpResponse(
-                statusCode = 200,
-                statusText = "OK",
-                headers = mapOf("Content-Type" to "application/javascript"),
-                bodyBytes = "window.x = 1;".encodeToByteArray(),
-                url = req.url
-            )
-        }
-        try {
-            val loader = WebResourceLoader(fileSystem = fs, httpClient = http, allowFileAccess = false)
-            assertEquals(
-                "https://example.com/sub/a.js",
-                loader.resolveUrl("sub/a.js", "https://example.com?v=1")
-            )
-            assertEquals(
-                "https://example.com/app.js",
-                loader.resolveUrl("/app.js", "https://example.com#section")
-            )
 
-            loader.beginSubresourceSession(budgetMs = 5_000L)
-            val r1 = loader.loadSubresourceSync("/bundle.js", "https://assets.example.com/index.html")
-            val r2 = loader.loadSubresourceSync("bundle.js", "https://assets.example.com/index.html")
-            val r3 = loader.loadSubresourceSync("https://assets.example.com/bundle.js", "https://assets.example.com/index.html")
-            loader.endSubresourceSession()
+    it("testResourceLoaderSubresourceDeduplicationAndAuthorityResolution") {
 
-            assertTrue(r1.ok)
-            assertTrue(r2.ok)
-            assertTrue(r3.ok)
-            assertEquals("window.x = 1;", r2.decodeUtf8Text())
-            assertEquals(1, fetchCount, "Identical subresource URLs in one page session should be deduplicated")
-        } finally {
-            http.dispose()
-            fs.dispose()
-        }
+        val loader = WebResourceLoader(allowFileAccess = false)
+        expect(loader.resolveUrl("sub/a.js", "https://example.com?v=1")).toEqual("https://example.com/sub/a.js")
+        expect(loader.resolveUrl("/app.js", "https://example.com#section")).toEqual("https://example.com/app.js")
+        expect(loader.resolveUrl("/bundle.js", "https://assets.example.com/index.html")).toEqual("https://assets.example.com/bundle.js")
+        expect(loader.resolveUrl("bundle.js", "https://assets.example.com/index.html")).toEqual("https://assets.example.com/bundle.js")
+
+        val blobUrl = loader.registerBlob("application/javascript", "window.x = 1;".encodeToByteArray())
+        loader.beginSubresourceSession(budgetMs = 5_000L)
+        val r1 = loader.loadSubresourceSync(blobUrl, "https://assets.example.com/index.html")
+        // Revoke source blob to prove subsequent lookups within the same session hit the deduplicated session cache.
+        loader.revokeBlob(blobUrl)
+        val r2 = loader.loadSubresourceSync(blobUrl, "https://assets.example.com/index.html")
+        val r3 = loader.loadSubresourceSync("  $blobUrl  ", "https://assets.example.com/index.html")
+        loader.endSubresourceSession()
+
+        expect(r1.ok).toBe(true)
+        expect(r2.ok).toBe(true)
+        expect(r3.ok).toBe(true)
+        expect(r2.decodeUtf8Text()).toEqual("window.x = 1;")
+        expect(loader.loadSubresourceSync(blobUrl).ok).toBe(false)
+
     }
 
-    @Test
-    fun testUtf8BomStylesheetAndMalformedSelectorsAndAsyncAwaitPreprocessWithoutHang() {
+
+    it("testUtf8BomStylesheetAndMalformedSelectorsAndAsyncAwaitPreprocessWithoutHang") {
+
         val bomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + ":root { --c: rgb(1, 2, 3); }".encodeToByteArray()
         val bomRes = WebResourceResult(
             url = "https://example.com/bom.css",
@@ -267,7 +252,7 @@ class WebViewUiDeadlockAndRecoveryTest {
             mimeType = "text/css",
             bytes = bomBytes
         )
-        assertEquals(":root { --c: rgb(1, 2, 3); }", bomRes.decodeUtf8Text())
+        expect(bomRes.decodeUtf8Text()).toEqual(":root { --c: rgb(1, 2, 3); }")
 
         // Malformed / BOM / nesting selectors must never hang or throw OutOfBounds
         val el = WebDomElement("div").apply {
@@ -279,15 +264,15 @@ class WebViewUiDeadlockAndRecoveryTest {
             WebDomSelectorMatcher.computeSpecificity(sel)
             WebDomSelectorMatcher.maxMatchingSpecificity(el, compiled)
         }
-        assertFalse(WebDomSelectorMatcher.matches(el, "a:not("))
-        assertFalse(WebDomSelectorMatcher.matches(el, "& > .foo"))
-        assertFalse(WebDomSelectorMatcher.matches(el, "div%bar"))
+        expect(WebDomSelectorMatcher.matches(el, "a:not(")).toBe(false)
+        expect(WebDomSelectorMatcher.matches(el, "& > .foo")).toBe(false)
+        expect(WebDomSelectorMatcher.matches(el, "div%bar")).toBe(false)
 
         // Malformed async/await must terminate cleanly without StackOverflowError
         val malformedAsync = NjsEs6Preprocessor.preprocess("async function f() { await ; }")
-        assertTrue(malformedAsync.contains("function f"))
+        expect(malformedAsync.contains("function f")).toBe(true)
         val inlineReturnAwait = NjsEs6Preprocessor.preprocess("async function g() { return await foo() + 1; }")
-        assertTrue(inlineReturnAwait.contains("Promise.resolve"))
+        expect(inlineReturnAwait.contains("Promise.resolve")).toBe(true)
 
         // End-to-end WebView load with BOM stylesheet resolves custom properties cleanly via cascade buckets
         DesktopWebViewTestHarness.installProvider()
@@ -303,7 +288,7 @@ class WebViewUiDeadlockAndRecoveryTest {
             )
             var resolvedColor: String? = null
             impl.evaluateJavascript("getComputedStyle(document.getElementById('box')).color") { resolvedColor = it }
-            assertEquals("rgb(1, 2, 3)", resolvedColor)
+            expect(resolvedColor).toEqual("rgb(1, 2, 3)")
 
             impl.loadHtml(
                 "<!DOCTYPE html><html><head><title>Prepend Self</title></head>" +
@@ -314,9 +299,10 @@ class WebViewUiDeadlockAndRecoveryTest {
             impl.evaluateJavascript(
                 "(function(){ var B = document.body; B.prepend(B.children[0]); return B.children.length + ':' + B.children[0].textContent; })()"
             ) { prependCheck = it }
-            assertEquals("2:English lead paragraph", prependCheck)
+            expect(prependCheck).toEqual("2:English lead paragraph")
         } finally {
             impl.dispose()
         }
+
     }
 }

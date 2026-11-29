@@ -126,8 +126,8 @@ class PipControlOverlay(
 
     internal val topBar: HStack = HStack(gapPx = 6).apply {
         addClass("pip-top-bar")
-        setJustifyContent(JustifyContent.BETWEEN)
-        setAlignItems(AlignItems.CENTER)
+        bootstrap.justifyContent = JustifyContent.BETWEEN
+        bootstrap.alignItems = AlignItems.CENTER
         addChild(fallbackTitleLabel)
         addChild(Spacer.fill())
         addChild(fallbackControlsRow)
@@ -135,8 +135,8 @@ class PipControlOverlay(
 
     private val bottomBar: HStack = HStack(gapPx = 8).apply {
         addClass("pip-bottom-bar")
-        setJustifyContent(JustifyContent.CENTER)
-        setAlignItems(AlignItems.CENTER)
+        bootstrap.justifyContent = JustifyContent.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     private val actionButtonList = mutableListOf<Button>()

@@ -30,6 +30,7 @@ import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import com.nexustools.genericui.style.theme.ThemeConfig
 import com.nexustools.genericui.window.IWindow
+import kotlin.math.roundToInt
 
 /**
  * Overlay-embedded windowed titlebar (`data-overlay-role = "window-title-bar"`).
@@ -107,6 +108,7 @@ open class OverlayWindowTitleBar(
     private var appliedWindowFocused: Boolean? = null
     private var appliedUsesNativeControls: Boolean? = null
     private var appliedHeightPx: Int = -1
+    private var lastConfiguredHeightPx: Int = 0
     private var appliedMaximizedState: Boolean? = null
     private var nativeTitleBarHoverActive: Boolean = false
     private var controlsContainerHovered: Boolean = false
@@ -152,8 +154,8 @@ open class OverlayWindowTitleBar(
     val titleLabel: Text = Text("").apply {
         id = "overlay-window-title-text"
         addClass("gui-overlay-window-title-text fw-semibold text-truncate")
-        fontWeight = FontWeight.SEMIBOLD
-        textOverflow = TextOverflow.ELLIPSIS
+        bootstrap.fontWeight = FontWeight.SEMIBOLD
+        bootstrap.textOverflow = TextOverflow.ELLIPSIS
     }
 
     val closeButton: StyledButton = createWindowButton(
@@ -203,39 +205,39 @@ open class OverlayWindowTitleBar(
     val controlsContainer: HStack = HStack(gapPx = 6).apply {
         id = "overlay-window-controls"
         addClass("gui-overlay-window-controls")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val leadingAccessorySlot: HStack = HStack(gapPx = 4).apply {
         id = "overlay-window-leading-accessories"
         addClass("gui-overlay-window-leading-accessories")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val trailingAccessorySlot: HStack = HStack(gapPx = 4).apply {
         id = "overlay-window-trailing-accessories"
         addClass("gui-overlay-window-trailing-accessories")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val leadingSlot: HStack = HStack(gapPx = 8).apply {
         id = "overlay-window-titlebar-leading"
         addClass("gui-overlay-titlebar-leading")
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
     }
 
     val centerSlot: HStack = HStack(gapPx = 6).apply {
         id = "overlay-window-titlebar-center"
         addClass("gui-overlay-titlebar-center")
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.CENTER
     }
 
     val trailingSlot: HStack = HStack(gapPx = 6).apply {
         id = "overlay-window-titlebar-trailing"
         addClass("gui-overlay-titlebar-trailing")
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.END
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.END
     }
 
     init {
@@ -243,10 +245,10 @@ open class OverlayWindowTitleBar(
         id = "overlay-window-title-bar"
         addClass("gui-overlay-window-title-bar gui-overlay-titlebar")
         setAttribute("data-overlay-role", "window-title-bar")
-        setDisplay(DisplayMode.FLEX)
-        flexDirection = FlexDirection.ROW
-        alignItems = AlignItems.CENTER
-        justifyContent = JustifyContent.BETWEEN
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.ROW
+        bootstrap.alignItems = AlignItems.CENTER
+        bootstrap.justifyContent = JustifyContent.BETWEEN
 
         addChild(leadingSlot)
         addChild(centerSlot)
@@ -439,7 +441,7 @@ open class OverlayWindowTitleBar(
             if (!config.enabled &&
                 appliedDisabledInactiveState &&
                 !super.isVisible &&
-                (heightPx ?: 0) == 0 &&
+                lastConfiguredHeightPx == 0 &&
                 lastObservedWindowRef === resolved
             ) {
                 return false
@@ -464,8 +466,8 @@ open class OverlayWindowTitleBar(
             lastObservedEffectiveTheme = effectiveTheme
             attachFullscreenObserverIfNeeded(resolved)
 
-            val prevActive = super.isVisible && (heightPx ?: 0) > 0
-            val prevEffectiveH = if (prevActive) (heightPx ?: 0) else 0
+            val prevActive = super.isVisible && lastConfiguredHeightPx > 0
+            val prevEffectiveH = if (prevActive) lastConfiguredHeightPx else 0
 
             val active = evaluateWindowedTitleBarActive(resolved)
             val placement = resolvePlacement(resolved)
@@ -531,15 +533,15 @@ open class OverlayWindowTitleBar(
                     super.isVisible = true
                 }
                 removeAttribute("visibilityHidden")
-                heightPx = barHeight
+                lastConfiguredHeightPx = barHeight
                 if (barHeight != OverlayWindowTitleBarConfig.DEFAULT_HEIGHT_PX) {
-                    style.setHeight(CssLength.px(barHeight))
-                    style.setMinHeight(CssLength.px(barHeight))
-                    style.setMaxHeight(CssLength.px(barHeight))
+                    style.height = CssLength.px(barHeight)
+                    style.minHeight = CssLength.px(barHeight)
+                    style.maxHeight = CssLength.px(barHeight)
                 } else {
-                    style.setHeight(null)
-                    style.setMinHeight(null)
-                    style.setMaxHeight(null)
+                    style.height = null
+                    style.minHeight = null
+                    style.maxHeight = null
                 }
                 setAttribute("data-height-px", barHeight.toString())
             } else {
@@ -548,10 +550,10 @@ open class OverlayWindowTitleBar(
                 if (super.isVisible) {
                     super.isVisible = false
                 }
-                heightPx = 0
-                style.setHeight(null)
-                style.setMinHeight(null)
-                style.setMaxHeight(null)
+                lastConfiguredHeightPx = 0
+                style.height = null
+                style.minHeight = null
+                style.maxHeight = null
                 setAttribute("data-height-px", "0")
             }
 
@@ -682,8 +684,8 @@ open class OverlayWindowTitleBar(
         while (cur != null) {
             val hostContent = (cur as? OverlayHostBox)?.contentComponent
             val candidateBg = hostContent?.let {
-                it.getStyle().backgroundColor ?: it.customBackgroundColor ?: it.computedStyle?.backgroundColor
-            } ?: (cur.getStyle().backgroundColor ?: cur.customBackgroundColor ?: cur.computedStyle?.backgroundColor)
+                it.style.backgroundColor ?: it.computedStyle?.backgroundColor
+            } ?: (cur.style.backgroundColor ?: cur.computedStyle?.backgroundColor)
             if (candidateBg != null && candidateBg.a >= 200) {
                 return if (ThemeConfig.relativeLuminance(candidateBg) >= 180) {
                     ThemeMode.LIGHT
@@ -695,7 +697,7 @@ open class OverlayWindowTitleBar(
         }
         val rootContent = (attached as? Window)?.getContent()
         val rootBg = rootContent?.let {
-            it.getStyle().backgroundColor ?: it.customBackgroundColor ?: it.computedStyle?.backgroundColor
+            it.style.backgroundColor ?: it.computedStyle?.backgroundColor
         }
         if (rootBg != null && rootBg.a >= 200 && ThemeConfig.relativeLuminance(rootBg) >= 180) {
             return ThemeMode.LIGHT
@@ -766,7 +768,7 @@ open class OverlayWindowTitleBar(
                     leadingSlot.addChild(leadingAccessorySlot)
 
                     centerSlot.isVisible = true
-                    titleLabel.textAlignment = TextAlignment.CENTER
+                    titleLabel.bootstrap.textAlignment = TextAlignment.CENTER
                     centerSlot.addChild(titleLabel)
 
                     trailingSlot.addChild(trailingAccessorySlot)
@@ -780,7 +782,7 @@ open class OverlayWindowTitleBar(
                     controlsContainer.addChild(maximizeButton)
                     controlsContainer.addChild(closeButton)
 
-                    titleLabel.textAlignment = TextAlignment.START
+                    titleLabel.bootstrap.textAlignment = TextAlignment.START
                     leadingSlot.addChild(leadingAccessorySlot)
                     leadingSlot.addChild(titleLabel)
 
@@ -807,7 +809,7 @@ open class OverlayWindowTitleBar(
     private fun reapplyStyleCascadeToTitleBarDescendants() {
         val activeApp = Application.current
         if (activeApp != null) {
-            val viewportW = widthPx?.takeIf { it > 0 } ?: 1280
+            val viewportW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 1280
             val needsAppStyle = !isStyledForCurrentTheme() ||
                 !controlsContainer.isStyledForCurrentTheme() ||
                 !closeButton.isStyledForCurrentTheme() ||

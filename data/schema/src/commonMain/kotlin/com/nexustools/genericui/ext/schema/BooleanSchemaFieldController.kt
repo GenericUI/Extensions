@@ -74,7 +74,7 @@ internal class BooleanSchemaFieldController(
             }
         }
         if (!compactInline && (switchWidget != null || checkWidget != null)) {
-            control.style.setAlignSelf(AlignSelf.START)
+            control.style.alignSelf = AlignSelf.START
         }
         bindLabelTarget(control as? ILabelTarget)
         mountStandardBody(control, compactInline, control)

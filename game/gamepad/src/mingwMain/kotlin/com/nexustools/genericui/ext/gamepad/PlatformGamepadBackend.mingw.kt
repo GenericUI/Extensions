@@ -45,12 +45,6 @@ import kotlin.experimental.and
 
 private const val JOY_RETURNALL_FLAGS: UInt = 0x000000FFu
 
-private typealias XInputGetStateFn = CFunction<(UInt, CPointer<ByteVar>) -> UInt>
-private typealias XInputSetStateFn = CFunction<(UInt, CPointer<ByteVar>) -> UInt>
-private typealias HidSetOutputReportFn = CFunction<(HANDLE?, CPointer<ByteVar>, UInt) -> Int>
-private typealias JoyGetPosExFn = CFunction<(UInt, CPointer<JOYINFOEX>) -> UInt>
-private typealias JoyGetDevCapsWFn = CFunction<(ULong, CPointer<tagJOYCAPSW>, UInt) -> UInt>
-
 /**
  * Windows (`mingwMain`) [PlatformGamepadBackend] combining:
  * 1. Dynamic `XInput` (`xinput1_4.dll` / `xinput1_3.dll` / `xinput9_1_0.dll`) for Xbox controllers
@@ -64,17 +58,17 @@ actual object PlatformGamepadBackend {
     actual val isHardwarePollingSupported: Boolean = true
 
     private var xinputModule: CPointer<HINSTANCE__>? = null
-    private var xinputGetStateFn: CPointer<XInputGetStateFn>? = null
-    private var xinputSetStateFn: CPointer<XInputSetStateFn>? = null
+    private var xinputGetStateFn: CPointer<CFunction<(UInt, CPointer<ByteVar>) -> UInt>>? = null
+    private var xinputSetStateFn: CPointer<CFunction<(UInt, CPointer<ByteVar>) -> UInt>>? = null
     private var xinputInitialized: Boolean = false
 
     private var hidModule: CPointer<HINSTANCE__>? = null
-    private var hidSetOutputReportFn: CPointer<HidSetOutputReportFn>? = null
+    private var hidSetOutputReportFn: CPointer<CFunction<(HANDLE?, CPointer<ByteVar>, UInt) -> Int>>? = null
     private var hidInitialized: Boolean = false
 
     private var winmmModule: CPointer<HINSTANCE__>? = null
-    private var joyGetPosExFn: CPointer<JoyGetPosExFn>? = null
-    private var joyGetDevCapsWFn: CPointer<JoyGetDevCapsWFn>? = null
+    private var joyGetPosExFn: CPointer<CFunction<(UInt, CPointer<JOYINFOEX>) -> UInt>>? = null
+    private var joyGetDevCapsWFn: CPointer<CFunction<(ULong, CPointer<tagJOYCAPSW>, UInt) -> UInt>>? = null
     private var winmmInitialized: Boolean = false
 
     private fun ensureWinMmLoaded() {
@@ -83,10 +77,10 @@ actual object PlatformGamepadBackend {
         winmmModule = LoadLibraryA("winmm.dll")
         val mod = winmmModule ?: return
         GetProcAddress(mod, "joyGetPosEx")?.let {
-            joyGetPosExFn = interpretCPointer<JoyGetPosExFn>(it.rawValue)
+            joyGetPosExFn = interpretCPointer<CFunction<(UInt, CPointer<JOYINFOEX>) -> UInt>>(it.rawValue)
         }
         GetProcAddress(mod, "joyGetDevCapsW")?.let {
-            joyGetDevCapsWFn = interpretCPointer<JoyGetDevCapsWFn>(it.rawValue)
+            joyGetDevCapsWFn = interpretCPointer<CFunction<(ULong, CPointer<tagJOYCAPSW>, UInt) -> UInt>>(it.rawValue)
         }
     }
 
@@ -102,10 +96,10 @@ actual object PlatformGamepadBackend {
             ?: LoadLibraryA("xinput9_1_0.dll")
         val mod = xinputModule ?: return
         GetProcAddress(mod, "XInputGetState")?.let {
-            xinputGetStateFn = interpretCPointer<XInputGetStateFn>(it.rawValue)
+            xinputGetStateFn = interpretCPointer<CFunction<(UInt, CPointer<ByteVar>) -> UInt>>(it.rawValue)
         }
         GetProcAddress(mod, "XInputSetState")?.let {
-            xinputSetStateFn = interpretCPointer<XInputSetStateFn>(it.rawValue)
+            xinputSetStateFn = interpretCPointer<CFunction<(UInt, CPointer<ByteVar>) -> UInt>>(it.rawValue)
         }
     }
 
@@ -115,7 +109,7 @@ actual object PlatformGamepadBackend {
         hidModule = LoadLibraryA("hid.dll")
         val mod = hidModule ?: return
         GetProcAddress(mod, "HidD_SetOutputReport")?.let {
-            hidSetOutputReportFn = interpretCPointer<HidSetOutputReportFn>(it.rawValue)
+            hidSetOutputReportFn = interpretCPointer<CFunction<(HANDLE?, CPointer<ByteVar>, UInt) -> Int>>(it.rawValue)
         }
     }
 

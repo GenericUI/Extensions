@@ -47,9 +47,11 @@ class AndroidPipActivityDelegate(
 ) {
     private val instanceId: Int = NEXT_INSTANCE_ID.incrementAndGet()
     private val actionIntentAction: String = "$ACTION_PREFIX.$instanceId"
-    private val mainHandler: Handler? = runCatching {
+    private val mainHandler: Handler? = try {
         Looper.getMainLooper()?.let { Handler(it) }
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     private val isolator: AndroidPipTargetIsolator = AndroidPipTargetIsolator()
     private val sourceRectTracker: AndroidPipSourceRectTracker = AndroidPipSourceRectTracker { _, _ ->
@@ -72,9 +74,11 @@ class AndroidPipActivityDelegate(
     private var lastBuiltParamsObj: Any? = null
 
     val isPipSupportedOnDevice: Boolean
-        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && runCatching {
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && try {
             activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
 
     var isCurrentlyInPipMode: Boolean = false
         private set
@@ -158,9 +162,11 @@ class AndroidPipActivityDelegate(
         lastBuiltParamsObj = params
 
         markHierarchyEnteringPip(helper, true)
-        val entered = runCatching {
+        val entered = try {
             activity.enterPictureInPictureMode(params)
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
         if (entered) {
             stalePlatformInPipFlag = false
         } else {
@@ -189,8 +195,9 @@ class AndroidPipActivityDelegate(
         ) ?: return
         lastBuiltParamsObj = params
         if (isPipSupportedOnDevice && !activity.isFinishing) {
-            runCatching {
+            try {
                 activity.setPictureInPictureParams(params)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -198,7 +205,7 @@ class AndroidPipActivityDelegate(
     fun onActivityPaused() {
         if (destroyed) return
         val systemInPip = !stalePlatformInPipFlag &&
-            runCatching { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode }.getOrDefault(false)
+            try { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode } catch (_: Throwable) { false }
         val helper = resolveActiveHelper()
         val autoEnterArmed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             isPipSupportedOnDevice &&
@@ -216,7 +223,7 @@ class AndroidPipActivityDelegate(
     fun onActivityStopped() {
         if (destroyed) return
         val systemInPip = !stalePlatformInPipFlag &&
-            runCatching { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode }.getOrDefault(false)
+            try { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode } catch (_: Throwable) { false }
         if (!isCurrentlyInPipMode && !systemInPip) {
             markHierarchyEnteringPip(resolveRootHelper() ?: resolveActiveHelper(), false)
         }
@@ -229,7 +236,7 @@ class AndroidPipActivityDelegate(
         val systemInPip = if (stalePlatformInPipFlag) {
             false
         } else {
-            runCatching { activity.isInPictureInPictureMode }.getOrDefault(false)
+            try { activity.isInPictureInPictureMode } catch (_: Throwable) { false }
         }
         if (isCurrentlyInPipMode || systemInPip) {
             return
@@ -274,7 +281,7 @@ class AndroidPipActivityDelegate(
                 (dispatchHelper?.isInPipMode == true)
             isCurrentlyInPipMode = false
             closeDispatchedForCurrentExit = false
-            stalePlatformInPipFlag = runCatching { activity.isInPictureInPictureMode }.getOrDefault(false)
+            stalePlatformInPipFlag = try { activity.isInPictureInPictureMode } catch (_: Throwable) { false }
             isolator.restore(activity)
 
             markHierarchyEnteringPip(dispatchHelper ?: helper, false)
@@ -335,20 +342,22 @@ class AndroidPipActivityDelegate(
 
     internal fun exitPictureInPictureIfActive(): Boolean {
         if (destroyed || !isCurrentlyInPipMode) return false
-        return runCatching {
+        return try {
             val restoreIntent = Intent(activity, activity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             activity.startActivity(restoreIntent)
             true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     internal fun resolveActiveHelper(): FragmentPipHelper? {
         val registryHelper = resolveHelperFromFragmentHierarchy(activity.hostedFragment)
             ?: FragmentPipRegistry.findForWindow(activity.activityWindow)
         val raw = registryHelper ?: attachedBackendHelper ?: return null
-        return runCatching { raw.effectiveHelper() }.getOrDefault(raw)
+        return try { raw.effectiveHelper() } catch (_: Throwable) { raw }
     }
 
     private fun resolveRootHelper(): FragmentPipHelper? =
@@ -405,14 +414,21 @@ class AndroidPipActivityDelegate(
 
     private fun resolveTargetAndroidView(component: AbstractComponent?): View? {
         if (component == null) return null
-        val impl = runCatching { component.ensureNativeImpl() }.getOrNull() as? AndroidBaseNativeImpl
+        val impl = try {
+            component.ensureNativeImpl()
+        } catch (_: Throwable) {
+            null
+        } as? AndroidBaseNativeImpl
         return impl?.nativeWidget?.androidView
     }
 
     private fun notifyOuterHostedFragmentIfDistinct(helper: FragmentPipHelper?, inPip: Boolean) {
         val hosted = activity.hostedFragment ?: return
         if (helper == null || hosted !== helper.fragment) {
-            runCatching { hosted.onPictureInPictureModeChanged(inPip) }
+            try {
+                hosted.onPictureInPictureModeChanged(inPip)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -434,7 +450,11 @@ class AndroidPipActivityDelegate(
 
     private fun isActivityStoppedOrStopping(): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return true
-        val state = runCatching { activity.lifecycle.currentState }.getOrNull() ?: return false
+        val state = try {
+            activity.lifecycle.currentState
+        } catch (_: Throwable) {
+            null
+        } ?: return false
         return !state.isAtLeast(Lifecycle.State.STARTED)
     }
 
@@ -450,7 +470,7 @@ class AndroidPipActivityDelegate(
         playing: Boolean,
         aspectWidth: Int,
         aspectHeight: Int
-    ): PictureInPictureParams? = runCatching {
+    ): PictureInPictureParams? = try {
         val builder = PictureInPictureParams.Builder()
         val rational = AndroidPipSourceRectTracker.clampAspectRatio(aspectWidth, aspectHeight)
         builder.setAspectRatio(rational)
@@ -470,12 +490,18 @@ class AndroidPipActivityDelegate(
             builder.setSeamlessResizeEnabled(true)
         }
         builder.build()
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     @RequiresApi(Build.VERSION_CODES.O)
     private fun buildRemoteActions(actions: List<PipAction>): List<RemoteAction> {
         if (actions.isEmpty()) return emptyList()
-        val maxActions = runCatching { activity.maxNumPictureInPictureActions }.getOrDefault(0)
+        val maxActions = try {
+            activity.maxNumPictureInPictureActions
+        } catch (_: Throwable) {
+            0
+        }
         val bounded = if (maxActions > 0) actions.take(maxActions) else actions
         val result = ArrayList<RemoteAction>(bounded.size)
         for ((index, action) in bounded.withIndex()) {
@@ -501,7 +527,7 @@ class AndroidPipActivityDelegate(
 
     private fun ensureReceiverRegistered() {
         if (receiverRegistered || destroyed || activity.isDestroyed) return
-        runCatching {
+        try {
             ContextCompat.registerReceiver(
                 activity,
                 actionReceiver,
@@ -509,14 +535,16 @@ class AndroidPipActivityDelegate(
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
+        } catch (_: Throwable) {
         }
     }
 
     private fun unregisterReceiverSafely() {
         if (!receiverRegistered) return
         receiverRegistered = false
-        runCatching {
+        try {
             activity.unregisterReceiver(actionReceiver)
+        } catch (_: Throwable) {
         }
     }
 

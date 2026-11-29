@@ -6,7 +6,7 @@ package com.nexustools.genericui.ext.webview
  * - On Desktop builds (`:desktop` / `:windows`, `:macos`, `:gtk`, `:kde`, `:swing`), uses the
  *   Alien layout/compositing engine + companion extensions (`svg`, `canvas2d`, `canvas3d`, `media`)
  *   coupled with **`NJS`** (`lib/NJS`) in an isolated per-instance OS worker process over
- *   `:extensions:system:ipc`.
+ *   `knode:extensions:ipc`.
  * - On Mobile (`:android`, `:ios`) and `:web`, uses the native platform implementation
  *   (`android.webkit.WebView`, `WKWebView`, or HTML5 `<iframe>`) and **NEVER** uses NJS.
  */

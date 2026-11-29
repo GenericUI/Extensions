@@ -2,7 +2,7 @@
 
 > **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
 
-`:extensions:ui:aichat` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) built atop [`:extensions:ui:codeeditor`](codeeditor.md) ($\rightarrow$ [`:extensions:graphics:canvas2d`](canvas2d.md)) and `:common`. It delivers a complete AI Studio chat interface (**`AiChatContainer`**), single-placement window `TitleBar` action button integration (**`bindHeaderActionsToTitleBar`**), streaming session state (**`AiChatSession`**), multi-provider backend clients (**`AiBackendType`**), reasoning effort selectors (**`ReasoningEffort`**), collapsible chain-of-thought accordions (**`AiChatReasoningAccordion`**), live tool-invocation cards (**`AiChatToolCallCard`**), and an automated multi-turn function/tool executor (**`AiToolExecutor`**).
+`:extensions:ui:aichat` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) built atop [`:extensions:ui:codeeditor`](codeeditor.md) ($\rightarrow$ [`:extensions:ui:wysiwyg`](wysiwyg.md), with **zero `canvas2d` or `gpu` dependencies**) and `:common`. It delivers a complete AI Studio chat interface (**`AiChatContainer`**), single-placement window `TitleBar` action button integration (**`bindHeaderActionsToTitleBar`**), streaming session state (**`AiChatSession`**), multi-provider backend clients (**`AiBackendType`**), reasoning effort selectors (**`ReasoningEffort`**), collapsible chain-of-thought accordions (**`AiChatReasoningAccordion`**), live tool-invocation cards (**`AiChatToolCallCard`**), and an automated multi-turn function/tool executor (**`AiToolExecutor`**).
 
 ---
 
@@ -62,7 +62,7 @@ hostingWindow?.let { win ->
 
 ## 3. Gradle Plugin Configuration
 
-Enabling `aiChat()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:ui:aichat`, `:extensions:ui:codeeditor`, `:extensions:graphics:canvas2d`, and (when `dsl()` is active) `:extensions:ui:aichat:dsl`:
+Enabling `aiChat()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:ui:aichat`, `:extensions:ui:codeeditor`, `:extensions:ui:wysiwyg` (with zero `canvas2d` or `gpu` dependencies), and (when `dsl()` is active) `:extensions:ui:aichat:dsl`:
 
 ```kotlin
 plugins {
@@ -75,7 +75,7 @@ genericui {
     }
     extensions {
         dsl()    // Enables :extensions:ui:dsl + :extensions:ui:aichat:dsl
-        aiChat() // Includes :extensions:ui:aichat and codeEditor()
+        aiChat() // Includes :extensions:ui:aichat -> codeEditor() -> wysiwyg()
     }
 }
 ```
@@ -244,8 +244,7 @@ val aiStudioDrawer = buildDiv(classes = "h-100") {
 ## 7. Related Extensions & Cross-References
 
 - **Related Extensions**:
-  - [`:extensions:ui:codeeditor` (`codeeditor.md`)](codeeditor.md) — Powers syntax-highlighted code blocks and diffs inside `AiChatMessageView`.
-  - [`:extensions:graphics:canvas2d` (`canvas2d.md`)](canvas2d.md) — Transitive 2D rendering surface for code blocks inside chat messages.
+  - [`:extensions:ui:codeeditor` (`codeeditor.md`)](codeeditor.md) & [`:extensions:ui:wysiwyg` (`wysiwyg.md`)](wysiwyg.md) — Power syntax-highlighted code blocks and diffs inside `AiChatMessageView` via pure GenericUI `Composite` components.
   - [`:extensions:graphics:threejs` (`threejs.md`)](threejs.md) — Frequently paired with `:extensions:ui:aichat` to let AI tools manipulate 3D scenes inside `OverlayDockWorkspaceFragment`.
   - [`:extensions:ui:dsl` (`dsl.md`)](dsl.md) — Base declarative Kotlin UI & Style DSL.
 - **Root & Backend Documentation**:

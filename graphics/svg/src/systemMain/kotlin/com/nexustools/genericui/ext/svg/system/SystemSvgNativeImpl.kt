@@ -198,8 +198,6 @@ class SystemSvgNativeImpl(
                 Size(currentBounds.width, currentBounds.height)
             delegateBounds.width > 0 && delegateBounds.height > 0 ->
                 Size(delegateBounds.width, delegateBounds.height)
-            preferredSizeVal != null && !preferredSizeVal!!.isEmpty ->
-                preferredSizeVal!!
             else ->
                 svgComponent.resolveIntrinsicPixelSize()
         }
@@ -273,71 +271,13 @@ class SystemSvgNativeImpl(
     override fun removeClass(className: String) = delegateImage.removeClass(className)
     override fun hasClass(className: String): Boolean = delegateImage.hasClass(className)
 
-    override fun setType(type: BootstrapType?) = delegateImage.setType(type)
-    override fun getType(): BootstrapType? = delegateImage.getType()
-    override fun setOutline(outline: Boolean) = delegateImage.setOutline(outline)
-    override fun isOutline(): Boolean = delegateImage.isOutline()
-    override fun setSize(size: BootstrapSize?) = delegateImage.setSize(size)
-    override fun getSize(): BootstrapSize? = delegateImage.getSize()
-    override fun setBackgroundType(type: BootstrapType?) = delegateImage.setBackgroundType(type)
-    override fun getBackgroundType(): BootstrapType? = delegateImage.getBackgroundType()
-    override fun setTextColorType(type: BootstrapType?) = delegateImage.setTextColorType(type)
-    override fun getTextColorType(): BootstrapType? = delegateImage.getTextColorType()
-    override fun setBorderType(type: BootstrapType?) = delegateImage.setBorderType(type)
-    override fun getBorderType(): BootstrapType? = delegateImage.getBorderType()
-    override fun setTextAlignment(alignment: TextAlignment?) = delegateImage.setTextAlignment(alignment)
-    override fun getTextAlignment(): TextAlignment? = delegateImage.getTextAlignment()
-    override fun setFontWeight(weight: FontWeight?) = delegateImage.setFontWeight(weight)
-    override fun getFontWeight(): FontWeight? = delegateImage.getFontWeight()
-    override fun setTextTransform(transform: TextTransform?) = delegateImage.setTextTransform(transform)
-    override fun getTextTransform(): TextTransform? = delegateImage.getTextTransform()
-    override fun setTextOverflow(overflow: TextOverflow?) = delegateImage.setTextOverflow(overflow)
-    override fun getTextOverflow(): TextOverflow? = delegateImage.getTextOverflow()
-    override fun setBorderRadius(radius: BorderRadiusStyle?) = delegateImage.setBorderRadius(radius)
-    override fun getBorderRadius(): BorderRadiusStyle? = delegateImage.getBorderRadius()
-    override fun setShadow(shadow: ShadowElevation?) = delegateImage.setShadow(shadow)
-    override fun getShadow(): ShadowElevation? = delegateImage.getShadow()
-    override fun setDisplay(display: DisplayMode?) = delegateImage.setDisplay(display)
-    override fun getDisplay(): DisplayMode? = delegateImage.getDisplay()
-    override fun setFlexDirection(direction: FlexDirection?) = delegateImage.setFlexDirection(direction)
-    override fun getFlexDirection(): FlexDirection? = delegateImage.getFlexDirection()
-    override fun setFlexWrap(wrap: FlexWrap?) = delegateImage.setFlexWrap(wrap)
-    override fun getFlexWrap(): FlexWrap? = delegateImage.getFlexWrap()
-    override fun setJustifyContent(justify: JustifyContent?) = delegateImage.setJustifyContent(justify)
-    override fun getJustifyContent(): JustifyContent? = delegateImage.getJustifyContent()
-    override fun setAlignItems(align: AlignItems?) = delegateImage.setAlignItems(align)
-    override fun getAlignItems(): AlignItems? = delegateImage.getAlignItems()
-    override fun setAlignSelf(align: AlignSelf?) = delegateImage.setAlignSelf(align)
-    override fun getAlignSelf(): AlignSelf? = delegateImage.getAlignSelf()
-    override fun setOverflow(overflow: OverflowBehavior?) = delegateImage.setOverflow(overflow)
-    override fun getOverflow(): OverflowBehavior? = delegateImage.getOverflow()
-    override fun setPosition(position: PositionMode?) = delegateImage.setPosition(position)
-    override fun getPosition(): PositionMode? = delegateImage.getPosition()
-    override fun setMarginAll(scale: SpacingScale?) = delegateImage.setMarginAll(scale)
-    override fun getMarginAll(): SpacingScale? = delegateImage.getMarginAll()
-    override fun setPaddingAll(scale: SpacingScale?) = delegateImage.setPaddingAll(scale)
-    override fun getPaddingAll(): SpacingScale? = delegateImage.getPaddingAll()
-
     override fun setVisible(visible: Boolean) = delegateImage.setVisible(visible)
     override fun isVisible(): Boolean = delegateImage.isVisible()
     override fun setEnabled(enabled: Boolean) = delegateImage.setEnabled(enabled)
     override fun isEnabled(): Boolean = delegateImage.isEnabled()
-    override fun setOpacity(opacity: Float) = delegateImage.setOpacity(opacity)
-    override fun getOpacity(): Float = delegateImage.getOpacity()
     override fun setTooltipText(tooltip: String?) = delegateImage.setTooltipText(tooltip)
     override fun getTooltipText(): String? = delegateImage.getTooltipText()
     override fun setAttribute(name: String, value: String?) = delegateImage.setAttribute(name, value)
-
-    override fun setPreferredSize(size: Size?) {
-        preferredSizeVal = size
-        delegateImage.setPreferredSize(size)
-        if (!isDisposed && size != null && !size.isEmpty) {
-            val target = resolveTargetPixelSize()
-            if (target.width != renderedWidthPx || target.height != renderedHeightPx || dirty) {
-                renderAtSize(target.width, target.height)
-            }
-        }
-    }
 
     override fun getBounds(): Rect {
         val delegateBounds = delegateImage.getBounds()
@@ -348,18 +288,21 @@ class SystemSvgNativeImpl(
         }
     }
 
-    override fun setPadding(padding: EdgeInsets) = delegateImage.setPadding(padding)
-    override fun setMargin(margin: EdgeInsets) = delegateImage.setMargin(margin)
     override fun applyComputedStyle(style: ComputedStyle) = delegateImage.applyComputedStyle(style)
-    override fun applyComponentStyle(style: ComponentStyle) = delegateImage.applyComponentStyle(style)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        delegateImage.applyComponentStyle(style)
+        if (!isDisposed && (style.width != null || style.height != null)) {
+            val target = resolveTargetPixelSize()
+            if (target.width != renderedWidthPx || target.height != renderedHeightPx || dirty) {
+                renderAtSize(target.width, target.height)
+            }
+        }
+    }
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) =
         delegateImage.applyComponentBootstrap(bootstrap)
 
-    override fun setCustomCursor(cursor: CssCursorValue?) = delegateImage.setCustomCursor(cursor)
     override fun beginBatchAttach() = delegateImage.beginBatchAttach()
     override fun endBatchAttach() = delegateImage.endBatchAttach()
-    override fun setBackgroundGradient(gradient: Gradient?) = delegateImage.setBackgroundGradient(gradient)
-    override fun getBackgroundGradient(): Gradient? = delegateImage.getBackgroundGradient()
     override fun setHoveredState(hovered: Boolean) = delegateImage.setHoveredState(hovered)
     override fun isHoveredState(): Boolean = delegateImage.isHoveredState()
     override fun setFocusedState(focused: Boolean) = delegateImage.setFocusedState(focused)

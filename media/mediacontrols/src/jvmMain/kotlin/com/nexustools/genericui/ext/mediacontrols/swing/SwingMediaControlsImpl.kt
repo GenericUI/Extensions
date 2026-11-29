@@ -216,7 +216,7 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
 
     private fun syncDispatcherState() {
         val shouldInstall = isActive() && state.keyboardMediaKeysEnabled
-        runCatching {
+        try {
             val kfm = KeyboardFocusManager.getCurrentKeyboardFocusManager()
             if (shouldInstall && !dispatcherInstalled) {
                 kfm.addKeyEventDispatcher(keyEventDispatcher)
@@ -225,6 +225,7 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
                 kfm.removeKeyEventDispatcher(keyEventDispatcher)
                 dispatcherInstalled = false
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -248,12 +249,13 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
             swingWin.jFrame?.rootPane?.putClientProperty("genericui.mediaSession.active", activeSnapshot)
             swingWin.jFrame?.rootPane?.putClientProperty("genericui.mediaSession.status", statusSnapshot.name)
         }
-        runCatching {
+        try {
             if (SwingUtilities.isEventDispatchThread()) {
                 applyProps()
             } else {
                 applyProps()
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -261,8 +263,9 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
         if (isDisposed) return
         unregisterActiveSession(this)
         if (dispatcherInstalled) {
-            runCatching {
+            try {
                 KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyEventDispatcher)
+            } catch (_: Throwable) {
             }
             dispatcherInstalled = false
         }

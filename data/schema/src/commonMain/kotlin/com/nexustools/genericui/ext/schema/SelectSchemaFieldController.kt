@@ -153,7 +153,7 @@ internal class SelectSchemaFieldController(
         type: BootstrapType = BootstrapType.INFO
     ) {
         statusBadge.text = text
-        statusBadge.type = type
+        statusBadge.bootstrap.type = type
         statusBadge.isVisible = visible
         syncHeaderVisibility()
     }

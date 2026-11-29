@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.ext.ipc.IpcChannelAddress
+import com.nexustools.knode.ipc.IpcChannelAddress
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.CpuArchitecture
 import kotlin.native.OsFamily
@@ -54,8 +54,39 @@ actual object WebViewWorkerLauncher {
             if (isWin && !stem.endsWith(".exe", ignoreCase = true)) "$stem.exe" else stem
 
         val primaryExe = toExeName(baseName)
-        val defaultExe = toExeName(WebViewRuntimeConfigResolver.DEFAULT_DESKTOP_WORKER_BINARY_BASE_NAME)
-        val exeNames = linkedSetOf(primaryExe, defaultExe)
+        val candidateStems = linkedSetOf<String>()
+        val rawStem = if (baseName.endsWith(".exe", ignoreCase = true)) {
+            baseName.dropLast(4)
+        } else {
+            baseName
+        }
+        when {
+            rawStem.endsWith("-wv") -> {
+                val appStem = rawStem.removeSuffix("-wv")
+                candidateStems.add("$appStem-wv")
+                candidateStems.add("$appStem-webview")
+            }
+            rawStem.endsWith("-webview") -> {
+                val appStem = rawStem.removeSuffix("-webview")
+                candidateStems.add("$appStem-wv")
+                candidateStems.add("$appStem-webview")
+            }
+            rawStem != WebViewRuntimeConfigResolver.DEFAULT_DESKTOP_WORKER_BINARY_BASE_NAME -> {
+                candidateStems.add("$rawStem-wv")
+                candidateStems.add(rawStem)
+                candidateStems.add("$rawStem-webview")
+            }
+            else -> {
+                candidateStems.add(rawStem)
+            }
+        }
+        candidateStems.add(WebViewRuntimeConfigResolver.DEFAULT_DESKTOP_WORKER_BINARY_BASE_NAME)
+        candidateStems.add("genericui-webview-process")
+
+        val exeNames = LinkedHashSet<String>(candidateStems.size)
+        for (stem in candidateStems) {
+            exeNames.add(toExeName(stem))
+        }
 
         val candidates = ArrayList<String>()
         val exeDir = NativeWorkerPlatformSupport.resolveExecutableDirectory()?.trimEnd('/', '\\')

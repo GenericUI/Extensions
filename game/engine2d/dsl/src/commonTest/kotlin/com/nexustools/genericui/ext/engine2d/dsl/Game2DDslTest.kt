@@ -5,14 +5,15 @@ import com.nexustools.genericui.ext.box2d.BodyType2D
 import com.nexustools.genericui.ext.engine.scene.FixedStepAccumulator
 import com.nexustools.genericui.ext.gamepad.GamepadButton
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Game2DDslTest {
-    @Test
-    fun game2DCanvasDslComposesPhysicsSpritesSvgCharactersParticlesTilemapAndBindings() {
+@JestSuite
+val game2DDslSuite: JestSuiteNode = jestSuite("Game2DDslTest") {
+
+    it("game2DCanvasDslComposesPhysicsSpritesSvgCharactersParticlesTilemapAndBindings") {
+
         val root = Container()
         var progressObserved = 0f
 
@@ -48,11 +49,12 @@ class Game2DDslTest {
         host.stepVBlank(250.0)
 
         val player = host.scene.findEntityByName("Player")
-        assertNotNull(player)
-        assertNotNull(player.getModule<com.nexustools.genericui.ext.engine2d.SvgCharacter2DModule>())
-        assertEquals(7, player.getModule<com.nexustools.genericui.ext.engine2d.Tilemap2DModule>()?.getTile(0, 1))
-        assertEquals(4, player.getModule<com.nexustools.genericui.ext.engine2d.ParticleEmitter2DModule>()?.activeParticleCount)
-        assertTrue(progressObserved > 0.4f)
+        expect(player).toBeNotNull(); if (player == null) throw AssertionError("Expected player to be non-null")
+        expect(player.getModule<com.nexustools.genericui.ext.engine2d.SvgCharacter2DModule>()).toBeNotNull()
+        expect(player.getModule<com.nexustools.genericui.ext.engine2d.Tilemap2DModule>()?.getTile(0, 1)).toEqual(7)
+        expect(player.getModule<com.nexustools.genericui.ext.engine2d.ParticleEmitter2DModule>()?.activeParticleCount).toEqual(4)
+        expect(progressObserved > 0.4f).toBe(true)
         host.dispose()
+
     }
 }

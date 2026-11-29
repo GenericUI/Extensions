@@ -1,8 +1,8 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.component.system.PreferenceElement
-import com.nexustools.genericui.component.system.PreferenceObjectCodec
-import com.nexustools.genericui.ext.ipc.IpcChannelAddress
+import com.nexustools.knode.codecs.BinaryObjectCodec
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcChannelAddress
 
 /**
  * Authenticated native IPC discovery payload serialized atomically into
@@ -22,21 +22,21 @@ internal data class DesktopEndpointDescriptor(
 
     fun toJson(): String {
         val obj = linkedMapOf(
-            "transport" to PreferenceElement.ofString(transport),
-            "address" to PreferenceElement.ofString(address),
-            "token" to PreferenceElement.ofString(token),
-            "pid" to PreferenceElement.ofLong(pid),
-            "appId" to PreferenceElement.ofString(appId)
+            "transport" to BinaryValue.ofString(transport),
+            "address" to BinaryValue.ofString(address),
+            "token" to BinaryValue.ofString(token),
+            "pid" to BinaryValue.ofLong(pid),
+            "appId" to BinaryValue.ofString(appId)
         )
-        return PreferenceObjectCodec.elementToJson(PreferenceElement.ofObject(obj))
+        return BinaryObjectCodec.valueToJson(BinaryValue.ofObject(obj))
     }
 
     companion object {
         fun parse(jsonText: String?): DesktopEndpointDescriptor? {
             if (jsonText.isNullOrBlank()) return null
             val elem = try {
-                PreferenceObjectCodec.fromJsonElement(jsonText)
-            } catch (_: IllegalArgumentException) {
+                BinaryObjectCodec.jsonToValue(jsonText)
+            } catch (_: Throwable) {
                 return null
             }
             if (!elem.isObject && !elem.isMap) return null

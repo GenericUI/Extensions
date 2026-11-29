@@ -1,26 +1,26 @@
 package com.nexustools.genericui.ext.webview.desktop.process
 
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.WebViewConfig
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomSelectorMatcher
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
 import com.nexustools.genericui.ext.webview.desktop.engine.WebCssCascadeResolver
 import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceLoader
 import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewHostFramebuffer
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewRuntimeConfigResolver
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.htmlparser.DomHandler
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AlienNjsWebViewProtocolTest {
+@JestSuite
+val alienNjsWebViewProtocolSuite: JestSuiteNode = jestSuite("AlienNjsWebViewProtocolTest") {
 
-    @Test
-    fun testHtml5ParserAndSelectorsAndCssCascade() {
+    it("testHtml5ParserAndSelectorsAndCssCascade") {
+
         val html = """
             <!DOCTYPE html>
             <html>
@@ -43,33 +43,31 @@ class AlienNjsWebViewProtocolTest {
             </body>
             </html>
         """.trimIndent()
-        val doc = WebHtml5Parser.parseDocument(html, "https://test.local/")
-        assertNotNull(doc.doctype)
+        val doc = WebDomHtmlParser.toWebDomDocument(DomHandler.parseDocument(html, WebDomHtmlParser.HTML_OPTIONS), "https://test.local/")
+        expect(doc.doctype).toBeNotNull()
         val span = WebDomSelectorMatcher.querySelector(doc, ".card[data-kind^=\"pri\"] > span.label:first-child")
-        assertNotNull(span)
-        assertEquals("A & B <ok>", span.textContent)
+        expect(span).toBeNotNull(); if (span == null) throw AssertionError("Expected span to be non-null")
+        expect(span.textContent).toEqual("A & B <ok>")
         val script = WebDomSelectorMatcher.querySelector(doc, "script")
-        assertNotNull(script)
-        assertTrue(script.textContent.contains("1 < 2 && 3 > 1"))
+        expect(script).toBeNotNull(); if (script == null) throw AssertionError("Expected script to be non-null")
+        expect(script.textContent.contains("1 < 2 && 3 > 1")).toBe(true)
         val circle = WebDomSelectorMatcher.querySelector(doc, "circle")
-        assertNotNull(circle)
-        assertEquals("http://www.w3.org/2000/svg", circle.namespaceURI)
+        expect(circle).toBeNotNull(); if (circle == null) throw AssertionError("Expected circle to be non-null")
+        expect(circle.namespaceURI).toEqual("http://www.w3.org/2000/svg")
 
         val resolver = WebCssCascadeResolver(
-            WebResourceLoader(
-                fileSystem = WorkerPlatformServices.createFileSystem(),
-                httpClient = WorkerPlatformServices.createHttpClient(),
-                allowFileAccess = false
-            )
+            WebResourceLoader(allowFileAccess = false)
         )
         resolver.rebuildFromDocument(doc, 1024, 768)
         val computed = resolver.computeStyle(span, doc, 1024, 768)
-        assertEquals("rgb(16, 185, 129)", computed["color"])
-        assertEquals("120px", computed["width"])
+        expect(computed["color"]).toEqual("rgb(16, 185, 129)")
+        expect(computed["width"]).toEqual("120px")
+
     }
 
-    @Test
-    fun testRuntimeConfigResolverAndCapabilitiesPrecedence() {
+
+    it("testRuntimeConfigResolverAndCapabilitiesPrecedence") {
+
         GenericUiExtensionRegistry.setExtensionProperty(
             WebViewRuntimeConfigResolver.KEY_DESKTOP_WORKER_BINARY_BASE_NAME,
             "custom-wv-worker"
@@ -84,15 +82,15 @@ class AlienNjsWebViewProtocolTest {
         )
         try {
             val resolvedDefault = WebViewRuntimeConfigResolver.resolve(WebViewConfig())
-            assertEquals("custom-wv-worker", resolvedDefault.workerBinaryBaseName)
-            assertFalse(resolvedDefault.capabilities.webgl)
-            assertTrue(resolvedDefault.capabilities.svg)
+            expect(resolvedDefault.workerBinaryBaseName).toEqual("custom-wv-worker")
+            expect(resolvedDefault.capabilities.webgl).toBe(false)
+            expect(resolvedDefault.capabilities.svg).toBe(true)
 
             val resolvedOverride = WebViewRuntimeConfigResolver.resolve(
                 WebViewConfig(capabilities = WebViewCapabilities(webgl = true, canvas2d = false))
             )
-            assertTrue(resolvedOverride.capabilities.webgl)
-            assertFalse(resolvedOverride.capabilities.canvas2d)
+            expect(resolvedOverride.capabilities.webgl).toBe(true)
+            expect(resolvedOverride.capabilities.canvas2d).toBe(false)
         } finally {
             GenericUiExtensionRegistry.setExtensionProperty(
                 WebViewRuntimeConfigResolver.KEY_DESKTOP_WORKER_BINARY_BASE_NAME,
@@ -100,14 +98,16 @@ class AlienNjsWebViewProtocolTest {
             )
             GenericUiExtensionRegistry.setExtensionProperty(WebViewRuntimeConfigResolver.KEY_CAP_WEBGL, true)
         }
+
     }
 
-    @Test
-    fun testFramebufferBinaryJsonTileCompositingAndResize() {
+
+    it("testFramebufferBinaryJsonTileCompositingAndResize") {
+
         val fb = WebViewHostFramebuffer(initialWidth = 64, initialHeight = 64)
-        assertEquals(0L, fb.frameSequence)
+        expect(fb.frameSequence).toEqual(0L)
         val initialBgra = fb.copyBgraSnapshot()
-        assertEquals(0xFF.toByte(), initialBgra[3])
+        expect(initialBgra[3]).toEqual(0xFF.toByte())
 
         // Deliberately write non-opaque source alpha (0x44) to verify persistent BGRA forces opaque 0xFF
         val redTileBytes = ByteArray(16 * 16 * 4) { idx ->
@@ -118,54 +118,55 @@ class AlienNjsWebViewProtocolTest {
                 else -> 0x44.toByte()
             }
         }
-        val tile = PreferenceElement.ofObject(
+        val tile = BinaryValue.ofObject(
             linkedMapOf(
-                "x" to PreferenceElement.ofInt(8),
-                "y" to PreferenceElement.ofInt(8),
-                "w" to PreferenceElement.ofInt(16),
-                "h" to PreferenceElement.ofInt(16),
-                "rgba" to PreferenceElement.ofBytes(redTileBytes)
+                "x" to BinaryValue.ofInt(8),
+                "y" to BinaryValue.ofInt(8),
+                "w" to BinaryValue.ofInt(16),
+                "h" to BinaryValue.ofInt(16),
+                "rgba" to BinaryValue.ofBytes(redTileBytes)
             )
         )
         fb.applyDirtyTiles(64, 64, 1L, listOf(tile))
         val seqAfterTile1 = fb.frameSequence
-        assertTrue(seqAfterTile1 > 0L)
+        expect(seqAfterTile1 > 0L).toBe(true)
 
         val rgba = fb.copyRgbaSnapshot()
         val off = (10 * 64 + 10) * 4
-        assertEquals(0xE0.toByte(), rgba[off])
-        assertEquals(0x20.toByte(), rgba[off + 1])
-        assertEquals(0x40.toByte(), rgba[off + 2])
-        assertEquals(0x44.toByte(), rgba[off + 3])
+        expect(rgba[off]).toEqual(0xE0.toByte())
+        expect(rgba[off + 1]).toEqual(0x20.toByte())
+        expect(rgba[off + 2]).toEqual(0x40.toByte())
+        expect(rgba[off + 3]).toEqual(0x44.toByte())
 
         val bgra = fb.copyBgraSnapshot()
-        assertEquals(0x40.toByte(), bgra[off])
-        assertEquals(0x20.toByte(), bgra[off + 1])
-        assertEquals(0xE0.toByte(), bgra[off + 2])
-        assertEquals(0xFF.toByte(), bgra[off + 3], "BGRA presentation buffer must force opaque alpha 0xFF")
+        expect(bgra[off]).toEqual(0x40.toByte())
+        expect(bgra[off + 1]).toEqual(0x20.toByte())
+        expect(bgra[off + 2]).toEqual(0xE0.toByte())
+        expect(bgra[off + 3]).toEqual(0xFF.toByte())
 
         val intoDst = ByteArray(64 * 64 * 4)
-        assertEquals(64 * 64 * 4, fb.copyBgraInto(intoDst))
-        assertEquals(bgra[off], intoDst[off])
-        assertEquals(0xFF.toByte(), intoDst[off + 3])
+        expect(fb.copyBgraInto(intoDst)).toEqual(64 * 64 * 4)
+        expect(intoDst[off]).toEqual(bgra[off])
+        expect(intoDst[off + 3]).toEqual(0xFF.toByte())
 
         // Same or smaller frameSeq with non-empty tiles must still advance sequenceCounter
         fb.applyDirtyTiles(64, 64, 1L, listOf(tile))
         val seqAfterTile2 = fb.frameSequence
-        assertTrue(seqAfterTile2 > seqAfterTile1, "Non-empty applyDirtyTiles must increment frameSequence")
+        expect(seqAfterTile2 > seqAfterTile1).toBe(true)
 
         fb.resize(128, 96)
-        assertEquals(128 to 96, fb.copySize())
-        assertTrue(fb.frameSequence > seqAfterTile2, "resize must increment frameSequence")
+        expect(fb.copySize()).toEqual(128 to 96)
+        expect(fb.frameSequence > seqAfterTile2).toBe(true)
         val resized = fb.copyRgbaSnapshot()
         val offAfterResize = (10 * 128 + 10) * 4
-        assertEquals(0xE0.toByte(), resized[offAfterResize])
+        expect(resized[offAfterResize]).toEqual(0xE0.toByte())
         val resizedBgra = fb.copyBgraSnapshot()
-        assertEquals(0x40.toByte(), resizedBgra[offAfterResize])
-        assertEquals(0xFF.toByte(), resizedBgra[offAfterResize + 3])
+        expect(resizedBgra[offAfterResize]).toEqual(0x40.toByte())
+        expect(resizedBgra[offAfterResize + 3]).toEqual(0xFF.toByte())
         // Newly expanded blank pixel outside old bounds must be white opaque
         val expandedOff = (90 * 128 + 120) * 4
-        assertEquals(0xFF.toByte(), resizedBgra[expandedOff])
-        assertEquals(0xFF.toByte(), resizedBgra[expandedOff + 3])
+        expect(resizedBgra[expandedOff]).toEqual(0xFF.toByte())
+        expect(resizedBgra[expandedOff + 3]).toEqual(0xFF.toByte())
+
     }
 }

@@ -5,14 +5,15 @@ import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AudioPcmFftAnalyzerTest {
+@JestSuite
+val audioPcmFftAnalyzerSuite: JestSuiteNode = jestSuite("AudioPcmFftAnalyzerTest") {
 
-    @Test
-    fun test440HzSineWaveProducesExpectedFftPeakTimeDomainAndEnergyBands() {
+    it("test440HzSineWaveProducesExpectedFftPeakTimeDomainAndEnergyBands") {
+
         val fftSize = 2048
         val sampleRate = 44100.0
         val freqHz = 440.0
@@ -34,40 +35,30 @@ class AudioPcmFftAnalyzerTest {
         analyzer.getByteTimeDomainData(byteTime)
         val minTimeByte = byteTime.minOf { it.toInt() and 0xFF }
         val maxTimeByte = byteTime.maxOf { it.toInt() and 0xFF }
-        assertTrue(
-            maxTimeByte - minTimeByte > 200,
-            "Expected non-flat getByteTimeDomainData for 440 Hz sine wave, got range [$minTimeByte..$maxTimeByte]"
-        )
+        expect(maxTimeByte - minTimeByte > 200).toBe(true)
 
         val byteFreq = ByteArray(analyzer.frequencyBinCount)
         val floatFreq = FloatArray(analyzer.frequencyBinCount)
         analyzer.getByteFrequencyData(byteFreq)
         analyzer.getFloatFrequencyData(floatFreq)
 
-        assertTrue(
-            byteFreq.any { (it.toInt() and 0xFF) > 0 },
-            "Expected non-zero getByteFrequencyData for 440 Hz sine wave"
-        )
+        expect(byteFreq.any { (it.toInt() and 0xFF) > 0 }).toBe(true)
 
         val peakBinFloat = floatFreq.indices.maxByOrNull { floatFreq[it] } ?: -1
         val peakBinByte = byteFreq.indices.maxByOrNull { byteFreq[it].toInt() and 0xFF } ?: -1
         // Expected bin: 440 * 2048 / 44100 = 20.435 -> bin 20
-        assertTrue(
-            abs(peakBinFloat - 20) <= 1,
-            "Expected float FFT peak near bin 20 for 440 Hz @ 44.1 kHz (N=2048), got bin $peakBinFloat"
-        )
-        assertTrue(
-            abs(peakBinByte - 20) <= 1,
-            "Expected byte FFT peak near bin 20 for 440 Hz @ 44.1 kHz (N=2048), got bin $peakBinByte"
-        )
+        expect(abs(peakBinFloat - 20) <= 1).toBe(true)
+        expect(abs(peakBinByte - 20) <= 1).toBe(true)
 
         val bands = analyzer.computeEnergyBands()
-        assertTrue(bands.overallRms > 0.5f, "Expected positive overallRms, got ${bands.overallRms}")
-        assertTrue(bands.lowMid > 0.2f, "Expected positive lowMid energy around 440 Hz (bin 20), got ${bands.lowMid}")
+        expect(bands.overallRms > 0.5f).toBe(true)
+        expect(bands.lowMid > 0.2f).toBe(true)
+
     }
 
-    @Test
-    fun testSilenceProduces128TimeDomainZeroFrequencyAndZeroEnergyBands() {
+
+    it("testSilenceProduces128TimeDomainZeroFrequencyAndZeroEnergyBands") {
+
         val fftSize = 2048
         val analyzer = AudioPcmFftAnalyzer(
             AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_2048)
@@ -85,35 +76,29 @@ class AudioPcmFftAnalyzerTest {
         val byteTime = ByteArray(fftSize)
         analyzer.getByteTimeDomainData(byteTime)
         for (i in byteTime.indices) {
-            assertEquals(
-                128,
-                byteTime[i].toInt() and 0xFF,
-                "Expected 128 in getByteTimeDomainData at index $i for silence"
-            )
+            expect(byteTime[i].toInt() and 0xFF).toEqual(128)
         }
 
         val byteFreq = ByteArray(analyzer.frequencyBinCount)
         analyzer.getByteFrequencyData(byteFreq)
         for (i in byteFreq.indices) {
-            assertEquals(
-                0,
-                byteFreq[i].toInt() and 0xFF,
-                "Expected 0 in getByteFrequencyData at bin $i for silence"
-            )
+            expect(byteFreq[i].toInt() and 0xFF).toEqual(0)
         }
 
         val bands = analyzer.computeEnergyBands()
-        assertEquals(0.0f, bands.bass)
-        assertEquals(0.0f, bands.lowMid)
-        assertEquals(0.0f, bands.mid)
-        assertEquals(0.0f, bands.highMid)
-        assertEquals(0.0f, bands.treble)
-        assertEquals(0.0f, bands.overallRms)
-        assertEquals(false, bands.peakBeatDetected)
+        expect(bands.bass).toEqual(0.0f)
+        expect(bands.lowMid).toEqual(0.0f)
+        expect(bands.mid).toEqual(0.0f)
+        expect(bands.highMid).toEqual(0.0f)
+        expect(bands.treble).toEqual(0.0f)
+        expect(bands.overallRms).toEqual(0.0f)
+        expect(bands.peakBeatDetected).toEqual(false)
+
     }
 
-    @Test
-    fun testS16LeStereoPushAndTypedAudioAnalyzerConfig() {
+
+    it("testS16LeStereoPushAndTypedAudioAnalyzerConfig") {
+
         MediaExtension.registerProviders(
             audioAnalyzer = { requestedFftSize ->
                 val dsp = AudioPcmFftAnalyzer(
@@ -154,8 +139,8 @@ class AudioPcmFftAnalyzerTest {
                 smoothingTimeConstant = 0.75f
             )
         )
-        assertEquals(2048, analyzer.fftSize)
-        assertEquals(1024, analyzer.frequencyBinCount)
+        expect(analyzer.fftSize).toEqual(2048)
+        expect(analyzer.frequencyBinCount).toEqual(1024)
 
         // Generate stereo S16LE with 100 Hz (bass), 1200 Hz (mid), and 6000 Hz (treble)
         val frames = 2048
@@ -177,10 +162,11 @@ class AudioPcmFftAnalyzerTest {
 
         analyzer.pushPcmS16Le(s16Bytes, s16Bytes.size, channels = 2, volumeScale = 1.0f)
         val bands = analyzer.computeEnergyBands()
-        assertTrue(bands.bass > 0.2f, "Expected positive bass energy, got ${bands.bass}")
-        assertTrue(bands.mid > 0.2f, "Expected positive mid energy, got ${bands.mid}")
-        assertTrue(bands.treble > 0.15f, "Expected positive treble energy, got ${bands.treble}")
-        assertTrue(bands.overallRms > 0.2f, "Expected positive overallRms, got ${bands.overallRms}")
+        expect(bands.bass > 0.2f).toBe(true)
+        expect(bands.mid > 0.2f).toBe(true)
+        expect(bands.treble > 0.15f).toBe(true)
+        expect(bands.overallRms > 0.2f).toBe(true)
         analyzer.dispose()
+
     }
 }

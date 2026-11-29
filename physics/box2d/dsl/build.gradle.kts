@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -50,12 +51,11 @@ kotlin {
             api(project(":extensions:graphics:canvas3d:dsl"))
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
+            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
         }
         jvmTest {
             dependsOn(commonTest.get())
             dependencies {
-                implementation(libs.kotlin.testJunit)
             }
         }
     }

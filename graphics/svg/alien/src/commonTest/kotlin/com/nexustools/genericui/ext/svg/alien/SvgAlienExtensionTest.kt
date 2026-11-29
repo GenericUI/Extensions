@@ -28,135 +28,128 @@ import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.CssLength
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNotSame
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SvgAlienExtensionTest {
+private class MockHostOsNativeFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendName: String = "mock-host-os"
 
-    private class MockHostOsNativeFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Windows
-        override val backendName: String = "mock-host-os"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
+    inner class HostOsContainerImpl(
+        override val componentClassPrefix: String,
+        tagName: String
+    ) : ContainerNativeImpl<Any?> by ContainerAlienImpl(componentClassPrefix, tagName) {
+        val attachedNativeChildren = mutableListOf<NativeImpl<*>>()
+        override val nativeWidget: Any = "host-container:$componentClassPrefix:$tagName"
 
-        inner class HostOsContainerImpl(
-            override val componentClassPrefix: String,
-            tagName: String
-        ) : ContainerNativeImpl<Any?> by ContainerAlienImpl(componentClassPrefix, tagName) {
-            val attachedNativeChildren = mutableListOf<NativeImpl<*>>()
-            override val nativeWidget: Any = "host-container:$componentClassPrefix:$tagName"
-
-            override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {
-                if (index < 0 || index >= attachedNativeChildren.size) {
-                    attachedNativeChildren.add(childImpl)
-                } else {
-                    attachedNativeChildren.add(index, childImpl)
-                }
-            }
-
-            override fun removeChildNative(childImpl: NativeImpl<*>) {
-                attachedNativeChildren.remove(childImpl)
-            }
-
-            override fun clearChildrenNative() {
-                attachedNativeChildren.clear()
+        override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {
+            if (index < 0 || index >= attachedNativeChildren.size) {
+                attachedNativeChildren.add(childImpl)
+            } else {
+                attachedNativeChildren.add(index, childImpl)
             }
         }
 
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-            HostOsContainerImpl(classPrefix, "div")
+        override fun removeChildNative(childImpl: NativeImpl<*>) {
+            attachedNativeChildren.remove(childImpl)
+        }
 
-        override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-            HostOsContainerImpl(classPrefix, tagName)
-
-        override fun createStyledContainer(classPrefix: String, tagName: String) =
-            delegate.createStyledContainer(classPrefix, tagName)
-
-        override fun createStyledComponent(classPrefix: String, tagName: String) =
-            delegate.createStyledComponent(classPrefix, tagName)
-
-        override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
-        override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
-            delegate.createCheckbox(switchStyle, radioStyle)
-
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+        override fun clearChildrenNative() {
+            attachedNativeChildren.clear()
+        }
     }
 
-    private lateinit var hostFactory: MockHostOsNativeFactory
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
+        HostOsContainerImpl(classPrefix, "div")
 
-    @BeforeTest
-    fun setUp() {
+    override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
+        HostOsContainerImpl(classPrefix, tagName)
+
+    override fun createStyledContainer(classPrefix: String, tagName: String) =
+        delegate.createStyledContainer(classPrefix, tagName)
+
+    override fun createStyledComponent(classPrefix: String, tagName: String) =
+        delegate.createStyledComponent(classPrefix, tagName)
+
+    override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
+    override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
+        delegate.createCheckbox(switchStyle, radioStyle)
+
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+
+@JestSuite
+val svgAlienExtensionSuite: JestSuiteNode = jestSuite("SvgAlienExtensionTest") {
+    lateinit var hostFactory: MockHostOsNativeFactory
+
+    beforeEach {
+
         AlienExtension.useSystemCanvasRenderer()
         hostFactory = MockHostOsNativeFactory()
         GenericUI.initialize(hostFactory, "SvgAlienTest")
         SvgAlienExtension.register()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         SvgAlienExtension.unregister()
         AlienExtension.useSystemCanvasRenderer()
+
     }
 
-    @Test
-    fun testRegistrationAndIdempotencyAndFactoryResolution() {
-        assertTrue(SvgAlienExtension.isRegistered)
+
+    it("testRegistrationAndIdempotencyAndFactoryResolution") {
+
+        expect(SvgAlienExtension.isRegistered).toBe(true)
         // Idempotent repeat registration
         SvgAlienExtension.register()
-        assertTrue(SvgAlienExtension.isRegistered)
+        expect(SvgAlienExtension.isRegistered).toBe(true)
 
         val session = AlienRenderSession(hostFactory = hostFactory, initialWidth = 320, initialHeight = 240)
         val svg = Svg(
@@ -166,28 +159,28 @@ class SvgAlienExtensionTest {
         )
 
         val created = session.alienFactory.createExtensionNativeImpl(svg)
-        assertIs<SvgAlienImpl>(created)
-
+        expect(created is SvgAlienImpl).toBe(true)
         SvgAlienExtension.unregister()
-        assertFalse(SvgAlienExtension.isRegistered)
-        assertNull(session.alienFactory.createExtensionNativeImpl(svg))
+        expect(SvgAlienExtension.isRegistered).toBe(false)
+        expect(session.alienFactory.createExtensionNativeImpl(svg)).toBeNull()
 
         // Re-register cleanly
         SvgAlienExtension.register()
-        assertTrue(SvgAlienExtension.isRegistered)
-        assertIs<SvgAlienImpl>(session.alienFactory.createExtensionNativeImpl(svg))
+        expect(SvgAlienExtension.isRegistered).toBe(true)
+        expect(session.alienFactory.createExtensionNativeImpl(svg) is SvgAlienImpl).toBe(true)
     }
 
-    @Test
-    fun testSvgInsideAlienContainerRendersShapesAndPreservesBackgroundAndCache() {
+
+    it("testSvgInsideAlienContainerRendersShapesAndPreservesBackgroundAndCache") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 300
-            heightPx = 220
+            style.width = CssLength.px(300)
+            style.height = CssLength.px(220)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
         val bg = RgbaColor(20, 40, 60, 255)
-        session.rootNode.inlineComponentStyle = ComponentStyle().apply { setBackgroundColor(bg) }
+        session.rootNode.inlineComponentStyle = ComponentStyle().apply { backgroundColor = bg }
 
         val svg = Svg(
             viewBox = SvgViewBox(0f, 0f, 100f, 100f),
@@ -207,50 +200,49 @@ class SvgAlienExtensionTest {
         }
         alienRoot.addChild(svg)
 
-        val impl = assertIs<SvgAlienImpl>(svg.nativeImpl)
-        assertTrue(
-            session.underlaySlots.isEmpty(),
-            "Svg in AlienContainer must render inline without creating an underlay hole slot"
-        )
+        val impl = (svg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
+        expect(session.underlaySlots.isEmpty()).toBe(true)
 
         session.forceFullRepaint(0f)
 
         val bounds = impl.getBounds()
-        assertEquals(100, bounds.width)
-        assertEquals(100, bounds.height)
-        assertEquals(100, impl.renderedWidthPx)
-        assertEquals(100, impl.renderedHeightPx)
-        assertEquals(svg.sceneVersion, impl.renderedSceneVersion)
+        expect(bounds.width).toEqual(100)
+        expect(bounds.height).toEqual(100)
+        expect(impl.renderedWidthPx).toEqual(100)
+        expect(impl.renderedHeightPx).toEqual(100)
+        expect(impl.renderedSceneVersion).toEqual(svg.sceneVersion)
 
         // Transparent SVG corner preserves Alien container background via alpha-blended 9-arg drawImage
         val transparentCorner = session.canvas2D.imageBuffer.getPixel(bounds.x + 4, bounds.y + 4)
-        assertEquals(bg.r, transparentCorner.r)
-        assertEquals(bg.g, transparentCorner.g)
-        assertEquals(bg.b, transparentCorner.b)
-        assertEquals(255, transparentCorner.a)
+        expect(transparentCorner.r).toEqual(bg.r)
+        expect(transparentCorner.g).toEqual(bg.g)
+        expect(transparentCorner.b).toEqual(bg.b)
+        expect(transparentCorner.a).toEqual(255)
 
         val redPixel = session.canvas2D.imageBuffer.getPixel(bounds.x + 25, bounds.y + 25)
-        assertTrue(redPixel.r > 220 && redPixel.g < 35 && redPixel.b < 35 && redPixel.a == 255)
+        expect(redPixel.r > 220 && redPixel.g < 35 && redPixel.b < 35 && redPixel.a == 255).toBe(true)
 
         val bluePixel = session.canvas2D.imageBuffer.getPixel(bounds.x + 70, bounds.y + 70)
-        assertTrue(bluePixel.b > 220 && bluePixel.r < 35 && bluePixel.g < 55 && bluePixel.a == 255)
+        expect(bluePixel.b > 220 && bluePixel.r < 35 && bluePixel.g < 55 && bluePixel.a == 255).toBe(true)
 
         // Unchanged scene + dimensions must reuse the cached ImageBuffer instance
-        val cachedBuffer = assertNotNull(impl.renderedBuffer)
+        val cachedBuffer = (impl.renderedBuffer).also { expect(it).toBeNotNull() }!!
         session.forceFullRepaint(0f)
-        assertSame(cachedBuffer, impl.renderedBuffer)
+        expect(impl.renderedBuffer === cachedBuffer).toBe(true)
+
     }
 
-    @Test
-    fun testSvgLiveDomMutationReRasterizesAndUpdatesAlienFramebuffer() {
+
+    it("testSvgLiveDomMutationReRasterizesAndUpdatesAlienFramebuffer") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 300
-            heightPx = 220
+            style.width = CssLength.px(300)
+            style.height = CssLength.px(220)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
         val bg = RgbaColor(20, 40, 60, 255)
-        session.rootNode.inlineComponentStyle = ComponentStyle().apply { setBackgroundColor(bg) }
+        session.rootNode.inlineComponentStyle = ComponentStyle().apply { backgroundColor = bg }
 
         val circle = SvgCircle(cx = 25f, cy = 65f, r = 18f).apply {
             fill = SvgPaint.SolidColor(RgbaColor(240, 30, 30, 255))
@@ -264,20 +256,20 @@ class SvgAlienExtensionTest {
         }
         alienRoot.addChild(svg)
 
-        val impl = assertIs<SvgAlienImpl>(svg.nativeImpl)
+        val impl = (svg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
         session.forceFullRepaint(0f)
 
         val bounds = impl.getBounds()
         val initialLeft = session.canvas2D.imageBuffer.getPixel(bounds.x + 25, bounds.y + 65)
-        assertTrue(initialLeft.r > 220 && initialLeft.g < 45 && initialLeft.a == 255)
+        expect(initialLeft.r > 220 && initialLeft.g < 45 && initialLeft.a == 255).toBe(true)
 
         val initialRight = session.canvas2D.imageBuffer.getPixel(bounds.x + 75, bounds.y + 65)
-        assertEquals(bg.r, initialRight.r)
-        assertEquals(bg.g, initialRight.g)
-        assertEquals(bg.b, initialRight.b)
+        expect(initialRight.r).toEqual(bg.r)
+        expect(initialRight.g).toEqual(bg.g)
+        expect(initialRight.b).toEqual(bg.b)
 
         val versionBefore = svg.sceneVersion
-        val bufferBefore = assertNotNull(impl.renderedBuffer)
+        val bufferBefore = (impl.renderedBuffer).also { expect(it).toBeNotNull() }!!
 
         // Live DOM mutations: change color, move circle right, add a yellow rect top-left
         circle.fill = SvgPaint.SolidColor(RgbaColor(20, 220, 60, 255))
@@ -288,91 +280,91 @@ class SvgAlienExtensionTest {
             }
         )
 
-        assertTrue(svg.sceneVersion > versionBefore)
+        expect(svg.sceneVersion > versionBefore).toBe(true)
 
         val dirtyRects = session.repaintIfDirty(0f)
-        assertTrue(dirtyRects.isNotEmpty())
-        assertEquals(svg.sceneVersion, impl.renderedSceneVersion)
-        assertNotSame(bufferBefore, impl.renderedBuffer)
+        expect(dirtyRects.isNotEmpty()).toBe(true)
+        expect(impl.renderedSceneVersion).toEqual(svg.sceneVersion)
+        expect(impl.renderedBuffer !== bufferBefore).toBe(true)
 
         // Old circle spot is restored to host background, moved circle is green, new rect is yellow
         val clearedLeft = session.canvas2D.imageBuffer.getPixel(bounds.x + 25, bounds.y + 65)
-        assertEquals(bg.r, clearedLeft.r)
-        assertEquals(bg.g, clearedLeft.g)
-        assertEquals(bg.b, clearedLeft.b)
+        expect(clearedLeft.r).toEqual(bg.r)
+        expect(clearedLeft.g).toEqual(bg.g)
+        expect(clearedLeft.b).toEqual(bg.b)
 
         val movedRight = session.canvas2D.imageBuffer.getPixel(bounds.x + 75, bounds.y + 65)
-        assertTrue(movedRight.g > 200 && movedRight.r < 35 && movedRight.b < 75 && movedRight.a == 255)
+        expect(movedRight.g > 200 && movedRight.r < 35 && movedRight.b < 75 && movedRight.a == 255).toBe(true)
 
         val addedYellow = session.canvas2D.imageBuffer.getPixel(bounds.x + 22, bounds.y + 22)
-        assertTrue(addedYellow.r > 220 && addedYellow.g > 200 && addedYellow.b < 40 && addedYellow.a == 255)
+        expect(addedYellow.r > 220 && addedYellow.g > 200 && addedYellow.b < 40 && addedYellow.a == 255).toBe(true)
+
     }
 
-    @Test
-    fun testSvgIntrinsicSizingW3CRules() {
+
+    it("testSvgIntrinsicSizingW3CRules") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 500
-            heightPx = 400
+            style.width = CssLength.px(500)
+            style.height = CssLength.px(400)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
 
         // 1. Default W3C <svg> fallback (300x150), not stretched across 500px parent
         val defaultSvg = Svg()
         alienRoot.addChild(defaultSvg)
-        val defaultImpl = assertIs<SvgAlienImpl>(defaultSvg.nativeImpl)
-
+        val defaultImpl = (defaultSvg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
         // 2. Single-axis svgWidth + viewBox preserves aspect ratio (120 x 60)
         val ratioSvg = Svg(
             viewBox = SvgViewBox(0f, 0f, 200f, 100f),
             svgWidth = 120f
         )
         alienRoot.addChild(ratioSvg)
-        val ratioImpl = assertIs<SvgAlienImpl>(ratioSvg.nativeImpl)
-
-        // 3. Explicit preferred widthPx overrides intrinsic size while preserving viewBox ratio (160 x 80)
+        val ratioImpl = (ratioSvg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
+        // 3. Explicit preferred width overrides intrinsic size while preserving viewBox ratio (160 x 80)
         val preferredSvg = Svg(
             viewBox = SvgViewBox(0f, 0f, 100f, 50f)
         ).apply {
-            widthPx = 160
+            style.width = CssLength.px(160)
         }
         alienRoot.addChild(preferredSvg)
-        val preferredImpl = assertIs<SvgAlienImpl>(preferredSvg.nativeImpl)
-
+        val preferredImpl = (preferredSvg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
         // 4. CSS width style overrides intrinsic size while preserving viewBox ratio (180 x 60)
         val cssSvg = Svg(
             viewBox = SvgViewBox(0f, 0f, 90f, 30f)
         ).apply {
-            getStyle().setWidth(CssLength.px(180f))
+            style.width = CssLength.px(180f)
         }
         alienRoot.addChild(cssSvg)
-        val cssImpl = assertIs<SvgAlienImpl>(cssSvg.nativeImpl)
-
+        val cssImpl = (cssSvg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
         session.forceFullRepaint(0f)
 
-        assertEquals(300, defaultImpl.getBounds().width)
-        assertEquals(150, defaultImpl.getBounds().height)
+        expect(defaultImpl.getBounds().width).toEqual(300)
+        expect(defaultImpl.getBounds().height).toEqual(150)
 
-        assertEquals(120, ratioImpl.getBounds().width)
-        assertEquals(60, ratioImpl.getBounds().height)
+        expect(ratioImpl.getBounds().width).toEqual(120)
+        expect(ratioImpl.getBounds().height).toEqual(60)
 
-        assertEquals(160, preferredImpl.getBounds().width)
-        assertEquals(80, preferredImpl.getBounds().height)
-        assertEquals(160, preferredImpl.renderedWidthPx)
-        assertEquals(80, preferredImpl.renderedHeightPx)
+        expect(preferredImpl.getBounds().width).toEqual(160)
+        expect(preferredImpl.getBounds().height).toEqual(80)
+        expect(preferredImpl.renderedWidthPx).toEqual(160)
+        expect(preferredImpl.renderedHeightPx).toEqual(80)
 
-        assertEquals(180, cssImpl.getBounds().width)
-        assertEquals(60, cssImpl.getBounds().height)
+        expect(cssImpl.getBounds().width).toEqual(180)
+        expect(cssImpl.getBounds().height).toEqual(60)
+
     }
 
-    @Test
-    fun testSvgPointerHoverClickAndTransformHitTesting() {
+
+    it("testSvgPointerHoverClickAndTransformHitTesting") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 300
-            heightPx = 300
+            style.width = CssLength.px(300)
+            style.height = CssLength.px(300)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
 
         var circleEnterCount = 0
         var circleLeaveCount = 0
@@ -405,35 +397,36 @@ class SvgAlienExtensionTest {
         }
         alienRoot.addChild(svg)
 
-        val impl = assertIs<SvgAlienImpl>(svg.nativeImpl)
+        val impl = (svg.nativeImpl).also { expect(it is SvgAlienImpl).toBe(true) } as SvgAlienImpl
         session.forceFullRepaint(0f)
 
         val bounds = impl.getBounds()
-        assertEquals(200, bounds.width)
-        assertEquals(200, bounds.height)
+        expect(bounds.width).toEqual(200)
+        expect(bounds.height).toEqual(200)
 
         // Transformed circle center in viewBox is (30+20, 40+10) = (50, 50) -> (100, 100) in 200x200 viewport
-        assertSame(circle, impl.hitTestViewport(100f, 100f))
-        assertNull(impl.hitTestViewport(10f, 10f))
+        expect(impl.hitTestViewport(100f, 100f) === circle).toBe(true)
+        expect(impl.hitTestViewport(10f, 10f)).toBeNull()
 
         val hitX = bounds.x + 100f
         val hitY = bounds.y + 100f
-        assertTrue(session.eventDispatcher.dispatchPointerMove(PointerEvent(x = hitX, y = hitY)))
-        assertEquals(1, circleEnterCount)
-        assertEquals(1, groupEnterCount)
-        assertEquals(0, circleLeaveCount)
+        expect(session.eventDispatcher.dispatchPointerMove(PointerEvent(x = hitX, y = hitY))).toBe(true)
+        expect(circleEnterCount).toEqual(1)
+        expect(groupEnterCount).toEqual(1)
+        expect(circleLeaveCount).toEqual(0)
 
-        assertTrue(session.eventDispatcher.dispatchPointerDown(PointerEvent(x = hitX, y = hitY)))
-        assertTrue(session.eventDispatcher.dispatchPointerUp(PointerEvent(x = hitX, y = hitY)))
-        assertEquals(1, circleClickCount)
-        assertEquals(1, groupClickCount)
-        assertEquals(1, svgClickCount)
+        expect(session.eventDispatcher.dispatchPointerDown(PointerEvent(x = hitX, y = hitY))).toBe(true)
+        expect(session.eventDispatcher.dispatchPointerUp(PointerEvent(x = hitX, y = hitY))).toBe(true)
+        expect(circleClickCount).toEqual(1)
+        expect(groupClickCount).toEqual(1)
+        expect(svgClickCount).toEqual(1)
 
         // Move off the shape inside the SVG viewport -> triggers pointerLeave
         val missX = bounds.x + 10f
         val missY = bounds.y + 10f
-        assertTrue(session.eventDispatcher.dispatchPointerMove(PointerEvent(x = missX, y = missY)))
-        assertEquals(1, circleLeaveCount)
-        assertEquals(1, groupLeaveCount)
+        expect(session.eventDispatcher.dispatchPointerMove(PointerEvent(x = missX, y = missY))).toBe(true)
+        expect(circleLeaveCount).toEqual(1)
+        expect(groupLeaveCount).toEqual(1)
+
     }
 }

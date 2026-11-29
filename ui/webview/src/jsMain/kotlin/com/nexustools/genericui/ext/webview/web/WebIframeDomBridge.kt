@@ -178,8 +178,9 @@ internal actual object WebIframeDomBridge {
             peer.onload = {
                 val cw: dynamic = peer.contentWindow
                 if (cw != null) {
-                    runCatching {
+                    try {
                         cw.genericUi = ctx.genericUi
+                    } catch (_: Throwable) {
                     }
                 }
                 val loadedUrl = (peer.getAttribute("src") as? String)
@@ -194,9 +195,10 @@ internal actual object WebIframeDomBridge {
     actual fun navigateIframeSrc(element: WebDomElement, url: String) {
         val peer: dynamic = element.nativeBrowserPeer
         if (peer != null) {
-            runCatching {
+            try {
                 peer.removeAttribute("srcdoc")
                 peer.setAttribute("src", url)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -204,8 +206,9 @@ internal actual object WebIframeDomBridge {
     actual fun setIframeSrcdoc(element: WebDomElement, html: String, baseUrl: String?) {
         val peer: dynamic = element.nativeBrowserPeer
         if (peer != null) {
-            runCatching {
+            try {
                 peer.setAttribute("srcdoc", html)
+            } catch (_: Throwable) {
             }
         }
         val ctx = frameContexts[element] ?: return
@@ -233,7 +236,10 @@ internal actual object WebIframeDomBridge {
         if (peer != null) {
             val cw: dynamic = peer.contentWindow
             if (cw != null && cw.location != null) {
-                runCatching { cw.location.reload() }
+                try {
+                    cw.location.reload()
+                } catch (_: Throwable) {
+                }
                 return
             }
         }
@@ -313,7 +319,10 @@ internal actual object WebIframeDomBridge {
         if (peer != null) {
             val cw: dynamic = peer.contentWindow
             if (cw != null && js("typeof cw.postMessage === 'function'") as Boolean) {
-                runCatching { cw.postMessage(message, "*") }
+                try {
+                    cw.postMessage(message, "*")
+                } catch (_: Throwable) {
+                }
             }
         }
         val ctx = frameContexts[element]
@@ -325,7 +334,10 @@ internal actual object WebIframeDomBridge {
                 ev.data = message
                 ev.type = "message"
                 for (i in 0 until len) {
-                    runCatching { listeners[i](ev) }
+                    try {
+                        listeners[i](ev)
+                    } catch (_: Throwable) {
+                    }
                 }
                 return
             }

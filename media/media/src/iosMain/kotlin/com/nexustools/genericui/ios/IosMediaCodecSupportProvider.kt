@@ -18,7 +18,11 @@ class IosMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
 
     private fun isExtendedMimePlayable(probes: List<String>): Boolean =
         probes.any { probe ->
-            runCatching { AVURLAsset.isPlayableExtendedMIMEType(probe) }.getOrDefault(false)
+            try {
+                AVURLAsset.isPlayableExtendedMIMEType(probe)
+            } catch (_: Throwable) {
+                false
+            }
         }
 
     override fun probeVideoCodecSupported(codec: VideoCodec): Boolean =

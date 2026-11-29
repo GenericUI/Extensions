@@ -7,6 +7,8 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DConte
 import com.nexustools.genericui.ext.imageprocessing.context2d.SystemGpuImageBuffer
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
+import kotlin.math.roundToInt
 
 /**
  * Android hardware-accelerated `android.view.View` implementation of [Canvas2DNativeImpl]
@@ -37,22 +39,25 @@ class AndroidCanvas2DImpl(
         if (isMainLooperAvailable()) {
             val ctx = AndroidViewHandle.activeContext
             if (ctx != null && nativeWidget.androidView == null) {
-                runCatching {
+                try {
                     nativeWidget.androidView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.FIT_XY
                     }
+                } catch (_: Throwable) {
                 }
             }
         }
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<AndroidAbstractCanvasImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
             val prevW = getSurfaceWidth()
             val prevH = getSurfaceHeight()
-            val nextW = size.width.coerceAtLeast(1)
-            val nextH = size.height.coerceAtLeast(1)
+            val nextW = (explicitW ?: prevW).coerceAtLeast(1)
+            val nextH = (explicitH ?: prevH).coerceAtLeast(1)
             surfaceW = nextW
             surfaceH = nextH
             if (imageBuffer.width != nextW || imageBuffer.height != nextH) {
@@ -96,7 +101,7 @@ class AndroidCanvas2DImpl(
         if (rgba.size < pixelCount * 4) return
 
         runOnMainThread {
-            runCatching {
+            try {
                 if (nativeWidget.androidView == null) {
                     val ctx = AndroidViewHandle.activeContext
                     if (ctx != null) {
@@ -105,7 +110,7 @@ class AndroidCanvas2DImpl(
                         }
                     }
                 }
-                val view = nativeWidget.androidView ?: return@runCatching
+                val view = nativeWidget.androidView ?: return@runOnMainThread
                 if (cachedArgbPixels.size != pixelCount) {
                     cachedArgbPixels = IntArray(pixelCount)
                 }
@@ -132,6 +137,7 @@ class AndroidCanvas2DImpl(
                     view.background = BitmapDrawable(view.resources, bmp)
                 }
                 view.invalidate()
+            } catch (_: Throwable) {
             }
         }
     }

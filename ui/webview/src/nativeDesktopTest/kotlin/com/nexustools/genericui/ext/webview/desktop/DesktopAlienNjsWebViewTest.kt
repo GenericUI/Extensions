@@ -7,32 +7,32 @@ import com.nexustools.genericui.ext.webview.WebViewExtension
 import com.nexustools.genericui.ext.webview.desktop.ipc.NativeWorkerPlatformSupport
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
 @OptIn(ExperimentalAtomicApi::class)
-class DesktopAlienNjsWebViewTest {
 
-    @Test
-    fun testNativeDesktopProviderSpawnsIsolatedProcessesAndCompositesSurface() {
+@JestSuite
+val desktopAlienNjsWebViewSuite: JestSuiteNode = jestSuite("DesktopAlienNjsWebViewTest") {
+
+    it("testNativeDesktopProviderSpawnsIsolatedProcessesAndCompositesSurface") {
+
         DesktopWebViewExtensionProvider.install()
-        assertEquals(WebViewEngineType.ALIEN_NJS, WebViewExtension.activeEngineType)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.ALIEN_NJS)
 
         val hostPid = NativeWorkerPlatformSupport.currentPid()
         val impl1 = DesktopAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         val impl2 = DesktopAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         try {
-            assertNotNull(impl1.nativeWidget.interactiveSurfaceSpec)
+            expect(impl1.nativeWidget.interactiveSurfaceSpec).toBeNotNull()
             val pid1 = impl1.getWorkerProcessId()
             val pid2 = impl2.getWorkerProcessId()
-            assertNotNull(pid1)
-            assertNotNull(pid2)
-            assertNotEquals(hostPid, pid1)
-            assertNotEquals(hostPid, pid2)
-            assertNotEquals(pid1, pid2, "Each WebView instance must spawn a separate genericui-webview-process binary")
+            expect(pid1).toBeNotNull(); if (pid1 == null) throw AssertionError("Expected pid1 to be non-null")
+            expect(pid2).toBeNotNull(); if (pid2 == null) throw AssertionError("Expected pid2 to be non-null")
+            expect(pid1).not.toEqual(hostPid)
+            expect(pid2).not.toEqual(hostPid)
+            expect(pid2).not.toEqual(pid1)
 
             impl1.registerCommunicationFunction("tripleNum") { p -> ((p.trim().toIntOrNull() ?: 0) * 3).toString() }
             impl1.loadHtml(
@@ -55,26 +55,28 @@ class DesktopAlienNjsWebViewTest {
 
             var bridgeVal: String? = null
             impl1.evaluateJavascript("window.__nativeBridgeVal") { bridgeVal = it }
-            assertEquals("42", bridgeVal)
+            expect(bridgeVal).toEqual("42")
 
             // Forward pointer down + up on the top-left button over IPC
             impl1.workerSession.dispatchPointerEvent("down", 24f, 24f, 0)
             impl1.workerSession.dispatchPointerEvent("up", 24f, 24f, 0)
             var outText: String? = null
             impl1.evaluateJavascript("document.getElementById('out').textContent") { outText = it }
-            assertEquals("clicked", outText)
+            expect(outText).toEqual("clicked")
 
             val surfaceRgba = impl1.nativeWidget.interactiveSurfaceSpec!!.captureRgba!!.invoke()
-            assertEquals(1024 * 768 * 4, surfaceRgba.size)
-            assertTrue(surfaceRgba.any { it != (-1).toByte() })
+            expect(surfaceRgba.size).toEqual(1024 * 768 * 4)
+            expect(surfaceRgba.any { it != (-1).toByte() }).toBe(true)
         } finally {
             impl1.dispose()
             impl2.dispose()
         }
+
     }
 
-    @Test
-    fun testNativeDesktopWorkerCrashTriggersAutoRestartAndDocumentReplay() {
+
+    it("testNativeDesktopWorkerCrashTriggersAutoRestartAndDocumentReplay") {
+
         DesktopWebViewExtensionProvider.install()
         val impl = DesktopAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         try {
@@ -83,30 +85,29 @@ class DesktopAlienNjsWebViewTest {
                 "https://recovery.native/"
             )
             val originalPid = impl.getWorkerProcessId()
-            assertNotNull(originalPid)
+            expect(originalPid).toBeNotNull(); if (originalPid == null) throw AssertionError("Expected originalPid to be non-null")
 
             val killedPid = impl.workerSession.terminateWorkerProcessForCrashRecovery()
-            assertEquals(originalPid, killedPid)
-            assertTrue(
-                impl.workerSession.waitForRestartRecovery(expectedRestartCount = 1, timeoutMs = 15_000),
-                "Native desktop worker should auto-restart on unexpected crash"
-            )
+            expect(killedPid).toEqual(originalPid)
+            expect(impl.workerSession.waitForRestartRecovery(expectedRestartCount = 1, timeoutMs = 15_000)).toBe(true)
             val newPid = impl.getWorkerProcessId()
-            assertNotNull(newPid)
-            assertNotEquals(originalPid, newPid)
-            assertTrue(impl.workerSession.workerCrashCount >= 1)
-            assertTrue(impl.workerSession.workerRestartCount >= 1)
+            expect(newPid).toBeNotNull(); if (newPid == null) throw AssertionError("Expected newPid to be non-null")
+            expect(newPid).not.toEqual(originalPid)
+            expect(impl.workerSession.workerCrashCount >= 1).toBe(true)
+            expect(impl.workerSession.workerRestartCount >= 1).toBe(true)
 
             var replayed: String? = null
             impl.evaluateJavascript("document.getElementById('badge').textContent") { replayed = it }
-            assertEquals("native-recovered", replayed)
+            expect(replayed).toEqual("native-recovered")
         } finally {
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testSurfaceFrameReadyGlobalTriggeredOnWorkerRedrawAndBgraOpaque() {
+
+    it("testSurfaceFrameReadyGlobalTriggeredOnWorkerRedrawAndBgraOpaque") {
+
         DesktopWebViewExtensionProvider.install()
         val impl = DesktopAlienNjsWebViewImpl(WebViewConfig(enableJavaScript = true))
         val prevHook = DesktopNativeWidget.onSurfaceFrameReadyGlobal
@@ -127,24 +128,22 @@ class DesktopAlienNjsWebViewTest {
             // Also verify direct workerSession.onViewportRedraw hook (invoked on EVT_FRAME_TILES)
             val before = readyCount.load()
             impl.workerSession.onViewportRedraw?.invoke()
-            assertTrue(
-                readyCount.load() > before,
-                "DesktopAlienNjsWebViewImpl must notify DesktopNativeWidget.notifySurfaceFrameReady on viewport redraw"
-            )
-            assertTrue(lastWidget === impl.nativeWidget)
+            expect(readyCount.load() > before).toBe(true)
+            expect(lastWidget === impl.nativeWidget).toBe(true)
 
             val spec = impl.nativeWidget.interactiveSurfaceSpec
-            assertNotNull(spec)
-            assertTrue(spec.swapCount!!.invoke() > 0L)
+            expect(spec).toBeNotNull(); if (spec == null) throw AssertionError("Expected spec to be non-null")
+            expect(spec.swapCount!!.invoke() > 0L).toBe(true)
             val bgra = spec.captureBgra!!.invoke()
-            assertEquals(1024 * 768 * 4, bgra.size)
+            expect(bgra.size).toEqual(1024 * 768 * 4)
             // Pixel at (20, 20) should be orange #f59e0b (B=0x0b, G=0x9e, R=0xf5, A=0xff)
             val off = (20 * 1024 + 20) * 4
-            assertEquals(0xFF.toByte(), bgra[off + 3])
-            assertTrue(bgra[off] != 0xFF.toByte() || bgra[off + 1] != 0xFF.toByte() || bgra[off + 2] != 0xFF.toByte())
+            expect(bgra[off + 3]).toEqual(0xFF.toByte())
+            expect(bgra[off] != 0xFF.toByte() || bgra[off + 1] != 0xFF.toByte() || bgra[off + 2] != 0xFF.toByte()).toBe(true)
         } finally {
             DesktopNativeWidget.onSurfaceFrameReadyGlobal = prevHook
             impl.dispose()
         }
+
     }
 }

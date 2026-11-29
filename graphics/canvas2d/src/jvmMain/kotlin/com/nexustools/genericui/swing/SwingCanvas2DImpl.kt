@@ -2,9 +2,10 @@ package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.ext.imageprocessing.context2d.SystemGpuImageBuffer
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
 import java.awt.Graphics
+import kotlin.math.roundToInt
 import java.awt.image.BufferedImage
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -82,13 +83,15 @@ class SwingCanvas2DImpl(
         panel.heightProvider = { context2D.height }
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<SwingAbstractCanvasImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
             val prevW = context2D.width
             val prevH = context2D.height
-            val nextW = size.width.coerceAtLeast(1)
-            val nextH = size.height.coerceAtLeast(1)
+            val nextW = (explicitW ?: prevW).coerceAtLeast(1)
+            val nextH = (explicitH ?: prevH).coerceAtLeast(1)
             if (imageBuffer.width != nextW || imageBuffer.height != nextH) {
                 imageBuffer.resize(nextW, nextH)
             }

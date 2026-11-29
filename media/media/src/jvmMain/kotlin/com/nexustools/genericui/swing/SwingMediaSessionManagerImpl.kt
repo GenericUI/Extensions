@@ -114,7 +114,7 @@ class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
 
     private fun syncDispatcherState() {
         val want = !isDisposed && (onPlay != null || onPause != null || onNext != null || onPrevious != null)
-        runCatching {
+        try {
             val kfm = KeyboardFocusManager.getCurrentKeyboardFocusManager()
             if (want && !dispatcherInstalled) {
                 kfm.addKeyEventDispatcher(keyDispatcher)
@@ -123,6 +123,7 @@ class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
                 kfm.removeKeyEventDispatcher(keyDispatcher)
                 dispatcherInstalled = false
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -130,8 +131,9 @@ class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
         if (isDisposed) return
         isDisposed = true
         if (dispatcherInstalled) {
-            runCatching {
+            try {
                 KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyDispatcher)
+            } catch (_: Throwable) {
             }
             dispatcherInstalled = false
         }

@@ -17,6 +17,8 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.ComponentStyle
+import kotlin.math.roundToInt
 
 /**
  * Self-rendered Alien implementation of [Canvas2DNativeImpl] (`Canvas2DAlienImpl`).
@@ -29,8 +31,8 @@ import com.nexustools.genericui.style.color.RgbaColor
  */
 class Canvas2DAlienImpl(
     val canvasComponent: Canvas2D? = null,
-    initialWidth: Int = canvasComponent?.widthPx ?: 800,
-    initialHeight: Int = canvasComponent?.heightPx ?: 600,
+    initialWidth: Int = canvasComponent?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 800,
+    initialHeight: Int = canvasComponent?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 600,
     val doubleBuffer: Boolean = canvasComponent?.doubleBuffer ?: true,
     initialAntialias: Boolean = canvasComponent?.antialias ?: true,
     session: AlienRenderSession? = null
@@ -178,12 +180,15 @@ class Canvas2DAlienImpl(
         height: Int = imageBuffer.height
     ): ByteArray = imageBuffer.readPixelsRgba(x, y, width, height)
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && (size.width > 0 || size.height > 0)) {
-            val nextW = (if (size.width > 0) size.width else imageBuffer.width).coerceAtLeast(1)
-            val nextH = (if (size.height > 0) size.height else imageBuffer.height).coerceAtLeast(1)
-            resizeSurface(nextW, nextH)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<AlienImpl>.applyComponentStyle(style)
+        val nextW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val nextH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (nextW != null || nextH != null) {
+            resizeSurface(
+                width = (nextW ?: imageBuffer.width).coerceAtLeast(1),
+                height = (nextH ?: imageBuffer.height).coerceAtLeast(1)
+            )
         }
     }
 

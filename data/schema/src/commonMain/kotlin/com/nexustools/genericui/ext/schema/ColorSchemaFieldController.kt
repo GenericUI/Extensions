@@ -48,7 +48,7 @@ internal class ColorSchemaFieldController(
             }
         }
         val row = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
             addChild(colorPicker)
             addChild(hexField, weight = 1f)
         }
@@ -56,7 +56,7 @@ internal class ColorSchemaFieldController(
             val col = VStack(SpacingScale.S1)
             col.addChild(row)
             val chipsRow = HStack(SpacingScale.S1).apply {
-                flexWrap = FlexWrap.WRAP
+                bootstrap.flexWrap = FlexWrap.WRAP
             }
             for (hex in colorSpec.quickChips) {
                 val btn = Button(hex, type = BootstrapType.SECONDARY, size = BootstrapSize.SM, outline = true).apply {

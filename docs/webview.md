@@ -7,9 +7,9 @@
 > [!IMPORTANT]
 > **Platform Engine Architecture**:
 > - **Desktop (`:windows`, `:macos`, `:gtk`, `:kde`, `:swing`) — Isolated Out-of-Process Alien + Stylesheet Engine + Media/Graphics + `:NJS` Worker (`WebViewEngineType.ALIEN_NJS`)**:
->   - Runs HTML/DOM layout and compositing inside an **isolated per-instance OS subprocess** combining [`:extensions:ui:alien`](alien.md), GenericUI's `:system` stylesheet & layout engine, [`:extensions:graphics:svg:alien`](svg.md), [`:extensions:graphics:canvas2d:alien`](canvas2d.md), [`:extensions:graphics:canvas3d:alien`](canvas3d.md), [`:extensions:media:media:alien`](media.md), and [**`:NJS` (`../../lib/NJS/README.md`)**](../../lib/NJS/README.md) ([AsmJit/SLJIT Native JIT (`../../lib/NJS/docs/native-jit.md`)](../../lib/NJS/docs/native-jit.md) on Kotlin/Native, and [`javax.tools.JavaCompiler` JVM bytecode compilation (`../../lib/NJS/docs/jvm-compiler.md`)](../../lib/NJS/docs/jvm-compiler.md) via `JavaTranspiler` on JVM/Swing).
->   - Communicates cleanly over [**`:extensions:system:ipc`** (`ipc.md`) using length-framed **`BinaryJson`** (`IpcPacket`) messages and raw **`TYPE_BYTES`** (`PreferenceElement.ofBytes`) dirty RGBA framebuffer tiles—eliminating browser memory bloat in the main UI process and preventing single-tab crashes or infinite guest scripts from hanging the host app.
->   - **Native Desktop (`windows`, `macos`, `gtk`, `kde`)** spawns a dedicated `${baseName}-webview` (`${baseName}-webview.exe` on Windows; macOS helper bundle executable) contributed by [`WebViewExtensionContributor`](../../gradle-plugin/src/main/kotlin/com/nexustools/genericui/plugin/spi/WebViewExtensionContributor.kt) entering `WebViewWorkerMain.main(args)`.
+>   - Runs HTML/DOM layout (CSS L4, Shadow DOM, SDF box-shadows, HTTP `WebCookieJar` persistence) and compositing inside an **isolated per-instance OS subprocess** combining [`:extensions:ui:alien`](alien.md), GenericUI's `:system` stylesheet & layout engine, [`:extensions:graphics:svg:alien`](svg.md), [`:extensions:graphics:canvas2d:alien`](canvas2d.md), [`:extensions:graphics:canvas3d:alien`](canvas3d.md), [`:extensions:media:media:alien`](media.md), [`:extensions:graphics:gpuprocess`](gpuprocess.md) integration, and [**`:NJS` (`../../lib/NJS/README.md`)**](../../lib/NJS/README.md) (ES2020+ runtime with [AsmJit/SLJIT Native JIT (`../../lib/NJS/docs/native-jit.md`)](../../lib/NJS/docs/native-jit.md) on Kotlin/Native, and [`javax.tools.JavaCompiler` JVM bytecode compilation (`../../lib/NJS/docs/jvm-compiler.md`)](../../lib/NJS/docs/jvm-compiler.md) via `JavaTranspiler` on JVM/Swing).
+>   - Communicates cleanly over [**`knode:extensions:ipc`**](../../lib/knode/ARCHITECTURE.md) backed by **`knode:extensions:binarycodecs`** (`IpcPacket` + raw `TYPE_BYTES` dirty RGBA framebuffer tiles)—eliminating browser memory bloat in the main UI process, enabling [Chrome DevTools inspection (`webviewdevtools`)](webviewdevtools.md), and preventing single-tab crashes or infinite guest scripts from hanging the host app.
+>   - **Native Desktop (`windows`, `macos`, `gtk`, `kde`)** spawns a dedicated `${baseName}-wv` (`${baseName}-wv.exe` on Windows; macOS helper bundle executable) contributed by [`WebViewExtensionContributor`](../../gradle-plugin/src/main/kotlin/com/nexustools/genericui/plugin/spi/WebViewExtensionContributor.kt) entering `WebViewWorkerMain.main(args)`.
 >   - **Desktop JVM (`swing`)** spawns a child JVM process running `<genPkg>.GeneratedSwingWebViewWorkerMain` packaged directly inside the main application JAR (entering `WebViewWorkerMain.main(args)`).
 > - **Mobile (`:android`, `:ios`)**: Uses native OS platform WebViews — **`android.webkit.WebView`** (`WebViewEngineType.ANDROID_WEBVIEW`) on Android and Apple **`WKWebView`** (`WebViewEngineType.APPLE_WKWEBVIEW`) on iOS/iPadOS — and **never links or executes `:NJS`** or desktop IPC subprocesses.
 > - **Web (`:web`)**: Uses a sandboxed browser **`<iframe>`** (`WebNativeIframeWebViewImpl`, `WebViewEngineType.WEB_IFRAME`) — **never links `:NJS`** and obeys standard browser cross-origin security policies (`Same-Origin Policy`, `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`).
@@ -20,17 +20,19 @@
 
 ```mermaid
 flowchart TD
-    WebViewCommon["commonMain<br/>(WebView, WebViewConfig, WebViewCapabilities, WebViewEngineType, WebViewExtension, WebViewConsoleMessage)"]
+    WebViewCommon["commonMain<br/>(WebView, WebViewConfig, WebViewCapabilities, WebViewEngineType, WebViewExtension, WebViewConsoleMessage, WebCookieJar)"]
     HostDesktop["Desktop Host Process (:windows, :macos, :gtk, :kde, :swing)<br/>DesktopAlienNjsWebViewImpl / SwingAlienNjsWebViewImpl + WebViewSwingPanel"]
-    WorkerSubprocess["Isolated WebView Subprocess (${baseName}-webview / GeneratedSwingWebViewWorkerMain)<br/>Alien + Stylesheet Engine + svg:alien + canvas2d:alien + canvas3d:alien + media:alien + :NJS"]
-    IpcChannel[":extensions:system:ipc<br/>(BinaryJson IpcPacket + TYPE_BYTES Dirty RGBA Tiles)"]
+    WorkerSubprocess["Isolated WebView Subprocess (${baseName}-wv / GeneratedSwingWebViewWorkerMain)<br/>Alien + Stylesheet Engine + svg:alien + canvas2d:alien + canvas3d:alien + media:alien + :NJS (ES2020+)"]
+    IpcChannel["knode:extensions:ipc + knode:extensions:binarycodecs<br/>(IpcPacket + TYPE_BYTES Dirty RGBA Tiles)"]
     MobileTargets["androidMain / iosMain<br/>(android.webkit.WebView / Apple WKWebView)"]
     WebEngine["webMain<br/>(Sandboxed HTML5 &lt;iframe&gt; via WebNativeIframeWebViewImpl)"]
     WebViewDsl[":extensions:ui:webview:dsl<br/>(webViewExt, webView)"]
+    DevTools[":extensions:ui:webviewdevtools<br/>(Elements / Console / Network / Sources / Application / Performance / Memory)"]
 
     HostDesktop <--> IpcChannel
     IpcChannel <--> WorkerSubprocess
     HostDesktop --> WebViewCommon
+    HostDesktop -.-> DevTools
     MobileTargets --> WebViewCommon
     WebEngine --> WebViewCommon
     WebViewDsl --> WebViewCommon
@@ -38,10 +40,10 @@ flowchart TD
 
 | Target Backend | Source Set | Rendering & Layout Engine | JavaScript Runtime | `WebViewEngineType` |
 | :--- | :--- | :--- | :--- | :--- |
-| **Windows (`:windows`)** | `nativeDesktopMain` + `mingwMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-webview.exe` worker (`Alien` + `:system` stylesheet/layout + `svg:alien`, `canvas2d:alien`, `canvas3d:alien`, `media:alien`) streaming dirty RGBA tiles over `:extensions:system:ipc` (Named Pipes) | `:NJS` AsmJit / SLJIT Native x86_64 JIT | `ALIEN_NJS` |
-| **macOS (`:macos`)** | `nativeDesktopMain` + `macosMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-webview` helper worker (`Alien` + `:system` stylesheet/layout + Alien companions) over `:extensions:system:ipc` (`AF_UNIX` / XPC) | `:NJS` AsmJit / SLJIT Native ARM64 JIT | `ALIEN_NJS` |
-| **Linux GTK4 (`:gtk`) & KDE (`:kde`)** | `nativeDesktopMain` + `linuxMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-webview` worker (`Alien` + `:system` stylesheet/layout + Alien companions) over `:extensions:system:ipc` (`AF_UNIX`) | `:NJS` AsmJit / SLJIT Native JIT | `ALIEN_NJS` |
-| **Desktop JVM (`:swing`)** | `jvmMain` | `SwingAlienNjsWebViewImpl` + `WebViewSwingPanel` $\leftrightarrow$ isolated child JVM running `<genPkg>.GeneratedSwingWebViewWorkerMain` (`Alien` + `:system` stylesheet/layout + Alien companions) over `:extensions:system:ipc` | `:NJS` `JavaCompiler` JVM Bytecode (`JavaTranspiler`) | `ALIEN_NJS` |
+| **Windows (`:windows`)** | `nativeDesktopMain` + `mingwMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-wv.exe` worker (`Alien` CSS L4/Shadow DOM/SDF + `:system` stylesheet/layout + `svg:alien`, `canvas2d:alien`, `canvas3d:alien`, `media:alien`) streaming dirty RGBA tiles over `knode:extensions:ipc` (Named Pipes) | `:NJS` ES2020+ AsmJit / SLJIT Native x86_64 JIT | `ALIEN_NJS` |
+| **macOS (`:macos`)** | `nativeDesktopMain` + `macosMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-wv` helper worker (`Alien` CSS L4/Shadow DOM/SDF + `:system` stylesheet/layout + Alien companions) over `knode:extensions:ipc` (`AF_UNIX` / XPC) | `:NJS` ES2020+ AsmJit / SLJIT Native ARM64 JIT | `ALIEN_NJS` |
+| **Linux GTK4 (`:gtk`) & KDE (`:kde`)** | `nativeDesktopMain` + `linuxMain` | `DesktopAlienNjsWebViewImpl` $\leftrightarrow$ isolated `${baseName}-wv` worker (`Alien` CSS L4/Shadow DOM/SDF + `:system` stylesheet/layout + Alien companions) over `knode:extensions:ipc` (`AF_UNIX`) | `:NJS` ES2020+ AsmJit / SLJIT Native JIT | `ALIEN_NJS` |
+| **Desktop JVM (`:swing`)** | `jvmMain` | `SwingAlienNjsWebViewImpl` + `WebViewSwingPanel` $\leftrightarrow$ isolated child JVM running `<genPkg>.GeneratedSwingWebViewWorkerMain` (`Alien` CSS L4/Shadow DOM/SDF + `:system` stylesheet/layout + Alien companions) over `knode:extensions:ipc` | `:NJS` ES2020+ `JavaCompiler` JVM Bytecode (`JavaTranspiler`) | `ALIEN_NJS` |
 | **Android (`:android`)** | `androidMain` | Native `android.webkit.WebView` (`AndroidNativeWebViewImpl`) | Android System WebView JS *(Never `:NJS`)* | `ANDROID_WEBVIEW` |
 | **iOS & iPadOS (`:ios`)** | `iosMain` | Native Apple `WKWebView` (`IosNativeWebViewImpl`) | Apple JavaScriptCore *(Never `:NJS`)* | `APPLE_WKWEBVIEW` |
 | **Web (`:web`)** | `webMain` | Sandboxed HTML5 `<iframe>` (`WebNativeIframeWebViewImpl`) | Host Browser JS Engine *(Never `:NJS`)* | `WEB_IFRAME` |
@@ -58,7 +60,7 @@ flowchart TD
 
 Enabling `webView()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) configures `:extensions:ui:webview` across all active backends (plus `:extensions:ui:webview:dsl` when `dsl()` is enabled).
 
-On **Desktop** targets (`windows`, `macos`, `gtk`, `kde`, `swing`), `webView { ... }` automatically enables `:extensions:system:ipc`, `:extensions:ui:alien`, `:extensions:ui:overlay`, and the matching capability/Alien companion modules (while Mobile and Web builds omit `:extensions:system:ipc` and Desktop-only worker artifacts automatically):
+On **Desktop** targets (`windows`, `macos`, `gtk`, `kde`, `swing`), `webView { ... }` automatically enables `knode:extensions:ipc`, `:extensions:ui:alien`, `:extensions:ui:overlay`, `:extensions:graphics:gpuprocess` (unless explicitly disabled), and the matching capability/Alien companion modules (while Mobile and Web builds omit `knode:extensions:ipc` and Desktop-only worker artifacts automatically):
 
 ```kotlin
 plugins {
@@ -254,8 +256,10 @@ fun createEmbeddedBrowserPanel() = buildDiv(classes = "p-3") {
 ## 6. Related Extensions & Cross-References
 
 - **Core Desktop Subprocess Pillars**:
-  - [`:extensions:ui:alien` (`alien.md`)](alien.md) — Self-rendered DOM/CSS/Bootstrap surface & transition engine inside the Desktop worker.
-  - [`:extensions:system:ipc` (`ipc.md`)](ipc.md) — Target-scoped `BinaryJson` + `TYPE_BYTES` dirty RGBA tile transport connecting Host & Worker subprocess.
+  - [`:extensions:ui:alien` (`alien.md`)](alien.md) — Self-rendered CSS L4 / Shadow DOM / SDF Box-Shadow / Bootstrap surface & transition engine inside the Desktop worker (verified against Headless Chrome by `:tools:alien-parity-harness`).
+  - [`:extensions:ui:webviewdevtools` (`webviewdevtools.md`)](webviewdevtools.md) — Chrome DevTools Elements/Console/Network/Sources/Application/Performance & Memory inspector.
+  - [`:extensions:graphics:gpuprocess` (`gpuprocess.md`)](gpuprocess.md) — Isolated desktop `-gpu` subprocess for hardware GPU acceleration and crash/TDR recovery.
+  - [**`knode:extensions:ipc` (`../../lib/knode/ARCHITECTURE.md`)**](../../lib/knode/ARCHITECTURE.md) — Target-scoped binary IPC transport connecting Host & `-wv` / `-gpu` subprocesses.
   - [`:extensions:graphics:svg` (`svg.md`)](svg.md), [`:extensions:graphics:canvas2d` (`canvas2d.md`)](canvas2d.md), [`:extensions:graphics:canvas3d` (`canvas3d.md`)](canvas3d.md), [`:extensions:media:media` (`media.md`)](media.md) — Provide the `:alien` companion renderers (`svg:alien`, `canvas2d:alien`, `canvas3d:alien`, `media:alien`).
 - **Companion Tools & DSL**:
   - [`:extensions:ui:dsl` (`dsl.md`)](dsl.md) — Base declarative Kotlin UI & Style DSL.

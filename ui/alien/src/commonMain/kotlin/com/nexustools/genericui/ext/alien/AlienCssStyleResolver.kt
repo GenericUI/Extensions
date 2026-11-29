@@ -3,10 +3,10 @@ package com.nexustools.genericui.ext.alien
 import com.nexustools.genericui.enums.bootstrap.*
 import com.nexustools.genericui.enums.css.*
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferCompositeOperation
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.*
-import com.nexustools.genericui.style.transition.CssTransform2D
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -35,30 +35,32 @@ object AlienCssStyleResolver {
         val viewportHeightPx = activeSession?.viewportHeight ?: 800
         val useBootstrapSheet = activeSession == null || activeSession.hasBootstrapStyleSheet
         val insertAppIdx = activeSession?.insertApplicationStyleSheets ?: 1
+        val strictW3cOnly = insertAppIdx < 0 && !useBootstrapSheet
         val cssVars = collectCssVariables(node, darkTheme, useBootstrapSheet)
 
         val prefix = node.componentClassPrefix.lowercase()
-        val isButton = prefix == "btn" || "btn" in customClasses
-        val isAlert = prefix == "alert" || "alert" in customClasses
-        val isBadge = prefix == "badge" || "badge" in customClasses
-        val isCard = prefix == "card" || "card" in customClasses
-        val isFormControl = prefix == "form-control" || "form-control" in customClasses ||
-            prefix == "form-select" || "form-select" in customClasses
-        val isNavbar = prefix == "navbar" || "navbar" in customClasses
+        val isButton = !strictW3cOnly && (prefix == "btn" || "btn" in customClasses)
+        val isAlert = !strictW3cOnly && (prefix == "alert" || "alert" in customClasses)
+        val isBadge = !strictW3cOnly && (prefix == "badge" || "badge" in customClasses)
+        val isCard = !strictW3cOnly && (prefix == "card" || "card" in customClasses)
+        val isFormControl = !strictW3cOnly && (prefix == "form-control" || "form-control" in customClasses ||
+            prefix == "form-select" || "form-select" in customClasses)
+        val isNavbar = !strictW3cOnly && (prefix == "navbar" || "navbar" in customClasses)
 
-        val isDisabledClass = !node.enabled || "disabled" in customClasses
+        val isDisabledClass = !node.enabled || (!strictW3cOnly && "disabled" in customClasses)
         val lowerTag = node.tagName.trim().lowercase()
 
         // Do NOT force BootstrapType.PRIMARY on `.btn` when `snapshot.type` is null or BootstrapType.NONE
-        val semanticType = snapshot.type?.takeIf { it.isSemantic }
+        val semanticType = if (strictW3cOnly) null else snapshot.type?.takeIf { it.isSemantic }
         val effectiveType = semanticType ?: when {
+            strictW3cOnly -> null
             isAlert -> BootstrapType.PRIMARY
             isBadge -> BootstrapType.SECONDARY
             else -> null
         }
 
         // Resolve inherited properties from ancestor chain
-        val inherited = resolveInheritedProperties(node, cssVars, darkTheme)
+        val inherited = resolveInheritedProperties(node, cssVars, darkTheme, strictW3cOnly)
 
         // 1. Precompiled Bootstrap 5.3 Stylesheet (`AlienPrecompiledBootstrapStyleSheet` from `bootstrap.scss`)
         val bootstrapStateComputed: ComputedStyle? = if (useBootstrapSheet) {
@@ -75,14 +77,30 @@ object AlienCssStyleResolver {
             null
         }
 
+        val bsBorderWidthLen = bootstrapStateComputed?.borderTopWidth ?: bootstrapStateComputed?.borderWidth?.top
+        val bsCornerRadii = bootstrapStateComputed?.borderRadius
+        val bsRadiusPct = bsCornerRadii?.takeIf { it.isUniform && it.topLeft.unit == CssUnit.PERCENT }?.topLeft?.value
+        val bsRadiusPx = bsCornerRadii?.topLeft?.takeIf { it.unit != CssUnit.PERCENT }
+            ?.let { resolveCssLengthPx(it, AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX, null, viewportWidthPx, viewportHeightPx) }
+
         var bgColor: RgbaColor = bootstrapStateComputed?.backgroundColor ?: RgbaColor.TRANSPARENT
         var textColor: RgbaColor = bootstrapStateComputed?.textColor ?: inherited.textColor
-        var accentColor: RgbaColor = effectiveType?.let { resolveTypeColor(it, cssVars) }
-            ?: resolveCssVarColor("--bs-primary", cssVars)
-            ?: AlienBootstrapThemeTokens.PRIMARY
+        var accentColor: RgbaColor = if (strictW3cOnly) {
+            AlienBootstrapThemeTokens.PRIMARY
+        } else {
+            effectiveType?.let { resolveTypeColor(it, cssVars) }
+                ?: resolveCssVarColor("--bs-primary", cssVars)
+                ?: AlienBootstrapThemeTokens.PRIMARY
+        }
         var borderColor: RgbaColor = bootstrapStateComputed?.borderColor ?: RgbaColor.TRANSPARENT
-        var borderWidthPx = bootstrapStateComputed?.borderWidthPx ?: 0f
-        var borderRadiusPx = bootstrapStateComputed?.borderRadiusPx ?: when {
+        var borderWidthPx = resolveCssLengthPx(
+            bsBorderWidthLen,
+            AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX,
+            null,
+            viewportWidthPx,
+            viewportHeightPx
+        ) ?: 0f
+        var borderRadiusPx = bsRadiusPx ?: when {
             !useBootstrapSheet -> 0f
             isBadge && ("rounded-pill" in customClasses || snapshot.borderRadius == BorderRadiusStyle.PILL) -> 9999f
             isBadge -> 4f
@@ -92,7 +110,7 @@ object AlienCssStyleResolver {
                 else AlienBootstrapThemeTokens.DEFAULT_BORDER_RADIUS_PX
             else -> 0f
         }
-        var borderRadiusPercent: Float? = bootstrapStateComputed?.borderRadiusPercent
+        var borderRadiusPercent: Float? = bsRadiusPct
 
         if (useBootstrapSheet) {
             if (isButton && effectiveType != null) {
@@ -154,20 +172,22 @@ object AlienCssStyleResolver {
         }
 
         // 2. Utility Enums (`bg-*`, `text-*`, `border-*`, `border-0`..`border-5`, `rounded-*`, `shadow-*`, `opacity-*`, `fs-*`, `lh-*`)
-        snapshot.backgroundType?.takeIf { it.isSemantic }?.let { bgColor = resolveTypeColor(it, cssVars) }
-        snapshot.textColorType?.takeIf { it.isSemantic }?.let { textColor = resolveTypeColor(it, cssVars) }
-        val semanticBorderType = snapshot.borderType?.takeIf { it.isSemantic }
-        if ("border" in customClasses || semanticBorderType != null || snapshot.borderWidth != null) {
-            if (borderWidthPx <= 0f) borderWidthPx = 1f
-            borderColor = semanticBorderType?.let { resolveTypeColor(it, cssVars) }
-                ?: resolveCssVarColor("--bs-border-color", cssVars)
-                ?: if (darkTheme) AlienBootstrapThemeTokens.BORDER_COLOR_DARK else AlienBootstrapThemeTokens.BORDER_COLOR_LIGHT
-        }
-        snapshot.borderWidth?.let { borderWidthPx = it.widthPx.toFloat() }
-        snapshot.borderRadius?.let { br ->
-            borderRadiusPx = br.radiusPx.toFloat()
-            if (br == BorderRadiusStyle.CIRCLE) {
-                borderRadiusPercent = 50f
+        if (!strictW3cOnly) {
+            snapshot.backgroundType?.takeIf { it.isSemantic }?.let { bgColor = resolveTypeColor(it, cssVars) }
+            snapshot.textColorType?.takeIf { it.isSemantic }?.let { textColor = resolveTypeColor(it, cssVars) }
+            val semanticBorderType = snapshot.borderType?.takeIf { it.isSemantic }
+            if ("border" in customClasses || semanticBorderType != null || snapshot.borderWidth != null) {
+                if (borderWidthPx <= 0f) borderWidthPx = 1f
+                borderColor = semanticBorderType?.let { resolveTypeColor(it, cssVars) }
+                    ?: resolveCssVarColor("--bs-border-color", cssVars)
+                    ?: if (darkTheme) AlienBootstrapThemeTokens.BORDER_COLOR_DARK else AlienBootstrapThemeTokens.BORDER_COLOR_LIGHT
+            }
+            snapshot.borderWidth?.let { borderWidthPx = it.widthPx.toFloat() }
+            snapshot.borderRadius?.let { br ->
+                borderRadiusPx = br.radiusPx.toFloat()
+                if (br == BorderRadiusStyle.CIRCLE) {
+                    borderRadiusPercent = 50f
+                }
             }
         }
 
@@ -191,13 +211,17 @@ object AlienCssStyleResolver {
                 sheet.name.equals(AlienPrecompiledBootstrapStyleSheet.name, ignoreCase = true)
             ) {
                 val baseBs = bootstrapStateComputed ?: return null
+                val radiusPct = borderRadiusPercent
                 return baseBs.copy(
                     backgroundColor = if (bgColor != RgbaColor.TRANSPARENT) bgColor else baseBs.backgroundColor,
                     textColor = baseBs.textColor,
                     borderColor = if (borderColor != RgbaColor.TRANSPARENT) borderColor else baseBs.borderColor,
-                    borderWidthPx = if (borderWidthPx > 0f) borderWidthPx else baseBs.borderWidthPx,
-                    borderRadiusPx = if (borderRadiusPx > 0f) borderRadiusPx else baseBs.borderRadiusPx,
-                    borderRadiusPercent = borderRadiusPercent ?: baseBs.borderRadiusPercent
+                    borderWidth = if (borderWidthPx > 0f) CssEdgeLengths.px(borderWidthPx) else baseBs.borderWidth,
+                    borderRadius = when {
+                        radiusPct != null -> CssCornerRadii.percent(radiusPct)
+                        borderRadiusPx > 0f -> CssCornerRadii.px(borderRadiusPx)
+                        else -> baseBs.borderRadius
+                    }
                 )
             }
             return AlienPrecompiledBootstrapStyleSheet
@@ -237,6 +261,13 @@ object AlienCssStyleResolver {
                 mergeIntoCascade(resolveAlienSheet(alienSheets[i]))
             }
         }
+        node.authorComputedStyle?.resolveForState(
+            hovered = node.hoveredState && !isDisabledClass,
+            focused = node.focusedState && !isDisabledClass,
+            active = node.activePressedState && !isDisabledClass,
+            enabled = !isDisabledClass,
+            checked = node.checkedState
+        )?.let { mergeIntoCascade(it) }
         val nodeStyle: ComponentStyle? = node.inlineComponentStyle
         val stateComputed: ComputedStyle? = when {
             nodeStyle != null -> nodeStyle.toComputedStyle(rawStateComputed)
@@ -261,48 +292,44 @@ object AlienCssStyleResolver {
             else -> null
         }
         var fontSizePx = when {
-            snapshot.fontSize != null -> snapshot.fontSize!!.sizePx
-            snapshot.size != null -> AlienBootstrapThemeTokens.fontSizeForSize(snapshot.size)
+            !strictW3cOnly && snapshot.fontSize != null -> snapshot.fontSize!!.sizePx
+            !strictW3cOnly && snapshot.size != null -> AlienBootstrapThemeTokens.fontSizeForSize(snapshot.size)
             uaHeadingScaleEm != null -> inherited.fontSizePx * uaHeadingScaleEm
             else -> inherited.fontSizePx
         }
-        stateComputed?.fontSizePx?.let { fontSizePx = it }
-        stateComputed?.fontSizePercent?.let { pct ->
-            fontSizePx = (inherited.fontSizePx * (pct / 100f)).coerceAtLeast(6f)
+        stateComputed?.fontSize?.let { fsLen ->
+            resolveCssLengthPx(fsLen, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx)
+                ?.let { fontSizePx = it.coerceAtLeast(6f) }
         }
-        if (nodeStyle?.getFontSize() != null && nodeStyleWins(CssProperty.FONT_SIZE)) {
-            nodeStyle.getFontSize()?.resolvePx(
-                referencePx = inherited.fontSizePx,
-                rootFontSizePx = 16f,
-                parentFontSizePx = inherited.fontSizePx,
-                viewportWidthPx = viewportWidthPx.toFloat(),
-                viewportHeightPx = viewportHeightPx.toFloat()
-            )?.let { fontSizePx = it.coerceAtLeast(6f) }
+        if (nodeStyle?.fontSize != null && nodeStyleWins(CssProperty.FONT_SIZE)) {
+            resolveCssLengthPx(nodeStyle.fontSize, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx)
+                ?.let { fontSizePx = it.coerceAtLeast(6f) }
         }
         node.styledVisualOverride?.fontSizePx?.let { fontSizePx = it.coerceAtLeast(6f) }
 
         val isUaBold = lowerTag in setOf("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "th")
-        var fontWeight = snapshot.fontWeight?.numericWeight
+        var fontWeight = (if (!strictW3cOnly) snapshot.fontWeight?.numericWeight else null)
             ?: stateComputed?.fontWeightNumeric
-            ?: if (isBadge || isUaBold) 700 else inherited.fontWeight
+            ?: if ((!strictW3cOnly && isBadge) || isUaBold) 700 else inherited.fontWeight
         if (nodeStyle?.fontWeightNumeric != null && nodeStyleWins(CssProperty.FONT_WEIGHT)) {
             fontWeight = nodeStyle.fontWeightNumeric!!
         }
         node.styledVisualOverride?.fontWeightNumeric?.let { fontWeight = it }
 
         val isUaItalic = lowerTag == "em" || lowerTag == "i" || lowerTag == "cite" || lowerTag == "var"
-        var italic = "fst-italic" in customClasses ||
+        var italic = (!strictW3cOnly && "fst-italic" in customClasses) ||
             stateComputed?.fontStyle == CssFontStyle.ITALIC ||
             stateComputed?.fontStyle == CssFontStyle.OBLIQUE ||
             (stateComputed?.fontStyle == null && isUaItalic) ||
             inherited.italic
-        if (nodeStyle?.getFontStyle() != null && nodeStyleWins(CssProperty.FONT_STYLE)) {
-            italic = nodeStyle.getFontStyle() == CssFontStyle.ITALIC || nodeStyle.getFontStyle() == CssFontStyle.OBLIQUE
+        if (nodeStyle?.fontStyle != null && nodeStyleWins(CssProperty.FONT_STYLE)) {
+            italic = nodeStyle.fontStyle == CssFontStyle.ITALIC || nodeStyle.fontStyle == CssFontStyle.OBLIQUE
         }
 
-        var lineHeightPx: Float? = snapshot.lineHeight?.let { it.multiplier * fontSizePx } ?: inherited.lineHeightPx
+        var lineHeightPx: Float? = (if (!strictW3cOnly) snapshot.lineHeight?.let { it.multiplier * fontSizePx } else null)
+            ?: inherited.lineHeightPx
         stateComputed?.lineHeight?.let { lh ->
-            lineHeightPx = if (lh.isAuto || lh.isNone) {
+            lineHeightPx = if (lh.isAuto || lh.isNone || lh.isNormal) {
                 null
             } else {
                 lh.resolvePx(
@@ -312,9 +339,9 @@ object AlienCssStyleResolver {
                 )
             }
         }
-        if (nodeStyle?.getLineHeight() != null && nodeStyleWins(CssProperty.LINE_HEIGHT)) {
-            val lh = nodeStyle.getLineHeight()!!
-            lineHeightPx = if (lh.isAuto || lh.isNone) {
+        if (nodeStyle?.lineHeight != null && nodeStyleWins(CssProperty.LINE_HEIGHT)) {
+            val lh = nodeStyle.lineHeight!!
+            lineHeightPx = if (lh.isAuto || lh.isNone || lh.isNormal) {
                 null
             } else {
                 lh.resolvePx(
@@ -331,8 +358,8 @@ object AlienCssStyleResolver {
             rootFontSizePx = 16f,
             parentFontSizePx = fontSizePx
         )?.let { letterSpacingPx = it }
-        if (nodeStyle?.getLetterSpacing() != null && nodeStyleWins(CssProperty.LETTER_SPACING)) {
-            nodeStyle.getLetterSpacing()?.resolvePx(
+        if (nodeStyle?.letterSpacing != null && nodeStyleWins(CssProperty.LETTER_SPACING)) {
+            nodeStyle.letterSpacing?.resolvePx(
                 referencePx = fontSizePx,
                 rootFontSizePx = 16f,
                 parentFontSizePx = fontSizePx
@@ -341,30 +368,29 @@ object AlienCssStyleResolver {
 
         val computedTextAlign = stateComputed?.textAlign
         val textAlign = when {
-            computedTextAlign != null -> when (computedTextAlign.lowercase()) {
-                "start", "left" -> "left"
-                "end", "right" -> "right"
-                "center" -> "center"
-                "justify" -> "justify"
-                else -> computedTextAlign.lowercase()
+            computedTextAlign != null -> when (computedTextAlign) {
+                TextAlignment.START -> "left"
+                TextAlignment.END -> "right"
+                TextAlignment.CENTER -> "center"
+                TextAlignment.JUSTIFY -> "justify"
             }
-            snapshot.textAlignment == TextAlignment.CENTER -> "center"
-            snapshot.textAlignment == TextAlignment.END -> "right"
-            snapshot.textAlignment == TextAlignment.START -> "left"
-            snapshot.textAlignment == TextAlignment.JUSTIFY -> "justify"
-            isButton || isBadge -> "center"
+            !strictW3cOnly && snapshot.textAlignment == TextAlignment.CENTER -> "center"
+            !strictW3cOnly && snapshot.textAlignment == TextAlignment.END -> "right"
+            !strictW3cOnly && snapshot.textAlignment == TextAlignment.START -> "left"
+            !strictW3cOnly && snapshot.textAlignment == TextAlignment.JUSTIFY -> "justify"
+            !strictW3cOnly && (isButton || isBadge) -> "center"
             else -> inherited.textAlign
         }
 
         var textDecoration: CssTextDecoration = stateComputed?.textDecoration ?: CssTextDecoration.NONE
-        if (nodeStyle?.getTextDecoration() != null && nodeStyleWins(CssProperty.TEXT_DECORATION)) {
-            textDecoration = nodeStyle.getTextDecoration()!!
+        if (nodeStyle?.textDecoration != null && nodeStyleWins(CssProperty.TEXT_DECORATION)) {
+            textDecoration = nodeStyle.textDecoration!!
         }
 
-        val effectiveTextTransform = if (nodeStyle?.getTextTransform() != null && nodeStyleWins(CssProperty.TEXT_TRANSFORM)) {
-            nodeStyle.getTextTransform()
+        val effectiveTextTransform = if (nodeStyle?.textTransform != null && nodeStyleWins(CssProperty.TEXT_TRANSFORM)) {
+            nodeStyle.textTransform
         } else {
-            stateComputed?.textTransform ?: snapshot.textTransform
+            stateComputed?.textTransform ?: if (!strictW3cOnly) snapshot.textTransform else null
         }
         val textTransform = when (effectiveTextTransform) {
             TextTransform.LOWERCASE -> "lowercase"
@@ -374,35 +400,35 @@ object AlienCssStyleResolver {
             null -> inherited.textTransform
         }
 
-        val effectiveTextOverflow = if (nodeStyle?.getTextOverflow() != null && nodeStyleWins(CssProperty.TEXT_OVERFLOW)) {
-            nodeStyle.getTextOverflow()
+        val effectiveTextOverflow = if (nodeStyle?.textOverflow != null && nodeStyleWins(CssProperty.TEXT_OVERFLOW)) {
+            nodeStyle.textOverflow
         } else {
-            stateComputed?.textOverflow ?: snapshot.textOverflow
+            stateComputed?.textOverflow ?: if (!strictW3cOnly) snapshot.textOverflow else null
         }
         val textOverflow = if (effectiveTextOverflow == TextOverflow.ELLIPSIS) "ellipsis" else "clip"
 
         val whiteSpace = when {
-            stateComputed?.whiteSpace != null -> stateComputed.whiteSpace!!
-            snapshot.textOverflow == TextOverflow.NOWRAP || snapshot.textOverflow == TextOverflow.ELLIPSIS -> "nowrap"
-            snapshot.textOverflow == TextOverflow.WRAP -> "normal"
+            stateComputed?.whiteSpace != null -> stateComputed.whiteSpace!!.cssValue
+            !strictW3cOnly && (snapshot.textOverflow == TextOverflow.NOWRAP || snapshot.textOverflow == TextOverflow.ELLIPSIS) -> "nowrap"
+            !strictW3cOnly && snapshot.textOverflow == TextOverflow.WRAP -> "normal"
             else -> inherited.whiteSpace
         }
 
         var wordBreak: CssWordBreak = stateComputed?.wordBreak
-            ?: if ("text-break" in customClasses) CssWordBreak.BREAK_WORD else inherited.wordBreak
-        if (nodeStyle?.getWordBreak() != null && nodeStyleWins(CssProperty.WORD_BREAK)) {
-            wordBreak = nodeStyle.getWordBreak()!!
+            ?: if (!strictW3cOnly && "text-break" in customClasses) CssWordBreak.BREAK_WORD else inherited.wordBreak
+        if (nodeStyle?.wordBreak != null && nodeStyleWins(CssProperty.WORD_BREAK)) {
+            wordBreak = nodeStyle.wordBreak!!
         }
 
-        var verticalAlign: CssVerticalAlign = stateComputed?.verticalAlign?.let { CssVerticalAlign.fromCss(it) }
+        var verticalAlign: CssVerticalAlign = stateComputed?.verticalAlign
             ?: CssVerticalAlign.BASELINE
-        if (nodeStyle?.getVerticalAlign() != null && nodeStyleWins(CssProperty.VERTICAL_ALIGN)) {
-            verticalAlign = nodeStyle.getVerticalAlign()!!
+        if (nodeStyle?.verticalAlign != null && nodeStyleWins(CssProperty.VERTICAL_ALIGN)) {
+            verticalAlign = nodeStyle.verticalAlign!!
         }
 
         // 5. Padding & Margin Resolution (including directional Bootstrap SpacingScale & CSS shorthands)
         var resolvedPadding = node.padding
-        if (resolvedPadding == EdgeInsets.ZERO) {
+        if (resolvedPadding == EdgeInsets.ZERO && !strictW3cOnly) {
             val hasBootstrapPadding = snapshot.paddingAll != null ||
                 snapshot.paddingX != null || snapshot.paddingY != null ||
                 snapshot.paddingTop != null || snapshot.paddingBottom != null ||
@@ -435,16 +461,32 @@ object AlienCssStyleResolver {
         }
 
         var resolvedMargin = node.margin
-        var marginLeftAuto = "mx-auto" in customClasses || "ms-auto" in customClasses ||
-            snapshot.marginAll == SpacingScale.AUTO ||
-            snapshot.marginX == SpacingScale.AUTO ||
-            snapshot.marginStart == SpacingScale.AUTO
-        var marginRightAuto = "mx-auto" in customClasses || "me-auto" in customClasses ||
-            snapshot.marginAll == SpacingScale.AUTO ||
-            snapshot.marginX == SpacingScale.AUTO ||
-            snapshot.marginEnd == SpacingScale.AUTO
+        var marginLeftAuto = !strictW3cOnly && (
+            "mx-auto" in customClasses || "ms-auto" in customClasses ||
+                snapshot.marginAll == SpacingScale.AUTO ||
+                snapshot.marginX == SpacingScale.AUTO ||
+                snapshot.marginStart == SpacingScale.AUTO
+            )
+        var marginRightAuto = !strictW3cOnly && (
+            "mx-auto" in customClasses || "me-auto" in customClasses ||
+                snapshot.marginAll == SpacingScale.AUTO ||
+                snapshot.marginX == SpacingScale.AUTO ||
+                snapshot.marginEnd == SpacingScale.AUTO
+            )
+        var marginTopAuto = !strictW3cOnly && (
+            "my-auto" in customClasses || "mt-auto" in customClasses ||
+                snapshot.marginAll == SpacingScale.AUTO ||
+                snapshot.marginY == SpacingScale.AUTO ||
+                snapshot.marginTop == SpacingScale.AUTO
+            )
+        var marginBottomAuto = !strictW3cOnly && (
+            "my-auto" in customClasses || "mb-auto" in customClasses ||
+                snapshot.marginAll == SpacingScale.AUTO ||
+                snapshot.marginY == SpacingScale.AUTO ||
+                snapshot.marginBottom == SpacingScale.AUTO
+            )
 
-        if (resolvedMargin == EdgeInsets.ZERO) {
+        if (resolvedMargin == EdgeInsets.ZERO && !strictW3cOnly) {
             val allPx = snapshot.marginAll?.toPixels() ?: 0
             val xPx = snapshot.marginX?.toPixels() ?: allPx
             val yPx = snapshot.marginY?.toPixels() ?: allPx
@@ -481,10 +523,12 @@ object AlienCssStyleResolver {
             stateComputed.margin?.let { marEdges ->
                 if (marEdges.left.isAuto) marginLeftAuto = true
                 if (marEdges.right.isAuto) marginRightAuto = true
+                if (marEdges.top.isAuto) marginTopAuto = true
+                if (marEdges.bottom.isAuto) marginBottomAuto = true
                 resolvedMargin = EdgeInsets(
-                    top = marEdges.top.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.top,
+                    top = if (marEdges.top.isAuto) 0 else (marEdges.top.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.top),
                     right = if (marEdges.right.isAuto) 0 else (marEdges.right.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.right),
-                    bottom = marEdges.bottom.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.bottom,
+                    bottom = if (marEdges.bottom.isAuto) 0 else (marEdges.bottom.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.bottom),
                     left = if (marEdges.left.isAuto) 0 else (marEdges.left.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.left)
                 )
             }
@@ -494,6 +538,8 @@ object AlienCssStyleResolver {
             val marLeft = stateComputed.marginLeft?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
             if (stateComputed.marginLeft?.isAuto == true) marginLeftAuto = true
             if (stateComputed.marginRight?.isAuto == true) marginRightAuto = true
+            if (stateComputed.marginTop?.isAuto == true) marginTopAuto = true
+            if (stateComputed.marginBottom?.isAuto == true) marginBottomAuto = true
             if (marTop != null || marRight != null || marBottom != null || marLeft != null) {
                 resolvedMargin = EdgeInsets(
                     top = marTop ?: resolvedMargin.top,
@@ -508,17 +554,21 @@ object AlienCssStyleResolver {
             resolvedPadding = resolvedPadding.copy(left = indent)
         }
 
-        var boxShadowCss: String? = when (snapshot.shadow) {
-            ShadowElevation.NONE -> null
-            ShadowElevation.SMALL -> "0 2px 4px rgba(0, 0, 0, 0.08)"
-            ShadowElevation.DEFAULT -> "0 8px 16px rgba(0, 0, 0, 0.15)"
-            ShadowElevation.LARGE -> "0 16px 48px rgba(0, 0, 0, 0.18)"
-            else -> null
+        var boxShadowCss: String? = if (strictW3cOnly) {
+            null
+        } else {
+            when (snapshot.shadow) {
+                ShadowElevation.NONE -> null
+                ShadowElevation.SMALL -> "0 2px 4px rgba(0, 0, 0, 0.08)"
+                ShadowElevation.DEFAULT -> "0 8px 16px rgba(0, 0, 0, 0.15)"
+                ShadowElevation.LARGE -> "0 16px 48px rgba(0, 0, 0, 0.18)"
+                else -> null
+            }
         }
 
         // 6. Custom ComputedStyle + Inline ComponentStyle + StyledVisualSpec override
         val visualSpec = node.styledVisualOverride
-        val backgroundGradient = visualSpec?.backgroundGradient ?: node.backgroundGradient ?: stateComputed?.backgroundGradient
+        val backgroundGradient = visualSpec?.backgroundGradient ?: node.backgroundGradient ?: stateComputed?.backgroundImage?.gradient
         stateComputed?.backgroundColor?.let { bgColor = it }
         visualSpec?.backgroundColor?.let { bgColor = it }
         stateComputed?.textColor?.let { textColor = it }
@@ -526,64 +576,62 @@ object AlienCssStyleResolver {
         stateComputed?.accentColor?.let { accentColor = it }
         stateComputed?.borderColor?.let { borderColor = it }
         visualSpec?.borderColor?.let { borderColor = it }
-        stateComputed?.borderWidthPx?.let { borderWidthPx = it }
+        resolveCssLengthPx(
+            stateComputed?.borderTopWidth ?: stateComputed?.borderWidth?.top,
+            fontSizePx,
+            null,
+            viewportWidthPx,
+            viewportHeightPx
+        )?.let { borderWidthPx = it }
         visualSpec?.borderWidthPx?.let { borderWidthPx = it }
-        stateComputed?.borderRadiusPx?.let { borderRadiusPx = it }
-        visualSpec?.borderRadiusPx?.let { borderRadiusPx = it }
-        stateComputed?.borderRadiusPercent?.let { borderRadiusPercent = it }
-        visualSpec?.padding?.let { resolvedPadding = it }
-        stateComputed?.boxShadow?.let { boxShadowCss = if (it.equals("none", ignoreCase = true)) null else it }
 
         var cornerRadii: CssCornerRadii? = stateComputed?.borderRadius
-        if (nodeStyle?.getBorderRadius() != null && nodeStyleWins(CssProperty.BORDER_RADIUS)) {
-            cornerRadii = nodeStyle.getBorderRadius()
+        if (nodeStyle?.borderRadius != null && nodeStyleWins(CssProperty.BORDER_RADIUS)) {
+            cornerRadii = nodeStyle.borderRadius
+        }
+        cornerRadii?.let { cr ->
+            if (cr.isUniform && cr.topLeft.unit == CssUnit.PERCENT) {
+                borderRadiusPercent = cr.topLeft.value
+            } else if (cr.topLeft.unit != CssUnit.PERCENT) {
+                resolveCssLengthPx(cr.topLeft, fontSizePx, null, viewportWidthPx, viewportHeightPx)?.let {
+                    borderRadiusPx = it
+                }
+            }
+        }
+        visualSpec?.borderRadiusPx?.let { borderRadiusPx = it }
+        visualSpec?.padding?.let { resolvedPadding = it }
+
+        var boxShadowList: CssShadowList? = stateComputed?.boxShadow ?: boxShadowCss?.let { CssShadowList.parse(it) }
+        if (nodeStyle?.boxShadow != null && nodeStyleWins(CssProperty.BOX_SHADOW)) {
+            boxShadowList = nodeStyle.boxShadow
+        }
+        if (boxShadowList?.isNone == true) {
+            boxShadowCss = null
+            boxShadowList = null
         }
 
-        var boxShadowList: CssShadowList? = stateComputed?.boxShadowList ?: boxShadowCss?.let { CssShadowList.parse(it) }
-        if (nodeStyle?.getBoxShadow() != null && nodeStyleWins(CssProperty.BOX_SHADOW)) {
-            boxShadowList = nodeStyle.getBoxShadow()
-            boxShadowCss = boxShadowList?.toCssString()
+        var backgroundImage: CssBackgroundImage? = stateComputed?.backgroundImage
+        if (nodeStyle?.backgroundImage != null && nodeStyleWins(CssProperty.BACKGROUND_IMAGE)) {
+            backgroundImage = nodeStyle.backgroundImage
         }
-
-        val rawBackgroundImage = stateComputed?.backgroundImageUrl
-        var backgroundImage: CssBackgroundImage? = when {
-            stateComputed?.backgroundGradient != null -> CssBackgroundImage.fromGradient(stateComputed.backgroundGradient!!)
-            rawBackgroundImage != null -> CssBackgroundImage.parse(rawBackgroundImage)
-            else -> null
-        }
-        if (nodeStyle?.getBackgroundImage() != null && nodeStyleWins(CssProperty.BACKGROUND_IMAGE)) {
-            backgroundImage = nodeStyle.getBackgroundImage()
-        }
-        val backgroundImageUrl = backgroundImage?.urlOrPath ?: rawBackgroundImage?.let { extractCssUrl(it) }
-        val backgroundRepeat = (stateComputed?.backgroundRepeat ?: "repeat")
-            .replace("!important", "")
-            .trim()
-            .lowercase()
-            .ifEmpty { "repeat" }
-        val backgroundPosition = (stateComputed?.backgroundPosition ?: "center")
-            .replace("!important", "")
-            .trim()
-            .lowercase()
-            .ifEmpty { "center" }
-        val backgroundSize = (stateComputed?.backgroundSize ?: "auto")
-            .replace("!important", "")
-            .trim()
-            .lowercase()
-            .ifEmpty { "auto" }
-        val backgroundClip = (if (nodeStyle?.getBackgroundClip() != null && nodeStyleWins(CssProperty.BACKGROUND_CLIP)) {
-            nodeStyle.getBackgroundClip()
+        val backgroundImageUrl = backgroundImage?.takeIf { !it.isNone }?.urlOrPath
+        val backgroundRepeat = (stateComputed?.backgroundRepeat ?: CssBackgroundRepeat.REPEAT).cssValue
+        val backgroundPosition = formatBackgroundPosition(stateComputed?.backgroundPosition)
+        val backgroundSize = formatBackgroundSize(stateComputed?.backgroundSize)
+        val backgroundClip = (if (nodeStyle?.backgroundClip != null && nodeStyleWins(CssProperty.BACKGROUND_CLIP)) {
+            nodeStyle.backgroundClip
         } else {
             stateComputed?.backgroundClip
         }) ?: CssBackgroundClip.BORDER_BOX
-        val backgroundOrigin = (if (nodeStyle?.getBackgroundOrigin() != null && nodeStyleWins(CssProperty.BACKGROUND_ORIGIN)) {
-            nodeStyle.getBackgroundOrigin()
+        val backgroundOrigin = (if (nodeStyle?.backgroundOrigin != null && nodeStyleWins(CssProperty.BACKGROUND_ORIGIN)) {
+            nodeStyle.backgroundOrigin
         } else {
             stateComputed?.backgroundOrigin
         }) ?: CssBackgroundOrigin.PADDING_BOX
-        val backgroundAttachment = (if (nodeStyle?.getBackgroundAttachment() != null && nodeStyleWins(CssProperty.BACKGROUND_ATTACHMENT)) {
-            nodeStyle.getBackgroundAttachment()
+        val backgroundAttachment = (if (nodeStyle?.backgroundAttachment != null && nodeStyleWins(CssProperty.BACKGROUND_ATTACHMENT)) {
+            nodeStyle.backgroundAttachment
         } else {
-            stateComputed?.backgroundAttachment?.let { CssBackgroundAttachment.fromCss(it) }
+            stateComputed?.backgroundAttachment
         }) ?: CssBackgroundAttachment.SCROLL
 
         // Resolve opacity without squaring when `node.opacity` was synced from `computedStyle` or `inlineComponentStyle`
@@ -600,17 +648,17 @@ object AlienCssStyleResolver {
                 stateComputed!!.opacity
             hasComputedOpacity ->
                 node.opacity * stateComputed!!.opacity
-            snapshot.opacity != null ->
+            !strictW3cOnly && snapshot.opacity != null ->
                 node.opacity * snapshot.opacity!!.alpha
             else ->
                 node.opacity
         }
         val effectiveOpacity = (baseNodeOpacity *
-            (if (!isDisabledClass || stateComputed?.backgroundColor != null || visualSpec?.opacity != null) 1f else 0.65f))
+            (if (!isDisabledClass || strictW3cOnly || stateComputed?.backgroundColor != null || visualSpec?.opacity != null) 1f else 0.65f))
             .coerceIn(0f, 1f)
 
         val focusRingSpread = if (node.focusedState && !isDisabledClass) {
-            visualSpec?.focusRingWidthPx ?: if (isButton || isFormControl || node.focusRingEnabled) 4f else 0f
+            visualSpec?.focusRingWidthPx ?: if (!strictW3cOnly && (isButton || isFormControl || node.focusRingEnabled)) 4f else 0f
         } else {
             0f
         }
@@ -622,37 +670,41 @@ object AlienCssStyleResolver {
 
         val visible = when {
             !node.visible -> false
-            nodeStyle?.getVisibility() != null && nodeStyleWins(CssProperty.VISIBILITY) ->
-                nodeStyle.getVisibility() != CssVisibility.HIDDEN && nodeStyle.getVisibility() != CssVisibility.COLLAPSE
+            nodeStyle?.visibility != null && nodeStyleWins(CssProperty.VISIBILITY) ->
+                nodeStyle.visibility != CssVisibility.HIDDEN && nodeStyle.visibility != CssVisibility.COLLAPSE
             stateComputed?.visibility != null ->
                 stateComputed.visibility != CssVisibility.HIDDEN && stateComputed.visibility != CssVisibility.COLLAPSE
-            snapshot.visibility == BootstrapVisibility.INVISIBLE || "invisible" in customClasses -> false
-            snapshot.visibility == BootstrapVisibility.VISIBLE || "visible" in customClasses -> true
+            !strictW3cOnly && (snapshot.visibility == BootstrapVisibility.INVISIBLE || "invisible" in customClasses) -> false
+            !strictW3cOnly && (snapshot.visibility == BootstrapVisibility.VISIBLE || "visible" in customClasses) -> true
             else -> inherited.visible
         }
 
-        val allNodeClasses = LinkedHashSet<String>().apply {
-            addAll(com.nexustools.genericui.style.mapper.BootstrapClassMapper.toEnumClassSet(snapshot))
-            addAll(customClasses)
+        val allNodeClasses = if (strictW3cOnly) {
+            customClasses
+        } else {
+            LinkedHashSet<String>().apply {
+                addAll(com.nexustools.genericui.style.mapper.BootstrapClassMapper.toEnumClassSet(snapshot))
+                addAll(customClasses)
+            }
         }
-        val responsiveDisplay = resolveResponsiveBootstrapDisplay(allNodeClasses, viewportWidthPx)
-        val computedDisplay = stateComputed?.display?.replace("!important", "")?.trim()?.lowercase()
+        val responsiveDisplay = if (strictW3cOnly) null else resolveResponsiveBootstrapDisplay(allNodeClasses, viewportWidthPx)
+        val computedDisplay = stateComputed?.display?.cssValue
         val computedDisplayImportant = stateComputed?.isImportant(CssProperty.DISPLAY) == true
 
         val display = when {
-            !node.visible || "hidden" in customClasses -> "none"
+            !node.visible || (!strictW3cOnly && "hidden" in customClasses) -> "none"
             responsiveDisplay != null -> responsiveDisplay
-            nodeStyle?.getDisplay() != null && nodeStyleWins(CssProperty.DISPLAY) ->
-                nodeStyle.getDisplay()!!.cssValue
+            nodeStyle?.display != null && nodeStyleWins(CssProperty.DISPLAY) ->
+                nodeStyle.display!!.cssValue
             computedDisplayImportant && !computedDisplay.isNullOrBlank() -> computedDisplay
             !computedDisplay.isNullOrBlank() -> computedDisplay
-            snapshot.display == DisplayMode.NONE -> "none"
-            snapshot.display == DisplayMode.FLEX -> "flex"
-            snapshot.display == DisplayMode.INLINE_FLEX -> "inline-flex"
-            snapshot.display == DisplayMode.GRID -> "grid"
-            snapshot.display == DisplayMode.INLINE_BLOCK -> "inline-block"
-            snapshot.display == DisplayMode.INLINE -> "inline"
-            snapshot.display == DisplayMode.BLOCK -> "block"
+            !strictW3cOnly && snapshot.display == DisplayMode.NONE -> "none"
+            !strictW3cOnly && snapshot.display == DisplayMode.FLEX -> "flex"
+            !strictW3cOnly && snapshot.display == DisplayMode.INLINE_FLEX -> "inline-flex"
+            !strictW3cOnly && snapshot.display == DisplayMode.GRID -> "grid"
+            !strictW3cOnly && snapshot.display == DisplayMode.INLINE_BLOCK -> "inline-block"
+            !strictW3cOnly && snapshot.display == DisplayMode.INLINE -> "inline"
+            !strictW3cOnly && snapshot.display == DisplayMode.BLOCK -> "block"
             node.tagName.equals("table", ignoreCase = true) -> "table"
             node.tagName.equals("thead", ignoreCase = true) -> "table-header-group"
             node.tagName.equals("tbody", ignoreCase = true) -> "table-row-group"
@@ -668,20 +720,20 @@ object AlienCssStyleResolver {
         }
 
         val position = when {
-            !stateComputed?.position.isNullOrBlank() -> stateComputed!!.position!!.lowercase()
-            snapshot.position == PositionMode.ABSOLUTE -> "absolute"
-            snapshot.position == PositionMode.FIXED -> "fixed"
-            snapshot.position == PositionMode.RELATIVE -> "relative"
-            snapshot.position == PositionMode.STICKY -> "sticky"
+            stateComputed?.position != null -> stateComputed.position!!.cssValue
+            !strictW3cOnly && snapshot.position == PositionMode.ABSOLUTE -> "absolute"
+            !strictW3cOnly && snapshot.position == PositionMode.FIXED -> "fixed"
+            !strictW3cOnly && snapshot.position == PositionMode.RELATIVE -> "relative"
+            !strictW3cOnly && snapshot.position == PositionMode.STICKY -> "sticky"
             else -> "static"
         }
 
-        val leftCss = stateComputed?.left
-        val topCss = stateComputed?.top
-        val rightCss = stateComputed?.right
-        val bottomCss = stateComputed?.bottom
+        val leftCss = formatCssLength(stateComputed?.left)
+        val topCss = formatCssLength(stateComputed?.top)
+        val rightCss = formatCssLength(stateComputed?.right)
+        val bottomCss = formatCssLength(stateComputed?.bottom)
 
-        val bootstrapWidthCss = when (snapshot.width) {
+        val bootstrapWidthCss = if (strictW3cOnly) null else when (snapshot.width) {
             BootstrapWidth.W_25 -> "25%"
             BootstrapWidth.W_50 -> "50%"
             BootstrapWidth.W_75 -> "75%"
@@ -690,7 +742,7 @@ object AlienCssStyleResolver {
             BootstrapWidth.VW_100 -> "100%"
             else -> null
         }
-        val bootstrapHeightCss = when (snapshot.height) {
+        val bootstrapHeightCss = if (strictW3cOnly) null else when (snapshot.height) {
             BootstrapHeight.H_25 -> "25%"
             BootstrapHeight.H_50 -> "50%"
             BootstrapHeight.H_75 -> "75%"
@@ -701,112 +753,138 @@ object AlienCssStyleResolver {
         }
 
         val widthCss = visualSpec?.widthPx?.let { "${it}px" }
-            ?: stateComputed?.width
+            ?: formatCssLength(stateComputed?.width)
             ?: bootstrapWidthCss
-            ?: if ("w-100" in customClasses) "100%" else null
+            ?: if (!strictW3cOnly && "w-100" in customClasses) "100%" else null
         val heightCss = visualSpec?.heightPx?.let { "${it}px" }
-            ?: stateComputed?.height
+            ?: formatCssLength(stateComputed?.height)
             ?: bootstrapHeightCss
-            ?: if ("h-100" in customClasses) "100%" else null
+            ?: if (!strictW3cOnly && "h-100" in customClasses) "100%" else null
         val minWidthCss = visualSpec?.minWidthPx?.let { "${it}px" }
-            ?: stateComputed?.minWidth
-            ?: if (snapshot.width == BootstrapWidth.MIN_VW_100) "100%" else null
+            ?: formatCssLength(stateComputed?.minWidth)
+            ?: if (!strictW3cOnly && snapshot.width == BootstrapWidth.MIN_VW_100) "100%" else null
         val minHeightCss = visualSpec?.minHeightPx?.let { "${it}px" }
-            ?: stateComputed?.minHeight
-            ?: if (snapshot.height == BootstrapHeight.MIN_VH_100) "100%" else null
-        val maxWidthCss = stateComputed?.maxWidth
-            ?: if (snapshot.width == BootstrapWidth.MW_100 || "mw-100" in customClasses) "100%" else null
-        val maxHeightCss = stateComputed?.maxHeight
-            ?: if (snapshot.height == BootstrapHeight.MH_100 || "mh-100" in customClasses) "100%" else null
+            ?: formatCssLength(stateComputed?.minHeight)
+            ?: if (!strictW3cOnly && snapshot.height == BootstrapHeight.MIN_VH_100) "100%" else null
+        val maxWidthCss = formatCssLength(stateComputed?.maxWidth)
+            ?: if (!strictW3cOnly && (snapshot.width == BootstrapWidth.MW_100 || "mw-100" in customClasses)) "100%" else null
+        val maxHeightCss = formatCssLength(stateComputed?.maxHeight)
+            ?: if (!strictW3cOnly && (snapshot.height == BootstrapHeight.MH_100 || "mh-100" in customClasses)) "100%" else null
 
-        val boxSizing = (if (nodeStyle?.getBoxSizing() != null && nodeStyleWins(CssProperty.BOX_SIZING)) {
-            nodeStyle.getBoxSizing()
+        val boxSizing = (if (nodeStyle?.boxSizing != null && nodeStyleWins(CssProperty.BOX_SIZING)) {
+            nodeStyle.boxSizing
         } else {
             stateComputed?.boxSizing
         }) ?: if (useBootstrapSheet) CssBoxSizing.BORDER_BOX else CssBoxSizing.CONTENT_BOX
 
-        val aspectRatio = stateComputed?.aspectRatio
-            ?: snapshot.aspectRatio?.numericRatio
+        val aspectRatio = stateComputed?.aspectRatio?.numericRatio
+            ?: if (!strictW3cOnly) snapshot.aspectRatio?.numericRatio else null
 
         val objectFit: ObjectFit = when {
-            nodeStyle?.getObjectFit() != null && nodeStyleWins(CssProperty.OBJECT_FIT) -> nodeStyle.getObjectFit()!!
+            nodeStyle?.objectFit != null && nodeStyleWins(CssProperty.OBJECT_FIT) -> nodeStyle.objectFit!!
             stateComputed?.objectFit != null -> stateComputed.objectFit
-            snapshot.objectFit == BootstrapObjectFit.CONTAIN -> ObjectFit.CONTAIN
-            snapshot.objectFit == BootstrapObjectFit.COVER -> ObjectFit.COVER
-            snapshot.objectFit == BootstrapObjectFit.SCALE -> ObjectFit.SCALE_DOWN
-            snapshot.objectFit == BootstrapObjectFit.NONE -> ObjectFit.NONE
+            !strictW3cOnly && snapshot.objectFit == BootstrapObjectFit.CONTAIN -> ObjectFit.CONTAIN
+            !strictW3cOnly && snapshot.objectFit == BootstrapObjectFit.COVER -> ObjectFit.COVER
+            !strictW3cOnly && snapshot.objectFit == BootstrapObjectFit.SCALE -> ObjectFit.SCALE_DOWN
+            !strictW3cOnly && snapshot.objectFit == BootstrapObjectFit.NONE -> ObjectFit.NONE
             else -> ObjectFit.FILL
         }
 
-        val classOverflow = when {
+        val classOverflow = if (strictW3cOnly) null else when {
             "overflow-hidden" in customClasses -> OverflowBehavior.HIDDEN
+            "overflow-clip" in customClasses -> OverflowBehavior.CLIP
             "overflow-auto" in customClasses -> OverflowBehavior.AUTO
             "overflow-scroll" in customClasses -> OverflowBehavior.SCROLL
             "overflow-visible" in customClasses -> OverflowBehavior.VISIBLE
             else -> null
         }
-        val overflow = parseOverflow(stateComputed?.overflow)
-            ?: snapshot.overflow
+        val overflow = stateComputed?.overflow
+            ?: (if (!strictW3cOnly) snapshot.overflow else null)
             ?: classOverflow
-            ?: if (snapshot.textOverflow == TextOverflow.ELLIPSIS) OverflowBehavior.HIDDEN else OverflowBehavior.VISIBLE
-        val overflowX = (if (nodeStyle?.getOverflowX() != null && nodeStyleWins(CssProperty.OVERFLOW_X)) {
-            nodeStyle.getOverflowX()
+            ?: if (!strictW3cOnly && snapshot.textOverflow == TextOverflow.ELLIPSIS) OverflowBehavior.HIDDEN else OverflowBehavior.VISIBLE
+        val explicitOverflowX = (if (nodeStyle?.overflowX != null && nodeStyleWins(CssProperty.OVERFLOW_X)) {
+            nodeStyle.overflowX
         } else {
             stateComputed?.overflowX
-                ?: when {
-                    "overflow-x-hidden" in customClasses -> OverflowBehavior.HIDDEN
-                    "overflow-x-auto" in customClasses -> OverflowBehavior.AUTO
-                    "overflow-x-scroll" in customClasses -> OverflowBehavior.SCROLL
-                    "overflow-x-visible" in customClasses -> OverflowBehavior.VISIBLE
-                    else -> null
-                }
-        }) ?: overflow
-        val overflowY = (if (nodeStyle?.getOverflowY() != null && nodeStyleWins(CssProperty.OVERFLOW_Y)) {
-            nodeStyle.getOverflowY()
+        }) ?: if (!strictW3cOnly) {
+            when {
+                "overflow-x-hidden" in customClasses -> OverflowBehavior.HIDDEN
+                "overflow-x-clip" in customClasses -> OverflowBehavior.CLIP
+                "overflow-x-auto" in customClasses -> OverflowBehavior.AUTO
+                "overflow-x-scroll" in customClasses -> OverflowBehavior.SCROLL
+                "overflow-x-visible" in customClasses -> OverflowBehavior.VISIBLE
+                else -> null
+            }
+        } else null
+        val explicitOverflowY = (if (nodeStyle?.overflowY != null && nodeStyleWins(CssProperty.OVERFLOW_Y)) {
+            nodeStyle.overflowY
         } else {
             stateComputed?.overflowY
-                ?: when {
-                    "overflow-y-hidden" in customClasses -> OverflowBehavior.HIDDEN
-                    "overflow-y-auto" in customClasses -> OverflowBehavior.AUTO
-                    "overflow-y-scroll" in customClasses -> OverflowBehavior.SCROLL
-                    "overflow-y-visible" in customClasses -> OverflowBehavior.VISIBLE
-                    else -> null
-                }
-        }) ?: overflow
+        }) ?: if (!strictW3cOnly) {
+            when {
+                "overflow-y-hidden" in customClasses -> OverflowBehavior.HIDDEN
+                "overflow-y-clip" in customClasses -> OverflowBehavior.CLIP
+                "overflow-y-auto" in customClasses -> OverflowBehavior.AUTO
+                "overflow-y-scroll" in customClasses -> OverflowBehavior.SCROLL
+                "overflow-y-visible" in customClasses -> OverflowBehavior.VISIBLE
+                else -> null
+            }
+        } else null
+        val rawOverflowX = explicitOverflowX
+            ?: stateComputed?.overflow
+            ?: node.inlineOverflowOverrideX
+            ?: overflow
+        val rawOverflowY = explicitOverflowY
+            ?: stateComputed?.overflow
+            ?: node.inlineOverflowOverrideY
+            ?: overflow
+        val overflowX = pairOverflowAxis(rawOverflowX, rawOverflowY)
+        val overflowY = pairOverflowAxis(rawOverflowY, rawOverflowX)
 
-        val flexDirection = stateComputed?.flexDirection ?: snapshot.flexDirection ?: FlexDirection.ROW
-        val flexWrap = stateComputed?.flexWrap ?: snapshot.flexWrap ?: FlexWrap.NOWRAP
-        val justifyContent = stateComputed?.justifyContent ?: snapshot.justifyContent ?: JustifyContent.START
-        val alignItems = stateComputed?.alignItems ?: snapshot.alignItems ?: AlignItems.STRETCH
-        val alignSelf = stateComputed?.alignSelf ?: snapshot.alignSelf ?: AlignSelf.AUTO
-        val alignContent = (if (nodeStyle?.getAlignContent() != null && nodeStyleWins(CssProperty.ALIGN_CONTENT)) {
-            nodeStyle.getAlignContent()
+        val flexDirection = stateComputed?.flexDirection
+            ?: (if (!strictW3cOnly) snapshot.flexDirection else null)
+            ?: FlexDirection.ROW
+        val flexWrap = stateComputed?.flexWrap
+            ?: (if (!strictW3cOnly) snapshot.flexWrap else null)
+            ?: FlexWrap.NOWRAP
+        val justifyContent = stateComputed?.justifyContent
+            ?: (if (!strictW3cOnly) snapshot.justifyContent else null)
+            ?: JustifyContent.START
+        val alignItems = stateComputed?.alignItems
+            ?: (if (!strictW3cOnly) snapshot.alignItems else null)
+            ?: AlignItems.STRETCH
+        val alignSelf = stateComputed?.alignSelf
+            ?: (if (!strictW3cOnly) snapshot.alignSelf else null)
+            ?: AlignSelf.AUTO
+        val alignContent = (if (nodeStyle?.alignContent != null && nodeStyleWins(CssProperty.ALIGN_CONTENT)) {
+            nodeStyle.alignContent
         } else {
             stateComputed?.alignContent
         }) ?: CssAlignContent.STRETCH
 
         val flexGrow = stateComputed?.flexGrow
-            ?: snapshot.flexGrow?.factor?.toFloat()
-            ?: if (snapshot.flexFill || "flex-grow-1" in customClasses || "flex-fill" in customClasses) 1f else 0f
+            ?: (if (!strictW3cOnly) snapshot.flexGrow?.factor?.toFloat() else null)
+            ?: if (!strictW3cOnly && (snapshot.flexFill || "flex-grow-1" in customClasses || "flex-fill" in customClasses)) 1f else 0f
         val flexShrink = stateComputed?.flexShrink
-            ?: snapshot.flexShrink?.factor?.toFloat()
+            ?: (if (!strictW3cOnly) snapshot.flexShrink?.factor?.toFloat() else null)
             ?: 1f
-        val flexBasisCss = stateComputed?.flexBasis?.toCssString() ?: if (snapshot.flexFill) "auto" else null
+        val flexBasisCss = formatCssLength(stateComputed?.flexBasis)
+            ?: if (!strictW3cOnly && snapshot.flexFill) "auto" else null
 
-        val defaultComponentGap = if (prefix == "vstack" || prefix == "hstack") 8f else 0f
-        val customClassGap = resolveCustomClassGapPx(customClasses)
+        val defaultComponentGap = if (!strictW3cOnly && (prefix == "vstack" || prefix == "hstack")) 8f else 0f
+        val customClassGap = if (strictW3cOnly) null else resolveCustomClassGapPx(customClasses)
         val baseGapPx = stateComputed?.gap?.resolvePx(0f, 16f, fontSizePx)
-            ?: snapshot.gap?.toPixels()?.toFloat()
+            ?: (if (!strictW3cOnly) snapshot.gap?.toPixels()?.toFloat() else null)
             ?: customClassGap
             ?: defaultComponentGap
         val rowGapPx = stateComputed?.rowGap?.resolvePx(0f, 16f, fontSizePx)
-            ?: snapshot.rowGap?.toPixels()?.toFloat()
+            ?: (if (!strictW3cOnly) snapshot.rowGap?.toPixels()?.toFloat() else null)
             ?: baseGapPx
         val columnGapPx = stateComputed?.columnGap?.resolvePx(0f, 16f, fontSizePx)
-            ?: snapshot.columnGap?.toPixels()?.toFloat()
+            ?: (if (!strictW3cOnly) snapshot.columnGap?.toPixels()?.toFloat() else null)
             ?: baseGapPx
 
-        val floatMode = (stateComputed?.floatSide ?: when {
+        val floatMode = (stateComputed?.floatSide?.cssValue ?: if (strictW3cOnly) "none" else when {
             snapshot.floatSide == BootstrapFloat.START -> "left"
             snapshot.floatSide == BootstrapFloat.END -> "right"
             snapshot.floatSide == BootstrapFloat.NONE -> "none"
@@ -814,72 +892,80 @@ object AlienCssStyleResolver {
             "float-end" in customClasses -> "right"
             else -> "none"
         }).lowercase()
-        val clearMode = (stateComputed?.clearSide ?: "none").lowercase()
+        val clearMode = (stateComputed?.clearSide?.cssValue ?: "none").lowercase()
 
-        val textShadowCss = when {
-            stateComputed?.textShadow != null ->
-                if (stateComputed.textShadow.equals("none", ignoreCase = true)) null else stateComputed.textShadow
-            else -> inherited.textShadowCss
-        }
-        val textShadow = (if (nodeStyle?.getTextShadow() != null && nodeStyleWins(CssProperty.TEXT_SHADOW)) {
-            nodeStyle.getTextShadow()?.shadows?.firstOrNull()
+        val effectiveTextShadowList = if (nodeStyle?.textShadow != null && nodeStyleWins(CssProperty.TEXT_SHADOW)) {
+            nodeStyle.textShadow
         } else {
-            stateComputed?.textShadowList?.shadows?.firstOrNull() ?: textShadowCss?.let { CssShadow.parse(it) }
-        }) ?: inherited.textShadow
+            stateComputed?.textShadow
+        }
+        val textShadow = when {
+            effectiveTextShadowList == null -> inherited.textShadow
+            effectiveTextShadowList.isNone -> null
+            else -> effectiveTextShadowList.shadows.firstOrNull()
+        }
+        val textShadowCss = if (effectiveTextShadowList != null && effectiveTextShadowList.isNone) {
+            null
+        } else {
+            inherited.textShadowCss
+        }
 
         val cursor: CssCursorValue = when {
             node.customCursor != null -> node.customCursor!!
-            stateComputed?.customCursor != null -> stateComputed.customCursor!!
-            stateComputed?.cursor != null -> CssCustomCursor.parse(stateComputed.cursor) ?: CssCursor.DEFAULT
+            stateComputed?.cursor != null -> stateComputed.cursor!!
             isButton && !isDisabledClass -> CssCursor.POINTER
             else -> inherited.cursor
         }
 
         val userSelect: CssUserSelect = when {
-            nodeStyle?.getUserSelect() != null && nodeStyleWins(CssProperty.USER_SELECT) -> nodeStyle.getUserSelect()!!
+            nodeStyle?.userSelect != null && nodeStyleWins(CssProperty.USER_SELECT) -> nodeStyle.userSelect!!
             stateComputed?.userSelect != null -> stateComputed.userSelect
-            snapshot.userSelect == BootstrapUserSelect.ALL -> CssUserSelect.ALL
-            snapshot.userSelect == BootstrapUserSelect.NONE -> CssUserSelect.NONE
-            snapshot.userSelect == BootstrapUserSelect.AUTO -> CssUserSelect.AUTO
+            !strictW3cOnly && snapshot.userSelect == BootstrapUserSelect.ALL -> CssUserSelect.ALL
+            !strictW3cOnly && snapshot.userSelect == BootstrapUserSelect.NONE -> CssUserSelect.NONE
+            !strictW3cOnly && snapshot.userSelect == BootstrapUserSelect.AUTO -> CssUserSelect.AUTO
             else -> inherited.userSelect
         }
 
-        val transform2D = if (nodeStyle?.getTransform() != null && nodeStyleWins(CssProperty.TRANSFORM)) {
-            nodeStyle.getTransform()!!
+        val transform = if (nodeStyle?.transform != null && nodeStyleWins(CssProperty.TRANSFORM)) {
+            nodeStyle.transform!!
         } else {
-            stateComputed?.transform2D ?: CssTransform2D.parse(stateComputed?.transform)
+            stateComputed?.transform ?: CssTransform.IDENTITY
         }
-        val filter = visualSpec?.filter ?: if (nodeStyle?.getFilter() != null && nodeStyleWins(CssProperty.FILTER)) {
-            nodeStyle.getFilter()
+        val filter = visualSpec?.filter ?: if (nodeStyle?.filter != null && nodeStyleWins(CssProperty.FILTER)) {
+            nodeStyle.filter
         } else {
             stateComputed?.filter
         }
         val backdropFilter = visualSpec?.backdropFilter
             ?: visualSpec?.backdropBlurPx?.takeIf { it > 0f }?.let { CssFilter.blur(CssLength.px(it)) }
-            ?: if (nodeStyle?.getBackdropFilter() != null && nodeStyleWins(CssProperty.BACKDROP_FILTER)) {
-                nodeStyle.getBackdropFilter()
+            ?: if (nodeStyle?.backdropFilter != null && nodeStyleWins(CssProperty.BACKDROP_FILTER)) {
+                nodeStyle.backdropFilter
             } else {
                 stateComputed?.backdropFilter
             }
 
         val mergedVars = if (stateComputed?.customProperties?.isNotEmpty() == true) {
-            LinkedHashMap(cssVars).apply { putAll(stateComputed.customProperties) }
+            LinkedHashMap(cssVars).apply {
+                for ((k, v) in stateComputed.customProperties) {
+                    put(k, formatCustomPropertyValue(v))
+                }
+            }
         } else {
             cssVars
         }
-        val bTopWidth = stateComputed?.borderTopWidthPx ?: borderWidthPx
-        val bRightWidth = stateComputed?.borderRightWidthPx ?: borderWidthPx
-        val bBottomWidth = stateComputed?.borderBottomWidthPx ?: borderWidthPx
-        val bLeftWidth = stateComputed?.borderLeftWidthPx ?: borderWidthPx
+        val bTopWidth = resolveCssLengthPx(stateComputed?.borderTopWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
+        val bRightWidth = resolveCssLengthPx(stateComputed?.borderRightWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
+        val bBottomWidth = resolveCssLengthPx(stateComputed?.borderBottomWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
+        val bLeftWidth = resolveCssLengthPx(stateComputed?.borderLeftWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
         val bTopColor = stateComputed?.borderTopColor ?: borderColor
         val bRightColor = stateComputed?.borderRightColor ?: borderColor
         val bBottomColor = stateComputed?.borderBottomColor ?: borderColor
         val bLeftColor = stateComputed?.borderLeftColor ?: borderColor
-        val bStyleAll = visualSpec?.borderStyle?.cssValue ?: stateComputed?.borderStyle ?: "solid"
-        val bTopStyle = stateComputed?.borderTopStyle ?: bStyleAll
-        val bRightStyle = stateComputed?.borderRightStyle ?: bStyleAll
-        val bBottomStyle = stateComputed?.borderBottomStyle ?: bStyleAll
-        val bLeftStyle = stateComputed?.borderLeftStyle ?: bStyleAll
+        val bStyleAll = visualSpec?.borderStyle?.cssValue ?: stateComputed?.borderStyle?.cssValue ?: "solid"
+        val bTopStyle = stateComputed?.borderTopStyle?.cssValue ?: bStyleAll
+        val bRightStyle = stateComputed?.borderRightStyle?.cssValue ?: bStyleAll
+        val bBottomStyle = stateComputed?.borderBottomStyle?.cssValue ?: bStyleAll
+        val bLeftStyle = stateComputed?.borderLeftStyle?.cssValue ?: bStyleAll
 
         val tOrigin = stateComputed?.transformOrigin
         val tOriginXPercent = when {
@@ -908,12 +994,12 @@ object AlienCssStyleResolver {
             viewportWidthPx = viewportWidthPx.toFloat(),
             viewportHeightPx = viewportHeightPx.toFloat()
         ) ?: inherited.textIndentPx
-        val listStyleType = stateComputed?.listStyleType ?: when (lowerTag) {
+        val listStyleType = stateComputed?.listStyleType?.cssValue ?: when (lowerTag) {
             "ol" -> "decimal"
             "ul" -> "disc"
             else -> inherited.listStyleType
         }
-        val borderCollapse = stateComputed?.borderCollapse ?: if (lowerTag == "table") "separate" else inherited.borderCollapse
+        val borderCollapse = stateComputed?.borderCollapse?.cssValue ?: if (lowerTag == "table") "separate" else inherited.borderCollapse
         val borderSpacingPx = stateComputed?.borderSpacing?.resolvePx(
             0f, 16f, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat()
         ) ?: if (lowerTag == "table" && inherited.borderSpacingPx == 0f) 2f else inherited.borderSpacingPx
@@ -921,16 +1007,16 @@ object AlienCssStyleResolver {
         val zIndex = stateComputed?.zIndex ?: 0
         val pointerEventsEnabled = when {
             isDisabledClass -> false
-            snapshot.pointerEvents == BootstrapPointerEvents.NONE -> false
+            !strictW3cOnly && snapshot.pointerEvents == BootstrapPointerEvents.NONE -> false
             stateComputed != null -> stateComputed.pointerEventsEnabled
             else -> true
         }
 
         val resolvedBefore = stateComputed?.beforeStyle?.let { bCs ->
-            resolvePseudoElementVisualStyle(bCs, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
+            resolvePseudoElementVisualStyle(bCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
         }
         val resolvedAfter = stateComputed?.afterStyle?.let { aCs ->
-            resolvePseudoElementVisualStyle(aCs, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
+            resolvePseudoElementVisualStyle(aCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
         }
 
         return AlienResolvedVisualStyle(
@@ -953,8 +1039,8 @@ object AlienCssStyleResolver {
             borderRadiusPercent = borderRadiusPercent,
             cornerRadii = cornerRadii,
             fontSizePx = fontSizePx,
-            fontFamily = visualSpec?.fontFamily ?: stateComputed?.fontFamily ?: when {
-                "font-monospace" in customClasses || lowerTag == "code" || lowerTag == "pre" -> "monospace"
+            fontFamily = visualSpec?.fontFamily ?: stateComputed?.fontFamily?.resolvedPrimaryName() ?: when {
+                (!strictW3cOnly && "font-monospace" in customClasses) || lowerTag == "code" || lowerTag == "pre" -> "monospace"
                 else -> inherited.fontFamily
             },
             fontWeight = fontWeight,
@@ -979,6 +1065,12 @@ object AlienCssStyleResolver {
             margin = resolvedMargin,
             marginLeftAuto = marginLeftAuto,
             marginRightAuto = marginRightAuto,
+            marginTopAuto = marginTopAuto,
+            marginBottomAuto = marginBottomAuto,
+            wordSpacingPx = parseLengthPx(mergedVars["--word-spacing"] ?: node.attributes["data-word-spacing"], fontSizePx, null) ?: 0f,
+            lineClamp = (mergedVars["--webkit-line-clamp"] ?: node.attributes["data-line-clamp"])?.trim()?.toIntOrNull()?.takeIf { it > 0 },
+            mixBlendMode = parseMixBlendMode(mergedVars["--mix-blend-mode"] ?: node.attributes["data-mix-blend-mode"]),
+            isolationIsolate = (mergedVars["--isolation"] ?: node.attributes["data-isolation"])?.trim()?.equals("isolate", ignoreCase = true) == true,
             display = display,
             visible = visible,
             position = position,
@@ -1014,7 +1106,7 @@ object AlienCssStyleResolver {
             clearMode = clearMode,
             cursor = cursor,
             userSelect = userSelect,
-            transform2D = transform2D,
+            transform = transform,
             filter = filter,
             backdropFilter = backdropFilter,
             zIndex = zIndex,
@@ -1032,14 +1124,14 @@ object AlienCssStyleResolver {
             borderRightStyle = bRightStyle,
             borderBottomStyle = bBottomStyle,
             borderLeftStyle = bLeftStyle,
-            outlineWidthPx = stateComputed?.outlineWidthPx ?: 0f,
-            outlineStyle = stateComputed?.outlineStyle ?: "none",
+            outlineWidthPx = resolveCssLengthPx(stateComputed?.outlineWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: 0f,
+            outlineStyle = stateComputed?.outlineStyle?.cssValue ?: "none",
             outlineColor = stateComputed?.outlineColor ?: RgbaColor.TRANSPARENT,
-            outlineOffsetPx = stateComputed?.outlineOffsetPx ?: 0f,
+            outlineOffsetPx = resolveCssLengthPx(stateComputed?.outlineOffset, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: 0f,
             order = stateComputed?.order ?: 0,
             textIndentPx = textIndentPx,
             listStyleType = listStyleType,
-            content = stateComputed?.content,
+            content = resolveContentValue(stateComputed?.content, node),
             borderCollapse = borderCollapse,
             borderSpacingPx = borderSpacingPx,
             transformOriginXPercent = tOriginXPercent,
@@ -1056,11 +1148,11 @@ object AlienCssStyleResolver {
             gridRow = stateComputed?.gridRow,
             gridRowStart = stateComputed?.gridRowStart,
             gridRowEnd = stateComputed?.gridRowEnd,
-            gridAutoFlow = stateComputed?.gridAutoFlow ?: "row",
+            gridAutoFlow = stateComputed?.gridAutoFlow ?: CssGridAutoFlow.ROW,
             gridAutoRows = stateComputed?.gridAutoRows,
             gridAutoColumns = stateComputed?.gridAutoColumns,
-            justifyItems = stateComputed?.justifyItems ?: "stretch",
-            justifySelf = stateComputed?.justifySelf ?: "auto",
+            justifyItems = stateComputed?.justifyItems ?: CssJustifyItems.STRETCH,
+            justifySelf = stateComputed?.justifySelf ?: CssJustifySelf.AUTO,
             animations = stateComputed?.resolveEffectiveAnimations().orEmpty(),
             customProperties = mergedVars,
             beforeStyle = resolvedBefore,
@@ -1072,6 +1164,7 @@ object AlienCssStyleResolver {
 
     private fun resolvePseudoElementVisualStyle(
         pseudo: ComputedStyle,
+        hostNode: AlienWidgetNode,
         parentFontSizePx: Float,
         parentTextColor: RgbaColor,
         darkTheme: Boolean,
@@ -1079,8 +1172,8 @@ object AlienCssStyleResolver {
         viewportHeightPx: Int,
         vars: Map<String, String>
     ): AlienResolvedVisualStyle {
-        val fsPx = pseudo.fontSizePx
-            ?: pseudo.fontSizePercent?.let { (parentFontSizePx * it / 100f).coerceAtLeast(6f) }
+        val fsPx = resolveCssLengthPx(pseudo.fontSize, parentFontSizePx, parentFontSizePx, viewportWidthPx, viewportHeightPx)
+            ?.coerceAtLeast(6f)
             ?: parentFontSizePx
         val pad = pseudo.padding?.toEdgeInsets(0f, 0f, 16f) ?: EdgeInsets(
             top = pseudo.paddingTop?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
@@ -1094,37 +1187,41 @@ object AlienCssStyleResolver {
             bottom = pseudo.marginBottom?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
             left = pseudo.marginLeft?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0
         )
-        val bw = pseudo.borderWidthPx ?: 0f
+        val bw = resolveCssLengthPx(pseudo.borderTopWidth ?: pseudo.borderWidth?.top, fsPx, null, viewportWidthPx, viewportHeightPx) ?: 0f
+        val brRadii = pseudo.borderRadius
+        val brPct = brRadii?.takeIf { it.isUniform && it.topLeft.unit == CssUnit.PERCENT }?.topLeft?.value
+        val brPx = brRadii?.topLeft?.takeIf { it.unit != CssUnit.PERCENT }
+            ?.let { resolveCssLengthPx(it, fsPx, null, viewportWidthPx, viewportHeightPx) } ?: 0f
         return AlienResolvedVisualStyle(
             backgroundColor = pseudo.backgroundColor ?: RgbaColor.TRANSPARENT,
-            backgroundGradient = pseudo.backgroundGradient,
+            backgroundGradient = pseudo.backgroundImage?.gradient,
             textColor = pseudo.textColor ?: parentTextColor,
             borderColor = pseudo.borderColor ?: RgbaColor.TRANSPARENT,
             borderWidthPx = bw,
-            borderStyle = pseudo.borderStyle ?: "solid",
-            borderRadiusPx = pseudo.borderRadiusPx ?: 0f,
-            borderRadiusPercent = pseudo.borderRadiusPercent,
-            cornerRadii = pseudo.borderRadius,
+            borderStyle = pseudo.borderStyle?.cssValue ?: "solid",
+            borderRadiusPx = brPx,
+            borderRadiusPercent = brPct,
+            cornerRadii = brRadii,
             fontSizePx = fsPx,
-            fontFamily = pseudo.fontFamily ?: AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY,
+            fontFamily = pseudo.fontFamily?.resolvedPrimaryName() ?: AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY,
             fontWeight = pseudo.fontWeightNumeric ?: 400,
             italic = pseudo.fontStyle == CssFontStyle.ITALIC || pseudo.fontStyle == CssFontStyle.OBLIQUE,
             lineHeightPx = pseudo.lineHeight?.resolvePx(fsPx, 16f, fsPx),
             padding = pad,
             margin = mar,
-            display = pseudo.display ?: "inline-block",
-            position = pseudo.position ?: "static",
-            leftCss = pseudo.left,
-            topCss = pseudo.top,
-            rightCss = pseudo.right,
-            bottomCss = pseudo.bottom,
-            widthCss = pseudo.width,
-            heightCss = pseudo.height,
+            display = pseudo.display?.cssValue ?: "inline-block",
+            position = pseudo.position?.cssValue ?: "static",
+            leftCss = formatCssLength(pseudo.left),
+            topCss = formatCssLength(pseudo.top),
+            rightCss = formatCssLength(pseudo.right),
+            bottomCss = formatCssLength(pseudo.bottom),
+            widthCss = formatCssLength(pseudo.width),
+            heightCss = formatCssLength(pseudo.height),
             opacity = pseudo.opacity,
-            transform2D = pseudo.transform2D ?: CssTransform2D.IDENTITY,
+            transform = pseudo.transform ?: CssTransform.IDENTITY,
             zIndex = pseudo.zIndex ?: 0,
             darkTheme = darkTheme,
-            content = pseudo.content,
+            content = resolveContentValue(pseudo.content, hostNode),
             customProperties = vars,
             viewportWidthPx = viewportWidthPx.toFloat(),
             viewportHeightPx = viewportHeightPx.toFloat()
@@ -1157,7 +1254,8 @@ object AlienCssStyleResolver {
     private fun resolveInheritedProperties(
         node: AlienWidgetNode,
         cssVars: Map<String, String>,
-        darkTheme: Boolean
+        darkTheme: Boolean,
+        strictW3cOnly: Boolean
     ): InheritedProps {
         val lineage = mutableListOf<AlienWidgetNode>()
         var cur: AlienWidgetNode? = node.parent
@@ -1167,7 +1265,7 @@ object AlienCssStyleResolver {
         }
 
         var textColor = resolveCssVarColor("--bs-body-color", cssVars)
-            ?: if (darkTheme) AlienBootstrapThemeTokens.BODY_COLOR_DARK else AlienBootstrapThemeTokens.BODY_COLOR_LIGHT
+            ?: if (darkTheme && !strictW3cOnly) AlienBootstrapThemeTokens.BODY_COLOR_DARK else AlienBootstrapThemeTokens.BODY_COLOR_LIGHT
         var fontFamily = AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY
         var fontSizePx = AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX
         var fontWeight = 400
@@ -1193,29 +1291,50 @@ object AlienCssStyleResolver {
             val snap = anc.styleSnapshot
             val inline = anc.inlineComponentStyle
             val cs = if (inline != null) inline.toComputedStyle(anc.computedStyle) else anc.computedStyle
-            snap.textColorType?.takeIf { it.isSemantic }?.let { textColor = resolveTypeColor(it, cssVars) }
-            cs?.textColor?.let { textColor = it }
-            cs?.fontFamily?.let { fontFamily = it }
-            snap.fontSize?.let { fontSizePx = it.sizePx }
-            cs?.fontSizePx?.let { fontSizePx = it }
-            cs?.fontSizePercent?.let { pct -> fontSizePx = (fontSizePx * (pct / 100f)).coerceAtLeast(6f) }
-            cs?.fontWeightNumeric?.let { fontWeight = it }
-            snap.fontWeight?.numericWeight?.let { fontWeight = it }
-            if ("fst-italic" in snap.customClasses || cs?.fontStyle == CssFontStyle.ITALIC || cs?.fontStyle == CssFontStyle.OBLIQUE || inline?.getFontStyle() == CssFontStyle.ITALIC) italic = true
-            snap.lineHeight?.let { lineHeightPx = it.multiplier * fontSizePx }
-            cs?.lineHeight?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
-            inline?.getLineHeight()?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
-            cs?.letterSpacing?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
-            inline?.getLetterSpacing()?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
-            when (snap.textAlignment) {
-                TextAlignment.CENTER -> textAlign = "center"
-                TextAlignment.END -> textAlign = "right"
-                TextAlignment.START -> textAlign = "left"
-                TextAlignment.JUSTIFY -> textAlign = "justify"
-                else -> {}
+            if (!strictW3cOnly) {
+                snap.textColorType?.takeIf { it.isSemantic }?.let { textColor = resolveTypeColor(it, cssVars) }
+                snap.fontSize?.let { fontSizePx = it.sizePx }
+                snap.fontWeight?.numericWeight?.let { fontWeight = it }
+                if ("fst-italic" in snap.customClasses) italic = true
+                snap.lineHeight?.let { lineHeightPx = it.multiplier * fontSizePx }
+                when (snap.textAlignment) {
+                    TextAlignment.CENTER -> textAlign = "center"
+                    TextAlignment.END -> textAlign = "right"
+                    TextAlignment.START -> textAlign = "left"
+                    TextAlignment.JUSTIFY -> textAlign = "justify"
+                    else -> {}
+                }
+                when (snap.textTransform) {
+                    TextTransform.LOWERCASE -> textTransform = "lowercase"
+                    TextTransform.UPPERCASE -> textTransform = "uppercase"
+                    TextTransform.CAPITALIZE -> textTransform = "capitalize"
+                    TextTransform.NONE -> textTransform = "none"
+                    null -> {}
+                }
+                if (snap.visibility == BootstrapVisibility.INVISIBLE) {
+                    visible = false
+                } else if (snap.visibility == BootstrapVisibility.VISIBLE) {
+                    visible = true
+                }
             }
-            cs?.textAlign?.let { textAlign = it }
-            when (cs?.textTransform ?: snap.textTransform) {
+            cs?.textColor?.let { textColor = it }
+            cs?.fontFamily?.resolvedPrimaryName()?.let { fontFamily = it }
+            cs?.fontSize?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { fontSizePx = it.coerceAtLeast(6f) }
+            cs?.fontWeightNumeric?.let { fontWeight = it }
+            if (cs?.fontStyle == CssFontStyle.ITALIC || cs?.fontStyle == CssFontStyle.OBLIQUE || inline?.fontStyle == CssFontStyle.ITALIC) italic = true
+            cs?.lineHeight?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
+            inline?.lineHeight?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
+            cs?.letterSpacing?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
+            inline?.letterSpacing?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
+            cs?.textAlign?.let { ta ->
+                textAlign = when (ta) {
+                    TextAlignment.START -> "left"
+                    TextAlignment.END -> "right"
+                    TextAlignment.CENTER -> "center"
+                    TextAlignment.JUSTIFY -> "justify"
+                }
+            }
+            when (cs?.textTransform) {
                 TextTransform.LOWERCASE -> textTransform = "lowercase"
                 TextTransform.UPPERCASE -> textTransform = "uppercase"
                 TextTransform.CAPITALIZE -> textTransform = "capitalize"
@@ -1223,24 +1342,24 @@ object AlienCssStyleResolver {
                 null -> {}
             }
             cs?.textShadow?.let { ts ->
-                textShadowCss = if (ts.equals("none", ignoreCase = true)) null else ts
-                textShadow = cs.textShadowList?.shadows?.firstOrNull() ?: textShadowCss?.let { CssShadow.parse(it) }
+                textShadow = if (ts.isNone) null else ts.shadows.firstOrNull()
+                textShadowCss = null
             }
-            cs?.whiteSpace?.let { whiteSpace = it }
+            cs?.whiteSpace?.let { whiteSpace = it.cssValue }
             cs?.wordBreak?.let { wordBreak = it }
-            inline?.getWordBreak()?.let { wordBreak = it }
+            inline?.wordBreak?.let { wordBreak = it }
             anc.customCursor?.let { cursor = it }
-            cs?.customCursor?.let { cursor = it }
+            cs?.cursor?.let { cursor = it }
             cs?.userSelect?.let { userSelect = it }
-            inline?.getUserSelect()?.let { userSelect = it }
-            if (snap.visibility == BootstrapVisibility.INVISIBLE || cs?.visibility == CssVisibility.HIDDEN || inline?.getVisibility() == CssVisibility.HIDDEN) {
+            inline?.userSelect?.let { userSelect = it }
+            if (cs?.visibility == CssVisibility.HIDDEN || inline?.visibility == CssVisibility.HIDDEN) {
                 visible = false
-            } else if (snap.visibility == BootstrapVisibility.VISIBLE || cs?.visibility == CssVisibility.VISIBLE || inline?.getVisibility() == CssVisibility.VISIBLE) {
+            } else if (cs?.visibility == CssVisibility.VISIBLE || inline?.visibility == CssVisibility.VISIBLE) {
                 visible = true
             }
             cs?.textIndent?.resolvePx(0f, 16f, fontSizePx)?.let { textIndentPx = it }
-            cs?.listStyleType?.let { listStyleType = it }
-            cs?.borderCollapse?.let { borderCollapse = it }
+            cs?.listStyleType?.let { listStyleType = it.cssValue }
+            cs?.borderCollapse?.let { borderCollapse = it.cssValue }
             cs?.borderSpacing?.resolvePx(0f, 16f, fontSizePx)?.let { borderSpacingPx = it }
         }
 
@@ -1313,11 +1432,107 @@ object AlienCssStyleResolver {
         if (raw.isNullOrBlank()) return null
         return when (raw.replace("!important", "").trim().lowercase()) {
             "auto" -> OverflowBehavior.AUTO
-            "hidden", "clip" -> OverflowBehavior.HIDDEN
+            "hidden" -> OverflowBehavior.HIDDEN
+            "clip" -> OverflowBehavior.CLIP
             "visible" -> OverflowBehavior.VISIBLE
             "scroll" -> OverflowBehavior.SCROLL
             else -> null
         }
+    }
+
+    private fun pairOverflowAxis(axis: OverflowBehavior, other: OverflowBehavior): OverflowBehavior {
+        if (axis != OverflowBehavior.VISIBLE) return axis
+        return when (other) {
+            OverflowBehavior.CLIP -> OverflowBehavior.CLIP
+            OverflowBehavior.AUTO, OverflowBehavior.SCROLL, OverflowBehavior.HIDDEN -> OverflowBehavior.AUTO
+            OverflowBehavior.VISIBLE -> OverflowBehavior.VISIBLE
+        }
+    }
+
+    private fun resolveCssLengthPx(
+        length: CssLength?,
+        fontSizePx: Float,
+        percentBasePx: Float?,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int
+    ): Float? {
+        if (length == null || length.isAuto || length.isNone || length.isNormal) return null
+        if (length.unit == CssUnit.PERCENT && length.calc == null && percentBasePx == null) return null
+        return length.resolvePx(
+            referencePx = percentBasePx ?: 0f,
+            rootFontSizePx = 16f,
+            parentFontSizePx = fontSizePx,
+            viewportWidthPx = viewportWidthPx.toFloat(),
+            viewportHeightPx = viewportHeightPx.toFloat()
+        )
+    }
+
+    private fun formatCssLength(len: CssLength?): String? {
+        if (len == null) return null
+        if (len.isAuto) return "auto"
+        if (len.isNone) return "none"
+        if (len.isNormal) return "normal"
+        if (len.unit == CssUnit.MIN_CONTENT) return "min-content"
+        if (len.unit == CssUnit.MAX_CONTENT) return "max-content"
+        if (len.unit == CssUnit.FIT_CONTENT) return "fit-content"
+        len.calc?.let { return "calc(${formatCalcExpr(it)})" }
+        val rounded = len.value.roundToInt()
+        val num = if (abs(len.value - rounded) < 1e-4f) rounded.toString() else len.value.toString()
+        return "$num${len.unit.symbol}"
+    }
+
+    private fun formatCalcExpr(expr: CalcExpression): String = when (expr) {
+        is CalcExpression.Literal -> formatCssLength(expr.length) ?: "0px"
+        is CalcExpression.BinaryOp -> {
+            val opStr = when (expr.op) {
+                CalcOperator.ADD -> "+"
+                CalcOperator.SUBTRACT -> "-"
+                CalcOperator.MULTIPLY -> "*"
+                CalcOperator.DIVIDE -> "/"
+            }
+            "(${formatCalcExpr(expr.left)} $opStr ${formatCalcExpr(expr.right)})"
+        }
+        is CalcExpression.Func -> {
+            val fnName = when (expr.fn) {
+                CalcFunctionKind.MIN -> "min"
+                CalcFunctionKind.MAX -> "max"
+                CalcFunctionKind.CLAMP -> "clamp"
+            }
+            "$fnName(${expr.args.joinToString(", ") { formatCalcExpr(it) }})"
+        }
+    }
+
+    private fun formatBackgroundPosition(pos: CssBackgroundPosition?): String {
+        if (pos == null) return "center"
+        val hStr = formatCssLength(pos.offsetX) ?: pos.horizontalEdge.cssValue
+        val vStr = formatCssLength(pos.offsetY) ?: pos.verticalEdge.cssValue
+        return if (hStr == "center" && vStr == "center") "center" else "$hStr $vStr"
+    }
+
+    private fun formatBackgroundSize(size: CssBackgroundSize?): String {
+        if (size == null) return "auto"
+        size.keyword?.let { return it.cssValue }
+        val wStr = formatCssLength(size.width) ?: "auto"
+        val hStr = formatCssLength(size.height)
+        return if (hStr != null) "$wStr $hStr" else wStr
+    }
+
+    private fun formatCustomPropertyValue(value: CssCustomPropertyValue): String = when (value) {
+        is CssCustomPropertyValue.Color -> value.color.toCssRgbaString()
+        is CssCustomPropertyValue.Number -> formatCssLength(value.length) ?: "0"
+        is CssCustomPropertyValue.GradientVal -> value.gradient.toCssString()
+        is CssCustomPropertyValue.FontFamily -> value.fontFamily.resolvedPrimaryName() ?: AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY
+        is CssCustomPropertyValue.Shadow -> value.shadow.shadows.firstOrNull()?.let { s ->
+            "${formatCssLength(s.offsetX) ?: "0"} ${formatCssLength(s.offsetY) ?: "0"} ${formatCssLength(s.blurRadius) ?: "0"} ${s.color.toCssRgbaString()}"
+        } ?: "none"
+        is CssCustomPropertyValue.RawTokens -> value.raw
+    }
+
+    private fun resolveContentValue(value: CssContentValue?, node: AlienWidgetNode): String? = when (value) {
+        null, CssContentValue.Normal, CssContentValue.None -> null
+        is CssContentValue.Text -> value.text
+        is CssContentValue.Attr -> node.attributes[value.attributeName] ?: ""
+        is CssContentValue.Counter -> ""
     }
 
     private fun resolveCustomClassGapPx(customClasses: Set<String>): Float? {
@@ -1395,6 +1610,26 @@ object AlienCssStyleResolver {
         return EdgeInsets(top = topPx, right = rightPx, bottom = bottomPx, left = leftPx) to (leftAuto to rightAuto)
     }
 
+    private fun parseMixBlendMode(raw: String?): ImageBufferCompositeOperation =
+        when (raw?.trim()?.lowercase()) {
+            "multiply" -> ImageBufferCompositeOperation.MULTIPLY
+            "screen" -> ImageBufferCompositeOperation.SCREEN
+            "overlay" -> ImageBufferCompositeOperation.OVERLAY
+            "darken" -> ImageBufferCompositeOperation.DARKEN
+            "lighten" -> ImageBufferCompositeOperation.LIGHTEN
+            "color-dodge" -> ImageBufferCompositeOperation.COLOR_DODGE
+            "color-burn" -> ImageBufferCompositeOperation.COLOR_BURN
+            "hard-light" -> ImageBufferCompositeOperation.HARD_LIGHT
+            "soft-light" -> ImageBufferCompositeOperation.SOFT_LIGHT
+            "difference" -> ImageBufferCompositeOperation.DIFFERENCE
+            "exclusion" -> ImageBufferCompositeOperation.EXCLUSION
+            "hue" -> ImageBufferCompositeOperation.HUE
+            "saturation" -> ImageBufferCompositeOperation.SATURATION
+            "color" -> ImageBufferCompositeOperation.COLOR
+            "luminosity" -> ImageBufferCompositeOperation.LUMINOSITY
+            else -> ImageBufferCompositeOperation.SOURCE_OVER
+        }
+
     private fun parseAspectRatio(raw: String?): Float? {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw.replace("!important", "").trim()
@@ -1451,15 +1686,9 @@ object AlienCssStyleResolver {
                     vars[k.lowercase()] = v
                 }
             }
-            val inlineCustom = anc.inlineComponentStyle?.getCustomProperties().orEmpty()
+            val inlineCustom = anc.inlineComponentStyle?.customProperties.orEmpty()
             for ((k, v) in inlineCustom) {
-                vars[k] = v
-            }
-            val inlineDecls = anc.inlineComponentStyle?.toCssPropertyMap().orEmpty()
-            for ((k, pair) in inlineDecls) {
-                if (k.startsWith("--")) {
-                    vars[k.lowercase()] = pair.first
-                }
+                vars[k] = formatCustomPropertyValue(v)
             }
         }
         return vars

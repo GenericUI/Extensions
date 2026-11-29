@@ -259,14 +259,6 @@ open class DesktopVKContextImpl(
     override fun writeBuffer(buffer: VKBuffer, data: FloatArray, offsetBytes: Long) {
         val rec = buffers[buffer.id] ?: return
         val off = offsetBytes.toInt().coerceAtLeast(0)
-        if (off == 0) {
-            if (rec.floats.size != data.size) {
-                rec.floats = data.copyOf()
-            } else {
-                data.copyInto(rec.floats, 0, 0, data.size)
-            }
-            return
-        }
         val byteLen = data.size * 4
         if (off + byteLen > rec.bytes.size) {
             rec.bytes = rec.bytes.copyOf(off + byteLen)
@@ -278,6 +270,14 @@ open class DesktopVKContextImpl(
             rec.bytes[o + 1] = ((bits ushr 8) and 0xFF).toByte()
             rec.bytes[o + 2] = ((bits ushr 16) and 0xFF).toByte()
             rec.bytes[o + 3] = ((bits ushr 24) and 0xFF).toByte()
+        }
+        if (off == 0) {
+            if (rec.floats.size != data.size) {
+                rec.floats = data.copyOf()
+            } else {
+                data.copyInto(rec.floats, 0, 0, data.size)
+            }
+            return
         }
         val floatCount = rec.bytes.size / 4
         val floats = FloatArray(floatCount)
@@ -294,6 +294,44 @@ open class DesktopVKContextImpl(
 
     override fun destroyBuffer(buffer: VKBuffer) {
         buffers.remove(buffer.id)
+    }
+
+    override fun copyBuffer(src: VKBuffer, srcOffset: Long, dst: VKBuffer, dstOffset: Long, byteLength: Long) {
+        val srcRec = buffers[src.id] ?: return
+        val dstRec = buffers[dst.id] ?: return
+        val sOff = srcOffset.toInt().coerceAtLeast(0)
+        val dOff = dstOffset.toInt().coerceAtLeast(0)
+        val len = byteLength.toInt().coerceAtLeast(0)
+        if (sOff >= srcRec.bytes.size || dOff >= dstRec.bytes.size || len == 0) return
+        val actual = min(len, min(srcRec.bytes.size - sOff, dstRec.bytes.size - dOff))
+        srcRec.bytes.copyInto(dstRec.bytes, dOff, sOff, sOff + actual)
+    }
+
+    override fun fillBuffer(dst: VKBuffer, dstOffset: Long, byteLength: Long, uint32Pattern: Int) {
+        val dstRec = buffers[dst.id] ?: return
+        val dOff = dstOffset.toInt().coerceAtLeast(0)
+        val len = if (byteLength < 0L) dstRec.bytes.size - dOff else byteLength.toInt()
+        val end = min(dstRec.bytes.size, dOff + len.coerceAtLeast(0))
+        val b0 = (uint32Pattern and 0xFF).toByte()
+        val b1 = ((uint32Pattern ushr 8) and 0xFF).toByte()
+        val b2 = ((uint32Pattern ushr 16) and 0xFF).toByte()
+        val b3 = ((uint32Pattern ushr 24) and 0xFF).toByte()
+        var pos = dOff
+        while (pos + 4 <= end) {
+            dstRec.bytes[pos] = b0
+            dstRec.bytes[pos + 1] = b1
+            dstRec.bytes[pos + 2] = b2
+            dstRec.bytes[pos + 3] = b3
+            pos += 4
+        }
+    }
+
+    override fun readBufferBytes(buffer: VKBuffer, offsetBytes: Long, byteLength: Int): ByteArray {
+        val rec = buffers[buffer.id] ?: return ByteArray(0)
+        val off = offsetBytes.toInt().coerceAtLeast(0)
+        if (off >= rec.bytes.size || byteLength <= 0) return ByteArray(0)
+        val actual = min(byteLength, rec.bytes.size - off)
+        return rec.bytes.copyOfRange(off, off + actual)
     }
 
     override fun createTexture(descriptor: VKTextureDescriptor, initialRgbaBytes: ByteArray?): VKTexture {

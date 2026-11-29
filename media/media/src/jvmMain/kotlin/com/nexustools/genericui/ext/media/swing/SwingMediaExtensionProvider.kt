@@ -46,7 +46,7 @@ object SwingMediaExtensionProvider {
 
         override fun listAudioOutputModules(): List<VlcAudioOutputModule> {
             val factory = obtainQueryFactory() ?: return emptyList()
-            return runCatching {
+            return try {
                 factory.audio().audioOutputs().mapNotNull { out ->
                     val name = out.name?.trim().orEmpty()
                     if (name.isEmpty()) {
@@ -58,18 +58,20 @@ object SwingMediaExtensionProvider {
                         )
                     }
                 }
-            }.getOrDefault(emptyList())
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
 
         override fun listAudioOutputDevices(audioOutputModule: String): List<VlcAudioOutputDevice> {
             val requested = audioOutputModule.trim()
             val factory = obtainQueryFactory() ?: return emptyList()
-            return runCatching {
+            return try {
                 val outputs = factory.audio().audioOutputs()
                 if (requested.isNotEmpty()) {
                     val matched = outputs.firstOrNull { it.name.equals(requested, ignoreCase = true) }
-                        ?: return@runCatching emptyList()
-                    return@runCatching mapVlcjDevices(matched.devices)
+                        ?: return emptyList()
+                    return mapVlcjDevices(matched.devices)
                 }
                 VlcPlatformCapabilities.resolveDefaultAudioOutputDevices(
                     os = currentDesktopOs(),
@@ -79,7 +81,9 @@ object SwingMediaExtensionProvider {
                         mapVlcjDevices(matched?.devices)
                     }
                 )
-            }.getOrDefault(emptyList())
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
 
         override fun listSupportedHardwareDecodeModes(): List<VlcHardwareDecodeMode> =
@@ -125,7 +129,7 @@ object SwingMediaExtensionProvider {
         synchronized(queryFactoryLock) {
             val factory = queryFactory
             queryFactory = null
-            runCatching { factory?.release() }
+            try { factory?.release() } catch (_: Throwable) {}
         }
     }
 
@@ -145,9 +149,11 @@ object SwingMediaExtensionProvider {
                 "libgenericui_opus_fix_plugin.so"
             )
         }
-        val jarParent = runCatching {
+        val jarParent = try {
             File(SwingMediaExtensionProvider::class.java.protectionDomain.codeSource.location.toURI()).parentFile
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         val userDir = System.getProperty("user.dir")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
         val envOverride = System.getenv("GENERICUI_VLC_OPUS_FIX_DIR")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
 
@@ -169,14 +175,16 @@ object SwingMediaExtensionProvider {
         }
     }
 
-    private fun readNativeEnvVar(name: String): String? = runCatching {
+    private fun readNativeEnvVar(name: String): String? = (try {
         val ptr = Function.getFunction(Platform.C_LIBRARY_NAME, "getenv")
             .invokePointer(arrayOf<Any>(name))
         ptr?.getString(0L)
-    }.getOrNull() ?: System.getenv(name)
+    } catch (_: Throwable) {
+        null
+    }) ?: System.getenv(name)
 
     private fun writeNativeEnvVar(name: String, value: String) {
-        runCatching {
+        try {
             if (Platform.isWindows()) {
                 Function.getFunction("kernel32", "SetEnvironmentVariableA")
                     .invokeInt(arrayOf<Any>(name, value))
@@ -186,6 +194,7 @@ object SwingMediaExtensionProvider {
                 Function.getFunction(Platform.C_LIBRARY_NAME, "setenv")
                     .invokeInt(arrayOf<Any>(name, value, 1))
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -210,7 +219,7 @@ object SwingMediaExtensionProvider {
             null
         } catch (t: Throwable) {
             if (args.isNotEmpty() && t.message == "Failed to get a new native library instance") {
-                runCatching { MediaPlayerFactory() }.getOrNull()
+                try { MediaPlayerFactory() } catch (_: Throwable) { null }
             } else {
                 null
             }
@@ -225,28 +234,30 @@ object SwingMediaExtensionProvider {
     ): Pair<String, String> {
         val player = mediaPlayer ?: return previousModule to previousDeviceId
         val nextModule = if (config.audioOutputModule.isNotBlank()) {
-            runCatching { player.audio().setOutput(config.audioOutputModule) }
+            try { player.audio().setOutput(config.audioOutputModule) } catch (_: Throwable) {}
             config.audioOutputModule
         } else if (previousModule.isNotBlank()) {
-            runCatching { player.audio().setOutput("any") }
+            try { player.audio().setOutput("any") } catch (_: Throwable) {}
             ""
         } else {
             ""
         }
         val nextDeviceId = if (config.audioOutputDeviceId.isNotBlank()) {
-            runCatching {
+            try {
                 player.audio().setOutputDevice(
                     config.audioOutputModule.ifBlank { null },
                     config.audioOutputDeviceId
                 )
+            } catch (_: Throwable) {
             }
             config.audioOutputDeviceId
         } else if (previousDeviceId.isNotBlank()) {
-            runCatching {
+            try {
                 player.audio().setOutputDevice(
                     config.audioOutputModule.ifBlank { null },
                     ""
                 )
+            } catch (_: Throwable) {
             }
             ""
         } else {

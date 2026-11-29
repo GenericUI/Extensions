@@ -653,11 +653,12 @@ class WebImageBuffer2DContext(
             compositeOp = compositeCss,
             transform = transform
         )
-        ScalableVectorFontEngine.renderText(
+        PlatformFontEngine.renderText(
             text = text,
             x = x,
             y = y,
             maxWidth = maxWidth,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -737,11 +738,12 @@ class WebImageBuffer2DContext(
             compositeOp = compositeCss,
             transform = transform
         )
-        ScalableVectorFontEngine.renderText(
+        PlatformFontEngine.renderText(
             text = text,
             x = x,
             y = y,
             maxWidth = maxWidth,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -771,8 +773,9 @@ class WebImageBuffer2DContext(
     }
 
     override fun measureText(text: String): ImageBufferTextMetrics {
-        val baseMetrics = ScalableVectorFontEngine.measureText(
+        val baseMetrics = PlatformFontEngine.measureText(
             text = text,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,

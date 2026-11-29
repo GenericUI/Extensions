@@ -3,11 +3,11 @@ package com.nexustools.genericui.ext.alien
 import com.nexustools.genericui.enums.bootstrap.*
 import com.nexustools.genericui.enums.css.*
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferCompositeOperation
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.*
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
-import com.nexustools.genericui.style.transition.CssTransform2D
 
 /**
  * Resolved visual style snapshot for an [AlienWidgetNode] on a given frame after combining:
@@ -60,6 +60,12 @@ data class AlienResolvedVisualStyle(
     val margin: EdgeInsets = EdgeInsets.ZERO,
     val marginLeftAuto: Boolean = false,
     val marginRightAuto: Boolean = false,
+    val marginTopAuto: Boolean = false,
+    val marginBottomAuto: Boolean = false,
+    val wordSpacingPx: Float = 0f,
+    val lineClamp: Int? = null,
+    val mixBlendMode: ImageBufferCompositeOperation = ImageBufferCompositeOperation.SOURCE_OVER,
+    val isolationIsolate: Boolean = false,
     val display: String = "block",
     val visible: Boolean = true,
     val position: String = "static",
@@ -95,7 +101,7 @@ data class AlienResolvedVisualStyle(
     val clearMode: String = "none",
     val cursor: CssCursorValue = CssCursor.DEFAULT,
     val userSelect: CssUserSelect = CssUserSelect.AUTO,
-    val transform2D: CssTransform2D = CssTransform2D.IDENTITY,
+    val transform: CssTransform = CssTransform.IDENTITY,
     val filter: CssFilter? = null,
     val backdropFilter: CssFilter? = null,
     val zIndex: Int = 0,
@@ -127,21 +133,21 @@ data class AlienResolvedVisualStyle(
     val transformOriginYPercent: Float = 50f,
     val transformOriginXPxOffset: Float? = null,
     val transformOriginYPxOffset: Float? = null,
-    val gridTemplateColumns: String? = null,
-    val gridTemplateRows: String? = null,
-    val gridTemplateAreas: String? = null,
-    val gridArea: String? = null,
-    val gridColumn: String? = null,
-    val gridColumnStart: String? = null,
-    val gridColumnEnd: String? = null,
-    val gridRow: String? = null,
-    val gridRowStart: String? = null,
-    val gridRowEnd: String? = null,
-    val gridAutoFlow: String = "row",
-    val gridAutoRows: String? = null,
-    val gridAutoColumns: String? = null,
-    val justifyItems: String = "stretch",
-    val justifySelf: String = "auto",
+    val gridTemplateColumns: CssGridTrackList? = null,
+    val gridTemplateRows: CssGridTrackList? = null,
+    val gridTemplateAreas: CssGridTemplateAreas? = null,
+    val gridArea: CssGridArea? = null,
+    val gridColumn: CssGridPlacement? = null,
+    val gridColumnStart: CssGridLine? = null,
+    val gridColumnEnd: CssGridLine? = null,
+    val gridRow: CssGridPlacement? = null,
+    val gridRowStart: CssGridLine? = null,
+    val gridRowEnd: CssGridLine? = null,
+    val gridAutoFlow: CssGridAutoFlow = CssGridAutoFlow.ROW,
+    val gridAutoRows: CssGridTrackList? = null,
+    val gridAutoColumns: CssGridTrackList? = null,
+    val justifyItems: CssJustifyItems = CssJustifyItems.STRETCH,
+    val justifySelf: CssJustifySelf = CssJustifySelf.AUTO,
     val animations: List<CssAnimationSpec> = emptyList(),
     val customProperties: Map<String, String> = emptyMap(),
     val beforeStyle: AlienResolvedVisualStyle? = null,

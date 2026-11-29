@@ -13,7 +13,7 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
-import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
 import kotlinx.coroutines.CoroutineScope
@@ -119,7 +119,8 @@ class AiChatContainer(
     init {
         AiChatExtension.ensureStyleSheetRegistered()
         addClass("ai-chat-container")
-        setPreferredSize(Size(width, height))
+        style.width = CssLength.px(width)
+        style.height = CssLength.px(height)
 
         providerSettingsButton.setOnClick {
             val customHandler = onOpenProviderSettings

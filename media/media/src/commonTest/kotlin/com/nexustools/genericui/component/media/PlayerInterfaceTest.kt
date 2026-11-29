@@ -4,30 +4,31 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.ext.media.MediaExtension
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class PlayerInterfaceTest {
+@JestSuite
+val playerInterfaceSuite: JestSuiteNode = jestSuite("PlayerInterfaceTest") {
 
-    @Test
-    fun testVideoPlayerAndAudioPlayerImplementPlayerInterfaceAndAudioPlayerIsNonComponent() {
+    it("testVideoPlayerAndAudioPlayerImplementPlayerInterfaceAndAudioPlayerIsNonComponent") {
+
         val videoPlayer = VideoPlayer()
         val audioPlayer = AudioPlayer()
 
-        assertIs<Player>(videoPlayer)
-        assertIs<Player>(audioPlayer)
-        assertIs<AbstractComponent>(videoPlayer)
-        assertFalse((audioPlayer as Any) is AbstractComponent, "AudioPlayer must not extend AbstractComponent")
+        expect(videoPlayer is Player).toBe(true)
+        expect(audioPlayer is Player).toBe(true)
+        expect(videoPlayer is AbstractComponent).toBe(true)
+        expect((audioPlayer as Any) is AbstractComponent).toBe(false)
 
         videoPlayer.dispose()
         audioPlayer.dispose()
+
     }
 
-    @Test
-    fun testPolymorphicPlayerOperationsAcrossVideoPlayerAndAudioPlayer() {
+
+    it("testPolymorphicPlayerOperationsAcrossVideoPlayerAndAudioPlayer") {
+
         val players: List<Player> = listOf(VideoPlayer(), AudioPlayer())
         val analyzer = AudioAnalyzer(AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_1024))
 
@@ -37,56 +38,58 @@ class PlayerInterfaceTest {
             player.onTimeUpdate = { lastTime = it }
             player.onBufferedRangesChanged = { lastBuffered = it }
 
-            assertEquals(MediaPreloadMode.AUTO, player.preloadMode)
-            assertTrue(player.adaptivePreloadBufferingEnabled)
+            expect(player.preloadMode).toEqual(MediaPreloadMode.AUTO)
+            expect(player.adaptivePreloadBufferingEnabled).toBe(true)
 
             player.preloadMode = MediaPreloadMode.METADATA
-            assertEquals(MediaPreloadMode.METADATA, player.preloadMode)
+            expect(player.preloadMode).toEqual(MediaPreloadMode.METADATA)
             player.adaptivePreloadBufferingEnabled = false
-            assertFalse(player.adaptivePreloadBufferingEnabled)
+            expect(player.adaptivePreloadBufferingEnabled).toBe(false)
 
             player.volume = 0.75f
-            assertEquals(0.75f, player.volume, 0.001f)
+            expect(kotlin.math.abs((player.volume) - (0.75f)) <= (0.001f)).toBe(true)
 
             player.setSource("https://example.com/media-stream.mp4", seekOffsetSeconds = 12.5)
-            assertEquals("https://example.com/media-stream.mp4", player.sourceUrl)
-            assertEquals(12.5, player.seekOffsetSeconds)
-            assertEquals(12.5, player.currentTimeSeconds)
+            expect(player.sourceUrl).toEqual("https://example.com/media-stream.mp4")
+            expect(player.seekOffsetSeconds).toEqual(12.5)
+            expect(player.currentTimeSeconds).toEqual(12.5)
 
             player.play()
-            assertTrue(player.isPlaying)
+            expect(player.isPlaying).toBe(true)
 
             player.seekTo(42.0)
-            assertEquals(42.0, player.currentTimeSeconds)
-            assertEquals(42.0, lastTime)
+            expect(player.currentTimeSeconds).toEqual(42.0)
+            expect(lastTime).toEqual(42.0)
 
             player.updateBufferedRanges(listOf(0.0 to 60.0))
-            assertEquals(listOf(0.0 to 60.0), player.bufferedRanges)
-            assertEquals(60.0, player.bufferedEndSeconds)
-            assertEquals(listOf(0.0 to 60.0), lastBuffered)
-            assertTrue(player.getRequiredSafeBufferSeconds() >= 0.0)
+            expect(player.bufferedRanges).toEqual(listOf(0.0 to 60.0))
+            expect(player.bufferedEndSeconds).toEqual(60.0)
+            expect(lastBuffered).toEqual(listOf(0.0 to 60.0))
+            expect(player.getRequiredSafeBufferSeconds() >= 0.0).toBe(true)
 
-            assertTrue(MediaExtension.getSupportedAudioCodecs().isEmpty())
-            assertFalse(MediaExtension.isAudioCodecSupported(AudioCodec.MP3))
+            expect(MediaExtension.getSupportedAudioCodecs().isEmpty()).toBe(true)
+            expect(MediaExtension.isAudioCodecSupported(AudioCodec.MP3)).toBe(false)
 
             player.attachAudioAnalyzer(analyzer)
             player.attachAudioAnalyzer(null)
 
             player.pause()
-            assertFalse(player.isPlaying)
+            expect(player.isPlaying).toBe(false)
 
             player.stop()
-            assertFalse(player.isPlaying)
-            assertEquals(0.0, player.currentTimeSeconds)
+            expect(player.isPlaying).toBe(false)
+            expect(player.currentTimeSeconds).toEqual(0.0)
 
             player.dispose()
         }
 
         analyzer.dispose()
+
     }
 
-    @Test
-    fun testSeekBarAndExpandingVolumeSliderBindToAudioPlayer() {
+
+    it("testSeekBarAndExpandingVolumeSliderBindToAudioPlayer") {
+
         val audioPlayer = AudioPlayer()
         audioPlayer.setSource("https://example.com/podcast.mp3", durationOverrideSeconds = 180.0)
         val seekBar = SeekBar(value = 0.0, min = 0.0, max = 100.0)
@@ -95,32 +98,34 @@ class PlayerInterfaceTest {
         val seekBinding = seekBar.bindTo(audioPlayer)
         val volBinding = volumeSlider.bindTo(audioPlayer)
 
-        assertEquals(180.0, seekBar.max)
+        expect(seekBar.max).toEqual(180.0)
         audioPlayer.seekTo(45.0)
-        assertEquals(45.0, seekBar.value)
+        expect(seekBar.value).toEqual(45.0)
 
         seekBar.value = 90.0
-        assertEquals(90.0, audioPlayer.currentTimeSeconds)
+        expect(audioPlayer.currentTimeSeconds).toEqual(90.0)
 
         audioPlayer.volume = 0.5f
-        assertEquals(50.0, volumeSlider.value, 0.5)
+        expect(kotlin.math.abs((volumeSlider.value) - (50.0)) <= (0.5)).toBe(true)
 
         seekBinding.dispose()
         volBinding.dispose()
         audioPlayer.dispose()
+
     }
 
-    @Test
-    fun testVideoPlayerSelectAudioTrackByIndexAndWebVttOptionalHoursAndTagStripping() {
-        val videoPlayer = VideoPlayer()
-        assertTrue(videoPlayer.internalSubtitlesEnabled)
-        videoPlayer.internalSubtitlesEnabled = false
-        assertFalse(videoPlayer.internalSubtitlesEnabled)
 
-        assertTrue(videoPlayer.selectAudioTrackByIndex(0))
-        assertEquals("index:0", videoPlayer.getSelectedAudioTrackId())
-        assertTrue(videoPlayer.selectAudioTrackByIndex(2))
-        assertEquals("index:2", videoPlayer.getSelectedAudioTrackId())
+    it("testVideoPlayerSelectAudioTrackByIndexAndWebVttOptionalHoursAndTagStripping") {
+
+        val videoPlayer = VideoPlayer()
+        expect(videoPlayer.internalSubtitlesEnabled).toBe(true)
+        videoPlayer.internalSubtitlesEnabled = false
+        expect(videoPlayer.internalSubtitlesEnabled).toBe(false)
+
+        expect(videoPlayer.selectAudioTrackByIndex(0)).toBe(true)
+        expect(videoPlayer.getSelectedAudioTrackId()).toEqual("index:0")
+        expect(videoPlayer.selectAudioTrackByIndex(2)).toBe(true)
+        expect(videoPlayer.getSelectedAudioTrackId()).toEqual("index:2")
 
         val vttContent = """
             WEBVTT
@@ -135,15 +140,16 @@ class PlayerInterfaceTest {
         """.trimIndent()
 
         val cues = videoPlayer.loadSubtitleContent(vttContent)
-        assertEquals(2, cues.size)
-        assertEquals(5.0, cues[0].startTimeSeconds, 0.001)
-        assertEquals(9.5, cues[0].endTimeSeconds, 0.001)
-        assertEquals("Hello & welcome to Episode Caster!", cues[0].text)
+        expect(cues.size).toEqual(2)
+        expect(kotlin.math.abs((cues[0].startTimeSeconds) - (5.0)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((cues[0].endTimeSeconds) - (9.5)) <= (0.001)).toBe(true)
+        expect(cues[0].text).toEqual("Hello & welcome to Episode Caster!")
 
-        assertEquals(3723.25, cues[1].startTimeSeconds, 0.001)
-        assertEquals(3726.75, cues[1].endTimeSeconds, 0.001)
-        assertEquals("Line one\nLine <two> \"quoted\" 'ok'", cues[1].text)
+        expect(kotlin.math.abs((cues[1].startTimeSeconds) - (3723.25)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((cues[1].endTimeSeconds) - (3726.75)) <= (0.001)).toBe(true)
+        expect(cues[1].text).toEqual("Line one\nLine <two> \"quoted\" 'ok'")
 
         videoPlayer.dispose()
+
     }
 }

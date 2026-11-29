@@ -109,10 +109,11 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         this.activeNotificationId = notificationId
         this.isShowing = true
         val context = resolveContext() ?: return
-        runCatching {
-            val notification = buildNotification(context) ?: return@runCatching
+        try {
+            val notification = buildNotification(context) ?: return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.notify(notificationId, notification)
+        } catch (_: Throwable) {
         }
     }
 
@@ -122,9 +123,9 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         val androidService = service as? Service
         if (androidService != null) {
             this.boundService = androidService
-            runCatching {
+            try {
                 ensureNotificationChannel(androidService)
-                val notification = buildNotification(androidService) ?: return@runCatching
+                val notification = buildNotification(androidService) ?: return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     androidService.startForeground(
                         notificationId,
@@ -134,6 +135,7 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                 } else {
                     androidService.startForeground(notificationId, notification)
                 }
+            } catch (_: Throwable) {
             }
         } else {
             show(notificationId)
@@ -144,20 +146,22 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         isShowing = false
         val service = boundService
         if (service != null) {
-            runCatching {
+            try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
                 } else {
                     @Suppress("DEPRECATION")
                     service.stopForeground(true)
                 }
+            } catch (_: Throwable) {
             }
             boundService = null
         }
         val context = resolveContext() ?: return
-        runCatching {
+        try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(notificationId)
+        } catch (_: Throwable) {
         }
     }
 
@@ -167,16 +171,17 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
     private fun refreshNotificationIfActive() {
         if (!isShowing && boundService == null) return
         val context = resolveContext() ?: return
-        runCatching {
-            val notification = buildNotification(context) ?: return@runCatching
+        try {
+            val notification = buildNotification(context) ?: return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.notify(activeNotificationId, notification)
+        } catch (_: Throwable) {
         }
     }
 
     private fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
+            try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 val channel = NotificationChannel(
                     channelId,
@@ -187,11 +192,12 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
+            } catch (_: Throwable) {
             }
         }
     }
 
-    private fun ensureMediaSession(context: Context): MediaSession? = runCatching {
+    private fun ensureMediaSession(context: Context): MediaSession? = try {
         val existing = mediaSession
         val session = if (existing != null) {
             existing
@@ -261,11 +267,13 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             .build()
         session.setPlaybackState(pbState)
         session
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun ensureBroadcastReceiver(context: Context) {
         if (actionReceiver != null) return
-        runCatching {
+        try {
             val appCtx = context.applicationContext ?: context
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -282,6 +290,7 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             }
             actionReceiver = receiver
             receiverContext = appCtx
+        } catch (_: Throwable) {
         }
     }
 
@@ -306,7 +315,7 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         onAction?.invoke(actionId)
     }
 
-    private fun buildNotification(context: Context): Notification? = runCatching {
+    private fun buildNotification(context: Context): Notification? = try {
         ensureNotificationChannel(context)
         val session = ensureMediaSession(context)
         ensureBroadcastReceiver(context)
@@ -386,7 +395,9 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         }
         builder.setStyle(mediaStyle)
         builder.build()
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun resolveDefaultActionIcon(actionId: String, playing: Boolean): Int = when (actionId.lowercase()) {
         "prev", "previous", "skip_previous" -> android.R.drawable.ic_media_previous
@@ -405,13 +416,17 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         val receiver = actionReceiver
         val ctx = receiverContext
         if (receiver != null && ctx != null) {
-            runCatching { ctx.unregisterReceiver(receiver) }
+            try {
+                ctx.unregisterReceiver(receiver)
+            } catch (_: Throwable) {
+            }
         }
         actionReceiver = null
         receiverContext = null
-        runCatching {
+        try {
             mediaSession?.isActive = false
             mediaSession?.release()
+        } catch (_: Throwable) {
         }
         mediaSession = null
     }

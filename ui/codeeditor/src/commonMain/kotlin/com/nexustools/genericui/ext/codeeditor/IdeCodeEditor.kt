@@ -1,41 +1,135 @@
 package com.nexustools.genericui.ext.codeeditor
 
-import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.action.styled.StyledButton
+import com.nexustools.genericui.component.composite.Composite
 import com.nexustools.genericui.component.layout.HStack
-import com.nexustools.genericui.component.media.Canvas2D
+import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.enums.bootstrap.BootstrapSize
+import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.event.KeyEvent
-import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
-import com.nexustools.genericui.geometry.Size
-import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.ext.wysiwyg.WysiwygBlock
+import com.nexustools.genericui.ext.wysiwyg.WysiwygDocPosition
+import com.nexustools.genericui.ext.wysiwyg.WysiwygEditMode
+import com.nexustools.genericui.ext.wysiwyg.WysiwygEditor
+import com.nexustools.genericui.ext.wysiwyg.WysiwygFocusStyleMode
+import com.nexustools.genericui.ext.wysiwyg.WysiwygInlineComponent
+import com.nexustools.genericui.ext.wysiwyg.WysiwygInlineNode
+import com.nexustools.genericui.ext.wysiwyg.WysiwygParagraphBlock
+import com.nexustools.genericui.ext.wysiwyg.WysiwygSelection
+import com.nexustools.genericui.ext.wysiwyg.WysiwygTextRun
+import com.nexustools.genericui.ext.wysiwyg.WysiwygTransaction
+import com.nexustools.genericui.style.css.CssLength
 
 /**
- * Full IDE-style Code Editor extension widget built atop GenericUI's [Canvas2D] and layout containers.
+ * Full IDE-style Code Editor [Composite] backed by `:extensions:ui:wysiwyg`'s [WysiwygEditor]
+ * in [WysiwygEditMode.PROGRAMMATIC_STYLED] mode with pure GenericUI gutter, minimap, diagnostic
+ * hover popover, and autocomplete popover (zero Canvas2D, ImageProcessing, Overlay, or Alien deps).
  *
  * Features:
  * - Multi-language lexical syntax highlighting ([SyntaxTokenizer] + [CodeEditorTheme]).
- * - Line-number, breakpoint, and code-folding (`{ ... }`) gutter.
- * - Multi-cursor editing, bracket matching, auto-indentation, and undo/redo ([CodeDocumentBuffer]).
- * - Inline compiler/linter diagnostic squiggle underlines ([CodeDiagnostic]) and hover diagnostic inspection.
- * - Context-aware IntelliSense autocomplete popup ([CodeCompletionProvider] & [CompletionItem]).
- * - Find & Replace search highlights and synchronized [CodeMinimap] overview.
+ * - Line-number, breakpoint, diagnostic marker, and code-folding (`{ ... }`) gutter ([CodeGutterColumn]).
+ * - Bracket matching, auto-indentation, bracket auto-closing, and undo/redo ([CodeDocumentBuffer]).
+ * - Inline compiler/linter diagnostic underlines ([CodeDiagnostic]) and [CodeDiagnosticHoverPopover].
+ * - Context-aware IntelliSense autocomplete popup ([CodeCompletionPopover] & [CodeCompletionProvider]).
+ * - Find & Replace search highlights and synchronized pure-GenericUI [CodeMinimap] overview.
  */
-class IdeCodeEditor(
+open class IdeCodeEditor(
     initialText: String = "",
     language: CodeLanguage = CodeLanguage.KOTLIN,
     theme: CodeEditorTheme = CodeEditorTheme.DARK_IDE,
     width: Int = 960,
     height: Int = 640
-) : Container("ide-code-editor") {
-
+) : Composite(
+    classPrefix = "ide-code-editor",
+    tagName = "genericui:ide-code-editor"
+) {
     val document: CodeDocumentBuffer = CodeDocumentBuffer(initialText)
     val tokenizer: SyntaxTokenizer = SyntaxTokenizer(language)
+
+    private val foldingRegions = mutableListOf<CodeFoldingRegion>()
+    private var cachedTokens: List<List<SyntaxToken>> = emptyList()
+    private var diagnosticsList: List<CodeDiagnostic> = emptyList()
+    private var searchHighlights: List<TextRange> = emptyList()
+    private var visibleDocLines: List<Int> = emptyList()
+
+    private var activeCompletions: List<CompletionItem> = emptyList()
+    private var selectedCompletionIndex: Int = 0
+    private var hoveredDiagnostic: CodeDiagnostic? = null
+    private var suppressSyncFromWysiwyg: Boolean = false
+    private var suppressSyncToWysiwyg: Boolean = false
+
+    private var onTextChangedListener: ((String) -> Unit)? = null
+    private var onCursorChangedListener: ((CursorPosition) -> Unit)? = null
+
+    val breakpoints: MutableSet<Int> = linkedSetOf()
+    var completionProvider: CodeCompletionProvider? = null
+
+    var firstVisibleLine: Int = 0
+        private set
+    var horizontalScrollPx: Float = 0f
+        private set
+
+    val syntaxDecorator: CodeSyntaxWysiwygDecorator = CodeSyntaxWysiwygDecorator(
+        theme = theme,
+        tokenizer = tokenizer,
+        lineMapper = { blockIndex -> visibleBlockToDocLine(blockIndex) },
+        cachedTokensProvider = { docLine -> cachedTokens.getOrNull(docLine) },
+        diagnosticsProvider = { diagnosticsList },
+        matchedBracketProvider = { document.findMatchingBracket(document.primaryCursor) },
+        caretPositionProvider = { document.primaryCursor },
+        searchHighlightsProvider = { searchHighlights }
+    )
+
+    val wysiwygEditor: WysiwygEditor = WysiwygEditor(
+        initialText = initialText,
+        mode = WysiwygEditMode.PROGRAMMATIC_STYLED,
+        focusStyleMode = WysiwygFocusStyleMode.LIVE_STYLED_OVERLAY,
+        decorator = syntaxDecorator,
+        wrapLines = false
+    ).apply {
+        addClass("ide-code-wysiwyg")
+        fontFamily = "JetBrains Mono"
+        fontSizePx = 14f
+        lineHeightPx = 20f
+        tabSize = this@IdeCodeEditor.document.tabSize
+        style.height = CssLength.PERCENT_100
+    }
+
+    val gutterColumn: CodeGutterColumn = CodeGutterColumn(
+        theme = theme,
+        lineHeightPx = 20f,
+        gutterWidthPx = 56f
+    )
+
+    val minimap: CodeMinimap = CodeMinimap(
+        document = document,
+        tokenizer = tokenizer,
+        theme = theme,
+        width = 96,
+        height = height
+    )
+
+    val diagnosticHoverPopover: CodeDiagnosticHoverPopover = CodeDiagnosticHoverPopover(theme = theme)
+    val completionPopover: CodeCompletionPopover = CodeCompletionPopover(theme = theme)
+
+    private val viewportRow: HStack = HStack(gapPx = 0).apply {
+        addClass("ide-code-viewport-row")
+        style.width = CssLength.PERCENT_100
+        style.height = CssLength.PERCENT_100
+        style.backgroundColor = theme.background
+    }
 
     var theme: CodeEditorTheme = theme
         set(value) {
             field = value
+            syntaxDecorator.theme = value
+            gutterColumn.theme = value
+            diagnosticHoverPopover.theme = value
+            completionPopover.theme = value
             minimap.theme = value
-            editorCanvas.requestRender()
-            minimap.requestRender()
+            viewportRow.style.backgroundColor = value.background
+            wysiwygEditor.refreshDecorations()
+            refreshGutter()
         }
 
     var language: CodeLanguage
@@ -46,105 +140,117 @@ class IdeCodeEditor(
         }
 
     var readOnly: Boolean = false
+        set(value) {
+            field = value
+            wysiwygEditor.mode = if (value) {
+                WysiwygEditMode.READ_ONLY
+            } else {
+                WysiwygEditMode.PROGRAMMATIC_STYLED
+            }
+        }
+
     var fontFamily: String = "JetBrains Mono"
+        set(value) {
+            field = value
+            wysiwygEditor.fontFamily = value
+        }
+
     var fontSizePx: Float = 14f
+        set(value) {
+            field = value.coerceAtLeast(6f)
+            wysiwygEditor.fontSizePx = field
+        }
+
     var lineHeightPx: Float = 20f
+        set(value) {
+            field = value.coerceAtLeast(10f)
+            wysiwygEditor.lineHeightPx = field
+            gutterColumn.lineHeightPx = field
+            refreshGutter()
+        }
+
     var charWidthPx: Float = 8.4f
+
     var gutterWidthPx: Float = 56f
+        set(value) {
+            field = value.coerceAtLeast(24f)
+            gutterColumn.gutterWidthPx = field
+        }
 
-    var firstVisibleLine: Int = 0
-        private set
-    var horizontalScrollPx: Float = 0f
-        private set
+    var showGutter: Boolean = true
+        set(value) {
+            field = value
+            gutterColumn.isVisible = value
+        }
 
-    val breakpoints: MutableSet<Int> = linkedSetOf()
-    private val foldingRegions = mutableListOf<CodeFoldingRegion>()
-    private var cachedTokens: List<List<SyntaxToken>> = emptyList()
-    private var diagnosticsList: List<CodeDiagnostic> = emptyList()
-    private var searchHighlights: List<TextRange> = emptyList()
+    var showMinimap: Boolean = true
+        set(value) {
+            field = value
+            minimap.isVisible = value
+        }
 
-    var completionProvider: CodeCompletionProvider? = null
-    private var activeCompletions: List<CompletionItem> = emptyList()
-    private var selectedCompletionIndex: Int = 0
-    private var hoveredDiagnostic: CodeDiagnostic? = null
-
-    private var onTextChangedListener: ((String) -> Unit)? = null
-    private var onCursorChangedListener: ((CursorPosition) -> Unit)? = null
-
-    val editorCanvas: Canvas2D = Canvas2D(width = (width - 96).coerceAtLeast(320), height = height)
-    val minimap: CodeMinimap = CodeMinimap(
-        document = document,
-        tokenizer = tokenizer,
-        theme = theme,
-        width = 96,
-        height = height
-    )
-
-    private val viewportRow = HStack()
+    override val focusDelegateChild: AbstractComponent
+        get() = wysiwygEditor
 
     init {
         CodeEditorExtension.ensureStyleSheetRegistered()
-        setPreferredSize(Size(width, height))
-        rebuildSyntaxAndFolding()
+        addClass("ide-code-editor")
+        style.width = CssLength.px(width)
+        style.height = CssLength.px(height)
 
+        minimap.visibleLineCount = (height / lineHeightPx).toInt().coerceAtLeast(1)
         minimap.onScrollToLineRequested = { targetLine ->
             scrollToLine(targetLine)
         }
 
-        editorCanvas.registerVBlankRender { ctx, _, _, _ ->
-            renderEditorSurface(ctx)
+        gutterColumn.onToggleBreakpoint = { docLine ->
+            toggleBreakpoint(docLine)
+        }
+        gutterColumn.onToggleFold = { docLine ->
+            toggleFold(docLine)
+        }
+        gutterColumn.onLineSelected = { docLine ->
+            setCursorPosition(CursorPosition(docLine, 0), clearSelection = true)
+            wysiwygEditor.requestFocus()
+        }
+        gutterColumn.onDiagnosticHover = { _, diagnostic ->
+            updateHoveredDiagnostic(diagnostic)
         }
 
-        editorCanvas.setOnPointerDown { event ->
-            if (event.x <= gutterWidthPx) {
-                val clickedLine = yToDocumentLine(event.y)
-                toggleBreakpointOrFold(clickedLine, event.x)
-            } else {
-                val pos = pointerToCursorPosition(event.x, event.y)
-                document.setCursorPosition(pos, clearSelection = !event.shiftKey)
-                activeCompletions = emptyList()
-                onCursorChangedListener?.invoke(document.primaryCursor)
-            }
-            editorCanvas.requestRender()
+        completionPopover.onItemSelected = { idx, _ ->
+            selectedCompletionIndex = idx
+            acceptSelectedCompletion()
         }
 
-        editorCanvas.setOnPointerMove { event ->
-            val hoverPos = pointerToCursorPosition(event.x, event.y)
-            hoveredDiagnostic = diagnosticsList.firstOrNull { it.range.contains(hoverPos) }
-            if (event.buttonsMask != 0 && event.x > gutterWidthPx) {
-                val dragPos = pointerToCursorPosition(event.x, event.y)
-                document.selectionRange = TextRange(document.primaryCursor, dragPos)
-            }
-            editorCanvas.requestRender()
-        }
+        wireWysiwygListeners()
 
-        editorCanvas.setOnWheel { wheel ->
-            val deltaLines = if (wheel.deltaY > 0f) 3 else if (wheel.deltaY < 0f) -3 else 0
-            scrollToLine((firstVisibleLine + deltaLines).coerceIn(0, (document.lineCount - 1).coerceAtLeast(0)))
-        }
-
-        setOnKeyDown { keyEvent ->
-            handleKeyDown(keyEvent)
-        }
-
-        viewportRow.addChild(editorCanvas)
+        viewportRow.addChild(gutterColumn)
+        viewportRow.addChild(wysiwygEditor, weight = 1f)
         viewportRow.addChild(minimap)
-        addChild(viewportRow)
+        addCompositeChild(viewportRow)
+
+        rebuildSyntaxAndFolding()
     }
 
     fun getText(): String = document.getText()
 
     fun setText(text: String) {
         document.setText(text)
+        activeCompletions = emptyList()
+        completionPopover.dismiss()
+        diagnosticHoverPopover.dismiss()
         rebuildSyntaxAndFolding()
-        onTextChangedListener?.invoke(text)
+        onTextChangedListener?.invoke(document.getText())
     }
 
     fun setDiagnostics(diagnostics: List<CodeDiagnostic>) {
         diagnosticsList = diagnostics
         minimap.diagnostics = diagnostics
-        editorCanvas.requestRender()
-        minimap.requestRender()
+        wysiwygEditor.refreshDecorations()
+        refreshGutter()
+        if (hoveredDiagnostic != null && diagnostics.none { it == hoveredDiagnostic }) {
+            updateHoveredDiagnostic(null)
+        }
     }
 
     fun getDiagnostics(): List<CodeDiagnostic> = diagnosticsList
@@ -157,20 +263,29 @@ class IdeCodeEditor(
         onCursorChangedListener = listener
     }
 
+    fun setCursorPosition(position: CursorPosition, clearSelection: Boolean = true) {
+        document.setCursorPosition(position, clearSelection = clearSelection)
+        syncCursorToWysiwyg()
+        refreshGutter()
+        onCursorChangedListener?.invoke(document.primaryCursor)
+    }
+
     fun scrollToLine(lineIndex: Int) {
-        firstVisibleLine = lineIndex.coerceIn(0, (document.lineCount - 1).coerceAtLeast(0))
-        minimap.firstVisibleLine = firstVisibleLine
-        editorCanvas.requestRender()
-        minimap.requestRender()
+        val clampedDoc = lineIndex.coerceIn(0, (document.lineCount - 1).coerceAtLeast(0))
+        firstVisibleLine = clampedDoc
+        minimap.firstVisibleLine = clampedDoc
+        val blockIdx = docLineToVisibleBlock(clampedDoc)
+        wysiwygEditor.scrollToBlock(blockIdx)
+        refreshGutter()
     }
 
     fun find(query: String, ignoreCase: Boolean = false): List<TextRange> {
         searchHighlights = document.findAll(query, ignoreCase)
         searchHighlights.firstOrNull()?.let { firstMatch ->
-            document.setCursorPosition(firstMatch.normalizedStart)
+            setCursorPosition(firstMatch.normalizedStart, clearSelection = true)
             scrollToLine((firstMatch.normalizedStart.line - 3).coerceAtLeast(0))
         }
-        editorCanvas.requestRender()
+        wysiwygEditor.refreshDecorations()
         return searchHighlights
     }
 
@@ -178,8 +293,8 @@ class IdeCodeEditor(
         if (readOnly) return false
         val replaced = document.replaceNext(query, replacement, ignoreCase)
         if (replaced) {
-            rebuildSyntaxAndFolding()
             searchHighlights = document.findAll(query, ignoreCase)
+            rebuildSyntaxAndFolding()
             onTextChangedListener?.invoke(document.getText())
         }
         return replaced
@@ -189,8 +304,8 @@ class IdeCodeEditor(
         if (readOnly) return 0
         val count = document.replaceAll(query, replacement, ignoreCase)
         if (count > 0) {
-            rebuildSyntaxAndFolding()
             searchHighlights = emptyList()
+            rebuildSyntaxAndFolding()
             onTextChangedListener?.invoke(document.getText())
         }
         return count
@@ -201,7 +316,15 @@ class IdeCodeEditor(
         val prefix = document.extractWordPrefixAt(document.primaryCursor)
         activeCompletions = provider.computeCompletions(document, document.primaryCursor, prefix)
         selectedCompletionIndex = 0
-        editorCanvas.requestRender()
+        if (activeCompletions.isNotEmpty()) {
+            completionPopover.showCompletions(
+                completions = activeCompletions,
+                selected = selectedCompletionIndex,
+                anchor = wysiwygEditor
+            )
+        } else {
+            completionPopover.dismiss()
+        }
     }
 
     fun acceptSelectedCompletion(): Boolean {
@@ -212,99 +335,221 @@ class IdeCodeEditor(
         }
         document.insertTextAtCursor(item.insertText)
         activeCompletions = emptyList()
+        selectedCompletionIndex = 0
+        completionPopover.dismiss()
         rebuildSyntaxAndFolding()
         onTextChangedListener?.invoke(document.getText())
+        onCursorChangedListener?.invoke(document.primaryCursor)
         return true
     }
 
-    private fun handleKeyDown(event: KeyEvent) {
+    fun getFoldingRegions(): List<CodeFoldingRegion> = foldingRegions.toList()
+
+    fun toggleFold(startLine: Int): Boolean {
+        val fold = foldingRegions.firstOrNull { it.startLine == startLine } ?: return false
+        fold.isCollapsed = !fold.isCollapsed
+        syncBlocksToWysiwyg()
+        refreshGutter()
+        return true
+    }
+
+    fun toggleBreakpoint(lineIndex: Int): Boolean {
+        val clamped = lineIndex.coerceIn(0, (document.lineCount - 1).coerceAtLeast(0))
+        val added = if (breakpoints.add(clamped)) true else {
+            breakpoints.remove(clamped)
+            false
+        }
+        refreshGutter()
+        return added
+    }
+
+    fun getActiveCompletions(): List<CompletionItem> = activeCompletions
+
+    fun getSelectedCompletionIndex(): Int = selectedCompletionIndex
+
+    fun getHoveredDiagnostic(): CodeDiagnostic? = hoveredDiagnostic
+
+    fun dismissPopovers() {
+        activeCompletions = emptyList()
+        selectedCompletionIndex = 0
+        completionPopover.dismiss()
+        updateHoveredDiagnostic(null)
+    }
+
+    private fun wireWysiwygListeners() {
+        wysiwygEditor.onTextChanged = { _ ->
+            if (!suppressSyncFromWysiwyg) {
+                syncFromWysiwygToBuffer()
+            }
+        }
+
+        wysiwygEditor.onSelectionChanged = { sel ->
+            if (!suppressSyncFromWysiwyg) {
+                syncSelectionFromWysiwyg(sel)
+            }
+        }
+
+        wysiwygEditor.onScrollChanged = { firstVisibleBlock, _ ->
+            val docLine = visibleBlockToDocLine(firstVisibleBlock)
+            firstVisibleLine = docLine
+            minimap.firstVisibleLine = docLine
+            refreshGutter()
+        }
+
+        wysiwygEditor.onLineHover = { blockIndex, offset, _ ->
+            val docLine = visibleBlockToDocLine(blockIndex)
+            val pos = CursorPosition(docLine, offset)
+            val diag = diagnosticsList.firstOrNull { it.range.contains(pos) }
+                ?: diagnosticsList.firstOrNull {
+                    docLine in it.range.normalizedStart.line..it.range.normalizedEnd.line
+                }
+            updateHoveredDiagnostic(diag)
+        }
+
+        wysiwygEditor.onKeyInterceptor = { event ->
+            handleEditorKey(event)
+        }
+    }
+
+    private fun handleEditorKey(event: KeyEvent): Boolean {
         if (activeCompletions.isNotEmpty()) {
             when (event.key) {
                 "ArrowDown" -> {
                     selectedCompletionIndex = (selectedCompletionIndex + 1) % activeCompletions.size
-                    editorCanvas.requestRender()
-                    return
+                    completionPopover.updateSelection(selectedCompletionIndex)
+                    return true
                 }
                 "ArrowUp" -> {
                     selectedCompletionIndex = (selectedCompletionIndex - 1 + activeCompletions.size) % activeCompletions.size
-                    editorCanvas.requestRender()
-                    return
+                    completionPopover.updateSelection(selectedCompletionIndex)
+                    return true
                 }
                 "Enter", "Tab" -> {
-                    if (acceptSelectedCompletion()) return
+                    if (acceptSelectedCompletion()) return true
                 }
                 "Escape" -> {
                     activeCompletions = emptyList()
-                    editorCanvas.requestRender()
-                    return
+                    completionPopover.dismiss()
+                    return true
                 }
             }
-        }
-
-        if (event.isCommandOrCtrl && event.key.equals("z", ignoreCase = true)) {
-            if (!readOnly) {
-                if (event.shiftKey) document.redo() else document.undo()
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
-            }
-            return
         }
 
         if (event.isCommandOrCtrl && event.key == " ") {
             triggerAutocomplete()
-            return
+            return true
         }
 
-        val cur = document.primaryCursor
-        when (event.key) {
-            "ArrowLeft" -> document.setCursorPosition(CursorPosition(cur.line, (cur.column - 1).coerceAtLeast(0)))
-            "ArrowRight" -> document.setCursorPosition(CursorPosition(cur.line, cur.column + 1))
-            "ArrowUp" -> document.setCursorPosition(CursorPosition((cur.line - 1).coerceAtLeast(0), cur.column))
-            "ArrowDown" -> document.setCursorPosition(CursorPosition(cur.line + 1, cur.column))
-            "Backspace" -> if (!readOnly) {
-                document.deleteBackward()
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
+        if (readOnly) return false
+
+        if (event.key == "Enter") {
+            val cur = document.primaryCursor
+            val line = document.getLine(cur.line)
+            val col = cur.column.coerceIn(0, line.length)
+            val before = line.substring(0, col)
+            val leadingSpaces = before.takeWhile { it == ' ' || it == '\t' }
+            val extraIndent = if (before.trimEnd().endsWith("{") || before.trimEnd().endsWith(":")) {
+                " ".repeat(document.tabSize)
+            } else {
+                ""
             }
-            "Delete" -> if (!readOnly) {
-                document.deleteForward()
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
-            }
-            "Enter" -> if (!readOnly) {
-                document.insertNewLineWithAutoIndent()
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
-            }
-            "Tab" -> if (!readOnly) {
-                document.insertTextAtCursor(" ".repeat(document.tabSize))
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
-            }
-            else -> if (!readOnly && event.key.length == 1 && !event.isCommandOrCtrl) {
-                document.insertTextAtCursor(event.key)
-                rebuildSyntaxAndFolding()
-                onTextChangedListener?.invoke(document.getText())
+            wysiwygEditor.commandController.insertText("\n" + leadingSpaces + extraIndent)
+            return true
+        }
+
+        if (document.autoCloseBrackets && event.key.length == 1 && !event.isCommandOrCtrl && !event.altKey) {
+            val ch = event.key[0]
+            val closing = matchingClosingBracket(ch)
+            if (closing != null) {
+                val curPos = wysiwygEditor.caretPosition
+                wysiwygEditor.commandController.insertText("$ch$closing", coalesceKey = "bracket")
+                wysiwygEditor.setCaretPosition(
+                    WysiwygDocPosition(curPos.blockIndex, curPos.offset + 1),
+                    clearSelection = true
+                )
+                return true
             }
         }
-        onCursorChangedListener?.invoke(document.primaryCursor)
-        editorCanvas.requestRender()
+
+        return false
     }
 
-    private fun toggleBreakpointOrFold(lineIndex: Int, clickX: Float) {
-        val fold = foldingRegions.firstOrNull { it.startLine == lineIndex }
-        if (fold != null && clickX >= gutterWidthPx - 18f) {
-            fold.isCollapsed = !fold.isCollapsed
-        } else {
-            if (!breakpoints.add(lineIndex)) {
-                breakpoints.remove(lineIndex)
+    private fun syncFromWysiwygToBuffer() {
+        val rawBlocks = wysiwygEditor.document.getBlocks()
+        val cleanedLines = rawBlocks.map { block ->
+            val raw = block.toPlainText()
+            val markerIdx = raw.indexOf('\uFFFC')
+            if (markerIdx >= 0) raw.substring(0, markerIdx) else raw
+        }
+
+        val hasCollapsedFolds = foldingRegions.any { it.isCollapsed }
+        if (!hasCollapsedFolds || cleanedLines.size != visibleDocLines.size) {
+            for (region in foldingRegions) {
+                region.isCollapsed = false
             }
+            document.setText(cleanedLines.joinToString("\n"), recordUndo = true)
+        } else {
+            val mergedLines = document.getLines().toMutableList()
+            for ((blockIdx, docLine) in visibleDocLines.withIndex()) {
+                if (docLine in mergedLines.indices) {
+                    mergedLines[docLine] = cleanedLines[blockIdx]
+                }
+            }
+            document.setText(mergedLines.joinToString("\n"), recordUndo = true)
+        }
+
+        syncSelectionFromWysiwygInternal(wysiwygEditor.selection)
+
+        val lines = document.getLines()
+        cachedTokens = tokenizer.tokenizeDocument(lines)
+        refreshDetectedFoldingRegions()
+        if (!hasCollapsedFolds) {
+            visibleDocLines = lines.indices.toList()
+        }
+
+        suppressSyncToWysiwyg = true
+        try {
+            wysiwygEditor.refreshDecorations()
+            refreshGutter()
+            minimap.refreshMinimap()
+        } finally {
+            suppressSyncToWysiwyg = false
+        }
+
+        onTextChangedListener?.invoke(document.getText())
+    }
+
+    private fun syncSelectionFromWysiwyg(sel: WysiwygSelection) {
+        syncSelectionFromWysiwygInternal(sel)
+        wysiwygEditor.refreshDecorations()
+        refreshGutter()
+        onCursorChangedListener?.invoke(document.primaryCursor)
+    }
+
+    private fun syncSelectionFromWysiwygInternal(sel: WysiwygSelection) {
+        val focusDocLine = visibleBlockToDocLine(sel.focus.blockIndex)
+        val focusCol = sel.focus.offset.coerceIn(0, document.getLine(focusDocLine).length)
+        val focusPos = CursorPosition(focusDocLine, focusCol)
+        if (sel.isCollapsed) {
+            document.setCursorPosition(focusPos, clearSelection = true)
+        } else {
+            val anchorDocLine = visibleBlockToDocLine(sel.anchor.blockIndex)
+            val anchorCol = sel.anchor.offset.coerceIn(0, document.getLine(anchorDocLine).length)
+            document.setCursorPosition(focusPos, clearSelection = false)
+            document.selectionRange = TextRange(CursorPosition(anchorDocLine, anchorCol), focusPos)
         }
     }
 
     private fun rebuildSyntaxAndFolding() {
         val lines = document.getLines()
         cachedTokens = tokenizer.tokenizeDocument(lines)
+        refreshDetectedFoldingRegions()
+        syncBlocksToWysiwyg()
+        refreshGutter()
+        minimap.refreshMinimap()
+    }
+
+    private fun refreshDetectedFoldingRegions() {
         val detected = document.detectFoldingRegions()
         val previouslyCollapsed = foldingRegions.filter { it.isCollapsed }.map { it.startLine }.toSet()
         foldingRegions.clear()
@@ -312,205 +557,135 @@ class IdeCodeEditor(
             region.isCollapsed = region.startLine in previouslyCollapsed
             foldingRegions.add(region)
         }
-        editorCanvas.requestRender()
-        minimap.requestRender()
     }
 
-    fun renderEditorSurface(ctx: ImageBuffer2DContext) {
-        val w = ctx.width.toFloat().coerceAtLeast(320f)
-        val h = ctx.height.toFloat().coerceAtLeast(200f)
+    private fun syncBlocksToWysiwyg() {
+        if (suppressSyncToWysiwyg) return
 
-        // 1. Editor & Gutter backgrounds
-        ctx.setFillColor(theme.background)
-        ctx.fillRect(0f, 0f, w, h)
-        ctx.setFillColor(theme.gutterBackground)
-        ctx.fillRect(0f, 0f, gutterWidthPx, h)
-
-        ctx.setFont(fontFamily, fontSizePx)
-
-        val visibleRows = (h / lineHeightPx).toInt().coerceAtLeast(1)
-        minimap.visibleLineCount = visibleRows
-
-        val matchedBracket = document.findMatchingBracket(document.primaryCursor)
-
-        var visualRow = 0
-        var docLine = firstVisibleLine
-        while (docLine < document.lineCount && visualRow < visibleRows) {
-            if (foldingRegions.any { it.containsHiddenLine(docLine) }) {
-                docLine++
-                continue
+        val lineCount = document.lineCount
+        val visible = ArrayList<Int>(lineCount)
+        for (lineIdx in 0 until lineCount) {
+            if (foldingRegions.none { it.containsHiddenLine(lineIdx) }) {
+                visible.add(lineIdx)
             }
+        }
+        visibleDocLines = if (visible.isEmpty()) listOf(0) else visible
 
-            val rowTop = visualRow * lineHeightPx
-            val baselineY = rowTop + lineHeightPx * 0.76f
-
-            // Active line highlight
-            if (docLine == document.primaryCursor.line) {
-                ctx.setFillColor(theme.activeLineBackground)
-                ctx.fillRect(gutterWidthPx, rowTop, w - gutterWidthPx, lineHeightPx)
-            }
-
-            // Selection highlight on this line
-            document.selectionRange?.let { sel ->
-                val s = sel.normalizedStart
-                val e = sel.normalizedEnd
-                if (docLine in s.line..e.line && !sel.isEmpty) {
-                    val startCol = if (docLine == s.line) s.column else 0
-                    val endCol = if (docLine == e.line) e.column else document.getLine(docLine).length
-                    val selX = gutterWidthPx + 8f + startCol * charWidthPx - horizontalScrollPx
-                    val selW = ((endCol - startCol).coerceAtLeast(1)) * charWidthPx
-                    ctx.setFillColor(theme.selectionBackground)
-                    ctx.fillRect(selX, rowTop, selW, lineHeightPx)
+        val collapsedByStart = foldingRegions.filter { it.isCollapsed }.associateBy { it.startLine }
+        val blocks = ArrayList<WysiwygBlock>(visibleDocLines.size)
+        for (docLine in visibleDocLines) {
+            val lineText = document.getLine(docLine)
+            val fold = collapsedByStart[docLine]
+            val runs = buildList<WysiwygInlineNode> {
+                if (lineText.isNotEmpty()) {
+                    add(WysiwygTextRun(lineText))
+                }
+                if (fold != null) {
+                    val chip = StyledButton(
+                        text = fold.placeholder,
+                        type = BootstrapType.NONE,
+                        size = BootstrapSize.SM,
+                        styledClassPrefix = "code-fold-chip"
+                    ).apply {
+                        addClass("code-fold-chip")
+                        tooltipText = "Expand ${fold.endLine - fold.startLine} hidden lines"
+                        style.color = theme.gutterText
+                        style.backgroundColor = theme.activeLineBackground
+                        setOnClick {
+                            toggleFold(docLine)
+                        }
+                    }
+                    add(
+                        WysiwygInlineComponent(
+                            slotKey = "fold-$docLine",
+                            component = chip,
+                            plainTextFallback = "\uFFFC"
+                        )
+                    )
                 }
             }
-
-            // Breakpoint indicator
-            if (docLine in breakpoints) {
-                ctx.setFillColor(theme.errorSquiggle)
-                ctx.beginPath()
-                ctx.arc(10f, rowTop + lineHeightPx * 0.5f, 4.5f, 0f, 6.283185f)
-                ctx.fill()
-            }
-
-            // Line number & fold indicator
-            ctx.setFillColor(theme.gutterText)
-            ctx.fillText((docLine + 1).toString(), 20f, baselineY)
-            val foldRegion = foldingRegions.firstOrNull { it.startLine == docLine }
-            if (foldRegion != null) {
-                ctx.fillText(if (foldRegion.isCollapsed) "▸" else "▾", gutterWidthPx - 14f, baselineY)
-            }
-
-            // Syntax-highlighted tokens
-            val lineTokens = cachedTokens.getOrElse(docLine) { emptyList() }
-            for (token in lineTokens) {
-                if (token.type == SyntaxTokenType.WHITESPACE) continue
-                ctx.setFillColor(theme.colorForToken(token.type))
-                val x = gutterWidthPx + 8f + token.startColumn * charWidthPx - horizontalScrollPx
-                ctx.fillText(token.text, x, baselineY)
-            }
-
-            // Folded placeholder pill
-            if (foldRegion != null && foldRegion.isCollapsed) {
-                val endX = gutterWidthPx + 12f + document.getLine(docLine).length * charWidthPx
-                ctx.setStrokeColor(theme.gutterText)
-                ctx.strokeRect(endX, rowTop + 2f, 28f, lineHeightPx - 4f)
-                ctx.setFillColor(theme.gutterText)
-                ctx.fillText(foldRegion.placeholder, endX + 4f, baselineY)
-            }
-
-            // Bracket match box
-            if (matchedBracket != null && matchedBracket.line == docLine) {
-                val bx = gutterWidthPx + 8f + matchedBracket.column * charWidthPx - horizontalScrollPx
-                ctx.setStrokeColor(theme.bracketMatchBorder)
-                ctx.setLineWidth(1.2f)
-                ctx.strokeRect(bx, rowTop + 1f, charWidthPx, lineHeightPx - 2f)
-            }
-
-            // Diagnostic squiggles on this line
-            for (diag in diagnosticsList) {
-                val ds = diag.range.normalizedStart
-                val de = diag.range.normalizedEnd
-                if (docLine in ds.line..de.line) {
-                    val startCol = if (docLine == ds.line) ds.column else 0
-                    val endCol = if (docLine == de.line) de.column else document.getLine(docLine).length
-                    val sx = gutterWidthPx + 8f + startCol * charWidthPx - horizontalScrollPx
-                    val sw = ((endCol - startCol).coerceAtLeast(1)) * charWidthPx
-                    drawSquiggleUnderline(ctx, sx, rowTop + lineHeightPx - 2f, sw, theme.colorForDiagnostic(diag.severity))
-                }
-            }
-
-            // Primary Caret
-            if (docLine == document.primaryCursor.line) {
-                val caretX = gutterWidthPx + 8f + document.primaryCursor.column * charWidthPx - horizontalScrollPx
-                ctx.setFillColor(theme.caretColor)
-                ctx.fillRect(caretX, rowTop + 2f, 2f, lineHeightPx - 4f)
-            }
-
-            visualRow++
-            docLine++
+            blocks.add(WysiwygParagraphBlock(id = "code-line-$docLine", runs = runs))
         }
 
-        // Hover Diagnostic Popover
-        hoveredDiagnostic?.let { diag ->
-            val popX = (gutterWidthPx + 24f).coerceAtMost(w - 260f)
-            val popY = 12f
-            ctx.setFillColor(theme.gutterBackground)
-            ctx.fillRect(popX, popY, 250f, 28f)
-            ctx.setStrokeColor(theme.colorForDiagnostic(diag.severity))
-            ctx.strokeRect(popX, popY, 250f, 28f)
-            ctx.setFillColor(theme.caretColor)
-            ctx.fillText("[${diag.severity.name}] ${diag.message}", popX + 8f, popY + 18f)
-        }
-
-        // Autocomplete / IntelliSense Popup
-        if (activeCompletions.isNotEmpty()) {
-            val popupX = (gutterWidthPx + 8f + document.primaryCursor.column * charWidthPx).coerceAtMost(w - 220f)
-            val popupY = ((document.primaryCursor.line - firstVisibleLine + 1) * lineHeightPx).coerceIn(20f, h - 140f)
-            val maxItems = activeCompletions.size.coerceAtMost(6)
-            val popupH = maxItems * 22f + 6f
-            ctx.setFillColor(theme.gutterBackground)
-            ctx.fillRect(popupX, popupY, 210f, popupH)
-            ctx.setStrokeColor(theme.bracketMatchBorder)
-            ctx.strokeRect(popupX, popupY, 210f, popupH)
-            for (idx in 0 until maxItems) {
-                val item = activeCompletions[idx]
-                val iy = popupY + 3f + idx * 22f
-                if (idx == selectedCompletionIndex) {
-                    ctx.setFillColor(theme.selectionBackground)
-                    ctx.fillRect(popupX + 1f, iy, 208f, 20f)
-                }
-                ctx.setFillColor(theme.colorForToken(SyntaxTokenType.KEYWORD))
-                ctx.fillText(item.kind.badgeChar, popupX + 6f, iy + 15f)
-                ctx.setFillColor(theme.caretColor)
-                ctx.fillText(item.label, popupX + 24f, iy + 15f)
-            }
+        val mappedSelection = mapBufferSelectionToWysiwyg()
+        suppressSyncFromWysiwyg = true
+        try {
+            wysiwygEditor.document.applyTransaction(
+                WysiwygTransaction.ReplaceBlocks(blocks = blocks, selection = mappedSelection),
+                recordUndo = false
+            )
+            wysiwygEditor.refreshDecorations()
+        } finally {
+            suppressSyncFromWysiwyg = false
         }
     }
 
-    private fun drawSquiggleUnderline(
-        ctx: ImageBuffer2DContext,
-        startX: Float,
-        y: Float,
-        width: Float,
-        color: RgbaColor
-    ) {
-        ctx.setStrokeColor(color)
-        ctx.setLineWidth(1.3f)
-        ctx.beginPath()
-        var x = startX
-        val endX = startX + width
-        var up = true
-        ctx.moveTo(x, y)
-        while (x < endX) {
-            x += 3f
-            val wy = if (up) y - 2f else y + 1.5f
-            ctx.lineTo(x.coerceAtMost(endX), wy)
-            up = !up
+    private fun syncCursorToWysiwyg() {
+        suppressSyncFromWysiwyg = true
+        try {
+            wysiwygEditor.setSelectionRange(mapBufferSelectionToWysiwyg())
+            wysiwygEditor.refreshDecorations()
+        } finally {
+            suppressSyncFromWysiwyg = false
         }
-        ctx.stroke()
     }
 
-    private fun yToDocumentLine(y: Float): Int {
-        val targetVisualRow = (y / lineHeightPx).toInt().coerceAtLeast(0)
-        var visualRow = 0
-        var docLine = firstVisibleLine
-        while (docLine < document.lineCount) {
-            if (!foldingRegions.any { it.containsHiddenLine(docLine) }) {
-                if (visualRow == targetVisualRow) return docLine
-                visualRow++
-            }
-            docLine++
+    private fun mapBufferSelectionToWysiwyg(): WysiwygSelection {
+        val focusBlock = docLineToVisibleBlock(document.primaryCursor.line)
+        val focusLen = document.getLine(visibleBlockToDocLine(focusBlock)).length
+        val focusPos = WysiwygDocPosition(focusBlock, document.primaryCursor.column.coerceIn(0, focusLen))
+        val selRange = document.selectionRange
+        if (selRange == null || selRange.isEmpty) {
+            return WysiwygSelection.collapsed(focusPos)
         }
-        return (document.lineCount - 1).coerceAtLeast(0)
+        val anchorBlock = docLineToVisibleBlock(selRange.start.line)
+        val anchorLen = document.getLine(visibleBlockToDocLine(anchorBlock)).length
+        val anchorPos = WysiwygDocPosition(anchorBlock, selRange.start.column.coerceIn(0, anchorLen))
+        return WysiwygSelection(anchor = anchorPos, focus = focusPos)
     }
 
-    private fun pointerToCursorPosition(x: Float, y: Float): CursorPosition {
-        val lineIdx = yToDocumentLine(y)
-        val lineText = document.getLine(lineIdx)
-        val col = (((x - gutterWidthPx - 8f + horizontalScrollPx) / charWidthPx) + 0.35f)
-            .toInt()
-            .coerceIn(0, lineText.length)
-        return CursorPosition(lineIdx, col)
+    private fun visibleBlockToDocLine(blockIndex: Int): Int {
+        if (visibleDocLines.isEmpty()) return blockIndex.coerceIn(0, (document.lineCount - 1).coerceAtLeast(0))
+        return visibleDocLines[blockIndex.coerceIn(0, visibleDocLines.lastIndex)]
+    }
+
+    private fun docLineToVisibleBlock(docLine: Int): Int {
+        if (visibleDocLines.isEmpty()) return 0
+        val exact = visibleDocLines.indexOf(docLine)
+        if (exact >= 0) return exact
+        val preceding = visibleDocLines.indexOfLast { it <= docLine }
+        return if (preceding >= 0) preceding else 0
+    }
+
+    private fun refreshGutter() {
+        val visibleStartIdx = docLineToVisibleBlock(firstVisibleLine)
+        gutterColumn.updateGutter(
+            visibleDocLines = visibleDocLines,
+            activeLine = document.primaryCursor.line,
+            breakpoints = breakpoints,
+            foldingRegions = foldingRegions,
+            diagnostics = diagnosticsList,
+            firstVisibleIndex = visibleStartIdx
+        )
+    }
+
+    private fun updateHoveredDiagnostic(diagnostic: CodeDiagnostic?) {
+        if (hoveredDiagnostic == diagnostic) return
+        hoveredDiagnostic = diagnostic
+        if (diagnostic != null) {
+            diagnosticHoverPopover.showDiagnostic(diagnostic, anchor = wysiwygEditor)
+        } else {
+            diagnosticHoverPopover.dismiss()
+        }
+    }
+
+    private fun matchingClosingBracket(ch: Char): Char? = when (ch) {
+        '(' -> ')'
+        '[' -> ']'
+        '{' -> '}'
+        '"' -> '"'
+        '\'' -> '\''
+        else -> null
     }
 
     private fun defaultCompletionProvider(): CodeCompletionProvider =

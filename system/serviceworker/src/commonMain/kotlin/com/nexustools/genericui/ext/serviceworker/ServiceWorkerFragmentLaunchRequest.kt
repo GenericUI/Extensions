@@ -1,7 +1,7 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.FragmentBundle
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * Cross-platform descriptor used by a [ServiceWorker] and platform hosts to start or focus
@@ -15,24 +15,24 @@ data class ServiceWorkerFragmentLaunchRequest(
     val clearTask: Boolean = false,
     val bringToFront: Boolean = true
 ) {
-    internal fun toControlPayloadElement(): PreferenceElement {
-        val map = linkedMapOf<String, PreferenceElement>(
-            "fragmentId" to PreferenceElement.ofString(fragmentId),
-            "openAdditionalWindow" to PreferenceElement.ofBoolean(openAdditionalWindow),
-            "clearTask" to PreferenceElement.ofBoolean(clearTask),
-            "bringToFront" to PreferenceElement.ofBoolean(bringToFront)
+    internal fun toControlPayloadElement(): BinaryValue {
+        val map = linkedMapOf<String, BinaryValue>(
+            "fragmentId" to BinaryValue.ofString(fragmentId),
+            "openAdditionalWindow" to BinaryValue.ofBoolean(openAdditionalWindow),
+            "clearTask" to BinaryValue.ofBoolean(clearTask),
+            "bringToFront" to BinaryValue.ofBoolean(bringToFront)
         )
         if (!route.isNullOrBlank()) {
-            map["route"] = PreferenceElement.ofString(route)
+            map["route"] = BinaryValue.ofString(route)
         }
         if (arguments != null && arguments.keys().isNotEmpty()) {
-            map["argumentsB64"] = PreferenceElement.ofString(arguments.toBase64Url())
+            map["argumentsB64"] = BinaryValue.ofString(arguments.toBase64Url())
         }
-        return PreferenceElement.ofObject(map)
+        return BinaryValue.ofObject(map)
     }
 
     internal companion object {
-        fun fromControlPayloadElement(elem: PreferenceElement): ServiceWorkerFragmentLaunchRequest? {
+        fun fromControlPayloadElement(elem: BinaryValue): ServiceWorkerFragmentLaunchRequest? {
             if (elem.isNull || (!elem.isObject && !elem.isMap)) return null
             val fragmentId = elem["fragmentId"]?.asString()?.trim().orEmpty()
             val route = elem["route"]?.asString()?.trim()?.takeIf { it.isNotEmpty() }
@@ -58,17 +58,17 @@ data class ServiceWorkerFragmentLaunchRequest(
             )
         }
 
-        fun encodeCloseControlPayload(fragmentId: String, instanceId: String? = null): PreferenceElement {
-            val map = linkedMapOf<String, PreferenceElement>(
-                "fragmentId" to PreferenceElement.ofString(fragmentId)
+        fun encodeCloseControlPayload(fragmentId: String, instanceId: String? = null): BinaryValue {
+            val map = linkedMapOf<String, BinaryValue>(
+                "fragmentId" to BinaryValue.ofString(fragmentId)
             )
             if (!instanceId.isNullOrBlank()) {
-                map["instanceId"] = PreferenceElement.ofString(instanceId)
+                map["instanceId"] = BinaryValue.ofString(instanceId)
             }
-            return PreferenceElement.ofObject(map)
+            return BinaryValue.ofObject(map)
         }
 
-        fun decodeCloseControlPayload(elem: PreferenceElement): Pair<String, String?>? {
+        fun decodeCloseControlPayload(elem: BinaryValue): Pair<String, String?>? {
             if (elem.isNull) return null
             if (elem.isString) {
                 val fid = elem.asString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -84,18 +84,18 @@ data class ServiceWorkerFragmentLaunchRequest(
             fragmentId: String,
             instanceId: String,
             route: String? = null
-        ): PreferenceElement {
-            val map = linkedMapOf<String, PreferenceElement>(
-                "fragmentId" to PreferenceElement.ofString(fragmentId),
-                "instanceId" to PreferenceElement.ofString(instanceId)
+        ): BinaryValue {
+            val map = linkedMapOf<String, BinaryValue>(
+                "fragmentId" to BinaryValue.ofString(fragmentId),
+                "instanceId" to BinaryValue.ofString(instanceId)
             )
             if (!route.isNullOrBlank()) {
-                map["route"] = PreferenceElement.ofString(route)
+                map["route"] = BinaryValue.ofString(route)
             }
-            return PreferenceElement.ofObject(map)
+            return BinaryValue.ofObject(map)
         }
 
-        fun decodeMountControlPayload(elem: PreferenceElement): Triple<String, String, String?>? {
+        fun decodeMountControlPayload(elem: BinaryValue): Triple<String, String, String?>? {
             if (elem.isNull || (!elem.isObject && !elem.isMap)) return null
             val fragmentId = elem["fragmentId"]?.asString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val instanceId = elem["instanceId"]?.asString()?.trim().orEmpty()

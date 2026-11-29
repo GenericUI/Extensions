@@ -8,16 +8,15 @@ import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.web.WebCanvas3DImpl
 import com.nexustools.genericui.web.WebGLContextImpl
 import com.nexustools.genericui.web.WebScrollCanvas3DImpl
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebScrollCanvas3DTest {
+@JestSuite
+val webScrollCanvas3DSuite: JestSuiteNode = jestSuite("WebScrollCanvas3DTest") {
 
-    @Test
-    fun testWebScrollCanvas3DDomStructureAndSimulatedScrolling() {
+    it("testWebScrollCanvas3DDomStructureAndSimulatedScrolling") {
+
         WebCanvas3DProvider.install()
 
         val impl = Canvas3DExtension.createScrollCanvas3DNative(
@@ -28,27 +27,27 @@ class WebScrollCanvas3DTest {
             backend = GpuBackendType.OPENGL_ES
         ) as WebScrollCanvas3DImpl
 
-        assertTrue(impl.isWebScrollContainer)
+        expect(impl.isWebScrollContainer).toBe(true)
         val rootEl = impl.nativeWidget
-        assertEquals("genericui:scrollcanvas3d", rootEl.tagName)
-        assertEquals("relative", rootEl.style["position"])
-        assertEquals("auto", rootEl.style["overflow"])
+        expect(rootEl.tagName).toEqual("genericui:scrollcanvas3d")
+        expect(rootEl.style["position"]).toEqual("relative")
+        expect(rootEl.style["overflow"]).toEqual("auto")
 
-        assertEquals(2, rootEl.children.size)
+        expect(rootEl.children.size).toEqual(2)
         val sizerDiv = impl.contentSizerDiv
         val canvasEl = impl.canvasElement
-        assertEquals("div", sizerDiv.tagName)
-        assertEquals("4000px", sizerDiv.style["width"])
-        assertEquals("3000px", sizerDiv.style["height"])
+        expect(sizerDiv.tagName).toEqual("div")
+        expect(sizerDiv.style["width"]).toEqual("4000px")
+        expect(sizerDiv.style["height"]).toEqual("3000px")
 
-        assertEquals("canvas", canvasEl.tagName)
-        assertEquals("absolute", canvasEl.style["position"])
-        assertEquals("0", canvasEl.style["left"])
-        assertEquals("0", canvasEl.style["top"])
-        assertEquals("0", canvasEl.style["width"])
-        assertEquals("0", canvasEl.style["height"])
-        assertEquals("640", canvasEl.getAttribute("width"))
-        assertEquals("480", canvasEl.getAttribute("height"))
+        expect(canvasEl.tagName).toEqual("canvas")
+        expect(canvasEl.style["position"]).toEqual("absolute")
+        expect(canvasEl.style["left"]).toEqual("0")
+        expect(canvasEl.style["top"]).toEqual("0")
+        expect(canvasEl.style["width"]).toEqual("0")
+        expect(canvasEl.style["height"]).toEqual("0")
+        expect(canvasEl.getAttribute("width")).toEqual("640")
+        expect(canvasEl.getAttribute("height")).toEqual("480")
 
         val scrollCanvas = ScrollCanvas3D(
             viewportWidth = 640,
@@ -70,37 +69,39 @@ class WebScrollCanvas3DTest {
         rootEl.scrollTop = 768.0
         rootEl.dispatchEvent("scroll")
 
-        assertEquals(512, scrollCanvas.scrollX)
-        assertEquals(768, scrollCanvas.scrollY)
-        assertEquals(512, notifiedX)
-        assertEquals(768, notifiedY)
+        expect(scrollCanvas.scrollX).toEqual(512)
+        expect(scrollCanvas.scrollY).toEqual(768)
+        expect(notifiedX).toEqual(512)
+        expect(notifiedY).toEqual(768)
 
         scrollCanvas.scrollTo(1024, 1536)
-        assertEquals(1024.0, rootEl.scrollLeft)
-        assertEquals(1536.0, rootEl.scrollTop)
+        expect(rootEl.scrollLeft).toEqual(1024.0)
+        expect(rootEl.scrollTop).toEqual(1536.0)
+
     }
 
-    @Test
-    fun testWebCanvas3DProviderAndWebGl2ContextCreation() {
+
+    it("testWebCanvas3DProviderAndWebGl2ContextCreation") {
+
         WebCanvas3DProvider.install(enableWebGpu = false, enableWebGl2 = true)
 
-        assertFalse(Canvas3D.detectSupport(GpuBackendType.VULKAN).hardwareAvailable)
-        assertTrue(Canvas3D.detectSupport(GpuBackendType.OPENGL_ES).hardwareAvailable)
+        expect(Canvas3D.detectSupport(GpuBackendType.VULKAN).hardwareAvailable).toBe(false)
+        expect(Canvas3D.detectSupport(GpuBackendType.OPENGL_ES).hardwareAvailable).toBe(true)
 
         val glContext = WebCanvas3DProvider.createContext(
             backend = GpuBackendType.OPENGL_ES,
             width = 512,
             height = 384
         )
-        assertTrue(glContext is WebGLContextImpl)
+        expect(glContext is WebGLContextImpl).toBe(true)
 
         val canvasImpl = WebCanvas3DImpl(
             activeBackend = GpuBackendType.OPENGL_ES,
             initialWidth = 512,
             initialHeight = 384
         )
-        assertNotNull(canvasImpl.glContext)
-        assertEquals("webgl2", canvasImpl.nativeWidget.getAttribute("data-context"))
+        expect(canvasImpl.glContext).toBeNotNull()
+        expect(canvasImpl.nativeWidget.getAttribute("data-context")).toEqual("webgl2")
 
         var resizedW = 0
         var resizedH = 0
@@ -120,13 +121,14 @@ class WebScrollCanvas3DTest {
         canvasImpl.nativeWidget.clientHeight = 576
         canvasImpl.stepRequestAnimationFrame(16.0)
 
-        assertEquals(1, renderFrames)
-        assertEquals(1024, resizedW)
-        assertEquals(576, resizedH)
-        assertEquals(1024, canvasImpl.getSurfaceWidth())
-        assertEquals(576, canvasImpl.getSurfaceHeight())
+        expect(renderFrames).toEqual(1)
+        expect(resizedW).toEqual(1024)
+        expect(resizedH).toEqual(576)
+        expect(canvasImpl.getSurfaceWidth()).toEqual(1024)
+        expect(canvasImpl.getSurfaceHeight()).toEqual(576)
 
         canvasImpl.dispose()
         WebCanvas3DProvider.install()
+
     }
 }

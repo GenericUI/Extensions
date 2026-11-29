@@ -49,16 +49,6 @@ import platform.windows.WM_SYSKEYDOWN
 import platform.windows.WPARAM
 import kotlin.math.roundToLong
 
-private typealias WinSessionCoInitializeExFn = CFunction<(COpaquePointer?, UInt) -> HRESULT>
-private typealias WinSessionCoCreateInstanceFn = CFunction<
-    (COpaquePointer?, COpaquePointer?, UInt, COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT
->
-private typealias WinSessionComReleaseFn = CFunction<(COpaquePointer?) -> ULONG>
-private typealias WinSessionComHrInitFn = CFunction<(COpaquePointer?) -> HRESULT>
-private typealias WinSessionComSetProgressValueFn = CFunction<(COpaquePointer?, HWND?, ULONGLONG, ULONGLONG) -> HRESULT>
-private typealias WinSessionComSetProgressStateFn = CFunction<(COpaquePointer?, HWND?, Int) -> HRESULT>
-private typealias WinSessionComSetTooltipFn = CFunction<(COpaquePointer?, HWND?, CPointer<UShortVar>?) -> HRESULT>
-
 private val activeWinMediaSessionBridges = mutableListOf<DesktopMediaSessionPlatformBridge>()
 private var winMediaSessionKeyHook: HHOOK? = null
 
@@ -234,8 +224,11 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
     private fun ensureTaskbarListCom() {
         if (taskbarList3Ptr != null) return
         val ole32 = LoadLibraryW("ole32.dll") ?: return
-        val coInit = GetProcAddress(ole32, "CoInitializeEx")?.reinterpret<WinSessionCoInitializeExFn>()
-        val coCreate = GetProcAddress(ole32, "CoCreateInstance")?.reinterpret<WinSessionCoCreateInstanceFn>() ?: return
+        val coInit = GetProcAddress(ole32, "CoInitializeEx")
+            ?.reinterpret<CFunction<(COpaquePointer?, UInt) -> HRESULT>>()
+        val coCreate = GetProcAddress(ole32, "CoCreateInstance")
+            ?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?, UInt, COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+            ?: return
         memScoped {
             coInit?.invoke(null, COINIT_APARTMENTTHREADED)
             val clsid = allocArray<ByteVar>(16)
@@ -247,11 +240,11 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
             val created = outPtr.value
             if (hr >= 0 && created != null) {
                 val vtable = created.reinterpret<CPointerVar<CPointerVar<COpaque>>>().pointed.value
-                val hrInit = vtable?.let { (it + 3)!!.pointed.value?.reinterpret<WinSessionComHrInitFn>() }
+                val hrInit = vtable?.let { (it + 3)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?) -> HRESULT>>() }
                 if ((hrInit?.invoke(created) ?: -1) >= 0) {
                     taskbarList3Ptr = created
                 } else {
-                    val rel = vtable?.let { (it + 2)!!.pointed.value?.reinterpret<WinSessionComReleaseFn>() }
+                    val rel = vtable?.let { (it + 2)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?) -> ULONG>>() }
                     rel?.invoke(created)
                 }
             }
@@ -283,13 +276,13 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
                 val wide = allocArray<UShortVar>(tooltip.length + 1)
                 for (i in tooltip.indices) wide[i] = tooltip[i].code.toUShort()
                 wide[tooltip.length] = 0u
-                (vtable + 19)!!.pointed.value?.reinterpret<WinSessionComSetTooltipFn>()?.invoke(comPtr, hwnd, wide)
+                (vtable + 19)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?, HWND?, CPointer<UShortVar>?) -> HRESULT>>()?.invoke(comPtr, hwnd, wide)
             }
-            (vtable + 10)!!.pointed.value?.reinterpret<WinSessionComSetProgressStateFn>()?.invoke(comPtr, hwnd, stateFlag)
+            (vtable + 10)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?, HWND?, Int) -> HRESULT>>()?.invoke(comPtr, hwnd, stateFlag)
             if (durationSec > 0.0) {
                 val posMs = (positionSec * 1000.0).roundToLong().coerceAtLeast(0L).toULong()
                 val durMs = (durationSec * 1000.0).roundToLong().coerceAtLeast(1L).toULong()
-                (vtable + 9)!!.pointed.value?.reinterpret<WinSessionComSetProgressValueFn>()?.invoke(comPtr, hwnd, posMs, durMs)
+                (vtable + 9)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?, HWND?, ULONGLONG, ULONGLONG) -> HRESULT>>()?.invoke(comPtr, hwnd, posMs, durMs)
             }
         }
     }
@@ -303,7 +296,7 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
         taskbarList3Ptr = null
         if (comPtr != null) {
             val vtable = comPtr.reinterpret<CPointerVar<CPointerVar<COpaque>>>().pointed.value
-            val releaseFn = vtable?.let { (it + 2)?.pointed?.value?.reinterpret<WinSessionComReleaseFn>() }
+            val releaseFn = vtable?.let { (it + 2)?.pointed?.value?.reinterpret<CFunction<(COpaquePointer?) -> ULONG>>() }
             releaseFn?.invoke(comPtr)
         }
         onPlay = null

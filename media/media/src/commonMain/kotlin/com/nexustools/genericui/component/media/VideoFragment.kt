@@ -533,8 +533,8 @@ open class VideoFragment(
         if (attrW != null && attrH != null && attrW > 0 && attrH > 0) {
             return attrW to attrH
         }
-        val wPx = videoPlayer.widthPx
-        val hPx = videoPlayer.heightPx
+        val wPx = videoPlayer.style.width?.resolvePx()?.let { kotlin.math.round(it).toInt() }
+        val hPx = videoPlayer.style.height?.resolvePx()?.let { kotlin.math.round(it).toInt() }
         if (wPx != null && hPx != null && wPx > 0 && hPx > 0) {
             return wPx to hPx
         }

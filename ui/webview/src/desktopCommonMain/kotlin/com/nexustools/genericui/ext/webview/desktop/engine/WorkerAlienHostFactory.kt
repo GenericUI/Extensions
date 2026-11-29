@@ -34,7 +34,6 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 import com.nexustools.genericui.nativeimpl.form.StyledTextInputNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
@@ -44,10 +43,6 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.TcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.UdpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
 import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ApplicationNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
@@ -71,13 +66,14 @@ import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
 import com.nexustools.genericui.resources.ResourceResolverNativeImpl
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
+import com.nexustools.knode.loop.KNodeEventLoop
 
 /**
  * Headless [NativeFactory] installed inside each isolated WebView worker OS process.
  *
  * Delegates all visual widget creation to [AlienFactory], installs Alien + companion extensions
- * (`svg`, `canvas2d`, `canvas3d`, `media`), and routes I/O, image codecs, and networking
- * through [WorkerPlatformServices] without creating any GUI toolkit window.
+ * (`svg`, `canvas2d`, `canvas3d`, `media`), configures KNode runtime services, and routes
+ * codecs/UI dispatchers through [WorkerPlatformServices] without creating any GUI toolkit window.
  */
 class WorkerAlienHostFactory : NativeFactory {
     override val backendTarget: BackendTarget = WorkerPlatformServices.backendTarget
@@ -91,6 +87,7 @@ class WorkerAlienHostFactory : NativeFactory {
     private val alienDelegate: AlienFactory = AlienFactory(this)
 
     init {
+        configureKNodeRuntime()
         SystemAlienBootstrap.install()
         AlienExtension.useSystemCanvasRenderer()
         SvgAlienExtension.register()
@@ -103,8 +100,9 @@ class WorkerAlienHostFactory : NativeFactory {
         GenericUI.activeFactory = this
     }
 
-    override fun supportsTcp(): Boolean = true
-    override fun supportsUdp(): Boolean = true
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        WorkerPlatformServices.configureKNodeRuntime(eventLoop)
+    }
 
     override fun createApplication(): ApplicationNativeImpl<*> =
         throw UnsupportedOperationException("Headless WebView worker does not instantiate Application")
@@ -182,12 +180,7 @@ class WorkerAlienHostFactory : NativeFactory {
         WorkerPlatformServices.createConfigDirectory(appName, subdirectory)
     override fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =
         WorkerPlatformServices.createCacheDirectory(appName, subdirectory)
-    override fun createFileSystem(): FileSystemNativeImpl = WorkerPlatformServices.createFileSystem()
     override fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         WorkerPlatformServices.createDatabase(databaseName, filePath, version)
     override fun createResourceResolver(): ResourceResolverNativeImpl = WorkerPlatformServices.createResourceResolver()
-    override fun createTcpSocket(): TcpSocketNativeImpl = WorkerPlatformServices.createTcpSocket()
-    override fun createUdpSocket(): UdpSocketNativeImpl = WorkerPlatformServices.createUdpSocket()
-    override fun createHttpClient(): HttpClientNativeImpl = WorkerPlatformServices.createHttpClient()
-    override fun createWebSocket(): WebSocketNativeImpl = WorkerPlatformServices.createWebSocket()
 }

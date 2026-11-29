@@ -63,259 +63,254 @@ import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Canvas3DAlienExtensionTest {
+private class TestHostNativeFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendName: String = "test-host-os"
 
-    private class TestHostNativeFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Windows
-        override val backendName: String = "test-host-os"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
+    override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
+    override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
+        delegate.createStyledContainer(classPrefix, tagName)
+    override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
+        delegate.createStyledComponent(classPrefix, tagName)
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
+        object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
+            private var txt = ""
+            private var icn: String? = null
+            override fun setText(text: String) { txt = text }
+            override fun getText(): String = txt
+            override fun setIcon(icon: String?) { icn = icon }
+            override fun getIcon(): String? = icn
+        }
+    override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
+        delegate.createStyledButton(classPrefix)
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
+        delegate.createCheckbox(switchStyle, radioStyle)
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+private class MockHardwareGlContext(
+    width: Int,
+    height: Int
+) : GLContext {
+    override val contextInfo: GLContextInfo = GLContextInfo(
+        backend = GLBackendKind.ANGLE_D3D11,
+        version = GLContextVersion.ES_3_0,
+        shadingLanguage = GLShadingLanguage.GLSL_ES_300,
+        acceleration = GpuAcceleration.HARDWARE,
+        renderer = "Mock Hardware GL Driver",
+        vendor = "Test"
+    )
 
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
-        override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
-        override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
-            delegate.createStyledContainer(classPrefix, tagName)
-        override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
-            delegate.createStyledComponent(classPrefix, tagName)
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
-            object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
-                private var txt = ""
-                private var icn: String? = null
-                override fun setText(text: String) { txt = text }
-                override fun getText(): String = txt
-                override fun setIcon(icon: String?) { icn = icon }
-                override fun getIcon(): String? = icn
-            }
-        override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
-            delegate.createStyledButton(classPrefix)
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
-            delegate.createCheckbox(switchStyle, radioStyle)
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
-    }
+    var createdFbos: Int = 0
+        private set
+    var attachedFboColor: Boolean = false
+        private set
+    var attachedFboDepth: Boolean = false
+        private set
+    var lastReadFboId: Int? = null
+        private set
+    var boundDrawFboId: Int? = null
+        private set
 
-    private class MockHardwareGlContext(
-        width: Int,
-        height: Int
-    ) : GLContext {
-        override val contextInfo: GLContextInfo = GLContextInfo(
-            backend = GLBackendKind.ANGLE_D3D11,
-            version = GLContextVersion.ES_3_0,
-            shadingLanguage = GLShadingLanguage.GLSL_ES_300,
-            acceleration = GpuAcceleration.HARDWARE,
-            renderer = "Mock Hardware GL Driver",
-            vendor = "Test"
+    private val texPixels = mutableMapOf<Int, ByteArray>()
+    private val texSizes = mutableMapOf<Int, Pair<Int, Int>>()
+    private val fboColorTex = mutableMapOf<Int, Int>()
+    private var nextId = 1
+    private var boundTexId: Int? = null
+    private var boundReadFboId: Int? = null
+    private var clearRgba = byteArrayOf(0, 0, 0, -1)
+
+    override fun viewport(x: Int, y: Int, width: Int, height: Int) {}
+    override fun scissor(x: Int, y: Int, width: Int, height: Int) {}
+    override fun clearColor(r: Float, g: Float, b: Float, a: Float) {
+        clearRgba = byteArrayOf(
+            (r * 255f).toInt().coerceIn(0, 255).toByte(),
+            (g * 255f).toInt().coerceIn(0, 255).toByte(),
+            (b * 255f).toInt().coerceIn(0, 255).toByte(),
+            (a * 255f).toInt().coerceIn(0, 255).toByte()
         )
-
-        var createdFbos: Int = 0
-            private set
-        var attachedFboColor: Boolean = false
-            private set
-        var attachedFboDepth: Boolean = false
-            private set
-        var lastReadFboId: Int? = null
-            private set
-        var boundDrawFboId: Int? = null
-            private set
-
-        private val texPixels = mutableMapOf<Int, ByteArray>()
-        private val texSizes = mutableMapOf<Int, Pair<Int, Int>>()
-        private val fboColorTex = mutableMapOf<Int, Int>()
-        private var nextId = 1
-        private var boundTexId: Int? = null
-        private var boundReadFboId: Int? = null
-        private var clearRgba = byteArrayOf(0, 0, 0, -1)
-
-        override fun viewport(x: Int, y: Int, width: Int, height: Int) {}
-        override fun scissor(x: Int, y: Int, width: Int, height: Int) {}
-        override fun clearColor(r: Float, g: Float, b: Float, a: Float) {
-            clearRgba = byteArrayOf(
-                (r * 255f).toInt().coerceIn(0, 255).toByte(),
-                (g * 255f).toInt().coerceIn(0, 255).toByte(),
-                (b * 255f).toInt().coerceIn(0, 255).toByte(),
-                (a * 255f).toInt().coerceIn(0, 255).toByte()
-            )
-        }
-        override fun clearDepth(depth: Float) {}
-        override fun clearStencil(stencil: Int) {}
-        override fun clear(buffers: Set<GLClearBuffer>) {
-            if (GLClearBuffer.COLOR !in buffers) return
-            val texId = boundDrawFboId?.let { fboColorTex[it] } ?: return
-            val px = texPixels[texId] ?: return
-            var i = 0
-            while (i + 3 < px.size) {
-                px[i] = clearRgba[0]
-                px[i + 1] = clearRgba[1]
-                px[i + 2] = clearRgba[2]
-                px[i + 3] = clearRgba[3]
-                i += 4
-            }
-        }
-        override fun enable(capability: GLCapability) {}
-        override fun disable(capability: GLCapability) {}
-        override fun blendFunc(sfactor: GLBlendFactor, dfactor: GLBlendFactor) {}
-        override fun blendFuncSeparate(srcRGB: GLBlendFactor, dstRGB: GLBlendFactor, srcAlpha: GLBlendFactor, dstAlpha: GLBlendFactor) {}
-        override fun blendEquation(mode: GLBlendEquation) {}
-        override fun depthFunc(func: GLCompareFunction) {}
-        override fun depthMask(flag: Boolean) {}
-        override fun cullFace(mode: GLFaceSide) {}
-        override fun frontFace(mode: GLWinding) {}
-        override fun createShader(type: ShaderType, source: String): GLShader =
-            GLShader(nextId++, type, GLCompileStatus(true))
-        override fun deleteShader(shader: GLShader) {}
-        override fun createProgram(vertexShader: GLShader, fragmentShader: GLShader): GLProgram =
-            GLProgram(nextId++, GLCompileStatus(true))
-        override fun useProgram(program: GLProgram?) {}
-        override fun deleteProgram(program: GLProgram) {}
-        override fun getAttribLocation(program: GLProgram, name: String): Int = 0
-        override fun getUniformLocation(program: GLProgram, name: String): GLUniformLocation =
-            GLUniformLocation(nextId++, name)
-        override fun uniform1i(location: GLUniformLocation, v0: Int) {}
-        override fun uniform1f(location: GLUniformLocation, v0: Float) {}
-        override fun uniform2f(location: GLUniformLocation, v0: Float, v1: Float) {}
-        override fun uniform3f(location: GLUniformLocation, v0: Float, v1: Float, v2: Float) {}
-        override fun uniform4f(location: GLUniformLocation, v0: Float, v1: Float, v2: Float, v3: Float) {}
-        override fun uniformMatrix3fv(location: GLUniformLocation, transpose: Boolean, values: FloatArray) {}
-        override fun uniformMatrix4fv(location: GLUniformLocation, transpose: Boolean, values: FloatArray) {}
-        override fun createBuffer(): GLBuffer = GLBuffer(nextId++)
-        override fun bindBuffer(target: GLBufferTarget, buffer: GLBuffer?) {}
-        override fun bufferData(target: GLBufferTarget, data: FloatArray, usage: GLBufferUsage) {}
-        override fun bufferData(target: GLBufferTarget, data: IntArray, usage: GLBufferUsage) {}
-        override fun bufferData(target: GLBufferTarget, data: ShortArray, usage: GLBufferUsage) {}
-        override fun bufferData(target: GLBufferTarget, data: ByteArray, usage: GLBufferUsage) {}
-        override fun deleteBuffer(buffer: GLBuffer) {}
-        override fun enableVertexAttribArray(index: Int) {}
-        override fun disableVertexAttribArray(index: Int) {}
-        override fun vertexAttribPointer(layout: GLVertexAttribLayout) {}
-        override fun createTexture(): GLTexture = GLTexture(nextId++, 0, 0)
-        override fun bindTexture(target: GLTextureTarget, texture: GLTexture?) { boundTexId = texture?.id }
-        override fun activeTexture(unit: Int) {}
-        override fun texImage2D(target: GLTextureTarget, level: Int, format: GLTextureFormat, width: Int, height: Int, bytes: ByteArray?) {
-            val id = boundTexId ?: return
-            texSizes[id] = width to height
-            texPixels[id] = ByteArray(width * height * 4)
-        }
-        override fun texParameters(target: GLTextureTarget, params: GLTextureParameters) {}
-        override fun generateMipmap(target: GLTextureTarget) {}
-        override fun deleteTexture(texture: GLTexture) { texPixels.remove(texture.id) }
-        override fun createFramebuffer(): GLFramebuffer {
-            createdFbos++
-            return GLFramebuffer(nextId++)
-        }
-        override fun bindFramebuffer(target: GLFramebufferTarget, framebuffer: GLFramebuffer?) {
-            when (target) {
-                GLFramebufferTarget.FRAMEBUFFER -> {
-                    boundDrawFboId = framebuffer?.id
-                    boundReadFboId = framebuffer?.id
-                }
-                GLFramebufferTarget.DRAW_FRAMEBUFFER -> boundDrawFboId = framebuffer?.id
-                GLFramebufferTarget.READ_FRAMEBUFFER -> boundReadFboId = framebuffer?.id
-            }
-        }
-        override fun framebufferTexture2D(
-            target: GLFramebufferTarget,
-            attachment: GLFramebufferAttachment,
-            textarget: GLTextureTarget,
-            texture: GLTexture,
-            level: Int
-        ) {
-            val fboId = boundDrawFboId ?: return
-            if (attachment == GLFramebufferAttachment.COLOR_ATTACHMENT0) {
-                fboColorTex[fboId] = texture.id
-                attachedFboColor = true
-            } else {
-                attachedFboDepth = true
-            }
-        }
-        override fun checkFramebufferStatus(target: GLFramebufferTarget): GLFramebufferStatus =
-            GLFramebufferStatus.COMPLETE
-        override fun deleteFramebuffer(framebuffer: GLFramebuffer) { fboColorTex.remove(framebuffer.id) }
-        override fun drawArrays(mode: GLPrimitive, first: Int, count: Int) {}
-        override fun drawElements(mode: GLPrimitive, count: Int, type: GLIndexType, offset: Int) {}
-        override fun drawArraysInstanced(mode: GLPrimitive, first: Int, count: Int, instanceCount: Int) {}
-        override fun drawElementsInstanced(mode: GLPrimitive, count: Int, type: GLIndexType, offset: Int, instanceCount: Int) {}
-        override fun readPixels(x: Int, y: Int, width: Int, height: Int, format: GLReadFormat): ByteArray {
-            lastReadFboId = boundReadFboId
-            val texId = boundReadFboId?.let { fboColorTex[it] } ?: return ByteArray(width * height * 4)
-            return texPixels[texId]?.copyOf() ?: ByteArray(width * height * 4)
-        }
-        override fun finish() {}
-        override fun flush() {}
     }
+    override fun clearDepth(depth: Float) {}
+    override fun clearStencil(stencil: Int) {}
+    override fun clear(buffers: Set<GLClearBuffer>) {
+        if (GLClearBuffer.COLOR !in buffers) return
+        val texId = boundDrawFboId?.let { fboColorTex[it] } ?: return
+        val px = texPixels[texId] ?: return
+        var i = 0
+        while (i + 3 < px.size) {
+            px[i] = clearRgba[0]
+            px[i + 1] = clearRgba[1]
+            px[i + 2] = clearRgba[2]
+            px[i + 3] = clearRgba[3]
+            i += 4
+        }
+    }
+    override fun enable(capability: GLCapability) {}
+    override fun disable(capability: GLCapability) {}
+    override fun blendFunc(sfactor: GLBlendFactor, dfactor: GLBlendFactor) {}
+    override fun blendFuncSeparate(srcRGB: GLBlendFactor, dstRGB: GLBlendFactor, srcAlpha: GLBlendFactor, dstAlpha: GLBlendFactor) {}
+    override fun blendEquation(mode: GLBlendEquation) {}
+    override fun depthFunc(func: GLCompareFunction) {}
+    override fun depthMask(flag: Boolean) {}
+    override fun cullFace(mode: GLFaceSide) {}
+    override fun frontFace(mode: GLWinding) {}
+    override fun createShader(type: ShaderType, source: String): GLShader =
+        GLShader(nextId++, type, GLCompileStatus(true))
+    override fun deleteShader(shader: GLShader) {}
+    override fun createProgram(vertexShader: GLShader, fragmentShader: GLShader): GLProgram =
+        GLProgram(nextId++, GLCompileStatus(true))
+    override fun useProgram(program: GLProgram?) {}
+    override fun deleteProgram(program: GLProgram) {}
+    override fun getAttribLocation(program: GLProgram, name: String): Int = 0
+    override fun getUniformLocation(program: GLProgram, name: String): GLUniformLocation =
+        GLUniformLocation(nextId++, name)
+    override fun uniform1i(location: GLUniformLocation, v0: Int) {}
+    override fun uniform1f(location: GLUniformLocation, v0: Float) {}
+    override fun uniform2f(location: GLUniformLocation, v0: Float, v1: Float) {}
+    override fun uniform3f(location: GLUniformLocation, v0: Float, v1: Float, v2: Float) {}
+    override fun uniform4f(location: GLUniformLocation, v0: Float, v1: Float, v2: Float, v3: Float) {}
+    override fun uniformMatrix3fv(location: GLUniformLocation, transpose: Boolean, values: FloatArray) {}
+    override fun uniformMatrix4fv(location: GLUniformLocation, transpose: Boolean, values: FloatArray) {}
+    override fun createBuffer(): GLBuffer = GLBuffer(nextId++)
+    override fun bindBuffer(target: GLBufferTarget, buffer: GLBuffer?) {}
+    override fun bufferData(target: GLBufferTarget, data: FloatArray, usage: GLBufferUsage) {}
+    override fun bufferData(target: GLBufferTarget, data: IntArray, usage: GLBufferUsage) {}
+    override fun bufferData(target: GLBufferTarget, data: ShortArray, usage: GLBufferUsage) {}
+    override fun bufferData(target: GLBufferTarget, data: ByteArray, usage: GLBufferUsage) {}
+    override fun deleteBuffer(buffer: GLBuffer) {}
+    override fun enableVertexAttribArray(index: Int) {}
+    override fun disableVertexAttribArray(index: Int) {}
+    override fun vertexAttribPointer(layout: GLVertexAttribLayout) {}
+    override fun createTexture(): GLTexture = GLTexture(nextId++, 0, 0)
+    override fun bindTexture(target: GLTextureTarget, texture: GLTexture?) { boundTexId = texture?.id }
+    override fun activeTexture(unit: Int) {}
+    override fun texImage2D(target: GLTextureTarget, level: Int, format: GLTextureFormat, width: Int, height: Int, bytes: ByteArray?) {
+        val id = boundTexId ?: return
+        texSizes[id] = width to height
+        texPixels[id] = ByteArray(width * height * 4)
+    }
+    override fun texParameters(target: GLTextureTarget, params: GLTextureParameters) {}
+    override fun generateMipmap(target: GLTextureTarget) {}
+    override fun deleteTexture(texture: GLTexture) { texPixels.remove(texture.id) }
+    override fun createFramebuffer(): GLFramebuffer {
+        createdFbos++
+        return GLFramebuffer(nextId++)
+    }
+    override fun bindFramebuffer(target: GLFramebufferTarget, framebuffer: GLFramebuffer?) {
+        when (target) {
+            GLFramebufferTarget.FRAMEBUFFER -> {
+                boundDrawFboId = framebuffer?.id
+                boundReadFboId = framebuffer?.id
+            }
+            GLFramebufferTarget.DRAW_FRAMEBUFFER -> boundDrawFboId = framebuffer?.id
+            GLFramebufferTarget.READ_FRAMEBUFFER -> boundReadFboId = framebuffer?.id
+        }
+    }
+    override fun framebufferTexture2D(
+        target: GLFramebufferTarget,
+        attachment: GLFramebufferAttachment,
+        textarget: GLTextureTarget,
+        texture: GLTexture,
+        level: Int
+    ) {
+        val fboId = boundDrawFboId ?: return
+        if (attachment == GLFramebufferAttachment.COLOR_ATTACHMENT0) {
+            fboColorTex[fboId] = texture.id
+            attachedFboColor = true
+        } else {
+            attachedFboDepth = true
+        }
+    }
+    override fun checkFramebufferStatus(target: GLFramebufferTarget): GLFramebufferStatus =
+        GLFramebufferStatus.COMPLETE
+    override fun deleteFramebuffer(framebuffer: GLFramebuffer) { fboColorTex.remove(framebuffer.id) }
+    override fun drawArrays(mode: GLPrimitive, first: Int, count: Int) {}
+    override fun drawElements(mode: GLPrimitive, count: Int, type: GLIndexType, offset: Int) {}
+    override fun drawArraysInstanced(mode: GLPrimitive, first: Int, count: Int, instanceCount: Int) {}
+    override fun drawElementsInstanced(mode: GLPrimitive, count: Int, type: GLIndexType, offset: Int, instanceCount: Int) {}
+    override fun readPixels(x: Int, y: Int, width: Int, height: Int, format: GLReadFormat): ByteArray {
+        lastReadFboId = boundReadFboId
+        val texId = boundReadFboId?.let { fboColorTex[it] } ?: return ByteArray(width * height * 4)
+        return texPixels[texId]?.copyOf() ?: ByteArray(width * height * 4)
+    }
+    override fun finish() {}
+    override fun flush() {}
+}
 
-    private lateinit var hostFactory: TestHostNativeFactory
+@JestSuite
+val canvas3DAlienExtensionSuite: JestSuiteNode = jestSuite("Canvas3DAlienExtensionTest") {
+    lateinit var hostFactory: TestHostNativeFactory
 
-    @BeforeTest
-    fun setUp() {
+    beforeEach {
+
         AlienExtension.clearAlienExtensionImplsForTests()
         Canvas3DRegistry.resetForTesting()
         hostFactory = TestHostNativeFactory()
         GenericUI.initialize(hostFactory, "Canvas3DAlienTestApp")
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DAlienExtension.unregister()
         AlienExtension.clearAlienExtensionImplsForTests()
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testCanvas3DUnderAlienFactoryResolvesToCanvas3DAlienImplAndUnregistersCleanly() {
+
+    it("testCanvas3DUnderAlienFactoryResolvesToCanvas3DAlienImplAndUnregistersCleanly") {
+
         Canvas3DAlienExtension.register()
         Canvas3DAlienExtension.register()
 
@@ -335,10 +330,10 @@ class Canvas3DAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         directCanvas.ensureNativeImpl()
-        val impl = assertIs<Canvas3DAlienImpl>(directCanvas.nativeImpl)
-        assertEquals("canvas", impl.node.tagName)
-        assertEquals(160, impl.getSurfaceWidth())
-        assertEquals(120, impl.getSurfaceHeight())
+        val impl = (directCanvas.nativeImpl).also { expect(it is Canvas3DAlienImpl).toBe(true) } as Canvas3DAlienImpl
+        expect(impl.node.tagName).toEqual("canvas")
+        expect(impl.getSurfaceWidth()).toEqual(160)
+        expect(impl.getSurfaceHeight()).toEqual(120)
 
         // Verify parent Container propagation under AlienFactory also resolves Canvas3D -> Canvas3DAlienImpl
         val parentContainer = object : Container("row") {
@@ -352,9 +347,7 @@ class Canvas3DAlienExtensionTest {
         )
         parentContainer.addChild(nestedCanvas)
         parentContainer.ensureNativeImpl()
-        assertIs<Canvas3DAlienImpl>(nestedCanvas.nativeImpl)
-
-        // Verify ScrollCanvas3D under AlienFactory builds an Alien container & child Canvas3DAlienImpl
+        expect(nestedCanvas.nativeImpl is Canvas3DAlienImpl).toBe(true)// Verify ScrollCanvas3D under AlienFactory builds an Alien container & child Canvas3DAlienImpl
         val scrollCanvas = object : ScrollCanvas3D(
             viewportWidth = 100,
             viewportHeight = 80,
@@ -366,21 +359,21 @@ class Canvas3DAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         scrollCanvas.ensureNativeImpl()
-        assertIs<ContainerAlienImpl>(scrollCanvas.nativeImpl)
-        assertIs<Canvas3DAlienImpl>(scrollCanvas.viewportCanvas.nativeImpl)
-
-        // Verify unregister removes the extension hook
+        expect(scrollCanvas.nativeImpl is ContainerAlienImpl).toBe(true)
+        expect(scrollCanvas.viewportCanvas.nativeImpl is Canvas3DAlienImpl).toBe(true)// Verify unregister removes the extension hook
         Canvas3DAlienExtension.unregister()
         Canvas3DRegistry.overrideAllSupportForTesting(hardwareAvailable = false, softwareAvailable = true)
         val afterUnregisterCanvas = Canvas3D(
             backend = GpuBackendType.OPENGL_ES,
             acceleration = GpuAccelerationPolicy.SOFTWARE_ONLY
         )
-        assertNull(session.alienFactory.createExtensionNativeImpl(afterUnregisterCanvas))
+        expect(session.alienFactory.createExtensionNativeImpl(afterUnregisterCanvas)).toBeNull()
+
     }
 
-    @Test
-    fun testOffscreen3DSceneShadersDepthTestFboReadPixelsAndAlienOffscreenBuffer() {
+
+    it("testOffscreen3DSceneShadersDepthTestFboReadPixelsAndAlienOffscreenBuffer") {
+
         Canvas3DAlienExtension.register()
         val width = 128
         val height = 128
@@ -400,11 +393,10 @@ class Canvas3DAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         canvas.ensureNativeImpl()
-        val impl = assertIs<Canvas3DAlienImpl>(canvas.nativeImpl)
+        val impl = (canvas.nativeImpl).also { expect(it is Canvas3DAlienImpl).toBe(true) } as Canvas3DAlienImpl
         session.rootNode.addChild(impl.node)
 
-        val gl = assertIs<AlienOffscreenGlContext>(canvas.glContext)
-
+        val gl = (canvas.glContext).also { expect(it is AlienOffscreenGlContext).toBe(true) } as AlienOffscreenGlContext
         // 1. Pass 1: Render-to-texture FBO pass (blue background + solid green inner quad)
         val fboSize = 64
         val fboTex = gl.createTexture()
@@ -430,7 +422,7 @@ class Canvas3DAlienExtensionTest {
             fboTex,
             0
         )
-        assertEquals(GLFramebufferStatus.COMPLETE, gl.checkFramebufferStatus(GLFramebufferTarget.FRAMEBUFFER))
+        expect(gl.checkFramebufferStatus(GLFramebufferTarget.FRAMEBUFFER)).toEqual(GLFramebufferStatus.COMPLETE)
 
         gl.viewport(0, 0, fboSize, fboSize)
         gl.clearColor(0.0f, 0.25f, 0.75f, 1.0f)
@@ -462,10 +454,10 @@ class Canvas3DAlienExtensionTest {
             }
             """.trimIndent()
         )
-        assertTrue(solidVs.compileStatus.success, solidVs.compileStatus.infoLog)
-        assertTrue(solidFs.compileStatus.success, solidFs.compileStatus.infoLog)
+        expect(solidVs.compileStatus.success).toBe(true)
+        expect(solidFs.compileStatus.success).toBe(true)
         val solidProg = gl.createProgram(solidVs, solidFs)
-        assertTrue(solidProg.linkStatus.success, solidProg.linkStatus.infoLog)
+        expect(solidProg.linkStatus.success).toBe(true)
 
         val identityMat4 = floatArrayOf(
             1f, 0f, 0f, 0f,
@@ -488,7 +480,7 @@ class Canvas3DAlienExtensionTest {
         gl.bufferData(GLBufferTarget.ARRAY_BUFFER, fboQuadVertices, GLBufferUsage.STATIC_DRAW)
 
         gl.useProgram(solidProg)
-        gl.uniformMatrix4fv(assertNotNull(gl.getUniformLocation(solidProg, "uTransform")), false, identityMat4)
+        gl.uniformMatrix4fv((gl.getUniformLocation(solidProg, "uTransform")).also { expect(it).toBeNotNull() }!!, false, identityMat4)
         gl.enableVertexAttribArray(0)
         gl.enableVertexAttribArray(1)
         gl.vertexAttribPointer(GLVertexAttribLayout(0, 3, GLDataType.FLOAT, false, 28, 0))
@@ -496,9 +488,9 @@ class Canvas3DAlienExtensionTest {
         gl.drawArrays(GLPrimitive.TRIANGLES, 0, 6)
 
         val fboCenter = gl.readPixels(32, 32, 1, 1, GLReadFormat.RGBA8)
-        assertTrue((fboCenter[1].toInt() and 0xFF) >= 245, "Expected green FBO center, got g=${fboCenter[1].toInt() and 0xFF}")
+        expect((fboCenter[1].toInt() and 0xFF) >= 245).toBe(true)
         val fboCorner = gl.readPixels(2, 2, 1, 1, GLReadFormat.RGBA8)
-        assertTrue((fboCorner[2].toInt() and 0xFF) >= 180, "Expected blue FBO corner, got b=${fboCorner[2].toInt() and 0xFF}")
+        expect((fboCorner[2].toInt() and 0xFF) >= 180).toBe(true)
 
         // 2. Pass 2: Bind default framebuffer, sample FBO texture onto back quad, then draw depth-tested 3D triangles
         gl.bindFramebuffer(GLFramebufferTarget.FRAMEBUFFER, null)
@@ -536,7 +528,7 @@ class Canvas3DAlienExtensionTest {
             """.trimIndent()
         )
         val texProg = gl.createProgram(texVs, texFs)
-        assertTrue(texProg.linkStatus.success, texProg.linkStatus.infoLog)
+        expect(texProg.linkStatus.success).toBe(true)
 
         val texturedQuad = floatArrayOf(
             // Covers [-0.9..+0.9] at z = +0.6 (far back layer)
@@ -554,7 +546,7 @@ class Canvas3DAlienExtensionTest {
         gl.useProgram(texProg)
         gl.activeTexture(0)
         gl.bindTexture(GLTextureTarget.TEXTURE_2D, fboTex)
-        gl.uniform1i(assertNotNull(gl.getUniformLocation(texProg, "uTex")), 0)
+        gl.uniform1i((gl.getUniformLocation(texProg, "uTex")).also { expect(it).toBeNotNull() }!!, 0)
         gl.enableVertexAttribArray(0)
         gl.enableVertexAttribArray(1)
         gl.vertexAttribPointer(GLVertexAttribLayout(0, 3, GLDataType.FLOAT, false, 20, 0))
@@ -578,7 +570,7 @@ class Canvas3DAlienExtensionTest {
         gl.bufferData(GLBufferTarget.ARRAY_BUFFER, depthTriangles, GLBufferUsage.STATIC_DRAW)
 
         gl.useProgram(solidProg)
-        gl.uniformMatrix4fv(assertNotNull(gl.getUniformLocation(solidProg, "uTransform")), false, identityMat4)
+        gl.uniformMatrix4fv((gl.getUniformLocation(solidProg, "uTransform")).also { expect(it).toBeNotNull() }!!, false, identityMat4)
         gl.enableVertexAttribArray(0)
         gl.enableVertexAttribArray(1)
         gl.vertexAttribPointer(GLVertexAttribLayout(0, 3, GLDataType.FLOAT, false, 28, 0))
@@ -600,13 +592,10 @@ class Canvas3DAlienExtensionTest {
             val gg = glRgba[idx + 1].toInt() and 0xFF
             val gb = glRgba[idx + 2].toInt() and 0xFF
             val ga = glRgba[idx + 3].toInt() and 0xFF
-            assertTrue(check(gr, gg, gb, ga), "glReadPixels mismatch at ($x,$y) [$desc]: rgba=($gr,$gg,$gb,$ga)")
+            expect(check(gr, gg, gb, ga)).toBe(true)
 
             val composedPixel = offscreenBuf.getPixel(x, y)
-            assertTrue(
-                check(composedPixel.r, composedPixel.g, composedPixel.b, composedPixel.a),
-                "Alien offscreenBuffer mismatch at ($x,$y) [$desc]: rgba=(${composedPixel.r},${composedPixel.g},${composedPixel.b},${composedPixel.a})"
-            )
+            expect(check(composedPixel.r, composedPixel.g, composedPixel.b, composedPixel.a)).toBe(true)
         }
 
         // Border (2, 2): untouched clearColor orange (204, 102, 0, 255)
@@ -619,10 +608,12 @@ class Canvas3DAlienExtensionTest {
         assertPixel(64, 70, "depth-tested near RED triangle") { r, g, b, a -> r >= 245 && g <= 10 && b <= 10 && a == 255 }
         // Non-overlapping lower part of BLUE triangle (64, 96): BLUE (z=+0.2) must beat FBO quad (z=+0.6)
         assertPixel(64, 96, "far BLUE triangle over FBO quad") { r, g, b, a -> r <= 10 && g <= 10 && b >= 245 && a == 255 }
+
     }
 
-    @Test
-    fun testHardwareDelegateFboReadbackAndWebGlPipelineFeatures() {
+
+    it("testHardwareDelegateFboReadbackAndWebGlPipelineFeatures") {
+
         Canvas3DAlienExtension.register()
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.OPENGL_ES,
@@ -643,16 +634,16 @@ class Canvas3DAlienExtensionTest {
             hardwareGlDelegate = mockHwGl
         )
 
-        val alienGl = assertIs<AlienOffscreenGlContext>(hwImpl.glContext)
+        val alienGl = (hwImpl.glContext).also { expect(it is AlienOffscreenGlContext).toBe(true) } as AlienOffscreenGlContext
         alienGl.bindFramebuffer(GLFramebufferTarget.FRAMEBUFFER, null)
         alienGl.clearColor(0.2f, 0.8f, 0.4f, 1.0f)
         alienGl.clear(setOf(GLClearBuffer.COLOR))
         val hwBytes = hwImpl.captureFrameToRgba()
 
-        assertTrue(mockHwGl.createdFbos >= 1)
-        assertTrue(mockHwGl.attachedFboColor)
-        assertNotNull(mockHwGl.lastReadFboId)
-        assertEquals(204, hwBytes[1].toInt() and 0xFF)
+        expect(mockHwGl.createdFbos >= 1).toBe(true)
+        expect(mockHwGl.attachedFboColor).toBe(true)
+        expect(mockHwGl.lastReadFboId).toBeNotNull()
+        expect(hwBytes[1].toInt() and 0xFF).toEqual(204)
 
         // Verify WebGL extras (VAO, bufferSubData, drawElements, CULL_FACE, BLEND, SCISSOR_TEST, measure & JPEG)
         val session = AlienRenderSession(hostFactory = hostFactory, initialWidth = 100, initialHeight = 80, offscreenOnly = true)
@@ -665,21 +656,21 @@ class Canvas3DAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         swCanvas.ensureNativeImpl()
-        val swImpl = assertIs<Canvas3DAlienImpl>(swCanvas.nativeImpl)
-
-        // Default HTML canvas 300x150 fallback when widthPx / heightPx cleared to null
-        swCanvas.widthPx = null
-        swCanvas.heightPx = null
-        assertEquals(Size(300, 150), swImpl.node.customMeasure!!(1000, 1000, swImpl.node.resolveVisualStyle()))
-        swImpl.setPreferredSize(Size(64, 64))
-        assertEquals(Size(64, 64), Size(swImpl.getSurfaceWidth(), swImpl.getSurfaceHeight()))
+        val swImpl = (swCanvas.nativeImpl).also { expect(it is Canvas3DAlienImpl).toBe(true) } as Canvas3DAlienImpl
+        // Default HTML canvas 300x150 fallback when width / height cleared to null
+        swCanvas.style.width = null
+        swCanvas.style.height = null
+        expect(swImpl.node.customMeasure!!(1000, 1000, swImpl.node.resolveVisualStyle())).toEqual(Size(300, 150))
+        swCanvas.style.width = CssLength.px(64)
+        swCanvas.style.height = CssLength.px(64)
+        expect(Size(swImpl.getSurfaceWidth(), swImpl.getSurfaceHeight())).toEqual(Size(64, 64))
 
         swImpl.setPointerEventsPassThrough(true)
-        assertFalse(swImpl.node.resolveVisualStyle().pointerEventsEnabled)
+        expect(swImpl.node.resolveVisualStyle().pointerEventsEnabled).toBe(false)
         swImpl.setPointerEventsPassThrough(false)
-        assertTrue(swImpl.node.resolveVisualStyle().pointerEventsEnabled)
+        expect(swImpl.node.resolveVisualStyle().pointerEventsEnabled).toBe(true)
 
-        val gl = assertIs<AlienOffscreenGlContext>(swCanvas.glContext)
+        val gl = (swCanvas.glContext).also { expect(it is AlienOffscreenGlContext).toBe(true) } as AlienOffscreenGlContext
         gl.viewport(0, 0, 64, 64)
         gl.clearColor(0f, 0f, 0f, 1f)
         gl.clear(setOf(GLClearBuffer.COLOR, GLClearBuffer.DEPTH))
@@ -693,7 +684,7 @@ class Canvas3DAlienExtensionTest {
                 void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
                 """.trimIndent()
             )
-            assertTrue(gl.compileShader(it).compileStatus.success)
+            expect(gl.compileShader(it).compileStatus.success).toBe(true)
         }
         val fs = gl.createShader(ShaderType.FRAGMENT).also {
             gl.shaderSource(
@@ -705,12 +696,12 @@ class Canvas3DAlienExtensionTest {
                 void main() { gl_FragColor = uColor; }
                 """.trimIndent()
             )
-            assertTrue(gl.compileShader(it).compileStatus.success)
+            expect(gl.compileShader(it).compileStatus.success).toBe(true)
         }
         val prog = gl.createProgram().also {
             gl.attachShader(it, vs)
             gl.attachShader(it, fs)
-            assertTrue(gl.linkProgram(it).linkStatus.success)
+            expect(gl.linkProgram(it).linkStatus.success).toBe(true)
         }
         gl.useProgram(prog)
 
@@ -743,10 +734,10 @@ class Canvas3DAlienExtensionTest {
         gl.enable(GLCapability.CULL_FACE)
         gl.cullFace(GLFaceSide.BACK)
         gl.frontFace(GLWinding.CCW)
-        gl.uniform4f(assertNotNull(gl.getUniformLocation(prog, "uColor")), 1f, 0f, 0f, 1f)
+        gl.uniform4f((gl.getUniformLocation(prog, "uColor")).also { expect(it).toBeNotNull() }!!, 1f, 0f, 0f, 1f)
         gl.drawElements(GLPrimitive.TRIANGLES, 3, GLIndexType.UNSIGNED_SHORT, 6)
         val afterCulled = gl.readPixels(32, 32, 1, 1)
-        assertEquals(0, afterCulled[0].toInt() and 0xFF, "Back-facing CW triangle should have been culled")
+        expect(afterCulled[0].toInt() and 0xFF).toEqual(0)
 
         // Draw CCW triangle (offset = 0) with BLEND 50% green over dark background under SCISSOR_TEST
         gl.enable(GLCapability.BLEND)
@@ -758,15 +749,16 @@ class Canvas3DAlienExtensionTest {
         )
         gl.enable(GLCapability.SCISSOR_TEST)
         gl.scissor(0, 0, 40, 64)
-        gl.uniform4f(assertNotNull(gl.getUniformLocation(prog, "uColor")), 0f, 1f, 0f, 0.5f)
+        gl.uniform4f((gl.getUniformLocation(prog, "uColor")).also { expect(it).toBeNotNull() }!!, 0f, 1f, 0f, 0.5f)
         gl.drawElements(GLPrimitive.TRIANGLES, 3, GLIndexType.UNSIGNED_SHORT, 0)
 
         val insideScissor = gl.readPixels(32, 32, 1, 1)
-        assertTrue((insideScissor[1].toInt() and 0xFF) in 120..135, "Expected 50% blended green inside scissor")
+        expect((insideScissor[1].toInt() and 0xFF) in 120..135).toBe(true)
         val outsideScissor = gl.readPixels(60, 10, 1, 1)
-        assertEquals(0, outsideScissor[1].toInt() and 0xFF, "Pixel outside scissor must stay untouched")
+        expect(outsideScissor[1].toInt() and 0xFF).toEqual(0)
 
         val jpeg = swImpl.captureFrameToJpeg(85)
-        assertTrue(jpeg.size > 4 && (jpeg[0].toInt() and 0xFF) == 0xFF && (jpeg[1].toInt() and 0xFF) == 0xD8)
+        expect(jpeg.size > 4 && (jpeg[0].toInt() and 0xFF) == 0xFF && (jpeg[1].toInt() and 0xFF) == 0xD8).toBe(true)
+
     }
 }

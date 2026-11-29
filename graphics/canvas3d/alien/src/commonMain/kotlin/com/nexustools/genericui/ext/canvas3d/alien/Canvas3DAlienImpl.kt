@@ -34,6 +34,7 @@ import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -65,8 +66,8 @@ class Canvas3DAlienImpl(
     override val config: Canvas3DConfig = component.config
     override val activeBackend: GpuBackendType = component.backend
 
-    private var surfaceW: Int = (component.widthPx ?: component.initialWidth).coerceAtLeast(1)
-    private var surfaceH: Int = (component.heightPx ?: component.initialHeight).coerceAtLeast(1)
+    private var surfaceW: Int = (component.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: component.initialWidth).coerceAtLeast(1)
+    private var surfaceH: Int = (component.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: component.initialHeight).coerceAtLeast(1)
 
     private val internalGlContext: AlienOffscreenGlContext?
     private val internalVkContext: VKContext?
@@ -197,8 +198,8 @@ class Canvas3DAlienImpl(
             AlienCssStyleResolver.parseLengthPx(it, style.fontSizePx, availH.toFloat())?.roundToInt()
         }?.takeIf { it > 0 } ?: explicitPref?.height?.takeIf { it > 0 }
 
-        val fallbackW = component.widthPx?.takeIf { it > 0 } ?: 300
-        val fallbackH = component.heightPx?.takeIf { it > 0 } ?: 150
+        val fallbackW = component.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 300
+        val fallbackH = component.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 150
 
         val ratio = style.aspectRatio
         var targetW = cssW ?: if (cssH != null && ratio != null && ratio > 0f) {
@@ -358,10 +359,15 @@ class Canvas3DAlienImpl(
         onSurfaceResizedListener?.invoke(primaryContext, nextW, nextH)
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
-            resizeSurface(size.width, size.height)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<AlienImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
+            resizeSurface(
+                width = (explicitW ?: surfaceW).coerceAtLeast(1),
+                height = (explicitH ?: surfaceH).coerceAtLeast(1)
+            )
         }
     }
 

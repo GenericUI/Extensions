@@ -3,71 +3,55 @@ package com.nexustools.genericui.ext.gamepad
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sqrt
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GamepadProfileAndSixAxisTest {
-    @Test
-    fun canonicalProfilesAndHardwareLabelsResolveAccurately() {
-        assertEquals(
-            ControllerHardwareProfile.PLAYSTATION_DUALSENSE,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_SONY, 0x0CE6, "DualSense Wireless Controller")
-        )
-        assertEquals(
-            ControllerHardwareProfile.PLAYSTATION_DUALSHOCK4,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_SONY, 0x09CC, "DUALSHOCK 4")
-        )
-        assertEquals(
-            ControllerHardwareProfile.NINTENDO_SWITCH_PRO,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_NINTENDO, 0x2009, "Pro Controller")
-        )
-        assertEquals(
-            ControllerHardwareProfile.NINTENDO_JOYCON_PAIR,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_NINTENDO, 0x200E, "Joy-Con L/R")
-        )
-        assertEquals(
-            ControllerHardwareProfile.XBOX_ELITE,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_MICROSOFT, 0x0B00, "Xbox Elite Series 2")
-        )
-        assertEquals(
-            ControllerHardwareProfile.XBOX_ONE_SERIES,
-            GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_MICROSOFT, 0x0B12, "Xbox Wireless Controller")
-        )
+@JestSuite
+val gamepadProfileAndSixAxisSuite: JestSuiteNode = jestSuite("GamepadProfileAndSixAxisTest") {
+
+    it("canonicalProfilesAndHardwareLabelsResolveAccurately") {
+
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_SONY, 0x0CE6, "DualSense Wireless Controller")).toEqual(ControllerHardwareProfile.PLAYSTATION_DUALSENSE)
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_SONY, 0x09CC, "DUALSHOCK 4")).toEqual(ControllerHardwareProfile.PLAYSTATION_DUALSHOCK4)
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_NINTENDO, 0x2009, "Pro Controller")).toEqual(ControllerHardwareProfile.NINTENDO_SWITCH_PRO)
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_NINTENDO, 0x200E, "Joy-Con L/R")).toEqual(ControllerHardwareProfile.NINTENDO_JOYCON_PAIR)
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_MICROSOFT, 0x0B00, "Xbox Elite Series 2")).toEqual(ControllerHardwareProfile.XBOX_ELITE)
+        expect(GamepadLayoutMapper.detectProfile(GamepadLayoutMapper.VENDOR_MICROSOFT, 0x0B12, "Xbox Wireless Controller")).toEqual(ControllerHardwareProfile.XBOX_ONE_SERIES)
 
         // Xbox prompts
-        assertEquals("A", ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.XBOX_ONE_SERIES))
-        assertEquals("LB", ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_BUMPER, ControllerHardwareProfile.XBOX_ELITE))
-        assertEquals("Xbox", ControllerButtonLabels.resolveLabel(GamepadButton.GUIDE, ControllerHardwareProfile.XBOX_ONE_SERIES))
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.XBOX_ONE_SERIES)).toEqual("A")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_BUMPER, ControllerHardwareProfile.XBOX_ELITE)).toEqual("LB")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.GUIDE, ControllerHardwareProfile.XBOX_ONE_SERIES)).toEqual("Xbox")
 
         // PlayStation prompts
-        assertEquals("Cross", ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
-        assertEquals("Circle", ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
-        assertEquals("Square", ControllerButtonLabels.resolveLabel(GamepadButton.X, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
-        assertEquals("Triangle", ControllerButtonLabels.resolveLabel(GamepadButton.Y, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
-        assertEquals("L1", ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_BUMPER, ControllerHardwareProfile.PLAYSTATION_DUALSHOCK4))
-        assertEquals("Create", ControllerButtonLabels.resolveLabel(GamepadButton.VIEW, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
-        assertEquals("Options", ControllerButtonLabels.resolveLabel(GamepadButton.MENU, ControllerHardwareProfile.PLAYSTATION_DUALSENSE))
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Cross")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Circle")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.X, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Square")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.Y, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Triangle")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_BUMPER, ControllerHardwareProfile.PLAYSTATION_DUALSHOCK4)).toEqual("L1")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.VIEW, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Create")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.MENU, ControllerHardwareProfile.PLAYSTATION_DUALSENSE)).toEqual("Options")
 
         // Nintendo Switch Pro positional vs printed labels
-        assertEquals("B", ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true))
-        assertEquals("A", ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true))
-        assertEquals("Y", ControllerButtonLabels.resolveLabel(GamepadButton.X, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true))
-        assertEquals("X", ControllerButtonLabels.resolveLabel(GamepadButton.Y, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true))
-        assertEquals("ZL", ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_TRIGGER_BUTTON, ControllerHardwareProfile.NINTENDO_SWITCH_PRO))
-        assertEquals("ZR", ControllerButtonLabels.resolveLabel(GamepadButton.RIGHT_TRIGGER_BUTTON, ControllerHardwareProfile.NINTENDO_SWITCH_PRO))
-        assertEquals("+", ControllerButtonLabels.resolveLabel(GamepadButton.MENU, ControllerHardwareProfile.NINTENDO_SWITCH_PRO))
-        assertEquals("-", ControllerButtonLabels.resolveLabel(GamepadButton.VIEW, ControllerHardwareProfile.NINTENDO_SWITCH_PRO))
-        assertEquals("Capture", ControllerButtonLabels.resolveLabel(GamepadButton.SHARE, ControllerHardwareProfile.NINTENDO_SWITCH_PRO))
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true)).toEqual("B")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true)).toEqual("A")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.X, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true)).toEqual("Y")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.Y, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = true)).toEqual("X")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.LEFT_TRIGGER_BUTTON, ControllerHardwareProfile.NINTENDO_SWITCH_PRO)).toEqual("ZL")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.RIGHT_TRIGGER_BUTTON, ControllerHardwareProfile.NINTENDO_SWITCH_PRO)).toEqual("ZR")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.MENU, ControllerHardwareProfile.NINTENDO_SWITCH_PRO)).toEqual("+")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.VIEW, ControllerHardwareProfile.NINTENDO_SWITCH_PRO)).toEqual("-")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.SHARE, ControllerHardwareProfile.NINTENDO_SWITCH_PRO)).toEqual("Capture")
 
-        assertEquals("A", ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = false))
-        assertEquals("B", ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = false))
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.A, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = false)).toEqual("A")
+        expect(ControllerButtonLabels.resolveLabel(GamepadButton.B, ControllerHardwareProfile.NINTENDO_SWITCH_PRO, usePositionalSwitchLayout = false)).toEqual("B")
+
     }
 
-    @Test
-    fun switchPositionalVsPrintedRemappingAndDualSenseAndSdlDbMappingWork() {
+
+    it("switchPositionalVsPrintedRemappingAndDualSenseAndSdlDbMappingWork") {
+
         // Switch Pro raw HID button 0 = South B, 1 = East A
         val rawSwitchButtons = BooleanArray(18)
         rawSwitchButtons[0] = true
@@ -81,8 +65,8 @@ class GamepadProfileAndSixAxisTest {
             deviceName = "Switch Pro",
             usePositionalSwitchLayout = true
         )
-        assertTrue(positionalSnap.isButtonDown(GamepadButton.A))
-        assertFalse(positionalSnap.isButtonDown(GamepadButton.B))
+        expect(positionalSnap.isButtonDown(GamepadButton.A)).toBe(true)
+        expect(positionalSnap.isButtonDown(GamepadButton.B)).toBe(false)
 
         val printedSnap = GamepadLayoutMapper.mapRawInput(
             playerIndex = 0,
@@ -93,8 +77,8 @@ class GamepadProfileAndSixAxisTest {
             deviceName = "Switch Pro",
             usePositionalSwitchLayout = false
         )
-        assertFalse(printedSnap.isButtonDown(GamepadButton.A))
-        assertTrue(printedSnap.isButtonDown(GamepadButton.B))
+        expect(printedSnap.isButtonDown(GamepadButton.A)).toBe(false)
+        expect(printedSnap.isButtonDown(GamepadButton.B)).toBe(true)
 
         // Sony DualSense HID mapping: Square=0, Cross=1, L2=axis 3, R2=axis 4 (-1..1 -> 0..1), RY=axis 5
         val sonyButtons = BooleanArray(18).apply { this[1] = true; this[4] = true }
@@ -108,12 +92,12 @@ class GamepadProfileAndSixAxisTest {
             productId = 0x0CE6,
             deviceName = "DualSense"
         )
-        assertTrue(dualSenseSnap.isButtonDown(GamepadButton.A))
-        assertTrue(dualSenseSnap.isButtonDown(GamepadButton.LEFT_BUMPER))
-        assertTrue(dualSenseSnap.isButtonDown(GamepadButton.DPAD_RIGHT))
-        assertEquals(0f, dualSenseSnap.leftStick.x, 1e-5f) // inside radial deadzone
-        assertTrue(dualSenseSnap.rightTrigger > 0.65f)
-        assertNotNull(dualSenseSnap.playStation)
+        expect(dualSenseSnap.isButtonDown(GamepadButton.A)).toBe(true)
+        expect(dualSenseSnap.isButtonDown(GamepadButton.LEFT_BUMPER)).toBe(true)
+        expect(dualSenseSnap.isButtonDown(GamepadButton.DPAD_RIGHT)).toBe(true)
+        expect(kotlin.math.abs((dualSenseSnap.leftStick.x) - (0f)) <= (1e-5f)).toBe(true) // inside radial deadzone
+        expect(dualSenseSnap.rightTrigger > 0.65f).toBe(true)
+        expect(dualSenseSnap.playStation).toBeNotNull()
 
         // SDL GameControllerDB line parsing
         val sdl = GamepadLayoutMapper.parseSdlMappingString(
@@ -121,21 +105,23 @@ class GamepadProfileAndSixAxisTest {
                 "a:b1,b:b2,x:b0,y:b3,back:b8,start:b9,leftshoulder:b4,rightshoulder:b5," +
                 "dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1~,righttrigger:a5"
         )
-        assertNotNull(sdl)
-        assertEquals(1, sdl.rawButtonFor(GamepadButton.A))
-        assertTrue(sdl.isAxisInverted(GamepadAxis.LEFT_STICK_Y))
+        expect(sdl).toBeNotNull(); if (sdl == null) throw AssertionError("Expected sdl to be non-null")
+        expect(sdl.rawButtonFor(GamepadButton.A)).toEqual(1)
+        expect(sdl.isAxisInverted(GamepadAxis.LEFT_STICK_Y)).toBe(true)
+
     }
 
-    @Test
-    fun sixAxisSensorFusionCalibratesBiasIntegratesGyroAndFusesGravityTilt() {
+
+    it("sixAxisSensorFusionCalibratesBiasIntegratesGyroAndFusesGravityTilt") {
+
         val fusion = SixAxisSensorFusion(alpha = 0.96f)
         fusion.calibrateFromStationarySamples(
             samplesGyroX = floatArrayOf(0.10f, 0.12f, 0.08f),
             samplesGyroY = floatArrayOf(-0.05f, -0.05f, -0.05f),
             samplesGyroZ = floatArrayOf(0.02f, 0.02f, 0.02f)
         )
-        assertEquals(0.10f, fusion.gyroBiasX, 1e-4f)
-        assertEquals(-0.05f, fusion.gyroBiasY, 1e-4f)
+        expect(kotlin.math.abs((fusion.gyroBiasX) - (0.10f)) <= (1e-4f)).toBe(true)
+        expect(kotlin.math.abs((fusion.gyroBiasY) - (-0.05f)) <= (1e-4f)).toBe(true)
 
         // Stationary samples carrying constant bias produce near-zero calibrated gyro & flat pose
         val flat = fusion.update(
@@ -148,11 +134,11 @@ class GamepadProfileAndSixAxisTest {
             dtSeconds = 0.016f,
             timestampMs = 16L
         )
-        assertTrue(flat.isAvailable)
-        assertEquals(0f, flat.gyroRadPerSecX, 1e-5f)
-        assertEquals(0f, flat.pitchRad, 1e-3f)
-        assertEquals(0f, flat.rollRad, 1e-3f)
-        assertEquals(-1f, flat.gravityY, 1e-3f)
+        expect(flat.isAvailable).toBe(true)
+        expect(kotlin.math.abs((flat.gyroRadPerSecX) - (0f)) <= (1e-5f)).toBe(true)
+        expect(kotlin.math.abs((flat.pitchRad) - (0f)) <= (1e-3f)).toBe(true)
+        expect(kotlin.math.abs((flat.rollRad) - (0f)) <= (1e-3f)).toBe(true)
+        expect(kotlin.math.abs((flat.gravityY) - (-1f)) <= (1e-3f)).toBe(true)
 
         // Pure gyro yaw integration: rotate +1.0 rad/s around Y for 0.5s -> ~0.5 rad yaw
         var state = flat
@@ -168,14 +154,14 @@ class GamepadProfileAndSixAxisTest {
                 timestampMs = (step * 20L) + 16L
             )
         }
-        assertEquals(0.5f, state.yawRad, 0.02f)
+        expect(kotlin.math.abs((state.yawRad) - (0.5f)) <= (0.02f)).toBe(true)
         val quatNorm = sqrt(
             state.orientationQuatX * state.orientationQuatX +
                 state.orientationQuatY * state.orientationQuatY +
                 state.orientationQuatZ * state.orientationQuatZ +
                 state.orientationQuatW * state.orientationQuatW
         )
-        assertEquals(1f, quatNorm, 1e-4f)
+        expect(kotlin.math.abs((quatNorm) - (1f)) <= (1e-4f)).toBe(true)
 
         // Pitch controller 45 degrees nose-up: accelGZ = -sin(45 deg), accelGY = cos(45 deg)
         val sin45 = 0.70710677f
@@ -190,11 +176,13 @@ class GamepadProfileAndSixAxisTest {
                 dtSeconds = 0.02f
             )
         }
-        assertEquals((PI / 4.0).toFloat(), state.pitchRad, 0.05f)
+        expect(kotlin.math.abs((state.pitchRad) - ((PI / 4.0).toFloat())) <= (0.05f)).toBe(true)
+
     }
 
-    @Test
-    fun controllerFamilyUniqueFeaturesWorkThroughHandleAndManager() {
+
+    it("controllerFamilyUniqueFeaturesWorkThroughHandleAndManager") {
+
         val manager = GamepadManager()
 
         // 1. PlayStation DualSense touchpad + lightbar + player LEDs + mute LED + adaptive triggers
@@ -217,9 +205,9 @@ class GamepadProfileAndSixAxisTest {
         )
         manager.pollAll()
         val psHandle = manager.controller(0)
-        assertEquals(ControllerFamily.PLAYSTATION, psHandle.family)
-        assertEquals(2, psHandle.playStationFeatures?.touchpad?.activeFingerCount)
-        assertTrue(psHandle.playStationFeatures?.touchpad?.isTouchpadClicked == true)
+        expect(psHandle.family).toEqual(ControllerFamily.PLAYSTATION)
+        expect(psHandle.playStationFeatures?.touchpad?.activeFingerCount).toEqual(2)
+        expect(psHandle.playStationFeatures?.touchpad?.isTouchpadClicked == true).toBe(true)
 
         psHandle.setLightbarColor(255, 64, 128)
         psHandle.setPlayerIndicatorLedMask(0b00101)
@@ -229,18 +217,18 @@ class GamepadProfileAndSixAxisTest {
         psHandle.setAdaptiveTrigger(AdaptiveTriggerSide.RIGHT, rightEffect)
         psHandle.setAdaptiveTrigger(AdaptiveTriggerSide.LEFT, leftEffect)
 
-        assertEquals(255, psHandle.playStationFeatures?.lightbarR)
-        assertEquals(64, psHandle.playStationFeatures?.lightbarG)
-        assertEquals(128, psHandle.playStationFeatures?.lightbarB)
-        assertEquals(MuteLedState.BREATHING, psHandle.playStationFeatures?.muteLedState)
-        assertEquals(rightEffect, psHandle.playStationFeatures?.rightAdaptiveTrigger)
-        assertEquals(leftEffect, psHandle.playStationFeatures?.leftAdaptiveTrigger)
+        expect(psHandle.playStationFeatures?.lightbarR).toEqual(255)
+        expect(psHandle.playStationFeatures?.lightbarG).toEqual(64)
+        expect(psHandle.playStationFeatures?.lightbarB).toEqual(128)
+        expect(psHandle.playStationFeatures?.muteLedState).toEqual(MuteLedState.BREATHING)
+        expect(psHandle.playStationFeatures?.rightAdaptiveTrigger).toEqual(rightEffect)
+        expect(psHandle.playStationFeatures?.leftAdaptiveTrigger).toEqual(leftEffect)
 
         val swipe = TouchpadState(
             finger1 = TouchpadFingerState(touchId = 1, active = true, x = 0.55f, y = 0.7f)
         ).computeSwipeDelta(psHandle.playStationFeatures!!.touchpad)
-        assertEquals(0.30f, swipe.x, 1e-4f)
-        assertEquals(0.10f, swipe.y, 1e-4f)
+        expect(kotlin.math.abs((swipe.x) - (0.30f)) <= (1e-4f)).toBe(true)
+        expect(kotlin.math.abs((swipe.y) - (0.10f)) <= (1e-4f)).toBe(true)
 
         // 2. Nintendo Switch Pro HD Rumble + player LEDs + Home LED + NFC + positional toggle
         manager.setSyntheticController(
@@ -265,13 +253,13 @@ class GamepadProfileAndSixAxisTest {
         swHandle.setHomeLedPattern(SwitchHomeLedPattern.SLOW_BREATHE)
         swHandle.setUsePositionalActionButtons(false)
 
-        assertEquals(ControllerFamily.NINTENDO_SWITCH, swHandle.family)
-        assertEquals(hd, swHandle.switchFeatures?.lastHdRumble)
-        assertEquals(0b0011, swHandle.switchFeatures?.playerLedMask)
-        assertEquals(SwitchHomeLedPattern.SLOW_BREATHE, swHandle.switchFeatures?.homeLedPattern)
-        assertEquals(SwitchNfcStatus.TAG_DETECTED, swHandle.switchFeatures?.nfcStatus)
-        assertFalse(swHandle.switchFeatures?.usePositionalActionButtons ?: true)
-        assertEquals("A", swHandle.snapshot.resolveButtonLabel(GamepadButton.A))
+        expect(swHandle.family).toEqual(ControllerFamily.NINTENDO_SWITCH)
+        expect(swHandle.switchFeatures?.lastHdRumble).toEqual(hd)
+        expect(swHandle.switchFeatures?.playerLedMask).toEqual(0b0011)
+        expect(swHandle.switchFeatures?.homeLedPattern).toEqual(SwitchHomeLedPattern.SLOW_BREATHE)
+        expect(swHandle.switchFeatures?.nfcStatus).toEqual(SwitchNfcStatus.TAG_DETECTED)
+        expect(swHandle.switchFeatures?.usePositionalActionButtons ?: true).toBe(false)
+        expect(swHandle.snapshot.resolveButtonLabel(GamepadButton.A)).toEqual("A")
 
         // 3. Xbox Elite 4-motor impulse triggers + Share + P1..P4 paddles
         manager.setSyntheticController(
@@ -290,10 +278,11 @@ class GamepadProfileAndSixAxisTest {
         val impulse = XboxImpulseRumbleCommand(0.4f, 0.6f, leftTriggerMotor = 0.85f, rightTriggerMotor = 0.25f)
         xbHandle.setImpulseRumble(impulse)
 
-        assertTrue(xbHandle.xboxFeatures?.isSharePressed == true)
-        assertTrue(xbHandle.xboxFeatures?.isElitePaddleDown(1) == true)
-        assertFalse(xbHandle.xboxFeatures?.isElitePaddleDown(2) == true)
-        assertTrue(xbHandle.xboxFeatures?.isElitePaddleDown(3) == true)
-        assertEquals(impulse, xbHandle.xboxFeatures?.lastImpulseRumble)
+        expect(xbHandle.xboxFeatures?.isSharePressed == true).toBe(true)
+        expect(xbHandle.xboxFeatures?.isElitePaddleDown(1) == true).toBe(true)
+        expect(xbHandle.xboxFeatures?.isElitePaddleDown(2) == true).toBe(false)
+        expect(xbHandle.xboxFeatures?.isElitePaddleDown(3) == true).toBe(true)
+        expect(xbHandle.xboxFeatures?.lastImpulseRumble).toEqual(impulse)
+
     }
 }

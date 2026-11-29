@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import kotlin.reflect.KClass
 
 /**
@@ -11,7 +11,7 @@ interface ServiceWorkerMessageCodec<T : Any> {
     val typeId: String
     val messageClass: KClass<T>
 
-    fun encode(value: T): PreferenceElement
+    fun encode(value: T): BinaryValue
 
-    fun decode(element: PreferenceElement): T
+    fun decode(value: BinaryValue): T
 }

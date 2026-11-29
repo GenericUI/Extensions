@@ -7,13 +7,15 @@ import com.nexustools.genericui.ext.engine.svg.HumanoidSkeleton2DFactory
 import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferPaintStyle
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Engine2DPhysicsAndSvgRenderTest {
-    @Test
-    fun box2dPhysicsStepSvgParsingAndCharacterRenderingWorkEndToEnd() {
+@JestSuite
+val engine2DPhysicsAndSvgRenderSuite: JestSuiteNode = jestSuite("Engine2DPhysicsAndSvgRenderTest") {
+
+    it("box2dPhysicsStepSvgParsingAndCharacterRenderingWorkEndToEnd") {
+
         val host = Game2DCanvasHost()
         val physics = host.scene.registerSubsystem(PhysicsWorld2DSubsystem(gravity = Vec2(0f, -10f)))
 
@@ -50,11 +52,11 @@ class Engine2DPhysicsAndSvgRenderTest {
         for (i in 0 until 20) {
             host.scene.stepLogicTick(1f / 60f, acc)
         }
-        assertTrue(crate.transform.position.y < 9.5f, "Gravity must move dynamic crate downward")
-        assertTrue(ground.transform.position.y == 0f)
-        assertTrue(actor.getModule<ParticleEmitter2DModule>()?.activeParticleCount == 6)
-        assertEquals(1, actor.getModule<Tilemap2DModule>()?.getTile(1, 2))
-        assertTrue(physics.world.bodies.size >= 2)
+        expect(crate.transform.position.y < 9.5f).toBe(true)
+        expect(ground.transform.position.y == 0f).toBe(true)
+        expect(actor.getModule<ParticleEmitter2DModule>()?.activeParticleCount == 6).toBe(true)
+        expect(actor.getModule<Tilemap2DModule>()?.getTile(1, 2)).toEqual(1)
+        expect(physics.world.bodies.size >= 2).toBe(true)
 
         // Render SVG character + custom SVG path with cubic & arc onto offscreen ImageBuffer2DContext
         val surface = DefaultCpuImageBuffer(256, 256)
@@ -77,10 +79,11 @@ class Engine2DPhysicsAndSvgRenderTest {
                 coloredPixels++
             }
         }
-        assertTrue(coloredPixels > 100, "Rendered scene & SVG path should paint visible pixels")
+        expect(coloredPixels > 100).toBe(true)
 
         host.stepVBlank(0.0)
         host.stepVBlank(16.67)
         host.dispose()
+
     }
 }

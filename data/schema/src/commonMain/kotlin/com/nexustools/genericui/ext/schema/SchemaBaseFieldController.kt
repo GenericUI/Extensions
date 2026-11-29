@@ -31,25 +31,25 @@ internal abstract class SchemaBaseFieldController(
     )
 
     override val labelHeaderContainer: HStack = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         addChild(labelComponent)
         isVisible = initialLabel.isNotBlank()
     }
 
     override val descriptionLabel: Text = Text(spec.description.orEmpty()).apply {
         addClass("form-text")
-        textColorType = BootstrapType.SECONDARY
+        bootstrap.textColorType = BootstrapType.SECONDARY
         isVisible = !spec.description.isNullOrBlank()
     }
 
     override val errorLabel: Label = Label("", tagName = "div", classPrefix = "invalid-feedback").apply {
-        textColorType = BootstrapType.DANGER
+        bootstrap.textColorType = BootstrapType.DANGER
         isVisible = false
     }
 
     override val rootComponent: AbstractComponent = if (compactInline) {
         HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
             addClass("gui-schema-field")
             addClass("gui-schema-field-inline")
         }

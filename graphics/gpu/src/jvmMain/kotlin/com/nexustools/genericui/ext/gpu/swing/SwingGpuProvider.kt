@@ -24,7 +24,7 @@ object SwingGpuProvider {
     fun detectSupport(backend: GpuBackendType): GpuBackendSupport = when (backend) {
         GpuBackendType.VULKAN -> GpuBackendSupport(
             backend = GpuBackendType.VULKAN,
-            hardwareAvailable = isLwjglVulkanOnClasspath,
+            hardwareAvailable = isLwjglVulkanOnClasspath && LwjglVulkanComputeContext.isVulkanHardwareAvailable(),
             softwareAvailable = true
         )
         GpuBackendType.OPENGL_ES -> GpuBackendSupport(

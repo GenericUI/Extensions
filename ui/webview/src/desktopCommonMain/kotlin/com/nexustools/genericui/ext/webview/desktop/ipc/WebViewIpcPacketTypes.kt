@@ -1,7 +1,7 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
 /**
- * Packet type constants exchanged over `:extensions:system:ipc` BinaryJson between the
+ * Packet type constants exchanged over `knode:extensions:ipc` BinaryJson between the
  * host [WebView] and each isolated per-instance worker OS process.
  */
 object WebViewIpcPacketTypes {
@@ -27,6 +27,9 @@ object WebViewIpcPacketTypes {
     const val CMD_REQUEST_FRAME: String = "webview.requestFrame"
     const val CMD_PING: String = "webview.ping"
     const val CMD_SHUTDOWN: String = "webview.shutdown"
+    const val CMD_DEVTOOLS_ATTACH: String = "webview.devtools.attach"
+    const val CMD_DEVTOOLS_COMMAND: String = "webview.devtools.command"
+    const val CMD_CONTEXT_MENU_HIT_TEST: String = "webview.contextMenuHitTest"
 
     // Host -> Worker RPC reply
     const val RES_BRIDGE_CALL: String = "webview.bridgeCallReply"
@@ -34,6 +37,8 @@ object WebViewIpcPacketTypes {
     // Worker -> Host replies & events
     const val RES_OK: String = "webview.ok"
     const val RES_ERROR: String = "webview.error"
+    const val RES_DEVTOOLS_RESULT: String = "webview.devtools.result"
+    const val RES_CONTEXT_MENU_HIT_TEST: String = "webview.contextMenuHitTestResult"
     const val EVT_READY: String = "webview.ready"
     const val EVT_FRAME_TILES: String = "webview.frameTiles"
     const val EVT_PAGE_FINISHED: String = "webview.pageFinished"
@@ -44,4 +49,6 @@ object WebViewIpcPacketTypes {
     const val EVT_CONSOLE_MESSAGE: String = "webview.consoleMessage"
     const val EVT_JS_ERROR: String = "webview.jsError"
     const val EVT_BRIDGE_CALL: String = "webview.bridgeCall"
+    const val EVT_DEVTOOLS_EVENT: String = "webview.devtools.event"
+    const val EVT_CONTEXT_MENU_REQUESTED: String = "webview.contextMenuRequested"
 }

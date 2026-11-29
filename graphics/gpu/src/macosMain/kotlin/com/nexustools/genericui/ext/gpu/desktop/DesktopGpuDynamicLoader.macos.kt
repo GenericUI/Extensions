@@ -8,11 +8,14 @@ import com.nexustools.genericui.component.media.GLContextVersion
 import com.nexustools.genericui.component.media.GLShadingLanguage
 import com.nexustools.genericui.component.media.VKApiVersion
 import com.nexustools.genericui.component.media.VKBackendKind
+import com.nexustools.genericui.component.media.VKComputeCapabilities
 import com.nexustools.genericui.component.media.VKContextInfo
 import com.nexustools.genericui.component.media.VKDeviceType
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
+import com.nexustools.genericui.ext.gpu.SoftwareVulkanComputeContext
 import kotlinx.cinterop.COpaquePointer
 import platform.Foundation.NSBundle
 import platform.posix.RTLD_LAZY
@@ -95,13 +98,26 @@ actual object DesktopGpuDynamicLoader {
     actual fun queryVulkanContextInfo(
         acceleration: GpuAcceleration,
         apiVersion: VKApiVersion
-    ): VKContextInfo = VKContextInfo(
-        backend = VKBackendKind.MOLTENVK,
-        apiVersion = apiVersion,
-        deviceName = if (acceleration == GpuAcceleration.SOFTWARE) "SwiftShader macOS" else "Apple Metal (MoltenVK)",
-        deviceType = if (acceleration == GpuAcceleration.SOFTWARE) VKDeviceType.CPU else VKDeviceType.INTEGRATED_GPU,
-        acceleration = acceleration
-    )
+    ): VKContextInfo {
+        ensureVulkanProbed()
+        val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !vulkanHardwareAvailable
+        val name = if (isSoftware) "SwiftShader macOS" else "Apple Metal (MoltenVK)"
+        return VKContextInfo(
+            backend = VKBackendKind.MOLTENVK,
+            apiVersion = apiVersion,
+            deviceName = name,
+            deviceType = if (isSoftware) VKDeviceType.CPU else VKDeviceType.INTEGRATED_GPU,
+            acceleration = acceleration,
+            graphicsExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
+            computeExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
+            adapterName = name,
+            computeCapabilities = if (isSoftware) {
+                SoftwareVulkanComputeContext.defaultSoftwareCapabilities()
+            } else {
+                VKComputeCapabilities(computeSupported = true)
+            }
+        )
+    }
 
     actual fun queryAngleContextInfo(
         acceleration: GpuAcceleration,

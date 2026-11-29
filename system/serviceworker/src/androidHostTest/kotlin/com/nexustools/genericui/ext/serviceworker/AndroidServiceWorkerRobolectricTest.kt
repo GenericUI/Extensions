@@ -9,99 +9,84 @@ import android.os.IBinder
 import com.nexustools.genericui.android.AndroidExtensionRuntimeBridge
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentRegistry
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcBinder
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcBundleCodec
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcClient
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcProtocol
-import com.nexustools.genericui.ext.ipc.IpcPacket
+import com.nexustools.knode.ipc.AndroidServiceIpcBinder
+import com.nexustools.knode.ipc.AndroidServiceIpcBundleCodec
+import com.nexustools.knode.ipc.AndroidServiceIpcClient
+import com.nexustools.knode.ipc.AndroidServiceIpcProtocol
+import com.nexustools.knode.ipc.IpcPacket
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.junit.runner.RunWith
 import org.robolectric.Robolectric
-import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.annotation.Config
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.jest.dsl.expect
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
-class AndroidServiceWorkerRobolectricTest {
+private data class EchoReq(val value: String)
+private data class EchoResp(val echoed: String)
+private class RoboMissingActivityFragment : Fragment()
+private class RoboSampleWorker : ServiceWorker() {
+    val started = CompletableDeferred<Unit>()
+    val actionTriggered = CompletableDeferred<String>()
 
-    data class EchoReq(val value: String)
-    data class EchoResp(val echoed: String)
-
-    private class RoboMissingActivityFragment : Fragment()
-
-    private class RoboSampleWorker : ServiceWorker() {
-        val started = CompletableDeferred<Unit>()
-        val actionTriggered = CompletableDeferred<String>()
-
-        override fun onStart() {
-            notificationTitle = "Initial Worker"
-            notificationText = "Starting"
-            extendNotificationActions(
-                ServiceWorkerNotificationAction(id = "refresh", label = "Refresh") {
-                    if (!actionTriggered.isCompleted) {
-                        actionTriggered.complete("refresh")
-                    }
+    override fun onStart() {
+        notificationTitle = "Initial Worker"
+        notificationText = "Starting"
+        extendNotificationActions(
+            ServiceWorkerNotificationAction(id = "refresh", label = "Refresh") {
+                if (!actionTriggered.isCompleted) {
+                    actionTriggered.complete("refresh")
                 }
-            )
-            onRequest<EchoReq> { _, req, reply ->
-                reply.send(EchoResp(req.value.uppercase()))
             }
-            if (!started.isCompleted) {
-                started.complete(Unit)
-            }
+        )
+        onRequest<EchoReq> { _, req, reply ->
+            reply.send(EchoResp(req.value.uppercase()))
+        }
+        if (!started.isCompleted) {
+            started.complete(Unit)
         }
     }
-
-    private class TestAndroidSwService : Service() {
-        override fun onCreate() {
-            super.onCreate()
-            val worker = activeTestWorker ?: RoboSampleWorker()
-            AndroidServiceWorkerController.onServiceCreated(this) { worker }
-        }
-
-        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-            AndroidServiceWorkerController.onServiceStartCommand(this, intent, flags, startId)
-
-        override fun onBind(intent: Intent?): IBinder =
-            AndroidServiceWorkerController.onServiceBind(this, intent)
-
-        override fun onDestroy() {
-            AndroidServiceWorkerController.onServiceDestroyed(this)
-            super.onDestroy()
-        }
-
-        companion object {
-            var activeTestWorker: RoboSampleWorker? = null
-        }
+}
+private class TestAndroidSwService : Service() {
+    override fun onCreate() {
+        super.onCreate()
+        val worker = activeTestWorker ?: RoboSampleWorker()
+        AndroidServiceWorkerController.onServiceCreated(this) { worker }
     }
 
-    @BeforeTest
-    fun setUp() {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
+        AndroidServiceWorkerController.onServiceStartCommand(this, intent, flags, startId)
+
+    override fun onBind(intent: Intent?): IBinder =
+        AndroidServiceWorkerController.onServiceBind(this, intent)
+
+    override fun onDestroy() {
+        AndroidServiceWorkerController.onServiceDestroyed(this)
+        super.onDestroy()
+    }
+
+    companion object {
+        var activeTestWorker: RoboSampleWorker? = null
+    }
+}
+
+private class AndroidServiceWorkerRobolectricTestProvider : java.util.function.Supplier<Any> {
+    override fun get(): Any = jestSuite("AndroidServiceWorkerRobolectricTest") {
+    beforeEach {
+
         AndroidServiceWorkerController.resetForTests()
         ServiceWorkerCodecRegistry.register(
             object : ServiceWorkerMessageCodec<EchoReq> {
                 override val typeId: String = "androidtest.EchoReq"
                 override val messageClass = EchoReq::class
-                override fun encode(value: EchoReq): PreferenceElement =
-                    PreferenceElement.ofObject(mapOf("value" to PreferenceElement.ofString(value.value)))
+                override fun encode(value: EchoReq): BinaryValue =
+                    BinaryValue.ofObject(mapOf("value" to BinaryValue.ofString(value.value)))
 
-                override fun decode(element: PreferenceElement): EchoReq =
+                override fun decode(element: BinaryValue): EchoReq =
                     EchoReq(element.mapEntries["value"]?.asString().orEmpty())
             }
         )
@@ -109,26 +94,29 @@ class AndroidServiceWorkerRobolectricTest {
             object : ServiceWorkerMessageCodec<EchoResp> {
                 override val typeId: String = "androidtest.EchoResp"
                 override val messageClass = EchoResp::class
-                override fun encode(value: EchoResp): PreferenceElement =
-                    PreferenceElement.ofObject(mapOf("echoed" to PreferenceElement.ofString(value.echoed)))
+                override fun encode(value: EchoResp): BinaryValue =
+                    BinaryValue.ofObject(mapOf("echoed" to BinaryValue.ofString(value.echoed)))
 
-                override fun decode(element: PreferenceElement): EchoResp =
+                override fun decode(element: BinaryValue): EchoResp =
                     EchoResp(element.mapEntries["echoed"]?.asString().orEmpty())
             }
         )
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         TestAndroidSwService.activeTestWorker = null
         AndroidServiceWorkerController.resetForTests()
         FragmentRegistry.clear()
         ServiceWorkerCodecRegistry.unregister("androidtest.EchoReq")
         ServiceWorkerCodecRegistry.unregister("androidtest.EchoResp")
+
     }
 
-    @Test
-    fun androidForegroundServiceCreatesChannelPostsActionsAndHandlesBinderIpcAndStopIntent() = runBlocking {
+
+    it("androidForegroundServiceCreatesChannelPostsActionsAndHandlesBinderIpcAndStopIntent") {
+
         val app = RuntimeEnvironment.getApplication()
         AndroidExtensionRuntimeBridge.notifyApplicationCreate(app)
         val options = ServiceWorkerOptions(
@@ -143,13 +131,13 @@ class AndroidServiceWorkerRobolectricTest {
         TestAndroidSwService.activeTestWorker = worker
         ServiceWorkerExtension.registerWorkerFactory { worker }
 
-        assertTrue(ServiceWorkerExtension.isSupported)
-        assertTrue(ServiceWorkerExtension.supportsAutostart)
-        assertTrue(ServiceWorkerExtension.supportsOngoingNotification)
-        assertTrue(ServiceWorkerExtension.supportsFragmentLaunch)
-        assertTrue(ServiceWorkerExtension.supportsDialogFragments)
-        assertFalse(ServiceWorkerExtension.supportsSystemTray)
-        assertFalse(ServiceWorkerExtension.supportsMultipleWindows)
+        expect(ServiceWorkerExtension.isSupported).toBe(true)
+        expect(ServiceWorkerExtension.supportsAutostart).toBe(true)
+        expect(ServiceWorkerExtension.supportsOngoingNotification).toBe(true)
+        expect(ServiceWorkerExtension.supportsFragmentLaunch).toBe(true)
+        expect(ServiceWorkerExtension.supportsDialogFragments).toBe(true)
+        expect(ServiceWorkerExtension.supportsSystemTray).toBe(false)
+        expect(ServiceWorkerExtension.supportsMultipleWindows).toBe(false)
 
         val controller = Robolectric.buildService(TestAndroidSwService::class.java)
         val service = controller.create().get()
@@ -158,35 +146,36 @@ class AndroidServiceWorkerRobolectricTest {
 
             val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = nm.getNotificationChannel(AndroidServiceWorkerController.resolveChannelId(service))
-            assertNotNull(channel, "Foreground service notification channel must be registered")
+            expect(channel).toBeNotNull()
 
             val fgNotif = shadowOf(service).lastForegroundNotification
-            assertNotNull(fgNotif, "Service must call startForeground")
-            assertEquals("RoboWorker", fgNotif.extras.getString("android.title"))
+            expect(fgNotif).toBeNotNull(); if (fgNotif == null) throw AssertionError("Service must call startForeground")
+            expect(fgNotif.extras.getString("android.title")).toEqual("RoboWorker")
 
             val startedNotif = AndroidServiceWorkerController.lastPostedNotification()
-            assertNotNull(startedNotif)
-            assertEquals("Initial Worker", startedNotif.extras.getString("android.title"))
-            assertEquals("Starting", startedNotif.extras.getString("android.text"))
-            assertEquals(2, startedNotif.actions?.size)
+            expect(startedNotif).toBeNotNull(); if (startedNotif == null) throw AssertionError("Expected startedNotif to be non-null")
+            expect(startedNotif.extras.getString("android.title")).toEqual("Initial Worker")
+            expect(startedNotif.extras.getString("android.text")).toEqual("Starting")
+            expect(startedNotif.actions?.size).toEqual(2)
 
             // Live title/text updates refresh notification cleanly
             worker.setNotificationTitle("Updated Title")
             worker.setNotificationText("Processing step 2")
             val updatedNotif = AndroidServiceWorkerController.lastPostedNotification()
-            assertNotNull(updatedNotif)
-            assertEquals("Updated Title", updatedNotif.extras.getString("android.title"))
-            assertEquals("Processing step 2", updatedNotif.extras.getString("android.text"))
-            assertEquals(2, updatedNotif.actions?.size)
+            expect(updatedNotif).toBeNotNull(); if (updatedNotif == null) throw AssertionError("Expected updatedNotif to be non-null")
+            expect(updatedNotif.extras.getString("android.title")).toEqual("Updated Title")
+            expect(updatedNotif.extras.getString("android.text")).toEqual("Processing step 2")
+            expect(updatedNotif.actions?.size).toEqual(2)
 
             // Binder IPC round-trip via ServiceWorkerExtension.channel
             val binder = service.onBind(Intent(app, TestAndroidSwService::class.java))
-            assertIs<AndroidServiceWorkerBinder>(binder)
-            assertIs<AndroidServiceIpcBinder>(binder)
-            assertTrue(ServiceWorkerExtension.channel.connect())
+            expect(binder is AndroidServiceWorkerBinder).toBe(true)
+            expect(binder is AndroidServiceIpcBinder).toBe(true)
+            val ipcBinder = binder as AndroidServiceWorkerBinder
+            expect(ServiceWorkerExtension.channel.connect()).toBe(true)
             val resp = ServiceWorkerExtension.channel.request<EchoResp>(EchoReq("hello android"), timeoutMs = 5_000)
-            assertEquals("HELLO ANDROID", resp.echoed)
-            assertTrue(binder.callbackCount() >= 1)
+            expect(resp.echoed).toEqual("HELLO ANDROID")
+            expect(ipcBinder.callbackCount() >= 1).toBe(true)
 
             // Notification button intent dispatches custom worker action
             val customActionIntent = Intent(app, TestAndroidSwService::class.java).apply {
@@ -194,7 +183,7 @@ class AndroidServiceWorkerRobolectricTest {
                 putExtra(AndroidServiceWorkerController.EXTRA_ACTION_ID, "refresh")
             }
             service.onStartCommand(customActionIntent, 0, 1)
-            assertEquals("refresh", withTimeout(5_000) { worker.actionTriggered.await() })
+            expect(withTimeout(5_000) { worker.actionTriggered.await() }).toEqual("refresh")
 
             // Default Stop action stops the service cleanly
             val stopIntent = Intent(app, TestAndroidSwService::class.java).apply {
@@ -210,15 +199,17 @@ class AndroidServiceWorkerRobolectricTest {
                     kotlinx.coroutines.delay(10)
                 }
             }
-            assertTrue(shadowOf(service).isStoppedBySelf)
+            expect(shadowOf(service).isStoppedBySelf).toBe(true)
         } finally {
             controller.destroy()
         }
-        assertNull(AndroidServiceWorkerController.activeWorker())
+        expect(AndroidServiceWorkerController.activeWorker()).toBeNull()
+
     }
 
-    @Test
-    fun androidAutostartBootReceiverRespectsUserPreferenceToggle() {
+
+    it("androidAutostartBootReceiverRespectsUserPreferenceToggle") {
+
         val app = RuntimeEnvironment.getApplication()
         AndroidExtensionRuntimeBridge.notifyApplicationCreate(app)
         val options = ServiceWorkerOptions(
@@ -228,22 +219,24 @@ class AndroidServiceWorkerRobolectricTest {
             hasWorker = true
         )
         ServiceWorkerExtension.install(options)
-        assertFalse(ServiceWorkerExtension.isAutostartEnabled())
+        expect(ServiceWorkerExtension.isAutostartEnabled()).toBe(false)
 
         shadowOf(app).clearStartedServices()
         AndroidServiceWorkerController.onBootCompleted(app, TestAndroidSwService::class.java)
-        assertNull(shadowOf(app).nextStartedService, "Boot completed must NOT start service when autostart is disabled")
+        expect(shadowOf(app).nextStartedService).toBeNull()
 
-        assertTrue(ServiceWorkerExtension.setAutostartEnabled(true))
-        assertTrue(ServiceWorkerExtension.isAutostartEnabled())
+        expect(ServiceWorkerExtension.setAutostartEnabled(true)).toBe(true)
+        expect(ServiceWorkerExtension.isAutostartEnabled()).toBe(true)
         AndroidServiceWorkerController.onBootCompleted(app, TestAndroidSwService::class.java)
         val startedIntent = shadowOf(app).nextStartedService
-        assertNotNull(startedIntent, "Boot completed must start foreground service when autostart is enabled")
-        assertEquals(TestAndroidSwService::class.java.name, startedIntent.component?.className)
+        expect(startedIntent).toBeNotNull(); if (startedIntent == null) throw AssertionError("Boot completed must start foreground service when autostart is enabled")
+        expect(startedIntent.component?.className).toEqual(TestAndroidSwService::class.java.name)
+
     }
 
-    @Test
-    fun androidWorkerRejectsSystemTrayAndUnbackedFragmentLaunch() {
+
+    it("androidWorkerRejectsSystemTrayAndUnbackedFragmentLaunch") {
+
         val app = RuntimeEnvironment.getApplication()
         AndroidExtensionRuntimeBridge.notifyApplicationCreate(app)
         FragmentRegistry.registerMetadata(
@@ -254,19 +247,29 @@ class AndroidServiceWorkerRobolectricTest {
         val worker = RoboSampleWorker()
         worker.attachAndStart(AndroidServiceWorkerController.runtimeHost, ServiceWorkerOptions(appId = app.packageName))
         try {
-            assertFailsWith<SystemTrayUnsupportedException> {
+            var caughtFailure1: Throwable? = null
+            try {
                 worker.setTrayTooltip("Unsupported on Android")
+            } catch (t: Throwable) {
+                caughtFailure1 = t
             }
-            assertFailsWith<ServiceWorkerFragmentLaunchUnsupportedException> {
+            expect(caughtFailure1 is SystemTrayUnsupportedException).toBe(true)
+            var caughtFailure2: Throwable? = null
+            try {
                 worker.startFragment<RoboMissingActivityFragment>()
+            } catch (t: Throwable) {
+                caughtFailure2 = t
             }
+            expect(caughtFailure2 is ServiceWorkerFragmentLaunchUnsupportedException).toBe(true)
         } finally {
             worker.performStop()
         }
+
     }
 
-    @Test
-    fun androidBinderChunkedLargePacketAndBundleCodecRoundTripCleanly() {
+
+    it("androidBinderChunkedLargePacketAndBundleCodecRoundTripCleanly") {
+
         val app = RuntimeEnvironment.getApplication()
         val binder = AndroidServiceWorkerBinder(controller = AndroidServiceWorkerController) { incoming ->
             IpcPacket(
@@ -279,30 +282,39 @@ class AndroidServiceWorkerRobolectricTest {
         }
         val ipcClient = AndroidServiceIpcClient(app)
         try {
-            assertTrue(ipcClient.attachBinder(binder))
-            assertTrue(ipcClient.ping())
+            expect(ipcClient.attachBinder(binder)).toBe(true)
+            expect(ipcClient.ping()).toBe(true)
 
             val largeString = "B".repeat(AndroidServiceIpcProtocol.MAX_DIRECT_PARCEL_BYTES + 64 * 1024)
             val largePacket = IpcPacket(
                 id = 77L,
                 type = "androidtest.LargeChunk",
                 channel = "android-test",
-                payload = PreferenceElement.ofString(largeString)
+                payload = BinaryValue.ofString(largeString)
             )
             val replyPacket = ipcClient.requestPacket(largePacket)
-            assertNotNull(replyPacket)
-            assertEquals(77L, replyPacket.replyToId)
-            assertEquals(largeString, replyPacket.payload.asString())
+            expect(replyPacket).toBeNotNull(); if (replyPacket == null) throw AssertionError("Expected replyPacket to be non-null")
+            expect(replyPacket.replyToId).toEqual(77L)
+            expect(replyPacket.payload.asString()).toEqual(largeString)
 
             val bundle = Bundle()
             AndroidServiceIpcBundleCodec.writeToBundle(bundle, largePacket)
             val decodedFromBundle = AndroidServiceIpcBundleCodec.readFromBundle(bundle)
-            assertNotNull(decodedFromBundle)
-            assertEquals(largePacket.id, decodedFromBundle.id)
-            assertEquals(largePacket.type, decodedFromBundle.type)
-            assertEquals(largeString, decodedFromBundle.payload.asString())
+            expect(decodedFromBundle).toBeNotNull(); if (decodedFromBundle == null) throw AssertionError("Expected decodedFromBundle to be non-null")
+            expect(decodedFromBundle.id).toEqual(largePacket.id)
+            expect(decodedFromBundle.type).toEqual(largePacket.type)
+            expect(decodedFromBundle.payload.asString()).toEqual(largeString)
         } finally {
             ipcClient.unbind()
         }
+
+    }
     }
 }
+
+@JestSuite
+val androidServiceWorkerRobolectricSuite: JestSuiteNode = ServiceWorkerRobolectricJestSandbox.suite(
+    name = "AndroidServiceWorkerRobolectricTest",
+    providerClassName = AndroidServiceWorkerRobolectricTestProvider::class.java.name,
+    sdk = 35
+)

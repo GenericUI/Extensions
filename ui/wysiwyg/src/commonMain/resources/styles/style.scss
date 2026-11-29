@@ -1,0 +1,272 @@
+// Theme-independent default styling and caret blink animation for `:extensions:ui:wysiwyg`.
+// Consumer theme overrides live separately in the raw theme stylesheet template (`theme.scss`).
+
+@keyframes wysiwygCaretBlink {
+    0% {
+        opacity: 1;
+    }
+    49% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
+.wysiwyg-field {
+    position: relative;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    overflow: hidden;
+    cursor: text;
+    border-radius: 4px;
+}
+
+.wysiwyg-field-display {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: transparent;
+    pointer-events: auto;
+}
+
+.wysiwyg-field-input {
+    width: 100%;
+    height: 100%;
+    background-color: transparent;
+    border-width: 0px;
+    border-style: none;
+    outline: none;
+}
+
+.wysiwyg-field-input.wysiwyg-overlay-transparent {
+    color: transparent;
+    background-color: transparent;
+}
+
+.wysiwyg-editor {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+.wysiwyg-viewport {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    background-color: transparent;
+}
+
+.wysiwyg-block {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+}
+
+.wysiwyg-line {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+}
+
+.wysiwyg-line-wrap {
+    flex-wrap: wrap;
+}
+
+.wysiwyg-line-nowrap {
+    flex-wrap: nowrap;
+    white-space: pre;
+}
+
+.wysiwyg-run {
+    white-space: pre;
+    flex-shrink: 0;
+}
+
+.wysiwyg-placeholder {
+    opacity: 0.55;
+    white-space: pre;
+}
+
+.wysiwyg-caret {
+    width: 2px;
+    min-width: 2px;
+    max-width: 2px;
+    height: 18px;
+    background-color: #60a5fa;
+    pointer-events: none;
+    flex-shrink: 0;
+    animation: wysiwygCaretBlink 1000ms linear infinite;
+}
+
+.wysiwyg-selection {
+    background-color: rgba(59, 130, 246, 0.30);
+    border-radius: 2px;
+}
+
+.wysiwyg-underline-solid {
+    text-decoration: underline;
+}
+
+.wysiwyg-underline-wavy-error {
+    text-decoration: underline;
+    border-bottom: 2px dotted #ef4444;
+}
+
+.wysiwyg-underline-wavy-warning {
+    text-decoration: underline;
+    border-bottom: 2px dotted #f59e0b;
+}
+
+.wysiwyg-underline-dotted {
+    border-bottom: 1px dotted #38bdf8;
+}
+
+.wysiwyg-underline-dashed {
+    border-bottom: 1px dashed rgba(148, 163, 184, 0.85);
+}
+
+.wysiwyg-link {
+    color: #38bdf8;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.wysiwyg-inline-code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background-color: rgba(148, 163, 184, 0.18);
+    font-family: monospace;
+}
+
+.wysiwyg-code-block {
+    padding: 8px 12px;
+    border-radius: 6px;
+    background-color: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    font-family: monospace;
+}
+
+.wysiwyg-blockquote {
+    padding: 4px 12px;
+    border-left-width: 3px;
+    border-left-style: solid;
+    border-left-color: rgba(96, 165, 250, 0.65);
+    background-color: rgba(148, 163, 184, 0.08);
+}
+
+.wysiwyg-heading-1 {
+    font-size: 28px;
+    font-weight: 700;
+}
+
+.wysiwyg-heading-2 {
+    font-size: 24px;
+    font-weight: 700;
+}
+
+.wysiwyg-heading-3 {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.wysiwyg-heading-4 {
+    font-size: 17px;
+    font-weight: 600;
+}
+
+.wysiwyg-heading-5 {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.wysiwyg-heading-6 {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.wysiwyg-list-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding-left: 8px;
+    width: 100%;
+}
+
+.wysiwyg-table {
+    width: 100%;
+    margin: 4px 0px;
+}
+
+.wysiwyg-divider {
+    width: 100%;
+    height: 1px;
+    margin: 6px 0px;
+}
+
+.wysiwyg-inline-component {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.wysiwyg-embedded-block {
+    width: 100%;
+    padding: 4px 0px;
+}
+
+.wysiwyg-toolbar {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.wysiwyg-toolbar-btn {
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.wysiwyg-toolbar-btn:hover:not(:disabled) {
+    background-color: rgba(148, 163, 184, 0.16);
+}
+
+.wysiwyg-toolbar-btn.active {
+    background-color: rgba(59, 130, 246, 0.22);
+    border-color: rgba(59, 130, 246, 0.65);
+}
+
+.wysiwyg-ime-proxy {
+    position: absolute;
+    left: 0px;
+    top: 0px;
+    width: 1px;
+    height: 1px;
+    min-width: 1px;
+    min-height: 1px;
+    max-width: 1px;
+    max-height: 1px;
+    opacity: 0;
+    border-width: 0px;
+    border-style: none;
+    background-color: transparent;
+}

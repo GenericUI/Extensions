@@ -2,15 +2,18 @@
 
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.ext.ipc.IpcConfig
-import com.nexustools.genericui.ext.ipc.IpcConnection
-import com.nexustools.genericui.ext.ipc.IpcExtension
-import com.nexustools.genericui.ext.ipc.IpcPacket
-import com.nexustools.genericui.ext.ipc.IpcServer
+import com.nexustools.genericui.core.GenericUiExtensionRegistry
+import com.nexustools.knode.codecs.BinaryObjectCodec
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcConfig
+import com.nexustools.knode.ipc.IpcConnection
+import com.nexustools.knode.ipc.IpcExtension
+import com.nexustools.knode.ipc.IpcPacket
+import com.nexustools.knode.ipc.IpcServer
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewContextMenuTarget
 import com.nexustools.genericui.ext.webview.system.SystemWebViewBridgeDispatcher
-import com.nexustools.genericui.component.system.PreferenceElement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -28,7 +31,7 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 
 /**
- * Owns the dedicated isolated OS worker process, `:extensions:system:ipc` BinaryJson transport,
+ * Owns the dedicated isolated OS worker process, `knode:extensions:ipc` BinaryJson transport,
  * framebuffer tile receiver, navigation/JS/bridge RPC dispatching, and automatic crash recovery
  * for a single desktop [com.nexustools.genericui.ext.webview.WebView] instance.
  */
@@ -128,6 +131,11 @@ class WebViewWorkerHostSession(
     var onJavaScriptError: ((String) -> Unit)? = null
     var onViewportRedraw: (() -> Unit)? = null
     var onWorkerRestarted: ((newPid: Long, restartCount: Int) -> Unit)? = null
+    var onInspectNodeRequested: ((nodeId: Int, x: Float, y: Float) -> Unit)? = null
+    var onWebViewContextMenuRequested: ((WebViewContextMenuTarget) -> Unit)? = null
+
+    private val devToolsEventListeners = ArrayList<(method: String, paramsJson: String) -> Unit>()
+    private var devToolsAttachedState: Boolean = webViewConfig.enableDevTools
 
     private data class NavReplyOutcome(
         val resolvedUrl: String,
@@ -341,16 +349,16 @@ class WebViewWorkerHostSession(
     }
 
     private suspend fun sendInitLocked(connection: IpcConnection) {
-        val initPayload = PreferenceElement.ofObject(
+        val initPayload = BinaryValue.ofObject(
             linkedMapOf(
-                "width" to PreferenceElement.ofInt(viewportWidth),
-                "height" to PreferenceElement.ofInt(viewportHeight),
-                "enableJavaScript" to PreferenceElement.ofBoolean(webViewConfig.enableJavaScript),
-                "domStorageEnabled" to PreferenceElement.ofBoolean(webViewConfig.domStorageEnabled),
-                "enableDevTools" to PreferenceElement.ofBoolean(webViewConfig.enableDevTools),
-                "allowFileAccess" to PreferenceElement.ofBoolean(webViewConfig.allowFileAccess),
-                "userAgentOverride" to (webViewConfig.userAgentOverride?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null),
-                "capabilities" to resolvedRuntimeConfig.capabilities.toPreferenceElement()
+                "width" to BinaryValue.ofInt(viewportWidth),
+                "height" to BinaryValue.ofInt(viewportHeight),
+                "enableJavaScript" to BinaryValue.ofBoolean(webViewConfig.enableJavaScript),
+                "domStorageEnabled" to BinaryValue.ofBoolean(webViewConfig.domStorageEnabled),
+                "enableDevTools" to BinaryValue.ofBoolean(webViewConfig.enableDevTools),
+                "allowFileAccess" to BinaryValue.ofBoolean(webViewConfig.allowFileAccess),
+                "userAgentOverride" to (webViewConfig.userAgentOverride?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                "capabilities" to resolvedRuntimeConfig.capabilities.toBinaryValue()
             )
         )
         val reply = sendRequestOnConnectionBlocking(
@@ -371,7 +379,7 @@ class WebViewWorkerHostSession(
             sendRequestOnConnectionBlocking(
                 connection = connection,
                 type = WebViewIpcPacketTypes.CMD_REGISTER_BRIDGE_FN,
-                payload = PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(bridgeName))),
+                payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(bridgeName))),
                 timeoutMs = DEFAULT_RPC_TIMEOUT_MS
             )
         }
@@ -560,6 +568,34 @@ class WebViewWorkerHostSession(
                     onJavaScriptError?.invoke(err)
                 }
             }
+            WebViewIpcPacketTypes.EVT_DEVTOOLS_EVENT -> {
+                val method = packet.payload["method"]?.asString().orEmpty()
+                val paramsJson = packet.payload["paramsJson"]?.asString() ?: "{}"
+                if (method.isNotEmpty()) {
+                    val snapshot = withPendingLock { devToolsEventListeners.toList() }
+                    postCallbackToUi(forceAsync = true) {
+                        for (listener in snapshot) {
+                            listener(method, paramsJson)
+                        }
+                        if (method == "Overlay.inspectNodeRequested") {
+                            val inspectCb = onInspectNodeRequested
+                            if (inspectCb != null) {
+                                val parsed = try {
+                                    BinaryObjectCodec.jsonToValue(paramsJson)
+                                } catch (_: Throwable) {
+                                    BinaryValue.Null
+                                }
+                                val nodeId = parsed["nodeId"]?.asInt(0) ?: 0
+                                val ix = (parsed["x"]?.asDouble(0.0) ?: 0.0).toFloat()
+                                val iy = (parsed["y"]?.asDouble(0.0) ?: 0.0).toFloat()
+                                if (nodeId > 0) {
+                                    inspectCb(nodeId, ix, iy)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             WebViewIpcPacketTypes.EVT_BRIDGE_CALL -> {
                 val fnName = packet.payload["name"]?.asString().orEmpty()
                 val payloadJson = packet.payload["payloadJson"]?.asString().orEmpty()
@@ -575,8 +611,8 @@ class WebViewWorkerHostSession(
                             id = nextRequestId.fetchAndAdd(1L),
                             type = WebViewIpcPacketTypes.RES_BRIDGE_CALL,
                             replyToId = packet.id,
-                            payload = PreferenceElement.ofObject(
-                                mapOf("result" to PreferenceElement.ofString(result))
+                            payload = BinaryValue.ofObject(
+                                mapOf("result" to BinaryValue.ofString(result))
                             )
                         )
                     )
@@ -634,10 +670,10 @@ class WebViewWorkerHostSession(
             val pkt = sendRequestOnConnectionSuspend(
                 connection = conn,
                 type = WebViewIpcPacketTypes.CMD_LOAD_HTML,
-                payload = PreferenceElement.ofObject(
+                payload = BinaryValue.ofObject(
                     linkedMapOf(
-                        "html" to PreferenceElement.ofString(htmlSnapshot),
-                        "baseUrl" to (baseSnapshot?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null)
+                        "html" to BinaryValue.ofString(htmlSnapshot),
+                        "baseUrl" to (baseSnapshot?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)
                     )
                 ),
                 timeoutMs = NAV_RPC_TIMEOUT_MS
@@ -648,8 +684,8 @@ class WebViewWorkerHostSession(
             val pkt = sendRequestOnConnectionSuspend(
                 connection = conn,
                 type = WebViewIpcPacketTypes.CMD_LOAD_URL,
-                payload = PreferenceElement.ofObject(
-                    mapOf("url" to PreferenceElement.ofString(urlSnapshot))
+                payload = BinaryValue.ofObject(
+                    mapOf("url" to BinaryValue.ofString(urlSnapshot))
                 ),
                 timeoutMs = NAV_RPC_TIMEOUT_MS
             )
@@ -683,7 +719,7 @@ class WebViewWorkerHostSession(
         notifyLoadingStartedOnCaller()
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_LOAD_URL,
-            payload = PreferenceElement.ofObject(mapOf("url" to PreferenceElement.ofString(url))),
+            payload = BinaryValue.ofObject(mapOf("url" to BinaryValue.ofString(url))),
             timeoutMs = NAV_RPC_TIMEOUT_MS
         )
         val outcome = applyNavStateAndCollectEvents(reply)
@@ -703,7 +739,7 @@ class WebViewWorkerHostSession(
             try {
                 val reply = sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_LOAD_URL,
-                    payload = PreferenceElement.ofObject(mapOf("url" to PreferenceElement.ofString(url))),
+                    payload = BinaryValue.ofObject(mapOf("url" to BinaryValue.ofString(url))),
                     timeoutMs = NAV_RPC_TIMEOUT_MS
                 )
                 val outcome = applyNavStateAndCollectEvents(reply)
@@ -733,10 +769,10 @@ class WebViewWorkerHostSession(
         notifyLoadingStartedOnCaller()
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_LOAD_HTML,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "html" to PreferenceElement.ofString(html),
-                    "baseUrl" to (baseUrl?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null)
+                    "html" to BinaryValue.ofString(html),
+                    "baseUrl" to (baseUrl?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)
                 )
             ),
             timeoutMs = NAV_RPC_TIMEOUT_MS
@@ -760,10 +796,10 @@ class WebViewWorkerHostSession(
             try {
                 val reply = sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_LOAD_HTML,
-                    payload = PreferenceElement.ofObject(
+                    payload = BinaryValue.ofObject(
                         linkedMapOf(
-                            "html" to PreferenceElement.ofString(html),
-                            "baseUrl" to (baseUrl?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null)
+                            "html" to BinaryValue.ofString(html),
+                            "baseUrl" to (baseUrl?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)
                         )
                     ),
                     timeoutMs = NAV_RPC_TIMEOUT_MS
@@ -786,7 +822,7 @@ class WebViewWorkerHostSession(
 
     fun reload() {
         notifyLoadingStartedOnCaller()
-        val reply = sendRequest(WebViewIpcPacketTypes.CMD_RELOAD, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+        val reply = sendRequest(WebViewIpcPacketTypes.CMD_RELOAD, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
         val outcome = applyNavStateAndCollectEvents(reply)
         emitNavOutcomeCallbacks(outcome, forceMarshalToUi = shouldMarshalCallbacksToUi())
     }
@@ -798,7 +834,7 @@ class WebViewWorkerHostSession(
         dispatchBackground {
             ensureLoadingStartedFromBackground()
             try {
-                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_RELOAD, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_RELOAD, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
                 val outcome = applyNavStateAndCollectEvents(reply)
                 emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
             } catch (t: Throwable) {
@@ -813,7 +849,7 @@ class WebViewWorkerHostSession(
 
     fun stopLoading() {
         if (!isWorkerAlive) return
-        sendRequest(WebViewIpcPacketTypes.CMD_STOP_LOADING, PreferenceElement.Null)
+        sendRequest(WebViewIpcPacketTypes.CMD_STOP_LOADING, BinaryValue.Null)
     }
 
     fun stopLoadingSmart() {
@@ -835,7 +871,7 @@ class WebViewWorkerHostSession(
                 sendRequestOnConnectionSuspend(
                     connection = conn,
                     type = WebViewIpcPacketTypes.CMD_STOP_LOADING,
-                    payload = PreferenceElement.Null,
+                    payload = BinaryValue.Null,
                     timeoutMs = DEFAULT_RPC_TIMEOUT_MS
                 )
             } catch (_: Throwable) {
@@ -845,7 +881,7 @@ class WebViewWorkerHostSession(
     }
 
     fun goBack() {
-        val reply = sendRequest(WebViewIpcPacketTypes.CMD_GO_BACK, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+        val reply = sendRequest(WebViewIpcPacketTypes.CMD_GO_BACK, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
         val outcome = applyNavStateAndCollectEvents(reply)
         emitNavOutcomeCallbacks(outcome, forceMarshalToUi = shouldMarshalCallbacksToUi())
     }
@@ -855,7 +891,7 @@ class WebViewWorkerHostSession(
         val fallbackUrl = withPendingLock { currentUrlState.orEmpty() }
         dispatchBackground {
             try {
-                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_GO_BACK, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_GO_BACK, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
                 val outcome = applyNavStateAndCollectEvents(reply)
                 emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
             } catch (t: Throwable) {
@@ -869,7 +905,7 @@ class WebViewWorkerHostSession(
     }
 
     fun goForward() {
-        val reply = sendRequest(WebViewIpcPacketTypes.CMD_GO_FORWARD, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+        val reply = sendRequest(WebViewIpcPacketTypes.CMD_GO_FORWARD, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
         val outcome = applyNavStateAndCollectEvents(reply)
         emitNavOutcomeCallbacks(outcome, forceMarshalToUi = shouldMarshalCallbacksToUi())
     }
@@ -879,7 +915,7 @@ class WebViewWorkerHostSession(
         val fallbackUrl = withPendingLock { currentUrlState.orEmpty() }
         dispatchBackground {
             try {
-                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_GO_FORWARD, PreferenceElement.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
+                val reply = sendRequestSuspend(WebViewIpcPacketTypes.CMD_GO_FORWARD, BinaryValue.Null, timeoutMs = NAV_RPC_TIMEOUT_MS)
                 val outcome = applyNavStateAndCollectEvents(reply)
                 emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
             } catch (t: Throwable) {
@@ -899,7 +935,7 @@ class WebViewWorkerHostSession(
         }
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_EVALUATE_JS,
-            payload = PreferenceElement.ofObject(mapOf("script" to PreferenceElement.ofString(script)))
+            payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
         )
         if (reply.error != null) {
             onJavaScriptError?.invoke(reply.error!!)
@@ -948,7 +984,7 @@ class WebViewWorkerHostSession(
             try {
                 val reply = sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_EVALUATE_JS,
-                    payload = PreferenceElement.ofObject(mapOf("script" to PreferenceElement.ofString(script)))
+                    payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
                 )
                 if (reply.error != null) {
                     val err = reply.error!!
@@ -996,7 +1032,7 @@ class WebViewWorkerHostSession(
     fun postWebMessage(message: String) {
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_POST_MESSAGE,
-            payload = PreferenceElement.ofObject(mapOf("message" to PreferenceElement.ofString(message)))
+            payload = BinaryValue.ofObject(mapOf("message" to BinaryValue.ofString(message)))
         )
         if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
             val outcome = applyNavStateAndCollectEvents(reply)
@@ -1012,7 +1048,7 @@ class WebViewWorkerHostSession(
         dispatchBackground {
             val reply = sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_POST_MESSAGE,
-                payload = PreferenceElement.ofObject(mapOf("message" to PreferenceElement.ofString(message)))
+                payload = BinaryValue.ofObject(mapOf("message" to BinaryValue.ofString(message)))
             )
             if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
                 val outcome = applyNavStateAndCollectEvents(reply)
@@ -1029,7 +1065,7 @@ class WebViewWorkerHostSession(
         if (isWorkerAlive) {
             sendRequest(
                 type = WebViewIpcPacketTypes.CMD_REGISTER_BRIDGE_FN,
-                payload = PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(trimmed)))
+                payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(trimmed)))
             )
         }
     }
@@ -1047,7 +1083,7 @@ class WebViewWorkerHostSession(
             if (isWorkerAlive) {
                 sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_REGISTER_BRIDGE_FN,
-                    payload = PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(trimmed)))
+                    payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(trimmed)))
                 )
             }
         }
@@ -1061,7 +1097,7 @@ class WebViewWorkerHostSession(
         if (isWorkerAlive) {
             sendRequest(
                 type = WebViewIpcPacketTypes.CMD_UNREGISTER_BRIDGE_FN,
-                payload = PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(trimmed)))
+                payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(trimmed)))
             )
         }
     }
@@ -1079,7 +1115,7 @@ class WebViewWorkerHostSession(
             if (isWorkerAlive) {
                 sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_UNREGISTER_BRIDGE_FN,
-                    payload = PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(trimmed)))
+                    payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(trimmed)))
                 )
             }
         }
@@ -1093,10 +1129,10 @@ class WebViewWorkerHostSession(
         }
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_CALL_COMM_FN,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "name" to PreferenceElement.ofString(trimmed),
-                    "payloadJson" to PreferenceElement.ofString(payloadJson)
+                    "name" to BinaryValue.ofString(trimmed),
+                    "payloadJson" to BinaryValue.ofString(payloadJson)
                 )
             )
         )
@@ -1122,10 +1158,10 @@ class WebViewWorkerHostSession(
             try {
                 val reply = sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_CALL_COMM_FN,
-                    payload = PreferenceElement.ofObject(
+                    payload = BinaryValue.ofObject(
                         linkedMapOf(
-                            "name" to PreferenceElement.ofString(trimmed),
-                            "payloadJson" to PreferenceElement.ofString(payloadJson)
+                            "name" to BinaryValue.ofString(trimmed),
+                            "payloadJson" to BinaryValue.ofString(payloadJson)
                         )
                     )
                 )
@@ -1158,10 +1194,10 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_RESIZE,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "width" to PreferenceElement.ofInt(w),
-                    "height" to PreferenceElement.ofInt(h)
+                    "width" to BinaryValue.ofInt(w),
+                    "height" to BinaryValue.ofInt(h)
                 )
             )
         )
@@ -1198,10 +1234,10 @@ class WebViewWorkerHostSession(
             }
             val reply = sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_RESIZE,
-                payload = PreferenceElement.ofObject(
+                payload = BinaryValue.ofObject(
                     linkedMapOf(
-                        "width" to PreferenceElement.ofInt(targetW),
-                        "height" to PreferenceElement.ofInt(targetH)
+                        "width" to BinaryValue.ofInt(targetW),
+                        "height" to BinaryValue.ofInt(targetH)
                     )
                 )
             )
@@ -1218,12 +1254,12 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         sendRequest(
             type = WebViewIpcPacketTypes.CMD_POINTER_EVENT,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "kind" to PreferenceElement.ofString(kind),
-                    "x" to PreferenceElement.ofDouble(x.toDouble()),
-                    "y" to PreferenceElement.ofDouble(y.toDouble()),
-                    "button" to PreferenceElement.ofInt(button)
+                    "kind" to BinaryValue.ofString(kind),
+                    "x" to BinaryValue.ofDouble(x.toDouble()),
+                    "y" to BinaryValue.ofDouble(y.toDouble()),
+                    "button" to BinaryValue.ofInt(button)
                 )
             )
         )
@@ -1247,12 +1283,12 @@ class WebViewWorkerHostSession(
                 val targetBtn = pendingMoveButton.load()
                 sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_POINTER_EVENT,
-                    payload = PreferenceElement.ofObject(
+                    payload = BinaryValue.ofObject(
                         linkedMapOf(
-                            "kind" to PreferenceElement.ofString("move"),
-                            "x" to PreferenceElement.ofDouble(targetX.toDouble()),
-                            "y" to PreferenceElement.ofDouble(targetY.toDouble()),
-                            "button" to PreferenceElement.ofInt(targetBtn)
+                            "kind" to BinaryValue.ofString("move"),
+                            "x" to BinaryValue.ofDouble(targetX.toDouble()),
+                            "y" to BinaryValue.ofDouble(targetY.toDouble()),
+                            "button" to BinaryValue.ofInt(targetBtn)
                         )
                     )
                 )
@@ -1263,12 +1299,12 @@ class WebViewWorkerHostSession(
             if (!isWorkerAlive) return@dispatchBackground
             val reply = sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_POINTER_EVENT,
-                payload = PreferenceElement.ofObject(
+                payload = BinaryValue.ofObject(
                     linkedMapOf(
-                        "kind" to PreferenceElement.ofString(kind),
-                        "x" to PreferenceElement.ofDouble(x.toDouble()),
-                        "y" to PreferenceElement.ofDouble(y.toDouble()),
-                        "button" to PreferenceElement.ofInt(button)
+                        "kind" to BinaryValue.ofString(kind),
+                        "x" to BinaryValue.ofDouble(x.toDouble()),
+                        "y" to BinaryValue.ofDouble(y.toDouble()),
+                        "button" to BinaryValue.ofInt(button)
                     )
                 )
             )
@@ -1283,12 +1319,12 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         sendRequest(
             type = WebViewIpcPacketTypes.CMD_WHEEL_EVENT,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "x" to PreferenceElement.ofDouble(x.toDouble()),
-                    "y" to PreferenceElement.ofDouble(y.toDouble()),
-                    "deltaX" to PreferenceElement.ofDouble(deltaX.toDouble()),
-                    "deltaY" to PreferenceElement.ofDouble(deltaY.toDouble())
+                    "x" to BinaryValue.ofDouble(x.toDouble()),
+                    "y" to BinaryValue.ofDouble(y.toDouble()),
+                    "deltaX" to BinaryValue.ofDouble(deltaX.toDouble()),
+                    "deltaY" to BinaryValue.ofDouble(deltaY.toDouble())
                 )
             )
         )
@@ -1303,12 +1339,12 @@ class WebViewWorkerHostSession(
             if (!isWorkerAlive) return@dispatchBackground
             sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_WHEEL_EVENT,
-                payload = PreferenceElement.ofObject(
+                payload = BinaryValue.ofObject(
                     linkedMapOf(
-                        "x" to PreferenceElement.ofDouble(x.toDouble()),
-                        "y" to PreferenceElement.ofDouble(y.toDouble()),
-                        "deltaX" to PreferenceElement.ofDouble(deltaX.toDouble()),
-                        "deltaY" to PreferenceElement.ofDouble(deltaY.toDouble())
+                        "x" to BinaryValue.ofDouble(x.toDouble()),
+                        "y" to BinaryValue.ofDouble(y.toDouble()),
+                        "deltaX" to BinaryValue.ofDouble(deltaX.toDouble()),
+                        "deltaY" to BinaryValue.ofDouble(deltaY.toDouble())
                     )
                 )
             )
@@ -1329,17 +1365,17 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         sendRequest(
             type = WebViewIpcPacketTypes.CMD_KEY_EVENT,
-            payload = PreferenceElement.ofObject(
+            payload = BinaryValue.ofObject(
                 linkedMapOf(
-                    "kind" to PreferenceElement.ofString(kind),
-                    "key" to PreferenceElement.ofString(key),
-                    "code" to PreferenceElement.ofString(code),
-                    "keyCode" to PreferenceElement.ofInt(keyCode),
-                    "shift" to PreferenceElement.ofBoolean(shift),
-                    "ctrl" to PreferenceElement.ofBoolean(ctrl),
-                    "alt" to PreferenceElement.ofBoolean(alt),
-                    "meta" to PreferenceElement.ofBoolean(meta),
-                    "text" to PreferenceElement.ofString(text)
+                    "kind" to BinaryValue.ofString(kind),
+                    "key" to BinaryValue.ofString(key),
+                    "code" to BinaryValue.ofString(code),
+                    "keyCode" to BinaryValue.ofInt(keyCode),
+                    "shift" to BinaryValue.ofBoolean(shift),
+                    "ctrl" to BinaryValue.ofBoolean(ctrl),
+                    "alt" to BinaryValue.ofBoolean(alt),
+                    "meta" to BinaryValue.ofBoolean(meta),
+                    "text" to BinaryValue.ofString(text)
                 )
             )
         )
@@ -1364,17 +1400,17 @@ class WebViewWorkerHostSession(
             if (!isWorkerAlive) return@dispatchBackground
             val reply = sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_KEY_EVENT,
-                payload = PreferenceElement.ofObject(
+                payload = BinaryValue.ofObject(
                     linkedMapOf(
-                        "kind" to PreferenceElement.ofString(kind),
-                        "key" to PreferenceElement.ofString(key),
-                        "code" to PreferenceElement.ofString(code),
-                        "keyCode" to PreferenceElement.ofInt(keyCode),
-                        "shift" to PreferenceElement.ofBoolean(shift),
-                        "ctrl" to PreferenceElement.ofBoolean(ctrl),
-                        "alt" to PreferenceElement.ofBoolean(alt),
-                        "meta" to PreferenceElement.ofBoolean(meta),
-                        "text" to PreferenceElement.ofString(text)
+                        "kind" to BinaryValue.ofString(kind),
+                        "key" to BinaryValue.ofString(key),
+                        "code" to BinaryValue.ofString(code),
+                        "keyCode" to BinaryValue.ofInt(keyCode),
+                        "shift" to BinaryValue.ofBoolean(shift),
+                        "ctrl" to BinaryValue.ofBoolean(ctrl),
+                        "alt" to BinaryValue.ofBoolean(alt),
+                        "meta" to BinaryValue.ofBoolean(meta),
+                        "text" to BinaryValue.ofString(text)
                     )
                 )
             )
@@ -1389,7 +1425,7 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         sendRequest(
             type = WebViewIpcPacketTypes.CMD_FOCUS_EVENT,
-            payload = PreferenceElement.ofObject(mapOf("focused" to PreferenceElement.ofBoolean(focused)))
+            payload = BinaryValue.ofObject(mapOf("focused" to BinaryValue.ofBoolean(focused)))
         )
     }
 
@@ -1402,7 +1438,7 @@ class WebViewWorkerHostSession(
             if (!isWorkerAlive) return@dispatchBackground
             sendRequestSuspend(
                 type = WebViewIpcPacketTypes.CMD_FOCUS_EVENT,
-                payload = PreferenceElement.ofObject(mapOf("focused" to PreferenceElement.ofBoolean(focused)))
+                payload = BinaryValue.ofObject(mapOf("focused" to BinaryValue.ofBoolean(focused)))
             )
         }
     }
@@ -1411,13 +1447,13 @@ class WebViewWorkerHostSession(
         if (!isWorkerAlive) return
         sendRequest(
             type = WebViewIpcPacketTypes.CMD_TICK,
-            payload = PreferenceElement.ofObject(mapOf("deltaMs" to PreferenceElement.ofDouble(deltaMs.toDouble())))
+            payload = BinaryValue.ofObject(mapOf("deltaMs" to BinaryValue.ofDouble(deltaMs.toDouble())))
         )
     }
 
     fun pingWorker(timeoutMs: Long = 5_000L): Boolean {
         if (!isWorkerAlive) return false
-        val reply = sendRequest(WebViewIpcPacketTypes.CMD_PING, PreferenceElement.Null, timeoutMs = timeoutMs)
+        val reply = sendRequest(WebViewIpcPacketTypes.CMD_PING, BinaryValue.Null, timeoutMs = timeoutMs)
         return reply.type == WebViewIpcPacketTypes.RES_OK
     }
 
@@ -1548,7 +1584,7 @@ class WebViewWorkerHostSession(
 
     private fun sendRequest(
         type: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         timeoutMs: Long = DEFAULT_RPC_TIMEOUT_MS
     ): IpcPacket = runBlocking {
         sendRequestSuspend(type, payload, timeoutMs)
@@ -1556,7 +1592,7 @@ class WebViewWorkerHostSession(
 
     private suspend fun sendRequestSuspend(
         type: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         timeoutMs: Long = DEFAULT_RPC_TIMEOUT_MS
     ): IpcPacket {
         check(!disposedFlag.load()) { "WebViewWorkerHostSession($webViewId) is disposed" }
@@ -1586,7 +1622,7 @@ class WebViewWorkerHostSession(
     private suspend fun trySendOnConnectionSuspend(
         connection: IpcConnection,
         type: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         timeoutMs: Long
     ): IpcPacket? {
         if (connection.isClosed || workerProcess?.isAlive() != true) return null
@@ -1603,7 +1639,7 @@ class WebViewWorkerHostSession(
     private fun sendRequestOnConnectionBlocking(
         connection: IpcConnection,
         type: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         timeoutMs: Long
     ): IpcPacket = runBlocking {
         sendRequestOnConnectionSuspend(connection, type, payload, timeoutMs)
@@ -1612,7 +1648,7 @@ class WebViewWorkerHostSession(
     private suspend fun sendRequestOnConnectionSuspend(
         connection: IpcConnection,
         type: String,
-        payload: PreferenceElement,
+        payload: BinaryValue,
         timeoutMs: Long
     ): IpcPacket {
         val reqId = nextRequestId.fetchAndAdd(1L)
@@ -1722,6 +1758,144 @@ class WebViewWorkerHostSession(
         val h = packet.payload["frameHeight"]?.asInt(viewportHeight) ?: viewportHeight
         val seq = packet.payload["frameSeq"]?.asLong(0L) ?: 0L
         applyDirtyTiles(w, h, seq, tiles)
+    }
+
+    fun setDevToolsAttached(attached: Boolean) {
+        withPendingLock { devToolsAttachedState = attached }
+        if (!isWorkerAlive) return
+        dispatchBackground {
+            if (!isWorkerAlive) return@dispatchBackground
+            sendRequestSuspend(
+                type = WebViewIpcPacketTypes.CMD_DEVTOOLS_ATTACH,
+                payload = BinaryValue.ofObject(mapOf("attached" to BinaryValue.ofBoolean(attached)))
+            )
+        }
+    }
+
+    fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        withPendingLock {
+            if (!devToolsEventListeners.contains(listener)) {
+                devToolsEventListeners.add(listener)
+            }
+        }
+    }
+
+    fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        withPendingLock {
+            devToolsEventListeners.remove(listener)
+        }
+    }
+
+    suspend fun sendDevToolsCommand(method: String, paramsJson: String = "{}"): String {
+        if (disposedFlag.load()) return "{}"
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_DEVTOOLS_COMMAND,
+            payload = BinaryValue.ofObject(
+                linkedMapOf(
+                    "method" to BinaryValue.ofString(method),
+                    "paramsJson" to BinaryValue.ofString(paramsJson)
+                )
+            ),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        val rawResult = reply.payload["resultJson"]?.asString() ?: "{}"
+        return if (method == "Performance.getMetrics") {
+            enrichPerformanceMetricsWithGpuTelemetry(rawResult)
+        } else {
+            rawResult
+        }
+    }
+
+    fun requestContextMenuHitTest(x: Float, y: Float): WebViewContextMenuTarget? {
+        if (disposedFlag.load()) return null
+        val reply = sendRequest(
+            type = WebViewIpcPacketTypes.CMD_CONTEXT_MENU_HIT_TEST,
+            payload = BinaryValue.ofObject(
+                linkedMapOf(
+                    "x" to BinaryValue.ofDouble(x.toDouble()),
+                    "y" to BinaryValue.ofDouble(y.toDouble())
+                )
+            ),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        return parseContextMenuTargetFromPacket(reply, x, y)
+    }
+
+    fun dispatchContextMenuHitTestSmart(x: Float, y: Float) {
+        if (disposedFlag.load()) return
+        if (!shouldUseNonBlockingUiMode()) {
+            val target = requestContextMenuHitTest(x, y) ?: return
+            onWebViewContextMenuRequested?.invoke(target)
+            return
+        }
+        dispatchBackground {
+            if (!isWorkerAlive) return@dispatchBackground
+            val reply = sendRequestSuspend(
+                type = WebViewIpcPacketTypes.CMD_CONTEXT_MENU_HIT_TEST,
+                payload = BinaryValue.ofObject(
+                    linkedMapOf(
+                        "x" to BinaryValue.ofDouble(x.toDouble()),
+                        "y" to BinaryValue.ofDouble(y.toDouble())
+                    )
+                ),
+                timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+            )
+            val target = parseContextMenuTargetFromPacket(reply, x, y)
+            postCallbackToUi(forceAsync = true) {
+                onWebViewContextMenuRequested?.invoke(target)
+            }
+        }
+    }
+
+    private fun parseContextMenuTargetFromPacket(
+        packet: IpcPacket,
+        fallbackX: Float,
+        fallbackY: Float
+    ): WebViewContextMenuTarget = WebViewContextMenuTarget(
+        nodeId = packet.payload["nodeId"]?.asInt(0) ?: 0,
+        linkUrl = packet.payload["linkUrl"]?.takeIf { !it.isNull }?.asString(),
+        imageUrl = packet.payload["imageUrl"]?.takeIf { !it.isNull }?.asString(),
+        selectedText = packet.payload["selectedText"]?.takeIf { !it.isNull }?.asString(),
+        isEditable = packet.payload["isEditable"]?.asBoolean(false) ?: false,
+        tagName = packet.payload["tagName"]?.asString().orEmpty(),
+        selector = packet.payload["selector"]?.asString().orEmpty(),
+        x = (packet.payload["x"]?.asDouble(fallbackX.toDouble()) ?: fallbackX.toDouble()).toFloat(),
+        y = (packet.payload["y"]?.asDouble(fallbackY.toDouble()) ?: fallbackY.toDouble()).toFloat()
+    )
+
+    private fun enrichPerformanceMetricsWithGpuTelemetry(rawJson: String): String {
+        val parsed = try {
+            BinaryObjectCodec.jsonToValue(rawJson)
+        } catch (_: Throwable) {
+            return rawJson
+        }
+        val existing = parsed["metrics"]?.arrayElements.orEmpty().toMutableList()
+        val gpuActive = (GenericUiExtensionRegistry.getExtensionProperty("gpu.active") as? Boolean)
+            ?: (GenericUiExtensionRegistry.getExtensionProperty("gpu.executionMode") != null)
+        val gpuMode = GenericUiExtensionRegistry.getExtensionProperty("gpu.executionMode")?.toString() ?: "UNATTACHED"
+        val gpuBackend = GenericUiExtensionRegistry.getExtensionProperty("gpu.backend")?.toString() ?: "CPU"
+        val gpuAdapter = GenericUiExtensionRegistry.getExtensionProperty("gpu.adapterName")?.toString() ?: "Software Rasterizer"
+        val gpuVramBytes = (GenericUiExtensionRegistry.getExtensionProperty("gpu.vramBytes") as? Number)?.toDouble() ?: 0.0
+        val gpuRestarts = (GenericUiExtensionRegistry.getExtensionProperty("gpu.restartCount") as? Number)?.toDouble() ?: 0.0
+
+        fun addMetric(name: String, numValue: Double, strValue: String? = null) {
+            val map = LinkedHashMap<String, BinaryValue>()
+            map["name"] = BinaryValue.ofString(name)
+            map["value"] = BinaryValue.ofDouble(numValue)
+            if (strValue != null) {
+                map["label"] = BinaryValue.ofString(strValue)
+            }
+            existing.add(BinaryValue.ofObject(map))
+        }
+
+        addMetric("GpuActive", if (gpuActive) 1.0 else 0.0, gpuMode)
+        addMetric("GpuBackend", 0.0, gpuBackend)
+        addMetric("GpuAdapter", 0.0, gpuAdapter)
+        addMetric("GpuVramBytes", gpuVramBytes)
+        addMetric("GpuRestartCount", gpuRestarts)
+        addMetric("WorkerCrashCount", workerCrashCount.toDouble())
+        addMetric("WorkerRestartCount", workerRestartCount.toDouble())
+        return BinaryObjectCodec.valueToJson(BinaryValue.ofObject(mapOf("metrics" to BinaryValue.ofArray(existing))))
     }
 
     private fun escapeJsonString(text: String): String =

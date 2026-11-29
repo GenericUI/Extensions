@@ -72,7 +72,7 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
         }
     }
 
-    private fun createMacCfString(text: String): Pointer? = runCatching {
+    private fun createMacCfString(text: String): Pointer? = try {
         val cf = NativeLibrary.getInstance("CoreFoundation")
         val createFn = cf.getFunction("CFStringCreateWithCString")
         val utf8Bytes = text.toByteArray(Charsets.UTF_8)
@@ -80,18 +80,21 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
         cStrMem.write(0L, utf8Bytes, 0, utf8Bytes.size)
         cStrMem.setByte(utf8Bytes.size.toLong(), 0)
         createFn.invokePointer(arrayOf(Pointer.NULL, cStrMem, 0x08000100))
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun releaseMacCfType(ptr: Pointer?) {
         if (ptr == null || ptr == Pointer.NULL) return
-        runCatching {
+        try {
             NativeLibrary.getInstance("CoreFoundation")
                 .getFunction("CFRelease")
                 .invokeVoid(arrayOf(ptr))
+        } catch (_: Throwable) {
         }
     }
 
-    private fun createMacIoPmAssertion(assertionType: String, reason: String): Int = runCatching {
+    private fun createMacIoPmAssertion(assertionType: String, reason: String): Int = try {
         val typeCf = createMacCfString(assertionType) ?: return 0
         val reasonCf = createMacCfString(reason)
         if (reasonCf == null) {
@@ -108,14 +111,17 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
             releaseMacCfType(reasonCf)
             releaseMacCfType(typeCf)
         }
-    }.getOrDefault(0)
+    } catch (_: Throwable) {
+        0
+    }
 
     private fun releaseMacIoPmAssertion(assertionId: Int) {
         if (assertionId == 0) return
-        runCatching {
+        try {
             NativeLibrary.getInstance("IOKit")
                 .getFunction("IOPMAssertionRelease")
                 .invokeInt(arrayOf(assertionId))
+        } catch (_: Throwable) {
         }
     }
 
@@ -145,9 +151,11 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
         if (winThread != null && winThread!!.isAlive) return
         winShutdownThread = false
         val thread = Thread({
-            val setExecState = runCatching {
+            val setExecState = try {
                 NativeLibrary.getInstance("kernel32").getFunction("SetThreadExecutionState")
-            }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
             val esContinuous = 0x80000000L.toInt()
             val esActive = (0x80000000L or 0x00000002L or 0x00000001L).toInt()
             while (true) {
@@ -155,7 +163,7 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                 val shouldExit: Boolean
                 synchronized(winThreadLock) {
                     while (!winShutdownThread && winDesiredEnabled == winAppliedEnabled) {
-                        runCatching { winThreadLock.wait(25_000L) }
+                        try { winThreadLock.wait(25_000L) } catch (_: Throwable) {}
                         if (!winShutdownThread && winDesiredEnabled && winAppliedEnabled) {
                             // Periodic refresh while active
                             break
@@ -164,8 +172,9 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                     targetEnabled = if (winShutdownThread) false else winDesiredEnabled
                     shouldExit = winShutdownThread
                 }
-                runCatching {
+                try {
                     setExecState?.invokeInt(arrayOf(if (targetEnabled) esActive else esContinuous))
+                } catch (_: Throwable) {
                 }
                 synchronized(winThreadLock) {
                     winAppliedEnabled = targetEnabled
@@ -190,7 +199,7 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                 winThreadLock.notifyAll()
                 var spins = 0
                 while (winAppliedEnabled != enabled && spins < 20) {
-                    runCatching { winThreadLock.wait(15L) }
+                    try { winThreadLock.wait(15L) } catch (_: Throwable) {}
                     spins++
                 }
             }
@@ -205,14 +214,14 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
             winShutdownThread = true
             winThreadLock.notifyAll()
         }
-        runCatching { t.join(500L) }
+        try { t.join(500L) } catch (_: Throwable) {}
         winThread = null
     }
 
     private fun applyLinuxWakeLock(enabled: Boolean, reason: String) {
         if (enabled) {
             if (!linuxHasFdoCookie) {
-                runCatching {
+                try {
                     val glib = NativeLibrary.getInstance("glib-2.0")
                     val gio = NativeLibrary.getInstance("gio-2.0")
                     val bus = linuxFdoBus ?: gio.getFunction("g_bus_get_sync")
@@ -251,10 +260,11 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                             glib.getFunction("g_variant_unref").invokeVoid(arrayOf(reply))
                         }
                     }
+                } catch (_: Throwable) {
                 }
             }
             if (!linuxXssActive) {
-                runCatching {
+                try {
                     val x11 = NativeLibrary.getInstance("X11")
                     val xss = NativeLibrary.getInstance("Xss")
                     val dpy = linuxXDisplay ?: x11.getFunction("XOpenDisplay")
@@ -271,12 +281,13 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                             linuxXssActive = true
                         }
                     }
+                } catch (_: Throwable) {
                 }
             }
             heldState = true
         } else {
             if (linuxHasFdoCookie && linuxFdoBus != null) {
-                runCatching {
+                try {
                     val glib = NativeLibrary.getInstance("glib-2.0")
                     val gio = NativeLibrary.getInstance("gio-2.0")
                     val cookieVar = glib.getFunction("g_variant_new_uint32").invokePointer(arrayOf(linuxFdoCookie))
@@ -302,22 +313,25 @@ class SwingScreenWakeLockImpl : ScreenWakeLockNativeImpl {
                     if (reply != null && reply != Pointer.NULL) {
                         glib.getFunction("g_variant_unref").invokeVoid(arrayOf(reply))
                     }
+                } catch (_: Throwable) {
                 }
                 linuxFdoCookie = 0
                 linuxHasFdoCookie = false
             }
             if (linuxXssActive && linuxXDisplay != null) {
-                runCatching {
+                try {
                     val x11 = NativeLibrary.getInstance("X11")
                     val xss = NativeLibrary.getInstance("Xss")
                     xss.getFunction("XScreenSaverSuspend").invokeVoid(arrayOf(linuxXDisplay, 0))
                     x11.getFunction("XFlush").invokeInt(arrayOf(linuxXDisplay))
+                } catch (_: Throwable) {
                 }
                 linuxXssActive = false
             }
             if (isDisposed && linuxXDisplay != null) {
-                runCatching {
+                try {
                     NativeLibrary.getInstance("X11").getFunction("XCloseDisplay").invokeInt(arrayOf(linuxXDisplay))
+                } catch (_: Throwable) {
                 }
                 linuxXDisplay = null
             }

@@ -1,8 +1,15 @@
 package com.nexustools.genericui.ext.webview.desktop.dom
 
+import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledCompound
+import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledNthMatcher
+import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledSelector
+import com.nexustools.genericui.style.css.CssAttributeMatcher
+import com.nexustools.genericui.style.css.CssAttributeOperator
+
 /**
  * Full W3C Selectors Level 4 matcher and specificity calculator operating over [WebDomNode] /
- * [WebDomElement] trees, supporting all combinators (` `, `>`, `+`, `~`), attribute operators
+ * [WebDomElement] trees, supporting both pre-compiled [WebCompiledSelector] chains and raw
+ * CSS selector strings, all combinators (` `, `>`, `+`, `~`), attribute operators
  * (`=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`, `s`), structural pseudo-classes (`:nth-child`,
  * `:nth-last-child`, `:first-child`, `:last-child`, `:only-child`, `*-of-type`, `:empty`, `:root`),
  * functional pseudo-classes (`:is`, `:where`, `:not`, `:has`), and UI pseudo-classes.
@@ -191,6 +198,259 @@ object WebDomSelectorMatcher {
 
     fun maxMatchingSpecificity(element: WebDomElement, selectorList: String): Specificity? =
         maxMatchingSpecificity(element, compileSelectorList(selectorList))
+
+    /**
+     * Evaluates a pre-compiled [WebCompiledSelector] chain against [element] with zero selector
+     * string parsing, supporting combinators, attribute matchers, Selectors L4 pseudo-classes,
+     * and Shadow DOM `:host` scope checks.
+     */
+    fun matchesCompiled(
+        element: WebDomElement,
+        selector: WebCompiledSelector,
+        scopeRoot: WebDomNode? = null
+    ): Boolean {
+        if (selector.compounds.isEmpty()) return false
+        return matchCompiledAt(element, selector, selector.compounds.lastIndex, scopeRoot)
+    }
+
+    fun matchesCompiledList(
+        element: WebDomElement,
+        selectors: List<WebCompiledSelector>,
+        scopeRoot: WebDomNode? = null
+    ): Boolean {
+        for (sel in selectors) {
+            if (matchesCompiled(element, sel, scopeRoot)) return true
+        }
+        return false
+    }
+
+    private fun matchCompiledAt(
+        element: WebDomElement,
+        selector: WebCompiledSelector,
+        index: Int,
+        scopeRoot: WebDomNode?
+    ): Boolean {
+        if (!matchesCompiledCompound(element, selector.compounds[index], scopeRoot)) return false
+        if (index == 0) return true
+        val comb = selector.combinators[index - 1]
+        return when (comb) {
+            '>' -> {
+                val p = element.parentElement ?: return false
+                matchCompiledAt(p, selector, index - 1, scopeRoot)
+            }
+            ' ' -> {
+                var p = element.parentElement
+                while (p != null) {
+                    if (matchCompiledAt(p, selector, index - 1, scopeRoot)) return true
+                    p = p.parentElement
+                }
+                false
+            }
+            '+' -> {
+                val prev = element.previousElementSibling ?: return false
+                matchCompiledAt(prev, selector, index - 1, scopeRoot)
+            }
+            '~' -> {
+                var prev = element.previousElementSibling
+                while (prev != null) {
+                    if (matchCompiledAt(prev, selector, index - 1, scopeRoot)) return true
+                    prev = prev.previousElementSibling
+                }
+                false
+            }
+            else -> false
+        }
+    }
+
+    private fun matchesCompiledCompound(
+        element: WebDomElement,
+        compound: WebCompiledCompound,
+        scopeRoot: WebDomNode?
+    ): Boolean {
+        val tag = compound.tagName
+        if (tag != null && !element.lowerTagName.equals(tag, ignoreCase = true)) {
+            return false
+        }
+        for (reqId in compound.ids) {
+            if (element.id != reqId) return false
+        }
+        for (cls in compound.classes) {
+            if (!element.classOrder.contains(cls)) return false
+        }
+        for (attr in compound.attributes) {
+            if (!matchesCompiledAttribute(element, attr)) return false
+        }
+        if (compound.pseudoMask != 0L && !matchesCompiledPseudoMask(element, compound.pseudoMask, scopeRoot)) {
+            return false
+        }
+        if (compound.hostSelectors.isNotEmpty() && !matchesCompiledList(element, compound.hostSelectors, scopeRoot)) {
+            return false
+        }
+        if (compound.slottedSelectors.isNotEmpty() && !matchesCompiledList(element, compound.slottedSelectors, scopeRoot)) {
+            return false
+        }
+        for (nth in compound.nthMatchers) {
+            if (!matchesCompiledNth(element, nth, scopeRoot)) return false
+        }
+        if (compound.isSelectors.isNotEmpty() && !matchesCompiledList(element, compound.isSelectors, scopeRoot)) {
+            return false
+        }
+        if (compound.whereSelectors.isNotEmpty() && !matchesCompiledList(element, compound.whereSelectors, scopeRoot)) {
+            return false
+        }
+        if (compound.notSelectors.isNotEmpty() && matchesCompiledList(element, compound.notSelectors, scopeRoot)) {
+            return false
+        }
+        if (compound.hasSelectors.isNotEmpty() && !matchesCompiledHas(element, compound.hasSelectors)) {
+            return false
+        }
+        return true
+    }
+
+    private fun matchesCompiledAttribute(element: WebDomElement, matcher: CssAttributeMatcher): Boolean {
+        if (matcher.operator == CssAttributeOperator.EXISTS) {
+            return element.hasAttribute(matcher.name)
+        }
+        val actual = element.getAttribute(matcher.name) ?: return false
+        val expected = matcher.value ?: return false
+        val cmpActual = if (matcher.caseInsensitive) actual.lowercase() else actual
+        val cmpExpected = if (matcher.caseInsensitive) expected.lowercase() else expected
+        return when (matcher.operator) {
+            CssAttributeOperator.EXISTS -> true
+            CssAttributeOperator.EQUALS -> cmpActual == cmpExpected
+            CssAttributeOperator.INCLUDES -> cmpExpected.isNotEmpty() &&
+                !cmpExpected.any { it.isWhitespace() } &&
+                cmpActual.split(WHITESPACE_REGEX).contains(cmpExpected)
+            CssAttributeOperator.DASH_MATCH -> cmpActual == cmpExpected || cmpActual.startsWith("$cmpExpected-")
+            CssAttributeOperator.PREFIX -> cmpExpected.isNotEmpty() && cmpActual.startsWith(cmpExpected)
+            CssAttributeOperator.SUFFIX -> cmpExpected.isNotEmpty() && cmpActual.endsWith(cmpExpected)
+            CssAttributeOperator.SUBSTRING -> cmpExpected.isNotEmpty() && cmpActual.contains(cmpExpected)
+        }
+    }
+
+    private fun matchesCompiledPseudoMask(element: WebDomElement, mask: Long, scopeRoot: WebDomNode?): Boolean {
+        if ((mask and WebCompiledCompound.PSEUDO_UNKNOWN_NEVER) != 0L) return false
+        if ((mask and WebCompiledCompound.PSEUDO_ROOT) != 0L) {
+            if (element.parentNode !is WebDomDocument && element !== element.ownerDocument?.documentElement) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_SCOPE) != 0L) {
+            val expected = scopeRoot ?: element.ownerDocument?.documentElement
+            if (element !== expected) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_EMPTY) != 0L) {
+            if (element.childNodes.any { it is WebDomElement || (it is WebDomText && it.data.isNotEmpty()) }) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_HOVER) != 0L && !element.isHoveredState) return false
+        if ((mask and (WebCompiledCompound.PSEUDO_FOCUS or WebCompiledCompound.PSEUDO_FOCUS_VISIBLE)) != 0L) {
+            if (!element.isFocusedState && element.ownerDocument?.activeElement !== element) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_FOCUS_WITHIN) != 0L) {
+            val active = element.ownerDocument?.activeElement
+            if (active == null || !element.contains(active)) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_ACTIVE) != 0L && !element.isActiveState) return false
+        if ((mask and WebCompiledCompound.PSEUDO_CHECKED) != 0L && !element.checked) return false
+        if ((mask and WebCompiledCompound.PSEUDO_INDETERMINATE) != 0L && !element.isIndeterminateState) return false
+        if ((mask and WebCompiledCompound.PSEUDO_DISABLED) != 0L && !element.isEffectivelyDisabled()) return false
+        if ((mask and WebCompiledCompound.PSEUDO_ENABLED) != 0L) {
+            val formTag = element.lowerTagName == "input" || element.lowerTagName == "button" ||
+                element.lowerTagName == "select" || element.lowerTagName == "textarea" ||
+                element.lowerTagName == "option"
+            if (!formTag || element.isEffectivelyDisabled()) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_REQUIRED) != 0L && !element.hasAttribute("required")) return false
+        if ((mask and WebCompiledCompound.PSEUDO_OPTIONAL) != 0L && element.hasAttribute("required")) return false
+        if ((mask and WebCompiledCompound.PSEUDO_VALID) != 0L && !element.isValidityValid()) return false
+        if ((mask and WebCompiledCompound.PSEUDO_INVALID) != 0L && element.isValidityValid()) return false
+        if ((mask and WebCompiledCompound.PSEUDO_LINK) != 0L) {
+            if ((element.lowerTagName != "a" && element.lowerTagName != "area") || !element.hasAttribute("href")) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_FIRST_CHILD) != 0L) {
+            if (element.previousElementSibling != null || element.parentNode == null) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_LAST_CHILD) != 0L) {
+            if (element.nextElementSibling != null || element.parentNode == null) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_ONLY_CHILD) != 0L) {
+            if (element.parentNode?.children?.size != 1) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_FIRST_OF_TYPE) != 0L) {
+            val parent = element.parentNode ?: return false
+            if (parent.children.firstOrNull { it.lowerTagName == element.lowerTagName } !== element) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_LAST_OF_TYPE) != 0L) {
+            val parent = element.parentNode ?: return false
+            if (parent.children.lastOrNull { it.lowerTagName == element.lowerTagName } !== element) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_ONLY_OF_TYPE) != 0L) {
+            val parent = element.parentNode ?: return false
+            if (parent.children.count { it.lowerTagName == element.lowerTagName } != 1) return false
+        }
+        if ((mask and WebCompiledCompound.PSEUDO_HOST) != 0L && element.shadowRoot == null) return false
+        if ((mask and WebCompiledCompound.PSEUDO_SLOTTED) != 0L) {
+            val hostSr = element.parentElement?.shadowRoot ?: return false
+            if (scopeRoot is WebDomShadowRoot && hostSr !== scopeRoot) return false
+        }
+        return true
+    }
+
+    private fun matchesCompiledNth(
+        element: WebDomElement,
+        matcher: WebCompiledNthMatcher,
+        scopeRoot: WebDomNode?
+    ): Boolean {
+        val parent = element.parentNode ?: return false
+        var siblings = parent.children
+        if (matcher.sameType) {
+            siblings = siblings.filter { it.lowerTagName == element.lowerTagName }
+        } else if (matcher.filterSelectors.isNotEmpty()) {
+            if (!matchesCompiledList(element, matcher.filterSelectors, scopeRoot)) return false
+            siblings = siblings.filter { matchesCompiledList(it, matcher.filterSelectors, scopeRoot) }
+        }
+        val rawIndex = siblings.indexOf(element)
+        if (rawIndex < 0) return false
+        val oneBased = if (matcher.fromEnd) siblings.size - rawIndex else rawIndex + 1
+        return matcher.matchesIndex(oneBased)
+    }
+
+    private fun matchesCompiledHas(element: WebDomElement, hasSelectors: List<WebCompiledSelector>): Boolean {
+        for (sel in hasSelectors) {
+            when (sel.leadingCombinator) {
+                '>' -> {
+                    if (element.children.any { matchesCompiled(it, sel, element) }) return true
+                }
+                '+' -> {
+                    val next = element.nextElementSibling
+                    if (next != null && matchesCompiled(next, sel, element)) return true
+                }
+                '~' -> {
+                    var sib = element.nextElementSibling
+                    while (sib != null) {
+                        if (matchesCompiled(sib, sel, element)) return true
+                        sib = sib.nextElementSibling
+                    }
+                }
+                else -> {
+                    if (findMatchingDescendantCompiled(element, sel, element)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findMatchingDescendantCompiled(
+        root: WebDomElement,
+        selector: WebCompiledSelector,
+        scopeRoot: WebDomNode
+    ): Boolean {
+        for (child in root.childNodes) {
+            if (child is WebDomElement) {
+                if (matchesCompiled(child, selector, scopeRoot)) return true
+                if (findMatchingDescendantCompiled(child, selector, scopeRoot)) return true
+            }
+        }
+        return false
+    }
 
     fun computeSpecificity(selector: String, depth: Int = 0): Specificity {
         if (depth >= MAX_SPECIFICITY_DEPTH) return Specificity(0, 0, 0)
@@ -441,7 +701,15 @@ object WebDomSelectorMatcher {
                         arg = if (argEnd > next + 1) compound.substring(next + 1, argEnd) else ""
                         next = endParen
                     }
-                    if (!isDoubleColon && !matchesPseudoClass(element, name, arg, scopeRoot)) return false
+                    if (isDoubleColon) {
+                        if (name == "slotted") {
+                            val hostSr = element.parentElement?.shadowRoot ?: return false
+                            if (scopeRoot is WebDomShadowRoot && hostSr !== scopeRoot) return false
+                            if (!arg.isNullOrBlank() && !matches(element, arg, scopeRoot)) return false
+                        }
+                    } else if (!matchesPseudoClass(element, name, arg, scopeRoot)) {
+                        return false
+                    }
                     i = next.coerceAtLeast(i + 1)
                 }
                 else -> {

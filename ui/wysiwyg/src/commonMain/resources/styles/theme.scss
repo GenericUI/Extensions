@@ -1,0 +1,49 @@
+// Consumer Theme Template Stylesheet (`theme.scss`) for `:extensions:ui:wysiwyg`.
+// NEVER compiled inside `:extensions:ui:wysiwyg` itself; packaged raw in module resources and
+// compiled solely into consumer apps against active `genericui { theme { ... } }` tokens.
+
+$primary: #3b82f6 !default;
+$accent: #60a5fa !default;
+$surface: #0f172a !default;
+$text: #f8fafc !default;
+$border: #334155 !default;
+$on-primary: #ffffff !default;
+
+.wysiwyg-field:focus,
+.wysiwyg-field:focus-visible,
+.wysiwyg-editor:focus,
+.wysiwyg-editor:focus-visible {
+    border-color: $accent;
+    outline: 2px solid rgba($primary, 0.35);
+}
+
+.wysiwyg-caret {
+    background-color: $accent;
+}
+
+.wysiwyg-selection {
+    background-color: rgba($primary, 0.30);
+}
+
+.wysiwyg-link {
+    color: $accent;
+}
+
+.wysiwyg-blockquote {
+    border-left-color: $accent;
+}
+
+.wysiwyg-toolbar {
+    border-bottom-color: $border;
+}
+
+.wysiwyg-toolbar-btn:hover:not(:disabled) {
+    background-color: rgba($accent, 0.20);
+    border-color: rgba($accent, 0.55);
+}
+
+.wysiwyg-toolbar-btn.active {
+    background-color: rgba($primary, 0.28);
+    border-color: $accent;
+    color: $on-primary;
+}

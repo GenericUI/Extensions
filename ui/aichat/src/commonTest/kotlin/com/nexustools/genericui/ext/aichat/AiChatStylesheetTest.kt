@@ -2,43 +2,44 @@ package com.nexustools.genericui.ext.aichat
 
 import com.nexustools.genericui.ext.aichat.res.R
 import com.nexustools.genericui.res.Resources
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AiChatStylesheetTest {
+@JestSuite
+val aiChatStylesheetSuite: JestSuiteNode = jestSuite("AiChatStylesheetTest") {
 
-    @Test
-    fun defaultStyleSheetCompilesCleanlyAndAppliesRoleAndStatusClasses() {
+    it("defaultStyleSheetCompilesCleanlyAndAppliesRoleAndStatusClasses") {
+
         val sheet = AiChatExtension.defaultStyleSheet()
-        assertTrue(sheet.rules.isNotEmpty())
+        expect(sheet.rules.isNotEmpty()).toBe(true)
 
         val rawScss = Resources.getRawText(R.style.style)
-        assertNotNull(rawScss)
-        assertFalse(rawScss.contains("\$primary"))
-        assertFalse(rawScss.contains("\$accent"))
+        expect(rawScss).toBeNotNull(); if (rawScss == null) throw AssertionError("Expected rawScss to be non-null")
+        expect(rawScss.contains("\$primary")).toBe(false)
+        expect(rawScss.contains("\$accent")).toBe(false)
 
         val chat = AiChatContainer().apply { applyStyleSheet(sheet) }
-        assertTrue(chat.hasClass("ai-chat-container"))
+        expect(chat.hasClass("ai-chat-container")).toBe(true)
 
         val msgView = AiChatMessageView(
             AiChatMessage(id = "m1", role = AiMessageRole.ASSISTANT, content = "Hello", reasoningContent = "Thinking")
         ).apply { applyStyleSheet(sheet) }
-        assertTrue(msgView.hasClass("ai-chat-message-view"))
-        assertTrue(msgView.hasClass("ai-message-role-assistant"))
-        assertEquals(8f, msgView.computedStyle?.borderRadiusPx)
-        assertTrue(msgView.reasoningAccordion.hasClass("ai-reasoning-accordion"))
+        expect(msgView.hasClass("ai-chat-message-view")).toBe(true)
+        expect(msgView.hasClass("ai-message-role-assistant")).toBe(true)
+        expect(msgView.computedStyle?.borderRadius).toEqual(CssCornerRadii.px(8f))
+        expect(msgView.reasoningAccordion.hasClass("ai-reasoning-accordion")).toBe(true)
 
         msgView.bindMessage(AiChatMessage(id = "m2", role = AiMessageRole.USER, content = "Hi"))
-        assertFalse(msgView.hasClass("ai-message-role-assistant"))
-        assertTrue(msgView.hasClass("ai-message-role-user"))
+        expect(msgView.hasClass("ai-message-role-assistant")).toBe(false)
+        expect(msgView.hasClass("ai-message-role-user")).toBe(true)
 
         val toolCard = AiChatToolCallCard(
             AiToolCall(id = "t1", name = "run", argumentsJson = "{}", status = AiToolCallStatus.COMPLETED)
         ).apply { applyStyleSheet(sheet) }
-        assertTrue(toolCard.hasClass("ai-tool-call-card"))
-        assertTrue(toolCard.hasClass("ai-tool-status-completed"))
+        expect(toolCard.hasClass("ai-tool-call-card")).toBe(true)
+        expect(toolCard.hasClass("ai-tool-status-completed")).toBe(true)
+
     }
 }

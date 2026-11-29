@@ -3,62 +3,61 @@ package com.nexustools.genericui.ext.media.vlc
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider
 import com.sun.jna.Platform
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingVlcConfigurationTest {
+@JestSuite
+val swingVlcConfigurationSuite: JestSuiteNode = jestSuite("SwingVlcConfigurationTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         MediaExtension.resetProvidersForTest()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaExtension.resetProvidersForTest()
+
     }
 
-    @Test
-    fun testSwingInstallEnablesVlcConfigurationAndEnumeratesCapabilitiesSafely() {
-        assertFalse(MediaExtension.supportsVlcConfiguration)
+
+    it("testSwingInstallEnablesVlcConfigurationAndEnumeratesCapabilitiesSafely") {
+
+        expect(MediaExtension.supportsVlcConfiguration).toBe(false)
 
         SwingMediaExtensionProvider.install()
-        assertTrue(MediaExtension.supportsVlcConfiguration)
+        expect(MediaExtension.supportsVlcConfiguration).toBe(true)
 
         val hwModes = MediaExtension.listSupportedVlcHardwareDecodeModes()
-        assertTrue(hwModes.isNotEmpty())
-        assertTrue(VlcHardwareDecodeMode.ANY in hwModes)
-        assertTrue(VlcHardwareDecodeMode.NONE in hwModes)
+        expect(hwModes.isNotEmpty()).toBe(true)
+        expect(VlcHardwareDecodeMode.ANY in hwModes).toBe(true)
+        expect(VlcHardwareDecodeMode.NONE in hwModes).toBe(true)
         when {
             Platform.isWindows() -> {
-                assertTrue(VlcHardwareDecodeMode.D3D11VA in hwModes)
-                assertTrue(VlcHardwareDecodeMode.DXVA2 in hwModes)
+                expect(VlcHardwareDecodeMode.D3D11VA in hwModes).toBe(true)
+                expect(VlcHardwareDecodeMode.DXVA2 in hwModes).toBe(true)
             }
             Platform.isMac() -> {
-                assertTrue(VlcHardwareDecodeMode.VIDEOTOOLBOX in hwModes)
+                expect(VlcHardwareDecodeMode.VIDEOTOOLBOX in hwModes).toBe(true)
             }
             Platform.isLinux() -> {
-                assertTrue(VlcHardwareDecodeMode.VAAPI in hwModes)
-                assertTrue(VlcHardwareDecodeMode.VDPAU in hwModes)
+                expect(VlcHardwareDecodeMode.VAAPI in hwModes).toBe(true)
+                expect(VlcHardwareDecodeMode.VDPAU in hwModes).toBe(true)
             }
         }
 
         val renderers = MediaExtension.listSupportedVlcVideoRenderers()
-        assertTrue(renderers.isNotEmpty())
-        assertTrue(VlcVideoRendererMode.AUTO in renderers)
-        assertTrue(VlcVideoRendererMode.RV32 in renderers)
-        assertTrue(VlcVideoRendererMode.RV16 in renderers)
+        expect(renderers.isNotEmpty()).toBe(true)
+        expect(VlcVideoRendererMode.AUTO in renderers).toBe(true)
+        expect(VlcVideoRendererMode.RV32 in renderers).toBe(true)
+        expect(VlcVideoRendererMode.RV16 in renderers).toBe(true)
         when {
-            Platform.isWindows() -> assertTrue(VlcVideoRendererMode.DIRECT3D11 in renderers)
-            Platform.isMac() -> assertTrue(VlcVideoRendererMode.MACOSX in renderers)
+            Platform.isWindows() -> expect(VlcVideoRendererMode.DIRECT3D11 in renderers).toBe(true)
+            Platform.isMac() -> expect(VlcVideoRendererMode.MACOSX in renderers).toBe(true)
             Platform.isLinux() -> {
-                assertTrue(VlcVideoRendererMode.XCB_X11 in renderers)
-                assertTrue(VlcVideoRendererMode.WL_SHM in renderers)
+                expect(VlcVideoRendererMode.XCB_X11 in renderers).toBe(true)
+                expect(VlcVideoRendererMode.WL_SHM in renderers).toBe(true)
             }
         }
 
@@ -66,13 +65,15 @@ class SwingVlcConfigurationTest {
         val modules = MediaExtension.listVlcAudioOutputModules()
         val defaultDevices = MediaExtension.listVlcAudioOutputDevices()
         val missingModuleDevices = MediaExtension.listVlcAudioOutputDevices("nonexistent_aout_module")
-        assertNotNull(modules)
-        assertNotNull(defaultDevices)
-        assertTrue(missingModuleDevices.isEmpty())
+        expect(modules).toBeNotNull(); if (modules == null) throw AssertionError("Expected modules to be non-null")
+        expect(defaultDevices).toBeNotNull(); if (defaultDevices == null) throw AssertionError("Expected defaultDevices to be non-null")
+        expect(missingModuleDevices.isEmpty()).toBe(true)
+
     }
 
-    @Test
-    fun testSwingPlayersAcceptLiveVlcConfigurationUpdatesWithoutNativeCrash() {
+
+    it("testSwingPlayersAcceptLiveVlcConfigurationUpdatesWithoutNativeCrash") {
+
         SwingMediaExtensionProvider.install()
 
         MediaExtension.vlcConfiguration = VlcConfiguration(
@@ -85,13 +86,13 @@ class SwingVlcConfigurationTest {
             networkCachingMs = -50,
             fileCachingMs = 250
         )
-        assertEquals(0, MediaExtension.vlcConfiguration.networkCachingMs)
-        assertEquals(250, MediaExtension.vlcConfiguration.fileCachingMs)
+        expect(MediaExtension.vlcConfiguration.networkCachingMs).toEqual(0)
+        expect(MediaExtension.vlcConfiguration.fileCachingMs).toEqual(250)
 
         val videoPlayer = MediaExtension.createVideoPlayerNative()
         val audioPlayer = MediaExtension.createAudioPlayerNative()
-        assertNotNull(videoPlayer)
-        assertNotNull(audioPlayer)
+        expect(videoPlayer).toBeNotNull(); if (videoPlayer == null) throw AssertionError("Expected videoPlayer to be non-null")
+        expect(audioPlayer).toBeNotNull(); if (audioPlayer == null) throw AssertionError("Expected audioPlayer to be non-null")
 
         try {
             videoPlayer.setSource("https://example.com/sample.mp4", seekOffsetSeconds = 1.0)
@@ -107,15 +108,16 @@ class SwingVlcConfigurationTest {
                 networkCachingMs = 1200,
                 fileCachingMs = 400
             )
-            assertEquals(1200, MediaExtension.vlcConfiguration.networkCachingMs)
-            assertEquals(VlcDeinterlaceMode.OFF, MediaExtension.vlcConfiguration.deinterlaceMode)
+            expect(MediaExtension.vlcConfiguration.networkCachingMs).toEqual(1200)
+            expect(MediaExtension.vlcConfiguration.deinterlaceMode).toEqual(VlcDeinterlaceMode.OFF)
         } finally {
             videoPlayer.dispose()
             audioPlayer.dispose()
         }
 
         MediaExtension.resetProvidersForTest()
-        assertFalse(MediaExtension.supportsVlcConfiguration)
-        assertEquals(VlcConfiguration(), MediaExtension.vlcConfiguration)
+        expect(MediaExtension.supportsVlcConfiguration).toBe(false)
+        expect(MediaExtension.vlcConfiguration).toEqual(VlcConfiguration())
+
     }
 }

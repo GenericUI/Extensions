@@ -10,6 +10,8 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DConte
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferDirtyListener
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
+import com.nexustools.genericui.style.css.CssLength
+import kotlin.math.roundToInt
 
 /**
  * Dedicated 2D vector and pixel drawing canvas extending [AbstractCanvas], backed by a
@@ -94,6 +96,12 @@ open class Canvas2D(
             backingImageBuffer?.getContext()?.antialias = value
         }
 
+    private fun explicitWidthPx(): Int? =
+        style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+
+    private fun explicitHeightPx(): Int? =
+        style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+
     /**
      * The `:extensions:graphics:imageprocessing` [ImageBuffer] surface backing this [Canvas2D].
      */
@@ -103,8 +111,8 @@ open class Canvas2D(
                 ensureDirtyListenerAttached(nativeBuf)
                 return nativeBuf
             }
-            val safeW = (widthPx ?: 800).coerceAtLeast(1)
-            val safeH = (heightPx ?: 600).coerceAtLeast(1)
+            val safeW = (explicitWidthPx() ?: 800).coerceAtLeast(1)
+            val safeH = (explicitHeightPx() ?: 600).coerceAtLeast(1)
             val existing = backingImageBuffer
             if (existing != null) {
                 if (existing.width != safeW || existing.height != safeH) {
@@ -125,8 +133,8 @@ open class Canvas2D(
         }
 
     init {
-        this.widthPx = width
-        this.heightPx = height
+        style.width = CssLength.px(width)
+        style.height = CssLength.px(height)
     }
 
     private fun ensureDirtyListenerAttached(buffer: ImageBuffer) {
@@ -186,14 +194,14 @@ open class Canvas2D(
     fun hasNativeRenderingContext(): Boolean = typedCanvasNative()?.getRenderingContext() != null
 
     /**
-     * Synchronizes both the logical [widthPx]/[heightPx] and the underlying [imageBuffer] surface dimensions.
+     * Synchronizes both the logical CSS `style.width`/`style.height` and the underlying [imageBuffer] surface dimensions.
      */
     fun syncSurfaceSize(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        if (widthPx != safeW || heightPx != safeH) {
-            widthPx = safeW
-            heightPx = safeH
+        if (explicitWidthPx() != safeW || explicitHeightPx() != safeH) {
+            style.width = CssLength.px(safeW)
+            style.height = CssLength.px(safeH)
         }
         val ctx = resolveRenderingContext()
         if (ctx != null && (ctx.width != safeW || ctx.height != safeH)) {
@@ -227,8 +235,8 @@ open class Canvas2D(
     protected override fun createNativeImpl(factory: NativeFactory): Canvas2DNativeImpl<*> =
         (factory.createExtensionNativeImpl(this) as? Canvas2DNativeImpl<*>)
             ?: Canvas2DExtension.createCanvas2DNative(
-                width = (widthPx ?: 800).coerceAtLeast(1),
-                height = (heightPx ?: 600).coerceAtLeast(1)
+                width = (explicitWidthPx() ?: 800).coerceAtLeast(1),
+                height = (explicitHeightPx() ?: 600).coerceAtLeast(1)
             )
 
     override fun syncStateToNative() {
@@ -241,8 +249,8 @@ open class Canvas2D(
         val preAttachBuf = backingImageBuffer
         if (preAttachBuf != null && preAttachBuf !== nativeCtx.imageBuffer) {
             if (preAttachBuf.isDirty || preAttachBuf.flushCount > 0L) {
-                val targetW = (widthPx ?: preAttachBuf.width).coerceAtLeast(1)
-                val targetH = (heightPx ?: preAttachBuf.height).coerceAtLeast(1)
+                val targetW = (explicitWidthPx() ?: preAttachBuf.width).coerceAtLeast(1)
+                val targetH = (explicitHeightPx() ?: preAttachBuf.height).coerceAtLeast(1)
                 if (nativeCtx.width != targetW || nativeCtx.height != targetH) {
                     nativeCtx.resizeSurface(targetW, targetH)
                 }

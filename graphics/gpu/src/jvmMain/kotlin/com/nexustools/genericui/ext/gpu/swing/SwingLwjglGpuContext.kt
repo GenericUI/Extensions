@@ -1,10 +1,25 @@
 package com.nexustools.genericui.ext.gpu.swing
 
 import com.nexustools.genericui.component.media.GLContext
+import com.nexustools.genericui.component.media.GpuShaderStageSource
+import com.nexustools.genericui.component.media.VKBindGroupDescriptor
+import com.nexustools.genericui.component.media.VKBindGroupEntry
+import com.nexustools.genericui.component.media.VKBindingLayout
+import com.nexustools.genericui.component.media.VKBindingType
+import com.nexustools.genericui.component.media.VKBuffer
+import com.nexustools.genericui.component.media.VKBufferDescriptor
+import com.nexustools.genericui.component.media.VKBufferUsage
+import com.nexustools.genericui.component.media.VKComputeCapabilities
+import com.nexustools.genericui.component.media.VKComputePipeline
+import com.nexustools.genericui.component.media.VKComputePipelineDescriptor
 import com.nexustools.genericui.component.media.VKContext
+import com.nexustools.genericui.component.media.VKShaderModule
+import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
+import com.nexustools.genericui.ext.gpu.GpuComputeFactory
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.genericui.ext.gpu.GpuOffscreenContext
 import com.nexustools.genericui.ext.gpu.GpuShaderProgram
 import com.nexustools.genericui.ext.gpu.GpuShaderStage
@@ -24,13 +39,43 @@ class SwingLwjglGpuContext(
         "LWJGL 3 OpenGL ES 3.0 (Google ANGLE / EGL) Context"
     },
     override val apiVersion: String = if (backendType == GpuBackendType.VULKAN) "Vulkan 1.3" else "OpenGL ES 3.0",
-    override val vkContext: VKContext? = null,
+    vkContext: VKContext? = null,
     override val glContext: GLContext? = null
 ) : GpuOffscreenContext {
 
+    private val computeVkDelegate: VKContext? by lazy {
+        if (backendType == GpuBackendType.VULKAN) {
+            vkContext ?: GpuComputeFactory.createComputeContext(forceSoftware = false)
+        } else {
+            vkContext
+        }
+    }
+
+    override val vkContext: VKContext?
+        get() = computeVkDelegate
+
+    override val graphicsExecutionMode: GpuExecutionMode
+        get() = when (backendType) {
+            GpuBackendType.VULKAN -> computeVkDelegate?.contextInfo?.graphicsExecutionMode ?: GpuExecutionMode.SOFTWARE
+            GpuBackendType.OPENGL_ES -> if (SwingGpuProvider.isLwjglOpenGlEsOnClasspath) {
+                GpuExecutionMode.HARDWARE
+            } else {
+                GpuExecutionMode.SOFTWARE
+            }
+        }
+
+    override val computeExecutionMode: GpuExecutionMode
+        get() = computeVkDelegate?.contextInfo?.computeExecutionMode ?: GpuExecutionMode.UNAVAILABLE
+
+    override val computeCapabilities: VKComputeCapabilities
+        get() = computeVkDelegate?.contextInfo?.computeCapabilities ?: VKComputeCapabilities()
+
     private var nextHandle = 1L
     private val textures = mutableMapOf<Long, ImageBuffer>()
-    private val buffers = mutableMapOf<Long, FloatArray>()
+    private val fallbackBuffers = mutableMapOf<Long, FloatArray>()
+    private val vkBuffers = mutableMapOf<Long, VKBuffer>()
+    private val vkShaders = mutableMapOf<Long, VKShaderModule>()
+    private val vkPipelines = mutableMapOf<String, VKComputePipeline>()
 
     override fun uploadTexture(imageBuffer: ImageBuffer): GpuTexture {
         val id = nextHandle++
@@ -59,17 +104,40 @@ class SwingLwjglGpuContext(
     }
 
     override fun createBuffer(sizeBytes: Long, usage: GpuBufferUsage): GpuBuffer {
+        val vk = computeVkDelegate
+        if (vk != null) {
+            val vkBuf = vk.createBuffer(
+                VKBufferDescriptor(
+                    sizeBytes = sizeBytes,
+                    usage = setOf(VKBufferUsage.STORAGE, VKBufferUsage.UNIFORM, VKBufferUsage.COPY_SRC, VKBufferUsage.COPY_DST)
+                )
+            )
+            vkBuffers[vkBuf.id] = vkBuf
+            return GpuBuffer(vkBuf.id, sizeBytes, usage, backendType)
+        }
         val id = nextHandle++
-        buffers[id] = FloatArray((sizeBytes / 4L).toInt().coerceAtLeast(1))
+        fallbackBuffers[id] = FloatArray((sizeBytes / 4L).toInt().coerceAtLeast(1))
         return GpuBuffer(id, sizeBytes, usage, backendType)
     }
 
     override fun uploadBufferFloats(buffer: GpuBuffer, data: FloatArray) {
-        buffers[buffer.id] = data.copyOf()
+        val vk = computeVkDelegate
+        val vkBuf = vkBuffers[buffer.id]
+        if (vk != null && vkBuf != null) {
+            vk.writeBuffer(vkBuf, data)
+        } else {
+            fallbackBuffers[buffer.id] = data.copyOf()
+        }
     }
 
     override fun destroyBuffer(buffer: GpuBuffer) {
-        buffers.remove(buffer.id)
+        val vk = computeVkDelegate
+        val vkBuf = vkBuffers.remove(buffer.id)
+        if (vk != null && vkBuf != null) {
+            vk.destroyBuffer(vkBuf)
+        } else {
+            fallbackBuffers.remove(buffer.id)
+        }
     }
 
     override fun compileComputeOrFragmentKernel(
@@ -83,7 +151,12 @@ class SwingLwjglGpuContext(
         backendType = backendType
     )
 
-    override fun destroyShaderProgram(program: GpuShaderProgram) {}
+    override fun destroyShaderProgram(program: GpuShaderProgram) {
+        val vk = computeVkDelegate
+        if (vk != null && program.vulkanModuleHandle != 0L) {
+            vkShaders.remove(program.vulkanModuleHandle)?.let { vk.destroyShaderModule(it) }
+        }
+    }
 
     override fun dispatchImageKernel(
         program: GpuShaderProgram,
@@ -95,5 +168,105 @@ class SwingLwjglGpuContext(
         if (src != null) {
             textures[output.id] = src.copy()
         }
+    }
+
+    override fun createComputeProgram(
+        spirvBytes: ByteArray,
+        entryPoint: String,
+        label: String?
+    ): GpuShaderProgram {
+        val vk = computeVkDelegate
+            ?: throw IllegalStateException("Compute programs require Vulkan backend on $deviceName")
+        val module = vk.createShaderModule(
+            GpuShaderStageSource(
+                stage = ShaderType.COMPUTE,
+                spirvBytes = spirvBytes
+            )
+        )
+        vkShaders[module.id] = module
+        return GpuShaderProgram(
+            id = nextHandle++,
+            vulkanGlsl450Source = label ?: "",
+            gles300ShaderSource = "",
+            stage = GpuShaderStage.COMPUTE,
+            backendType = backendType,
+            vulkanModuleHandle = module.id
+        )
+    }
+
+    override fun createComputeProgramFromGlsl(glslSource: String, label: String?): GpuShaderProgram {
+        val vk = computeVkDelegate
+            ?: throw IllegalStateException("GLSL compute requires Vulkan backend on $deviceName")
+        val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        val module = vk.createShaderModule(
+            GpuShaderStageSource(
+                stage = ShaderType.COMPUTE,
+                glsl450Source = glslSource,
+                spirvBytes = spirv
+            )
+        )
+        vkShaders[module.id] = module
+        return GpuShaderProgram(
+            id = nextHandle++,
+            vulkanGlsl450Source = glslSource,
+            gles300ShaderSource = "",
+            stage = GpuShaderStage.COMPUTE,
+            backendType = backendType,
+            vulkanModuleHandle = module.id
+        )
+    }
+
+    override fun dispatchCompute(
+        program: GpuShaderProgram,
+        storageBuffers: Map<Int, GpuBuffer>,
+        pushConstants: ByteArray?,
+        groupX: Int,
+        groupY: Int,
+        groupZ: Int
+    ) {
+        val vk = computeVkDelegate
+            ?: throw IllegalStateException("Compute dispatch requires Vulkan backend on $deviceName")
+        val module = vkShaders[program.vulkanModuleHandle]
+            ?: throw IllegalStateException("Shader module missing for program ${program.id}")
+        val sortedBindings = storageBuffers.keys.sorted()
+        val pcLen = pushConstants?.size ?: 0
+        val cacheKey = "${program.id}:${sortedBindings.joinToString(",")}:$pcLen"
+        val pipeline = vkPipelines.getOrPut(cacheKey) {
+            vk.createComputePipeline(
+                VKComputePipelineDescriptor(
+                    computeShader = module,
+                    bindings = sortedBindings.map { VKBindingLayout(it, VKBindingType.STORAGE_BUFFER) },
+                    pushConstantSizeBytes = pcLen
+                )
+            )
+        }
+        val entries = sortedBindings.mapNotNull { binding ->
+            val gpuBuf = storageBuffers[binding] ?: return@mapNotNull null
+            val vkBuf = vkBuffers[gpuBuf.id] ?: return@mapNotNull null
+            VKBindGroupEntry(binding = binding, buffer = vkBuf)
+        }
+        val bindGroup = vk.createBindGroup(VKBindGroupDescriptor(entries))
+        try {
+            vk.beginComputePass()
+            vk.bindComputePipeline(pipeline)
+            vk.bindComputeGroup(0, bindGroup)
+            if (pushConstants != null && pushConstants.isNotEmpty()) {
+                vk.pushComputeConstants(0, pushConstants)
+            }
+            vk.dispatchCompute(groupX, groupY, groupZ)
+            vk.endComputePass()
+            vk.flushAndWaitCompute()
+        } finally {
+            vk.destroyBindGroup(bindGroup)
+        }
+    }
+
+    override fun downloadBufferBytes(buffer: GpuBuffer, offset: Long, byteLength: Int): ByteArray {
+        val vk = computeVkDelegate
+        val vkBuf = vkBuffers[buffer.id]
+        if (vk != null && vkBuf != null) {
+            return vk.readBufferBytes(vkBuf, offset, byteLength)
+        }
+        throw IllegalStateException("Buffer byte readback requires Vulkan compute context on $deviceName")
     }
 }

@@ -6,20 +6,22 @@ import com.nexustools.genericui.ext.alien.AlienDirtyTile
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienExtension
 import com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienExtension
-import com.nexustools.genericui.ext.ipc.IpcChannelAddress
-import com.nexustools.genericui.ext.ipc.IpcClient
-import com.nexustools.genericui.ext.ipc.IpcConfig
-import com.nexustools.genericui.ext.ipc.IpcConnection
-import com.nexustools.genericui.ext.ipc.IpcExtension
-import com.nexustools.genericui.ext.ipc.IpcPacket
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcChannelAddress
+import com.nexustools.knode.ipc.IpcClient
+import com.nexustools.knode.ipc.IpcConfig
+import com.nexustools.knode.ipc.IpcConnection
+import com.nexustools.knode.ipc.IpcExtension
+import com.nexustools.knode.ipc.IpcPacket
 import com.nexustools.genericui.ext.media.alien.MediaAlienExtension
 import com.nexustools.genericui.ext.svg.alien.SvgAlienExtension
 import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap
+import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
+import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewIpcPacketTypes
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerLauncher
 import com.nexustools.genericui.ext.webview.desktop.njs.WebViewWorkerRuntime
-import com.nexustools.genericui.component.system.PreferenceElement
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +43,7 @@ import kotlin.jvm.JvmStatic
  * and JVM Swing (`java -cp <classpath> WebViewWorkerMain`).
  *
  * Registers IPC + Alien + companion extensions (`svg`, `canvas2d`, `canvas3d`, `media`), connects
- * over `:extensions:system:ipc` BinaryJson, executes commands single-threadedly inside a dedicated
+ * over `knode:extensions:ipc` BinaryJson, executes commands single-threadedly inside a dedicated
  * [WebViewWorkerRuntime], and streams dirty RGBA8888 viewport tiles directly as raw binary chunks.
  */
 object WebViewWorkerMain {
@@ -69,12 +71,14 @@ object WebViewWorkerMain {
         }
 
         IpcExtension.registerProviders()
+        WorkerPlatformServices.configureKNodeRuntime()
         SvgAlienExtension.register()
         Canvas2DAlienExtension.register()
         Canvas3DAlienExtension.register()
         MediaAlienExtension.register()
         AlienExtension.useSystemCanvasRenderer()
-        NjsPlatformCompilerBootstrap.ensureInitialized()
+        val sharedNjsCache = WebViewDiskNjsCompilationCache()
+        NjsPlatformCompilerBootstrap.ensureInitialized(sharedNjsCache)
 
         val address = IpcChannelAddress(ipcKind, ipcEndpoint)
         val connection = IpcClient.connect(
@@ -89,13 +93,14 @@ object WebViewWorkerMain {
             "WebView worker '$webViewId' failed to connect to host IPC endpoint $address"
         )
 
-        val workerDaemon = WorkerSessionDaemon(connection, webViewId)
+        val workerDaemon = WorkerSessionDaemon(connection, webViewId, sharedNjsCache)
         workerDaemon.runUntilShutdown()
     }
 
     private class WorkerSessionDaemon(
         private val connection: IpcConnection,
-        private val webViewId: String
+        private val webViewId: String,
+        private val sharedNjsCache: WebViewDiskNjsCompilationCache
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val queueLock = AtomicInt(0)
@@ -118,11 +123,11 @@ object WebViewWorkerMain {
             val engineName = "AlienRenderSession+${NjsPlatformCompilerBootstrap.activeEngineName()}"
             sendEvent(
                 WebViewIpcPacketTypes.EVT_READY,
-                PreferenceElement.ofObject(
+                BinaryValue.ofObject(
                     linkedMapOf(
-                        "pid" to PreferenceElement.ofLong(WebViewWorkerLauncher.currentOsProcessId()),
-                        "webViewId" to PreferenceElement.ofString(webViewId),
-                        "engineName" to PreferenceElement.ofString(engineName)
+                        "pid" to BinaryValue.ofLong(WebViewWorkerLauncher.currentOsProcessId()),
+                        "webViewId" to BinaryValue.ofString(webViewId),
+                        "engineName" to BinaryValue.ofString(engineName)
                     )
                 )
             )
@@ -139,7 +144,7 @@ object WebViewWorkerMain {
                             }
                             WebViewIpcPacketTypes.CMD_STOP_LOADING -> {
                                 runtimeRef.load()?.stopLoading()
-                                sendOk(packet, PreferenceElement.Null)
+                                sendOk(packet, BinaryValue.Null)
                             }
                             else -> {
                                 withQueueLock { inboundCommands.add(packet) }
@@ -150,8 +155,8 @@ object WebViewWorkerMain {
                     if (!shutdownFlag.load()) {
                         sendEvent(
                             WebViewIpcPacketTypes.EVT_JS_ERROR,
-                            PreferenceElement.ofObject(
-                                mapOf("error" to PreferenceElement.ofString("Worker IPC read error: ${t.message}"))
+                            BinaryValue.ofObject(
+                                mapOf("error" to BinaryValue.ofString("Worker IPC read error: ${t.message}"))
                             )
                         )
                     }
@@ -217,7 +222,7 @@ object WebViewWorkerMain {
                         val enableJs = cmd.payload["enableJavaScript"]?.asBoolean(true) ?: true
                         val allowFileAccess = cmd.payload["allowFileAccess"]?.asBoolean(false) ?: false
                         val uaOverride = cmd.payload["userAgentOverride"]?.asString()
-                        val caps = WebViewResolvedCapabilities.fromPreferenceElement(cmd.payload["capabilities"])
+                        val caps = WebViewResolvedCapabilities.fromBinaryValue(cmd.payload["capabilities"])
 
                         runtime?.dispose()
                         val rt = WebViewWorkerRuntime(
@@ -230,12 +235,12 @@ object WebViewWorkerMain {
                             onConsoleMessage = { lvl, msg, srcId, line ->
                                 sendEvent(
                                     WebViewIpcPacketTypes.EVT_CONSOLE_MESSAGE,
-                                    PreferenceElement.ofObject(
+                                    BinaryValue.ofObject(
                                         linkedMapOf(
-                                            "level" to PreferenceElement.ofString(lvl),
-                                            "message" to PreferenceElement.ofString(msg),
-                                            "sourceId" to PreferenceElement.ofString(srcId),
-                                            "line" to PreferenceElement.ofInt(line)
+                                            "level" to BinaryValue.ofString(lvl),
+                                            "message" to BinaryValue.ofString(msg),
+                                            "sourceId" to BinaryValue.ofString(srcId),
+                                            "line" to BinaryValue.ofInt(line)
                                         )
                                     )
                                 )
@@ -247,13 +252,13 @@ object WebViewWorkerMain {
                                 } else {
                                     sendEvent(
                                         WebViewIpcPacketTypes.EVT_PAGE_FINISHED,
-                                        PreferenceElement.ofObject(
+                                        BinaryValue.ofObject(
                                             linkedMapOf(
-                                                "url" to PreferenceElement.ofString(url),
-                                                "title" to PreferenceElement.ofString(runtime?.currentTitle.orEmpty()),
-                                                "faviconUrl" to faviconPreferenceElement(runtime?.currentFaviconUrl),
-                                                "canGoBack" to PreferenceElement.ofBoolean(canBack),
-                                                "canGoForward" to PreferenceElement.ofBoolean(canFwd)
+                                                "url" to BinaryValue.ofString(url),
+                                                "title" to BinaryValue.ofString(runtime?.currentTitle.orEmpty()),
+                                                "faviconUrl" to faviconBinaryValue(runtime?.currentFaviconUrl),
+                                                "canGoBack" to BinaryValue.ofBoolean(canBack),
+                                                "canGoForward" to BinaryValue.ofBoolean(canFwd)
                                             )
                                         )
                                     )
@@ -262,10 +267,33 @@ object WebViewWorkerMain {
                             onWebMessageToHost = { msg ->
                                 sendEvent(
                                     WebViewIpcPacketTypes.EVT_WEB_MESSAGE,
-                                    PreferenceElement.ofObject(mapOf("message" to PreferenceElement.ofString(msg)))
+                                    BinaryValue.ofObject(mapOf("message" to BinaryValue.ofString(msg)))
                                 )
                             },
-                            onHostBridgeCall = { name, payloadJson -> callHostBridgeSynchronously(name, payloadJson) }
+                            onHostBridgeCall = { name, payloadJson -> callHostBridgeSynchronously(name, payloadJson) },
+                            njsCompilationCache = sharedNjsCache,
+                            onDevToolsEvent = { method, paramsJson ->
+                                sendEvent(
+                                    WebViewIpcPacketTypes.EVT_DEVTOOLS_EVENT,
+                                    BinaryValue.ofObject(
+                                        linkedMapOf(
+                                            "method" to BinaryValue.ofString(method),
+                                            "paramsJson" to BinaryValue.ofString(paramsJson)
+                                        )
+                                    )
+                                )
+                            },
+                            onInspectNodeRequested = { nodeId, ix, iy ->
+                                sendEvent(
+                                    WebViewIpcPacketTypes.EVT_DEVTOOLS_EVENT,
+                                    BinaryValue.ofObject(
+                                        linkedMapOf(
+                                            "method" to BinaryValue.ofString("Overlay.inspectNodeRequested"),
+                                            "paramsJson" to BinaryValue.ofString("{\"nodeId\":$nodeId,\"x\":$ix,\"y\":$iy}")
+                                        )
+                                    )
+                                )
+                            }
                         )
                         rt.onProgressiveFrame = { progTiles ->
                             if (progTiles.isNotEmpty()) {
@@ -299,7 +327,7 @@ object WebViewWorkerMain {
                     }
                     WebViewIpcPacketTypes.CMD_STOP_LOADING -> {
                         runtime?.stopLoading()
-                        sendOk(cmd, PreferenceElement.Null)
+                        sendOk(cmd, BinaryValue.Null)
                     }
                     WebViewIpcPacketTypes.CMD_GO_BACK -> {
                         val rt = requireRuntime()
@@ -321,18 +349,18 @@ object WebViewWorkerMain {
                         if (dirty.isNotEmpty()) emitDirtyFrameTiles(rt, dirty)
                         sendOk(
                             cmd,
-                            PreferenceElement.ofObject(
+                            BinaryValue.ofObject(
                                 linkedMapOf(
-                                    "hasResult" to PreferenceElement.ofBoolean(hasResult),
-                                    "result" to (resultStr?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null),
-                                    "commandId" to PreferenceElement.ofLong(cmd.id),
-                                    "url" to PreferenceElement.ofString(rt.currentUrl),
-                                    "title" to PreferenceElement.ofString(rt.currentTitle),
-                                    "faviconUrl" to faviconPreferenceElement(rt.currentFaviconUrl),
-                                    "canGoBack" to PreferenceElement.ofBoolean(rt.canGoBack),
-                                    "canGoForward" to PreferenceElement.ofBoolean(rt.canGoForward),
-                                    "pageFinished" to PreferenceElement.ofBoolean(pendingNav != null),
-                                    "pageFinishedUrl" to PreferenceElement.ofString(pendingNav?.first ?: rt.currentUrl)
+                                    "hasResult" to BinaryValue.ofBoolean(hasResult),
+                                    "result" to (resultStr?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                                    "commandId" to BinaryValue.ofLong(cmd.id),
+                                    "url" to BinaryValue.ofString(rt.currentUrl),
+                                    "title" to BinaryValue.ofString(rt.currentTitle),
+                                    "faviconUrl" to faviconBinaryValue(rt.currentFaviconUrl),
+                                    "canGoBack" to BinaryValue.ofBoolean(rt.canGoBack),
+                                    "canGoForward" to BinaryValue.ofBoolean(rt.canGoForward),
+                                    "pageFinished" to BinaryValue.ofBoolean(pendingNav != null),
+                                    "pageFinishedUrl" to BinaryValue.ofString(pendingNav?.first ?: rt.currentUrl)
                                 )
                             )
                         )
@@ -358,18 +386,18 @@ object WebViewWorkerMain {
                         if (dirty.isNotEmpty()) emitDirtyFrameTiles(rt, dirty)
                         sendOk(
                             cmd,
-                            PreferenceElement.ofObject(
+                            BinaryValue.ofObject(
                                 linkedMapOf(
-                                    "hasResult" to PreferenceElement.ofBoolean(hasResult),
-                                    "result" to (resultStr?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null),
-                                    "commandId" to PreferenceElement.ofLong(cmd.id),
-                                    "url" to PreferenceElement.ofString(rt.currentUrl),
-                                    "title" to PreferenceElement.ofString(rt.currentTitle),
-                                    "faviconUrl" to faviconPreferenceElement(rt.currentFaviconUrl),
-                                    "canGoBack" to PreferenceElement.ofBoolean(rt.canGoBack),
-                                    "canGoForward" to PreferenceElement.ofBoolean(rt.canGoForward),
-                                    "pageFinished" to PreferenceElement.ofBoolean(pendingNav != null),
-                                    "pageFinishedUrl" to PreferenceElement.ofString(pendingNav?.first ?: rt.currentUrl)
+                                    "hasResult" to BinaryValue.ofBoolean(hasResult),
+                                    "result" to (resultStr?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                                    "commandId" to BinaryValue.ofLong(cmd.id),
+                                    "url" to BinaryValue.ofString(rt.currentUrl),
+                                    "title" to BinaryValue.ofString(rt.currentTitle),
+                                    "faviconUrl" to faviconBinaryValue(rt.currentFaviconUrl),
+                                    "canGoBack" to BinaryValue.ofBoolean(rt.canGoBack),
+                                    "canGoForward" to BinaryValue.ofBoolean(rt.canGoForward),
+                                    "pageFinished" to BinaryValue.ofBoolean(pendingNav != null),
+                                    "pageFinishedUrl" to BinaryValue.ofString(pendingNav?.first ?: rt.currentUrl)
                                 )
                             )
                         )
@@ -392,11 +420,11 @@ object WebViewWorkerMain {
                     }
                     WebViewIpcPacketTypes.CMD_REGISTER_BRIDGE_FN -> {
                         runtime?.registerHostBridgeName(cmd.payload["name"]?.asString().orEmpty())
-                        sendOk(cmd, PreferenceElement.Null)
+                        sendOk(cmd, BinaryValue.Null)
                     }
                     WebViewIpcPacketTypes.CMD_UNREGISTER_BRIDGE_FN -> {
                         runtime?.unregisterHostBridgeName(cmd.payload["name"]?.asString().orEmpty())
-                        sendOk(cmd, PreferenceElement.Null)
+                        sendOk(cmd, BinaryValue.Null)
                     }
                     WebViewIpcPacketTypes.CMD_RESIZE -> {
                         val rt = requireRuntime()
@@ -444,7 +472,7 @@ object WebViewWorkerMain {
                     }
                     WebViewIpcPacketTypes.CMD_TICK -> {
                         val rt = requireRuntime()
-                        val dt = cmd.payload["deltaMs"]?.takeIf { it.isNumber }?.asDouble()?.toFloat()
+                        val dt = cmd.payload["deltaMs"]?.takeIf { it.isNumber }?.asDouble(0.0)?.toFloat()
                         val tiles = rt.stepPeriodicTick(dt)
                         sendOk(cmd, buildTilesPayload(rt, tiles))
                     }
@@ -453,11 +481,58 @@ object WebViewWorkerMain {
                         val tiles = rt.renderDirtyTiles()
                         sendOk(cmd, buildTilesPayload(rt, tiles))
                     }
+                    WebViewIpcPacketTypes.CMD_DEVTOOLS_ATTACH -> {
+                        val rt = requireRuntime()
+                        val attached = cmd.payload["attached"]?.asBoolean(false) ?: false
+                        rt.setDevToolsAttached(attached)
+                        sendOk(cmd, BinaryValue.ofObject(mapOf("attached" to BinaryValue.ofBoolean(attached))))
+                    }
+                    WebViewIpcPacketTypes.CMD_DEVTOOLS_COMMAND -> {
+                        val rt = requireRuntime()
+                        val method = cmd.payload["method"]?.asString().orEmpty()
+                        val paramsJson = cmd.payload["paramsJson"]?.asString() ?: "{}"
+                        val resultJson = rt.handleDevToolsCommand(method, paramsJson)
+                        val rendered = rt.renderDirtyTiles()
+                        if (rendered.isNotEmpty()) emitDirtyFrameTiles(rt, rendered)
+                        sendOk(
+                            cmd,
+                            BinaryValue.ofObject(
+                                linkedMapOf(
+                                    "type" to BinaryValue.ofString(WebViewIpcPacketTypes.RES_DEVTOOLS_RESULT),
+                                    "method" to BinaryValue.ofString(method),
+                                    "resultJson" to BinaryValue.ofString(resultJson)
+                                )
+                            )
+                        )
+                    }
+                    WebViewIpcPacketTypes.CMD_CONTEXT_MENU_HIT_TEST -> {
+                        val rt = requireRuntime()
+                        val x = (cmd.payload["x"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val y = (cmd.payload["y"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val target = rt.hitTestContextMenu(x, y)
+                        sendOk(
+                            cmd,
+                            BinaryValue.ofObject(
+                                linkedMapOf(
+                                    "type" to BinaryValue.ofString(WebViewIpcPacketTypes.RES_CONTEXT_MENU_HIT_TEST),
+                                    "nodeId" to BinaryValue.ofInt(target.nodeId),
+                                    "linkUrl" to (target.linkUrl?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                                    "imageUrl" to (target.imageUrl?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                                    "selectedText" to (target.selectedText?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                                    "isEditable" to BinaryValue.ofBoolean(target.isEditable),
+                                    "tagName" to BinaryValue.ofString(target.tagName),
+                                    "selector" to BinaryValue.ofString(target.selector),
+                                    "x" to BinaryValue.ofDouble(target.x.toDouble()),
+                                    "y" to BinaryValue.ofDouble(target.y.toDouble())
+                                )
+                            )
+                        )
+                    }
                     WebViewIpcPacketTypes.CMD_PING -> {
-                        sendOk(cmd, PreferenceElement.ofObject(mapOf("alive" to PreferenceElement.ofBoolean(true))))
+                        sendOk(cmd, BinaryValue.ofObject(mapOf("alive" to BinaryValue.ofBoolean(true))))
                     }
                     WebViewIpcPacketTypes.CMD_SHUTDOWN -> {
-                        sendOk(cmd, PreferenceElement.Null)
+                        sendOk(cmd, BinaryValue.Null)
                         shutdownFlag.store(true)
                     }
                     else -> {
@@ -478,10 +553,10 @@ object WebViewWorkerMain {
                     IpcPacket(
                         id = reqId,
                         type = WebViewIpcPacketTypes.EVT_BRIDGE_CALL,
-                        payload = PreferenceElement.ofObject(
+                        payload = BinaryValue.ofObject(
                             linkedMapOf(
-                                "name" to PreferenceElement.ofString(name),
-                                "payloadJson" to PreferenceElement.ofString(payloadJson)
+                                "name" to BinaryValue.ofString(name),
+                                "payloadJson" to BinaryValue.ofString(payloadJson)
                             )
                         )
                     )
@@ -504,24 +579,24 @@ object WebViewWorkerMain {
             sendEvent(WebViewIpcPacketTypes.EVT_FRAME_TILES, buildTilesPayload(rt, tiles))
         }
 
-        private fun buildTilesPayload(rt: WebViewWorkerRuntime, tiles: List<AlienDirtyTile>): PreferenceElement {
+        private fun buildTilesPayload(rt: WebViewWorkerRuntime, tiles: List<AlienDirtyTile>): BinaryValue {
             val tileElements = tiles.map { t ->
-                PreferenceElement.ofObject(
+                BinaryValue.ofObject(
                     linkedMapOf(
-                        "x" to PreferenceElement.ofInt(t.x),
-                        "y" to PreferenceElement.ofInt(t.y),
-                        "w" to PreferenceElement.ofInt(t.width),
-                        "h" to PreferenceElement.ofInt(t.height),
-                        "rgba" to PreferenceElement.ofBytes(t.rgbaBytes)
+                        "x" to BinaryValue.ofInt(t.x),
+                        "y" to BinaryValue.ofInt(t.y),
+                        "w" to BinaryValue.ofInt(t.width),
+                        "h" to BinaryValue.ofInt(t.height),
+                        "rgba" to BinaryValue.ofBytes(t.rgbaBytes)
                     )
                 )
             }
-            return PreferenceElement.ofObject(
+            return BinaryValue.ofObject(
                 linkedMapOf(
-                    "frameWidth" to PreferenceElement.ofInt(rt.viewportWidth),
-                    "frameHeight" to PreferenceElement.ofInt(rt.viewportHeight),
-                    "frameSeq" to PreferenceElement.ofLong(rt.frameSequence),
-                    "tiles" to PreferenceElement.ofArray(tileElements)
+                    "frameWidth" to BinaryValue.ofInt(rt.viewportWidth),
+                    "frameHeight" to BinaryValue.ofInt(rt.viewportHeight),
+                    "frameSeq" to BinaryValue.ofLong(rt.frameSequence),
+                    "tiles" to BinaryValue.ofArray(tileElements)
                 )
             )
         }
@@ -602,7 +677,7 @@ object WebViewWorkerMain {
             } else {
                 emitTitleChangedIfNeeded(rt)
                 emitFaviconChangedIfNeeded(rt)
-                sendOk(cmd, PreferenceElement.Null)
+                sendOk(cmd, BinaryValue.Null)
             }
         }
 
@@ -611,22 +686,22 @@ object WebViewWorkerMain {
             commandId: Long = 0L,
             pageFinished: Boolean = false,
             pageFinishedUrl: String? = null
-        ): PreferenceElement =
-            PreferenceElement.ofObject(
+        ): BinaryValue =
+            BinaryValue.ofObject(
                 linkedMapOf(
-                    "commandId" to PreferenceElement.ofLong(commandId),
-                    "url" to PreferenceElement.ofString(rt.currentUrl),
-                    "title" to PreferenceElement.ofString(rt.currentTitle),
-                    "faviconUrl" to faviconPreferenceElement(rt.currentFaviconUrl),
-                    "canGoBack" to PreferenceElement.ofBoolean(rt.canGoBack),
-                    "canGoForward" to PreferenceElement.ofBoolean(rt.canGoForward),
-                    "pageFinished" to PreferenceElement.ofBoolean(pageFinished),
-                    "pageFinishedUrl" to PreferenceElement.ofString(pageFinishedUrl ?: rt.currentUrl)
+                    "commandId" to BinaryValue.ofLong(commandId),
+                    "url" to BinaryValue.ofString(rt.currentUrl),
+                    "title" to BinaryValue.ofString(rt.currentTitle),
+                    "faviconUrl" to faviconBinaryValue(rt.currentFaviconUrl),
+                    "canGoBack" to BinaryValue.ofBoolean(rt.canGoBack),
+                    "canGoForward" to BinaryValue.ofBoolean(rt.canGoForward),
+                    "pageFinished" to BinaryValue.ofBoolean(pageFinished),
+                    "pageFinishedUrl" to BinaryValue.ofString(pageFinishedUrl ?: rt.currentUrl)
                 )
             )
 
-        private fun faviconPreferenceElement(url: String?): PreferenceElement =
-            url?.takeIf { it.isNotBlank() }?.let { PreferenceElement.ofString(it) } ?: PreferenceElement.Null
+        private fun faviconBinaryValue(url: String?): BinaryValue =
+            url?.takeIf { it.isNotBlank() }?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null
 
         private fun emitTitleChangedIfNeeded(rt: WebViewWorkerRuntime) {
             val current = rt.currentTitle
@@ -634,7 +709,7 @@ object WebViewWorkerMain {
                 lastReportedTitle = current
                 sendEvent(
                     WebViewIpcPacketTypes.EVT_TITLE_CHANGED,
-                    PreferenceElement.ofObject(mapOf("title" to PreferenceElement.ofString(current)))
+                    BinaryValue.ofObject(mapOf("title" to BinaryValue.ofString(current)))
                 )
             }
         }
@@ -649,7 +724,7 @@ object WebViewWorkerMain {
                 lastReportedFaviconUrl = current
                 sendEvent(
                     WebViewIpcPacketTypes.EVT_FAVICON_CHANGED,
-                    PreferenceElement.ofObject(mapOf("faviconUrl" to faviconPreferenceElement(current)))
+                    BinaryValue.ofObject(mapOf("faviconUrl" to faviconBinaryValue(current)))
                 )
             }
         }
@@ -661,14 +736,14 @@ object WebViewWorkerMain {
         ) {
             sendEvent(
                 WebViewIpcPacketTypes.EVT_PAGE_FINISHED,
-                PreferenceElement.ofObject(
+                BinaryValue.ofObject(
                     linkedMapOf(
-                        "commandId" to PreferenceElement.ofLong(commandId),
-                        "url" to PreferenceElement.ofString(finished.first),
-                        "title" to PreferenceElement.ofString(rt.currentTitle),
-                        "faviconUrl" to faviconPreferenceElement(rt.currentFaviconUrl),
-                        "canGoBack" to PreferenceElement.ofBoolean(finished.second),
-                        "canGoForward" to PreferenceElement.ofBoolean(finished.third)
+                        "commandId" to BinaryValue.ofLong(commandId),
+                        "url" to BinaryValue.ofString(finished.first),
+                        "title" to BinaryValue.ofString(rt.currentTitle),
+                        "faviconUrl" to faviconBinaryValue(rt.currentFaviconUrl),
+                        "canGoBack" to BinaryValue.ofBoolean(finished.second),
+                        "canGoForward" to BinaryValue.ofBoolean(finished.third)
                     )
                 )
             )
@@ -677,11 +752,11 @@ object WebViewWorkerMain {
         private fun emitJsError(err: String) {
             sendEvent(
                 WebViewIpcPacketTypes.EVT_JS_ERROR,
-                PreferenceElement.ofObject(mapOf("error" to PreferenceElement.ofString(err)))
+                BinaryValue.ofObject(mapOf("error" to BinaryValue.ofString(err)))
             )
         }
 
-        private fun sendOk(req: IpcPacket, payload: PreferenceElement): Boolean {
+        private fun sendOk(req: IpcPacket, payload: BinaryValue): Boolean {
             return withSendLock {
                 connection.sendPacket(
                     IpcPacket(
@@ -707,7 +782,7 @@ object WebViewWorkerMain {
             }
         }
 
-        private fun sendEvent(type: String, payload: PreferenceElement) {
+        private fun sendEvent(type: String, payload: BinaryValue) {
             withSendLock {
                 connection.sendPacket(
                     IpcPacket(

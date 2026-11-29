@@ -11,6 +11,7 @@ import com.nexustools.genericui.ext.svg.SvgNativeImpl
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
+import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.roundToInt
 
 /**
@@ -179,10 +180,6 @@ class SvgAlienImpl(
         return ensureRasterized(target.width, target.height)
     }
 
-    override fun setDisplay(display: DisplayMode?) {
-        super.setDisplay(display ?: DisplayMode.INLINE_BLOCK)
-    }
-
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
         super<AlienImpl>.applyComponentBootstrap(bootstrap)
         if (bootstrap.display == null) {
@@ -190,9 +187,9 @@ class SvgAlienImpl(
         }
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (!disposedFlag && size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<AlienImpl>.applyComponentStyle(style)
+        if (!disposedFlag && (style.width != null || style.height != null)) {
             val target = resolveTargetPixelSize()
             if (target.width != renderedWidthPx || target.height != renderedHeightPx || sceneDirty) {
                 ensureRasterized(target.width, target.height)

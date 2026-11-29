@@ -11,7 +11,10 @@ import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssLength
 
 internal class PolymorphicRowListSchemaFieldController(
     private val polySpec: PolymorphicRowListFieldSpec,
@@ -54,7 +57,7 @@ internal class PolymorphicRowListSchemaFieldController(
         }
 
         val headerBar = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
             if (polySpec.variants.size > 1) {
                 addChild(variantPicker, weight = 1f)
             }
@@ -230,10 +233,11 @@ internal class PolymorphicRowListSchemaFieldController(
 
             val rowBox = StyledContainer(classPrefix = "gui-schema-poly-row").apply {
                 addClass("p-2")
-                setBorder(1, RgbaColor(200, 200, 200, 120), radiusPx = 4)
+                style.setBorder(CssLength.px(1), CssBorderStyle.SOLID, RgbaColor(200, 200, 200, 120))
+                style.borderRadius = CssCornerRadii.px(4)
             }
             val rowContent = HStack(SpacingScale.S2).apply {
-                alignItems = AlignItems.CENTER
+                bootstrap.alignItems = AlignItems.CENTER
             }
             if (polySpec.variants.size > 1 || hasIdColumn) {
                 rowContent.addChild(Badge(variant.label, type = BootstrapType.INFO))

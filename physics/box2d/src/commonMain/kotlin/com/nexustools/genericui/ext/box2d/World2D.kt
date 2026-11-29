@@ -1,15 +1,16 @@
 package com.nexustools.genericui.ext.box2d
 
-import kotlin.math.sqrt
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 
 /**
  * Complete 2D rigid-body physics world (`b2World`) managing [Body2D]s, [Fixture2D]s, [Joint2D]s,
  * broadphase AABB overlap detection, narrowphase collision manifolds, sequential impulse constraint
- * solving, contact callbacks, and 2D raycasting.
+ * solving, contact callbacks, 2D raycasting, and hardware Vulkan compute acceleration.
  */
 class World2D(
     val gravity: Vec2 = Vec2(0f, -9.81f),
-    var allowSleeping: Boolean = true
+    var allowSleeping: Boolean = true,
+    val config: World2DConfig = World2DConfig()
 ) {
     private val _bodies = mutableListOf<Body2D>()
     val bodies: List<Body2D>
@@ -24,6 +25,21 @@ class World2D(
         get() = _contacts
 
     var contactListener: ContactListener2D? = null
+
+    private val solverBackend: Physics2DSolverBackend = if (config.enableVulkan) {
+        VulkanComputeBox2DBackend(config)
+    } else {
+        CpuBox2DBackend()
+    }
+
+    /**
+     * Active solver execution mode (`HARDWARE` when Vulkan compute pipelines compiled on a hardware
+     * GPU adapter, or `SOFTWARE` for CPU / forced-software fallback).
+     */
+    val activeSolverExecutionMode: GpuExecutionMode
+        get() = solverBackend.executionMode
+
+    internal fun internalContactsMutable(): MutableList<Contact2D> = _contacts
 
     fun createBody(def: BodyDef2D = BodyDef2D()): Body2D {
         val body = Body2D(def, this)
@@ -120,68 +136,7 @@ class World2D(
         velocityIterations: Int = 8,
         positionIterations: Int = 3
     ) {
-        val dt = timeStepSeconds.coerceIn(0f, 0.1f)
-        if (dt <= 0f) return
-
-        // 1. Integrate forces & gravity into velocities
-        for (body in _bodies) {
-            if (!body.isEnabled || !body.isAwake) continue
-            if (body.type == BodyType2D.DYNAMIC) {
-                body.linearVelocity.x += dt * (gravity.x * body.gravityScale + body.invMass * body.force.x)
-                body.linearVelocity.y += dt * (gravity.y * body.gravityScale + body.invMass * body.force.y)
-                body.angularVelocity += dt * body.invInertia * body.torque
-
-                body.linearVelocity.mulLocal(1f / (1f + dt * body.linearDamping))
-                body.angularVelocity *= 1f / (1f + dt * body.angularDamping)
-            }
-            for (fixture in body.fixtures) {
-                fixture.updateAABB()
-            }
-        }
-
-        // 2. Broadphase & narrowphase collision detection
-        detectCollisions()
-
-        // 3. Solve velocity constraints
-        for (iter in 0 until velocityIterations.coerceAtLeast(1)) {
-            for (joint in _joints) {
-                joint.solveVelocityConstraints(dt)
-            }
-            for (contact in _contacts) {
-                if (!contact.isEnabled || !contact.isTouching) continue
-                if (contact.fixtureA.isSensor || contact.fixtureB.isSensor) continue
-                solveContactVelocity(contact)
-            }
-        }
-
-        // 4. Integrate velocities into positions
-        for (body in _bodies) {
-            if (!body.isEnabled || !body.isAwake || body.type == BodyType2D.STATIC) continue
-            val newPos = body.position + (body.linearVelocity * dt)
-            val newAngle = if (body.isFixedRotation) body.angle else body.angle + body.angularVelocity * dt
-            body.setTransform(newPos, newAngle)
-            for (fixture in body.fixtures) {
-                fixture.updateAABB()
-            }
-        }
-
-        // 5. Solve position constraints (Baumgarte / NGS positional correction)
-        for (iter in 0 until positionIterations.coerceAtLeast(1)) {
-            for (joint in _joints) {
-                joint.solvePositionConstraints()
-            }
-            for (contact in _contacts) {
-                if (!contact.isEnabled || !contact.isTouching) continue
-                if (contact.fixtureA.isSensor || contact.fixtureB.isSensor) continue
-                solveContactPosition(contact)
-            }
-        }
-
-        // 6. Clear accumulators
-        for (body in _bodies) {
-            body.force.setZero()
-            body.torque = 0f
-        }
+        solverBackend.step(this, timeStepSeconds, velocityIterations, positionIterations)
     }
 
     fun rayCast(
@@ -217,144 +172,10 @@ class World2D(
         }
     }
 
-    private fun detectCollisions() {
-        val newContacts = mutableListOf<Contact2D>()
-        for (i in 0 until _bodies.size) {
-            val bA = _bodies[i]
-            if (!bA.isEnabled) continue
-            for (j in i + 1 until _bodies.size) {
-                val bB = _bodies[j]
-                if (!bB.isEnabled) continue
-                if (bA.type == BodyType2D.STATIC && bB.type == BodyType2D.STATIC) continue
-
-                for (fA in bA.fixtures) {
-                    for (fB in bB.fixtures) {
-                        if (!shouldCollide(fA, fB)) continue
-                        if (!fA.aabb.overlaps(fB.aabb)) continue
-                        val manifold = computeManifold(fA, fB)
-                        if (manifold != null) {
-                            val contact = Contact2D(fA, fB, manifold)
-                            newContacts.add(contact)
-                            contactListener?.beginContact(contact)
-                        }
-                    }
-                }
-            }
-        }
-        _contacts.clear()
-        _contacts.addAll(newContacts)
-    }
-
-    private fun shouldCollide(fA: Fixture2D, fB: Fixture2D): Boolean {
-        if (fA.groupIndex == fB.groupIndex && fA.groupIndex != 0) {
-            return fA.groupIndex > 0
-        }
-        return (fA.maskBits and fB.categoryBits) != 0 && (fA.categoryBits and fB.maskBits) != 0
-    }
-
-    private fun computeManifold(fA: Fixture2D, fB: Fixture2D): Manifold2D? {
-        val sA = fA.shape
-        val sB = fB.shape
-        if (sA is CircleShape2D && sB is CircleShape2D) {
-            val pA = fA.body.getWorldPoint(sA.p)
-            val pB = fB.body.getWorldPoint(sB.p)
-            val d = pB - pA
-            val distSq = d.lengthSquared()
-            val rSum = sA.radius + sB.radius
-            if (distSq > rSum * rSum) return null
-            val dist = sqrt(distSq)
-            val normal = if (dist > 1e-6f) d * (1f / dist) else Vec2(0f, 1f)
-            val contactPoint = pA + normal * (sA.radius - 0.5f * (rSum - dist))
-            return Manifold2D(
-                normal = normal,
-                points = mutableListOf(contactPoint),
-                penetrationDepth = rSum - dist
-            )
-        }
-
-        // General AABB / SAT approximation for polygon & circle/edge combinations
-        val aabbA = fA.aabb
-        val aabbB = fB.aabb
-        val cA = aabbA.getCenter()
-        val cB = aabbB.getCenter()
-        val extA = aabbA.getExtents()
-        val extB = aabbB.getExtents()
-
-        val dx = cB.x - cA.x
-        val px = (extA.x + extB.x) - kotlin.math.abs(dx)
-        if (px <= 0f) return null
-
-        val dy = cB.y - cA.y
-        val py = (extA.y + extB.y) - kotlin.math.abs(dy)
-        if (py <= 0f) return null
-
-        return if (px < py) {
-            val sx = if (dx < 0f) -1f else 1f
-            Manifold2D(
-                normal = Vec2(sx, 0f),
-                points = mutableListOf(Vec2(cA.x + extA.x * sx, cB.y)),
-                penetrationDepth = px
-            )
-        } else {
-            val sy = if (dy < 0f) -1f else 1f
-            Manifold2D(
-                normal = Vec2(0f, sy),
-                points = mutableListOf(Vec2(cB.x, cA.y + extA.y * sy)),
-                penetrationDepth = py
-            )
-        }
-    }
-
-    private fun solveContactVelocity(contact: Contact2D) {
-        val bA = contact.fixtureA.body
-        val bB = contact.fixtureB.body
-        val invMassSum = bA.invMass + bB.invMass
-        if (invMassSum <= 0f) return
-
-        val normal = contact.manifold.normal
-        val rv = bB.linearVelocity - bA.linearVelocity
-        val velAlongNormal = rv.dot(normal)
-        if (velAlongNormal > 0f) return
-
-        val e = contact.restitution
-        val j = (-(1f + e) * velAlongNormal) / invMassSum
-        val impulse = normal * j
-        bA.linearVelocity.addScaledLocal(impulse, -bA.invMass)
-        bB.linearVelocity.addScaledLocal(impulse, bB.invMass)
-
-        // Coulomb friction impulse
-        val tangent = rv - (normal * rv.dot(normal))
-        if (tangent.normalize() > 1e-6f) {
-            val jt = -rv.dot(tangent) / invMassSum
-            val maxFriction = j * contact.friction
-            val frictionImpulse = tangent * jt.coerceIn(-maxFriction, maxFriction)
-            bA.linearVelocity.addScaledLocal(frictionImpulse, -bA.invMass)
-            bB.linearVelocity.addScaledLocal(frictionImpulse, bB.invMass)
-        }
-
-        contactListener?.postSolve(
-            contact,
-            ContactImpulse2D(
-                normalImpulses = floatArrayOf(j, 0f),
-                tangentImpulses = floatArrayOf(0f, 0f),
-                count = 1
-            )
-        )
-    }
-
-    private fun solveContactPosition(contact: Contact2D) {
-        val bA = contact.fixtureA.body
-        val bB = contact.fixtureB.body
-        val invMassSum = bA.invMass + bB.invMass
-        if (invMassSum <= 0f) return
-
-        val slop = 0.005f
-        val percent = 0.4f
-        val depth = (contact.manifold.penetrationDepth - slop).coerceAtLeast(0f)
-        if (depth <= 0f) return
-
-        val correction = contact.manifold.normal * ((depth / invMassSum) * percent)
-        bA.setTransform(bA.position - correction * bA.invMass, bA.angle)
-        bB.setTransform(bB.position + correction * bB.invMass, bB.angle)
+    /**
+     * Releases any underlying Vulkan compute buffers and pipelines held by this world.
+     */
+    fun dispose() {
+        solverBackend.dispose()
     }
 }

@@ -7,7 +7,7 @@ internal actual object WebMediaSessionBridge {
 
     actual fun syncMetadata(title: String, artist: String, album: String, artworkUrl: String) {
         if (!hasMediaSession()) return
-        runCatching {
+        try {
             if (js("typeof MediaMetadata !== 'undefined'") as Boolean) {
                 val initObj: dynamic = js("({})")
                 initObj.title = title
@@ -21,12 +21,13 @@ internal actual object WebMediaSessionBridge {
                 val ms: dynamic = js("navigator.mediaSession")
                 ms.metadata = js("new MediaMetadata(initObj)")
             }
+        } catch (_: Throwable) {
         }
     }
 
     actual fun syncPlaybackState(playbackState: String, positionSeconds: Double, durationSeconds: Double) {
         if (!hasMediaSession()) return
-        runCatching {
+        try {
             val ms: dynamic = js("navigator.mediaSession")
             ms.playbackState = playbackState
             if (durationSeconds > 0.0 && (js("typeof navigator.mediaSession.setPositionState === 'function'") as Boolean)) {
@@ -36,6 +37,7 @@ internal actual object WebMediaSessionBridge {
                 posState.playbackRate = 1.0
                 ms.setPositionState(posState)
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -48,11 +50,11 @@ internal actual object WebMediaSessionBridge {
     ) {
         if (!hasMediaSession()) return
         val ms: dynamic = js("navigator.mediaSession")
-        runCatching { ms.setActionHandler("play", onPlay?.let { cb -> { _: dynamic -> cb() } }) }
-        runCatching { ms.setActionHandler("pause", onPause?.let { cb -> { _: dynamic -> cb() } }) }
-        runCatching { ms.setActionHandler("nexttrack", onNext?.let { cb -> { _: dynamic -> cb() } }) }
-        runCatching { ms.setActionHandler("previoustrack", onPrevious?.let { cb -> { _: dynamic -> cb() } }) }
-        runCatching {
+        try { ms.setActionHandler("play", onPlay?.let { cb -> { _: dynamic -> cb() } }) } catch (_: Throwable) {}
+        try { ms.setActionHandler("pause", onPause?.let { cb -> { _: dynamic -> cb() } }) } catch (_: Throwable) {}
+        try { ms.setActionHandler("nexttrack", onNext?.let { cb -> { _: dynamic -> cb() } }) } catch (_: Throwable) {}
+        try { ms.setActionHandler("previoustrack", onPrevious?.let { cb -> { _: dynamic -> cb() } }) } catch (_: Throwable) {}
+        try {
             ms.setActionHandler(
                 "seekto",
                 onSeekTo?.let { cb ->
@@ -62,6 +64,7 @@ internal actual object WebMediaSessionBridge {
                     }
                 }
             )
+        } catch (_: Throwable) {
         }
     }
 
@@ -69,8 +72,8 @@ internal actual object WebMediaSessionBridge {
         if (!hasMediaSession()) return
         val ms: dynamic = js("navigator.mediaSession")
         for (act in arrayOf("play", "pause", "nexttrack", "previoustrack", "seekto")) {
-            runCatching { ms.setActionHandler(act, null) }
+            try { ms.setActionHandler(act, null) } catch (_: Throwable) {}
         }
-        runCatching { ms.playbackState = "none" }
+        try { ms.playbackState = "none" } catch (_: Throwable) {}
     }
 }

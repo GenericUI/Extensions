@@ -177,21 +177,23 @@ class IosVideoPlayerImpl private constructor(
     private fun syncWakeLockState() {
         val active = !nativePlayerDisposed && keepScreenOnState && playing
         MediaScreenWakeController.setTokenActive(screenWakeToken, active)
-        runCatching {
+        try {
             avPlayer.preventsDisplaySleepDuringVideoPlayback = !nativePlayerDisposed && keepScreenOnState
+        } catch (_: Throwable) {
         }
     }
 
     private fun configurePlaybackAudioSession() {
-        runCatching {
+        try {
             val session = AVAudioSession.sharedInstance()
             session.setCategory(AVAudioSessionCategoryPlayback, error = null)
             session.setActive(true, error = null)
+        } catch (_: Throwable) {
         }
     }
 
     private fun installTimeObserver() {
-        runCatching {
+        try {
             val interval = CMTimeMakeWithSeconds(0.25, 600)
             timeObserverToken = avPlayer.addPeriodicTimeObserverForInterval(interval, queue = null) { cmTime ->
                 if (nativePlayerDisposed) return@addPeriodicTimeObserverForInterval
@@ -205,6 +207,7 @@ class IosVideoPlayerImpl private constructor(
                     captureLatestFrameFromVideoOutput()
                 }
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -212,7 +215,7 @@ class IosVideoPlayerImpl private constructor(
         val item = avPlayer.currentItem ?: return
         val existing = videoOutput
         if (existing != null) {
-            runCatching { item.removeOutput(existing) }
+            try { item.removeOutput(existing) } catch (_: Throwable) {}
         }
         val formatKey = CFBridgingRelease(kCVPixelBufferPixelFormatTypeKey)
         val attrs = mapOf<Any?, Any?>(
@@ -303,9 +306,11 @@ class IosVideoPlayerImpl private constructor(
 
     private fun populateMediaTracksFromItem(item: AVPlayerItem) {
         var changed = false
-        val audibleGroup = runCatching {
+        val audibleGroup = try {
             item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicAudible)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         if (audibleGroup != null && audioTracks.isEmpty()) {
             audibleGroup.options.forEachIndexed { idx, raw ->
                 val opt = raw as? AVMediaSelectionOption ?: return@forEachIndexed
@@ -321,9 +326,11 @@ class IosVideoPlayerImpl private constructor(
                 changed = true
             }
         }
-        val legibleGroup = runCatching {
+        val legibleGroup = try {
             item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicLegible)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         if (legibleGroup != null && subtitleTracks.isEmpty()) {
             legibleGroup.options.forEachIndexed { idx, raw ->
                 val opt = raw as? AVMediaSelectionOption ?: return@forEachIndexed
@@ -357,14 +364,14 @@ class IosVideoPlayerImpl private constructor(
     override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
         currentTimeSec = seekOffsetSeconds.coerceAtLeast(0.0)
         endedNotificationObserver?.let { obs ->
-            runCatching { NSNotificationCenter.defaultCenter.removeObserver(obs) }
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
 
         val nsUrl = resolveNsUrl(url)
         mediaReadyFlag = nsUrl != null
         if (nsUrl != null) {
-            runCatching {
+            try {
                 val item = AVPlayerItem.playerItemWithURL(nsUrl)
                 avPlayer.replaceCurrentItemWithPlayerItem(item)
                 if (offscreenFrameCaptureEnabled) {
@@ -391,9 +398,10 @@ class IosVideoPlayerImpl private constructor(
                     onPlayingStateChangedListener?.invoke(false)
                     onEndedListener?.invoke()
                 }
+            } catch (_: Throwable) {
             }
         } else {
-            runCatching { avPlayer.replaceCurrentItemWithPlayerItem(null) }
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
         }
 
         if (durationOverrideSeconds != null) {
@@ -409,11 +417,12 @@ class IosVideoPlayerImpl private constructor(
     override fun play() {
         configurePlaybackAudioSession()
         playing = true
-        runCatching {
+        try {
             avPlayer.play()
             if (speed != 1.0f) {
                 avPlayer.rate = speed
             }
+        } catch (_: Throwable) {
         }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(true)
@@ -422,7 +431,7 @@ class IosVideoPlayerImpl private constructor(
 
     override fun pause() {
         playing = false
-        runCatching { avPlayer.pause() }
+        try { avPlayer.pause() } catch (_: Throwable) {}
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
     }
@@ -430,9 +439,10 @@ class IosVideoPlayerImpl private constructor(
     override fun stop() {
         playing = false
         currentTimeSec = 0.0
-        runCatching {
+        try {
             avPlayer.pause()
             avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+        } catch (_: Throwable) {
         }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
@@ -441,15 +451,16 @@ class IosVideoPlayerImpl private constructor(
 
     override fun seekTo(seconds: Double) {
         currentTimeSec = seconds.coerceAtLeast(0.0)
-        runCatching {
+        try {
             avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600))
+        } catch (_: Throwable) {
         }
         onTimeUpdateListener?.invoke(currentTimeSec)
         updateBufferedHorizon(currentTimeSec)
     }
 
     override fun getCurrentTimeSeconds(): Double {
-        val nativeSec = runCatching { CMTimeGetSeconds(avPlayer.currentTime()) }.getOrNull()
+        val nativeSec = try { CMTimeGetSeconds(avPlayer.currentTime()) } catch (_: Throwable) { null }
         if (nativeSec != null && !nativeSec.isNaN() && !nativeSec.isInfinite() && nativeSec > 0.0) {
             currentTimeSec = nativeSec
         }
@@ -462,7 +473,7 @@ class IosVideoPlayerImpl private constructor(
     override fun setPlaybackSpeed(speed: Float) {
         this.speed = speed.coerceIn(0.25f, 4.0f)
         if (playing) {
-            runCatching { avPlayer.rate = this.speed }
+            try { avPlayer.rate = this.speed } catch (_: Throwable) {}
         }
     }
 
@@ -470,14 +481,14 @@ class IosVideoPlayerImpl private constructor(
 
     override fun setVolume(volume: Float) {
         volumeLevel = volume.coerceIn(0f, 1f)
-        runCatching { avPlayer.volume = volumeLevel }
+        try { avPlayer.volume = volumeLevel } catch (_: Throwable) {}
     }
 
     override fun getVolume(): Float = volumeLevel
 
     override fun setMuted(muted: Boolean) {
         mutedFlag = muted
-        runCatching { avPlayer.muted = muted }
+        try { avPlayer.muted = muted } catch (_: Throwable) {}
     }
 
     override fun isMuted(): Boolean = mutedFlag
@@ -506,12 +517,13 @@ class IosVideoPlayerImpl private constructor(
         }
         if (selectedIndex >= 0) {
             avPlayer.currentItem?.let { item ->
-                runCatching {
+                try {
                     val group = item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicAudible)
                     val opt = group?.options?.getOrNull(selectedIndex) as? AVMediaSelectionOption
                     if (group != null && opt != null) {
                         item.selectMediaOption(opt, inMediaSelectionGroup = group)
                     }
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -546,12 +558,13 @@ class IosVideoPlayerImpl private constructor(
             subtitleTracks[i] = item.copy(isSelected = selected)
         }
         avPlayer.currentItem?.let { item ->
-            runCatching {
+            try {
                 val group = item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicLegible)
                 if (group != null) {
                     val opt = if (selectedIndex >= 0) group.options.getOrNull(selectedIndex) as? AVMediaSelectionOption else null
                     item.selectMediaOption(opt, inMediaSelectionGroup = group)
                 }
+            } catch (_: Throwable) {
             }
         }
         onTracksChangedListener?.invoke()
@@ -603,18 +616,19 @@ class IosVideoPlayerImpl private constructor(
         nativePlayerDisposed = true
         playing = false
         timeObserverToken?.let { tok ->
-            runCatching { avPlayer.removeTimeObserver(tok) }
+            try { avPlayer.removeTimeObserver(tok) } catch (_: Throwable) {}
             timeObserverToken = null
         }
         endedNotificationObserver?.let { obs ->
-            runCatching { NSNotificationCenter.defaultCenter.removeObserver(obs) }
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
-        runCatching {
+        try {
             videoOutput?.let { out -> avPlayer.currentItem?.removeOutput(out) }
             videoOutput = null
             avPlayer.pause()
             avPlayer.replaceCurrentItemWithPlayerItem(null)
+        } catch (_: Throwable) {
         }
         hostView.playerLayer.player = null
         MediaScreenWakeController.releaseToken(screenWakeToken)
@@ -630,13 +644,13 @@ class IosVideoPlayerImpl private constructor(
     override fun enableOffscreenFrameCapture(enabled: Boolean) {
         offscreenFrameCaptureEnabled = enabled
         if (enabled) {
-            runCatching { attachVideoOutputToCurrentItem() }
+            try { attachVideoOutputToCurrentItem() } catch (_: Throwable) {}
         }
     }
 
     override fun copyLatestVideoFrame(): ImageBuffer? {
         if (offscreenFrameCaptureEnabled) {
-            runCatching { captureLatestFrameFromVideoOutput() }
+            try { captureLatestFrameFromVideoOutput() } catch (_: Throwable) {}
         }
         if (frameVersionCounter.load() <= 0L) return null
         while (!frameRingLock.compareAndSet(0, 1)) {

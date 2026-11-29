@@ -11,17 +11,15 @@ import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.media.overlay.VideoOverlayHost
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.ext.overlay.OverlayWindowTitleBarConfig
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MediaDslTest {
+@JestSuite
+val mediaDslSuite: JestSuiteNode = jestSuite("MediaDslTest") {
 
-    @Test
-    fun testMediaDsl() {
+    it("testMediaDsl") {
+
         val customOverlay = object : AbstractOverlay("dsl-overlay") {}
         lateinit var scopedAudio: AudioPlayer
         val root = buildDiv {
@@ -44,40 +42,40 @@ class MediaDslTest {
         }
         val standaloneVol = buildExpandingVolumeSlider(value = 0.0, muted = true, id = "standalone-vol")
         val standaloneAudio = audioPlayer(sourceUrl = "https://example.com/standalone.mp3", volume = 0.6f)
-        assertEquals(4, root.children.size)
+        expect(root.children.size).toEqual(4)
         val vid = root.children[0] as VideoPlayer
         val host = root.children[1] as VideoOverlayHost
         val bar = root.children[2] as SeekBar
         val vol = root.children[3] as ExpandingVolumeSlider
-        assertIs<Player>(vid)
-        assertIs<Player>(scopedAudio)
-        assertIs<Player>(standaloneAudio)
-        assertFalse((scopedAudio as Any) is AbstractComponent)
-        assertEquals("vid", vid.id)
-        assertEquals("https://example.com/audio.mp3", scopedAudio.sourceUrl)
-        assertEquals(0.8f, scopedAudio.volume)
-        assertEquals("https://example.com/standalone.mp3", standaloneAudio.sourceUrl)
-        assertEquals(0.6f, standaloneAudio.volume)
-        assertEquals("vid-host", host.id)
-        assertEquals("seek", bar.id)
-        assertEquals(12.5, bar.value)
-        assertEquals(45.0, bar.bufferedValue)
-        assertTrue(vol.alwaysExpanded)
-        assertTrue(vol.isExpanded)
-        assertTrue(vol.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_MEDIUM))
-        assertEquals("vol", vol.id)
-        assertEquals("standalone-vol", standaloneVol.id)
-        assertTrue(standaloneVol.hasClass(ExpandingVolumeSlider.CLASS_MUTED))
-        assertSame(host, host.videoPlayer.attachedOverlayHost)
-        assertSame(customOverlay, host.activeOverlay)
-        assertFalse(host.windowDragEnabled)
-        assertTrue(vid.keepScreenOn)
-        assertTrue(scopedAudio.keepScreenOn)
-        assertTrue(standaloneAudio.keepScreenOn)
-        assertTrue(host.videoPlayer.keepScreenOn)
+        expect(vid is Player).toBe(true)
+        expect(scopedAudio is Player).toBe(true)
+        expect(standaloneAudio is Player).toBe(true)
+        expect((scopedAudio as Any) is AbstractComponent).toBe(false)
+        expect(vid.id).toEqual("vid")
+        expect(scopedAudio.sourceUrl).toEqual("https://example.com/audio.mp3")
+        expect(scopedAudio.volume).toEqual(0.8f)
+        expect(standaloneAudio.sourceUrl).toEqual("https://example.com/standalone.mp3")
+        expect(standaloneAudio.volume).toEqual(0.6f)
+        expect(host.id).toEqual("vid-host")
+        expect(bar.id).toEqual("seek")
+        expect(bar.value).toEqual(12.5)
+        expect(bar.bufferedValue).toEqual(45.0)
+        expect(vol.alwaysExpanded).toBe(true)
+        expect(vol.isExpanded).toBe(true)
+        expect(vol.hasClass(ExpandingVolumeSlider.CLASS_VOLUME_MEDIUM)).toBe(true)
+        expect(vol.id).toEqual("vol")
+        expect(standaloneVol.id).toEqual("standalone-vol")
+        expect(standaloneVol.hasClass(ExpandingVolumeSlider.CLASS_MUTED)).toBe(true)
+        expect(host.videoPlayer.attachedOverlayHost === host).toBe(true)
+        expect(host.activeOverlay === customOverlay).toBe(true)
+        expect(host.windowDragEnabled).toBe(false)
+        expect(vid.keepScreenOn).toBe(true)
+        expect(scopedAudio.keepScreenOn).toBe(true)
+        expect(standaloneAudio.keepScreenOn).toBe(true)
+        expect(host.videoPlayer.keepScreenOn).toBe(true)
 
         val optOutAudio = audioPlayer(sourceUrl = "https://example.com/bg.mp3", keepScreenOn = false)
-        assertFalse(optOutAudio.keepScreenOn)
+        expect(optOutAudio.keepScreenOn).toBe(false)
         vol.dispose()
         standaloneVol.dispose()
         optOutAudio.dispose()
@@ -90,22 +88,23 @@ class MediaDslTest {
             windowTitleBarConfig = OverlayWindowTitleBarConfig(enabled = true, heightPx = 32, title = "DSL Movie"),
             id = "dsl-video-frag"
         )
-        assertIs<Player>(frag)
-        assertIs<VideoFragment>(frag)
-        assertTrue(frag.prefersUndecoratedWindow)
-        assertTrue(frag.windowTitleBarEnabled)
-        assertTrue(frag.windowDragEnabled)
-        assertEquals("https://example.com/movie.mp4", frag.sourceUrl)
-        assertEquals(0.75f, frag.volume)
-        assertEquals("DSL Movie", frag.windowTitleBarConfig.title)
-        assertEquals("dsl-video-frag", frag.id)
+        expect(frag is Player).toBe(true)
+        expect(frag is VideoFragment).toBe(true)
+        expect(frag.prefersUndecoratedWindow).toBe(true)
+        expect(frag.windowTitleBarEnabled).toBe(true)
+        expect(frag.windowDragEnabled).toBe(true)
+        expect(frag.sourceUrl).toEqual("https://example.com/movie.mp4")
+        expect(frag.volume).toEqual(0.75f)
+        expect(frag.windowTitleBarConfig.title).toEqual("DSL Movie")
+        expect(frag.id).toEqual("dsl-video-frag")
         frag.dispose()
 
         val noDragFrag = videoFragment(
             sourceUrl = "https://example.com/nodrag.mp4",
             windowDragEnabled = false
         )
-        assertFalse(noDragFrag.windowDragEnabled)
+        expect(noDragFrag.windowDragEnabled).toBe(false)
         noDragFrag.dispose()
+
     }
 }

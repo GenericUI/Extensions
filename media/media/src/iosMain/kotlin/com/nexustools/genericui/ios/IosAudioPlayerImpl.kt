@@ -58,7 +58,7 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
     private var mediaReady: Boolean = false
 
     init {
-        runCatching {
+        try {
             val interval = CMTimeMakeWithSeconds(0.25, 600)
             timeObserverToken = avPlayer.addPeriodicTimeObserverForInterval(interval, queue = null) { cmTime ->
                 if (nativePlayerDisposed) return@addPeriodicTimeObserverForInterval
@@ -75,6 +75,7 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
                     }
                 }
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -84,10 +85,11 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
     }
 
     private fun configurePlaybackAudioSession() {
-        runCatching {
+        try {
             val session = AVAudioSession.sharedInstance()
             session.setCategory(AVAudioSessionCategoryPlayback, error = null)
             session.setActive(true, error = null)
+        } catch (_: Throwable) {
         }
     }
 
@@ -105,14 +107,14 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun setSource(url: String, seekOffsetSeconds: Double) {
         currentTimeSec = seekOffsetSeconds.coerceAtLeast(0.0)
         endedNotificationObserver?.let { obs ->
-            runCatching { NSNotificationCenter.defaultCenter.removeObserver(obs) }
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
 
         val nsUrl = resolveNsUrl(url)
         mediaReady = nsUrl != null
         if (nsUrl != null) {
-            runCatching {
+            try {
                 val item = AVPlayerItem.playerItemWithURL(nsUrl)
                 avPlayer.replaceCurrentItemWithPlayerItem(item)
                 if (currentTimeSec > 0.0) {
@@ -128,24 +130,25 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
                     onPlayingStateChangedListener?.invoke(false)
                     onEndedListener?.invoke()
                 }
+            } catch (_: Throwable) {
             }
             onMediaReadyListener?.invoke()
         } else {
-            runCatching { avPlayer.replaceCurrentItemWithPlayerItem(null) }
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
         }
     }
 
     override fun play() {
         configurePlaybackAudioSession()
         playing = true
-        runCatching { avPlayer.play() }
+        try { avPlayer.play() } catch (_: Throwable) {}
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(true)
     }
 
     override fun pause() {
         playing = false
-        runCatching { avPlayer.pause() }
+        try { avPlayer.pause() } catch (_: Throwable) {}
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
     }
@@ -153,9 +156,10 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun stop() {
         playing = false
         currentTimeSec = 0.0
-        runCatching {
+        try {
             avPlayer.pause()
             avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+        } catch (_: Throwable) {
         }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
@@ -163,12 +167,12 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
 
     override fun seekTo(seconds: Double) {
         currentTimeSec = seconds.coerceAtLeast(0.0)
-        runCatching { avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600)) }
+        try { avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600)) } catch (_: Throwable) {}
         onTimeUpdateListener?.invoke(currentTimeSec)
     }
 
     override fun getCurrentTimeSeconds(): Double {
-        val nativeSec = runCatching { CMTimeGetSeconds(avPlayer.currentTime()) }.getOrNull()
+        val nativeSec = try { CMTimeGetSeconds(avPlayer.currentTime()) } catch (_: Throwable) { null }
         if (nativeSec != null && !nativeSec.isNaN() && !nativeSec.isInfinite() && nativeSec > 0.0) {
             currentTimeSec = nativeSec
         }
@@ -180,7 +184,7 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
 
     override fun setVolume(volume: Float) {
         volumeLevel = volume.coerceIn(0f, 1f)
-        runCatching { avPlayer.volume = volumeLevel }
+        try { avPlayer.volume = volumeLevel } catch (_: Throwable) {}
     }
 
     override fun getVolume(): Float = volumeLevel
@@ -226,16 +230,17 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
         nativePlayerDisposed = true
         playing = false
         timeObserverToken?.let { tok ->
-            runCatching { avPlayer.removeTimeObserver(tok) }
+            try { avPlayer.removeTimeObserver(tok) } catch (_: Throwable) {}
             timeObserverToken = null
         }
         endedNotificationObserver?.let { obs ->
-            runCatching { NSNotificationCenter.defaultCenter.removeObserver(obs) }
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
-        runCatching {
+        try {
             avPlayer.pause()
             avPlayer.replaceCurrentItemWithPlayerItem(null)
+        } catch (_: Throwable) {
         }
         MediaScreenWakeController.releaseToken(screenWakeToken)
         attachedAnalyzer = null

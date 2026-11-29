@@ -1,12 +1,14 @@
 package com.nexustools.genericui.ext.engine.dsl
 
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 import com.nexustools.genericui.ext.engine.scene.EntityModule
 import com.nexustools.genericui.ext.engine.scene.SceneEntity
 import com.nexustools.genericui.ext.engine.svg.Skeleton2D
 import com.nexustools.genericui.ext.engine.ui.UiElementBindingModule
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlin.math.roundToInt
 
 /**
  * Fluent DSL scope for configuring a [SceneEntity], its placement, modules, and UI bindings.
@@ -41,8 +43,8 @@ class EntityDslScope(
 
     fun uiBinding(
         component: AbstractComponent,
-        widthPx: Int? = component.widthPx,
-        heightPx: Int? = component.heightPx,
+        widthPx: Int? = component.style.width?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt(),
+        heightPx: Int? = component.style.height?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt(),
         backgroundColor: RgbaColor? = null,
         useMarginPositioning: Boolean = false,
         skeleton2D: Skeleton2D? = null,

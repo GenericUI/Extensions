@@ -14,21 +14,21 @@ import com.nexustools.genericui.ext.mediacontrols.kde.KdeMediaControlsProvider
 import com.nexustools.genericui.gtk.GtkWindowNativeImpl
 import com.nexustools.genericui.kde.KdeWindowNativeImpl
 import platform.posix.usleep
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxMediaControlsTest {
+@JestSuite
+val linuxMediaControlsSuite: JestSuiteNode = jestSuite("LinuxMediaControlsTest") {
+    afterEach {
 
-    @AfterTest
-    fun tearDown() {
         MediaControlsRegistry.resetToPlatformDefault()
+
     }
 
-    @Test
-    fun testGtkAndKdeMediaKeysAndSessionLifecycle() {
+
+    it("testGtkAndKdeMediaKeysAndSessionLifecycle") {
+
         val gtkSession = GtkMediaControlsProvider.createSession()
         val gtkImpl = gtkSession.nativeImpl as GtkMediaControlsImpl
         val gtkEvents = mutableListOf<MediaControlEvent>()
@@ -37,12 +37,12 @@ class LinuxMediaControlsTest {
         gtkSession.updateMetadata(MediaControlMetadata(title = "GTK Song", artist = "GenericUI"))
         gtkSession.updatePlaybackState(MediaPlaybackStatus.PLAYING, positionMs = 4_000L, durationMs = 60_000L)
 
-        assertTrue(gtkImpl.handleGdkKeySym(GtkMediaControlsImpl.GDK_KEY_AUDIO_PLAY))
-        assertTrue(gtkImpl.handleXf86AudioKeyName("XF86AudioNext"))
-        assertEquals(2, gtkEvents.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, gtkEvents[0].action)
-        assertEquals(MediaControlEventSource.KEYBOARD_MEDIA_KEY, gtkEvents[0].source)
-        assertEquals(MediaControlAction.NEXT, gtkEvents[1].action)
+        expect(gtkImpl.handleGdkKeySym(GtkMediaControlsImpl.GDK_KEY_AUDIO_PLAY)).toBe(true)
+        expect(gtkImpl.handleXf86AudioKeyName("XF86AudioNext")).toBe(true)
+        expect(gtkEvents.size).toEqual(2)
+        expect(gtkEvents[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(gtkEvents[0].source).toEqual(MediaControlEventSource.KEYBOARD_MEDIA_KEY)
+        expect(gtkEvents[1].action).toEqual(MediaControlAction.NEXT)
         gtkSession.dispose()
 
         val kdeSession = KdeMediaControlsProvider.createSession()
@@ -51,16 +51,18 @@ class LinuxMediaControlsTest {
         kdeSession.addListener { kdeEvents.add(it) }
         kdeSession.activate()
 
-        assertTrue(kdeImpl.handleKdeKeyCode(KdeMediaControlsImpl.KDE_KEY_MEDIA_TOGGLE_PLAY_PAUSE))
-        assertTrue(kdeImpl.handleXf86AudioKeyName("XF86AudioStop"))
-        assertEquals(2, kdeEvents.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, kdeEvents[0].action)
-        assertEquals(MediaControlAction.STOP, kdeEvents[1].action)
+        expect(kdeImpl.handleKdeKeyCode(KdeMediaControlsImpl.KDE_KEY_MEDIA_TOGGLE_PLAY_PAUSE)).toBe(true)
+        expect(kdeImpl.handleXf86AudioKeyName("XF86AudioStop")).toBe(true)
+        expect(kdeEvents.size).toEqual(2)
+        expect(kdeEvents[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(kdeEvents[1].action).toEqual(MediaControlAction.STOP)
         kdeSession.dispose()
+
     }
 
-    @Test
-    fun testGtkWindowKeyHookDispatchAndCrossSourceDeduplication() {
+
+    it("testGtkWindowKeyHookDispatchAndCrossSourceDeduplication") {
+
         val gtkWindow = GtkWindowNativeImpl()
         val gtkSession = GtkMediaControlsProvider.createSession()
         val gtkImpl = gtkSession.nativeImpl as GtkMediaControlsImpl
@@ -70,40 +72,42 @@ class LinuxMediaControlsTest {
 
         // Dispatches XF86AudioPlay from GtkWindowNativeImpl key press
         gtkWindow.dispatchKeyDown(KeyEvent(key = "XF86AudioPlay", code = "XF86AudioPlay", keyCode = 172))
-        assertEquals(1, events.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, events[0].action)
-        assertEquals(MediaControlEventSource.KEYBOARD_MEDIA_KEY, events[0].source)
+        expect(events.size).toEqual(1)
+        expect(events[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(events[0].source).toEqual(MediaControlEventSource.KEYBOARD_MEDIA_KEY)
 
         // Repeat key event is ignored
         gtkWindow.dispatchKeyDown(KeyEvent(key = "XF86AudioPlay", code = "XF86AudioPlay", keyCode = 172, isRepeat = true))
-        assertEquals(1, events.size)
+        expect(events.size).toEqual(1)
 
         // MPRIS transport Play/Pause within 150ms is deduplicated
-        assertFalse(gtkImpl.handleMprisTransportAction(MediaControlAction.PAUSE))
-        assertFalse(gtkImpl.handleMprisTransportAction(MediaControlAction.PLAY))
-        assertEquals(1, events.size)
+        expect(gtkImpl.handleMprisTransportAction(MediaControlAction.PAUSE)).toBe(false)
+        expect(gtkImpl.handleMprisTransportAction(MediaControlAction.PLAY)).toBe(false)
+        expect(events.size).toEqual(1)
 
         // Disabling keyboardMediaKeysEnabled prevents window hook dispatch
         gtkSession.keyboardMediaKeysEnabled = false
         gtkWindow.dispatchKeyDown(KeyEvent(key = "XF86AudioNext", code = "XF86AudioNext", keyCode = 171))
-        assertEquals(1, events.size)
+        expect(events.size).toEqual(1)
         gtkSession.keyboardMediaKeysEnabled = true
 
         // After >150ms, opposite-source MPRIS transport succeeds
         usleep(170_000u)
-        assertTrue(gtkImpl.handleMprisTransportAction(MediaControlAction.PLAY))
-        assertEquals(2, events.size)
-        assertEquals(MediaControlEventSource.SYSTEM_TRANSPORT, events[1].source)
+        expect(gtkImpl.handleMprisTransportAction(MediaControlAction.PLAY)).toBe(true)
+        expect(events.size).toEqual(2)
+        expect(events[1].source).toEqual(MediaControlEventSource.SYSTEM_TRANSPORT)
 
         // Disposing session unregisters hook
         gtkSession.dispose()
         gtkWindow.dispatchKeyDown(KeyEvent(key = "XF86AudioStop", code = "XF86AudioStop", keyCode = 174))
-        assertEquals(2, events.size)
+        expect(events.size).toEqual(2)
         gtkWindow.dispose()
+
     }
 
-    @Test
-    fun testKdeWindowKeyHookDispatchAndCrossSourceDeduplication() {
+
+    it("testKdeWindowKeyHookDispatchAndCrossSourceDeduplication") {
+
         val kdeWindow = KdeWindowNativeImpl()
         val kdeSession = KdeMediaControlsProvider.createSession()
         val kdeImpl = kdeSession.nativeImpl as KdeMediaControlsImpl
@@ -119,9 +123,9 @@ class LinuxMediaControlsTest {
                 keyCode = KdeMediaControlsImpl.KDE_KEY_MEDIA_TOGGLE_PLAY_PAUSE
             )
         )
-        assertEquals(1, events.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, events[0].action)
-        assertEquals(MediaControlEventSource.KEYBOARD_MEDIA_KEY, events[0].source)
+        expect(events.size).toEqual(1)
+        expect(events[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(events[0].source).toEqual(MediaControlEventSource.KEYBOARD_MEDIA_KEY)
 
         // Repeat key event is ignored
         kdeWindow.dispatchKeyDown(
@@ -132,17 +136,17 @@ class LinuxMediaControlsTest {
                 isRepeat = true
             )
         )
-        assertEquals(1, events.size)
+        expect(events.size).toEqual(1)
 
         // MPRIS transport Pause within 150ms is deduplicated
-        assertFalse(kdeImpl.handleMprisTransportAction(MediaControlAction.PAUSE))
-        assertEquals(1, events.size)
+        expect(kdeImpl.handleMprisTransportAction(MediaControlAction.PAUSE)).toBe(false)
+        expect(events.size).toEqual(1)
 
         // After >150ms, MPRIS transport succeeds
         usleep(170_000u)
-        assertTrue(kdeImpl.handleMprisTransportAction(MediaControlAction.PAUSE))
-        assertEquals(2, events.size)
-        assertEquals(MediaControlEventSource.SYSTEM_TRANSPORT, events[1].source)
+        expect(kdeImpl.handleMprisTransportAction(MediaControlAction.PAUSE)).toBe(true)
+        expect(events.size).toEqual(2)
+        expect(events[1].source).toEqual(MediaControlEventSource.SYSTEM_TRANSPORT)
 
         // Disposing session unregisters hook
         kdeSession.dispose()
@@ -153,7 +157,8 @@ class LinuxMediaControlsTest {
                 keyCode = KdeMediaControlsImpl.KDE_KEY_MEDIA_NEXT
             )
         )
-        assertEquals(2, events.size)
+        expect(events.size).toEqual(2)
         kdeWindow.dispose()
+
     }
 }

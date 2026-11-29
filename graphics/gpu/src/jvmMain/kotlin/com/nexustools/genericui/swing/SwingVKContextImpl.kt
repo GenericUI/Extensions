@@ -6,6 +6,8 @@ import com.nexustools.genericui.component.media.VKDeviceAttributes
 import com.nexustools.genericui.component.media.VKDeviceType
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
+import com.nexustools.genericui.ext.gpu.swing.LwjglVulkanComputeContext
 
 /**
  * Swing/JVM implementation of [com.nexustools.genericui.component.media.VKContext] backed by
@@ -25,7 +27,13 @@ class SwingVKContextImpl(
         apiVersion = config.apiVersion,
         deviceName = if (acceleration == GpuAcceleration.HARDWARE) "LWJGL Vulkan Device" else "GenericUI Software Vulkan Device",
         deviceType = if (acceleration == GpuAcceleration.HARDWARE) VKDeviceType.DISCRETE_GPU else VKDeviceType.CPU,
-        acceleration = acceleration
+        acceleration = acceleration,
+        graphicsExecutionMode = if (acceleration == GpuAcceleration.HARDWARE) GpuExecutionMode.HARDWARE else GpuExecutionMode.SOFTWARE,
+        computeExecutionMode = if (acceleration == GpuAcceleration.HARDWARE && LwjglVulkanComputeContext.isVulkanHardwareAvailable()) {
+            GpuExecutionMode.HARDWARE
+        } else {
+            GpuExecutionMode.SOFTWARE
+        }
     )
 ) {
     val lwjglVulkanAvailable: Boolean = isLwjglVulkanAvailable()

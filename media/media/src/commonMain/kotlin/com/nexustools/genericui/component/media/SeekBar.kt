@@ -382,7 +382,7 @@ open class SeekBar(
         if (trackW > 0) return trackW.toFloat()
         val selfW = getBounds().width
         if (selfW > 0) return selfW.toFloat()
-        return (widthPx?.takeIf { it > 0 } ?: 200).toFloat()
+        return style.width?.resolvePx()?.takeIf { it > 0f } ?: 200f
     }
 
     private fun ensureGlobalKnobDragSession(initialEvent: PointerEvent = PointerEvent()): PointerDragSession {
@@ -416,7 +416,7 @@ open class SeekBar(
         }
         if (abs(pct - lastPreloadPct) < 1e-4f) return
         lastPreloadPct = pct
-        preloadSegment.style.setWidth(CssLength.percent(pct))
+        preloadSegment.style.width = CssLength.percent(pct)
     }
 
     private fun syncValueOnlyDataAttributes() {

@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -47,6 +48,7 @@ kotlin {
             dependencies {
                 api(project(":common"))
                 api(libs.kotlinx.coroutines.core)
+                implementation("com.nexustools.knode.extensions:htmlparser:0.1.0-SNAPSHOT")
             }
         }
 
@@ -122,15 +124,12 @@ kotlin {
 
         val commonTest by getting {
             dependencies {
-                implementation(libs.kotlin.test)
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
             }
         }
 
         val jvmTest by getting {
             dependsOn(commonTest)
-            dependencies {
-                implementation(libs.kotlin.testJunit)
-            }
         }
 
         val webTest = maybeCreate("webTest").apply {

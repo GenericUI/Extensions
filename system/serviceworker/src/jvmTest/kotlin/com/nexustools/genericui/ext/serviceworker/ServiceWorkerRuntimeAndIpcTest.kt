@@ -1,138 +1,133 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.shell.ContextMenu
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.enums.system.BackendTarget
-import com.nexustools.genericui.ext.ipc.IpcChannelAddress
+import com.nexustools.knode.ipc.IpcChannelAddress
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ServiceWorkerRuntimeAndIpcTest {
+private data class JobMsg(val name: String)
+private data class ComputeReq(val x: Int, val y: Int)
+private data class ComputeResp(val result: Int)
+private data class StatusPush(val status: String)
+private class SampleWorker : ServiceWorker() {
+    val started = CompletableDeferred<Unit>()
+    val connectedClient = CompletableDeferred<String>()
+    val disconnectedClient = CompletableDeferred<String>()
+    val receivedJobs = mutableListOf<JobMsg>()
+    val jobArrived = CompletableDeferred<JobMsg>()
 
-    data class JobMsg(val name: String)
-    data class ComputeReq(val x: Int, val y: Int)
-    data class ComputeResp(val result: Int)
-    data class StatusPush(val status: String)
-
-    private class SampleWorker : ServiceWorker() {
-        val started = CompletableDeferred<Unit>()
-        val connectedClient = CompletableDeferred<String>()
-        val disconnectedClient = CompletableDeferred<String>()
-        val receivedJobs = mutableListOf<JobMsg>()
-        val jobArrived = CompletableDeferred<JobMsg>()
-
-        override fun onStart() {
-            onMessage<JobMsg> { _, msg ->
-                receivedJobs.add(msg)
-                if (!jobArrived.isCompleted) {
-                    jobArrived.complete(msg)
-                }
-            }
-            onRequest<ComputeReq> { _, req, reply ->
-                reply.send(ComputeResp(req.x * req.y))
-            }
-            if (!started.isCompleted) {
-                started.complete(Unit)
+    override fun onStart() {
+        onMessage<JobMsg> { _, msg ->
+            receivedJobs.add(msg)
+            if (!jobArrived.isCompleted) {
+                jobArrived.complete(msg)
             }
         }
-
-        override fun onClientConnected(client: ServiceWorkerClient) {
-            if (!connectedClient.isCompleted) {
-                connectedClient.complete(client.clientId)
-            }
+        onRequest<ComputeReq> { _, req, reply ->
+            reply.send(ComputeResp(req.x * req.y))
         }
-
-        override fun onClientDisconnected(client: ServiceWorkerClient) {
-            if (!disconnectedClient.isCompleted) {
-                disconnectedClient.complete(client.clientId)
-            }
+        if (!started.isCompleted) {
+            started.complete(Unit)
         }
     }
 
-    private fun registerTestCodecs() {
-        ServiceWorkerCodecRegistry.register(
-            object : ServiceWorkerMessageCodec<JobMsg> {
-                override val typeId: String = "jvmtest.JobMsg"
-                override val messageClass = JobMsg::class
-                override fun encode(value: JobMsg): PreferenceElement =
-                    PreferenceElement.ofObject(mapOf("name" to PreferenceElement.ofString(value.name)))
-
-                override fun decode(element: PreferenceElement): JobMsg =
-                    JobMsg(element.mapEntries["name"]?.asString().orEmpty())
-            }
-        )
-        ServiceWorkerCodecRegistry.register(
-            object : ServiceWorkerMessageCodec<ComputeReq> {
-                override val typeId: String = "jvmtest.ComputeReq"
-                override val messageClass = ComputeReq::class
-                override fun encode(value: ComputeReq): PreferenceElement =
-                    PreferenceElement.ofObject(
-                        mapOf(
-                            "x" to PreferenceElement.ofInt(value.x),
-                            "y" to PreferenceElement.ofInt(value.y)
-                        )
-                    )
-
-                override fun decode(element: PreferenceElement): ComputeReq =
-                    ComputeReq(
-                        element.mapEntries["x"]?.asInt() ?: 0,
-                        element.mapEntries["y"]?.asInt() ?: 0
-                    )
-            }
-        )
-        ServiceWorkerCodecRegistry.register(
-            object : ServiceWorkerMessageCodec<ComputeResp> {
-                override val typeId: String = "jvmtest.ComputeResp"
-                override val messageClass = ComputeResp::class
-                override fun encode(value: ComputeResp): PreferenceElement =
-                    PreferenceElement.ofObject(mapOf("result" to PreferenceElement.ofInt(value.result)))
-
-                override fun decode(element: PreferenceElement): ComputeResp =
-                    ComputeResp(element.mapEntries["result"]?.asInt() ?: 0)
-            }
-        )
-        ServiceWorkerCodecRegistry.register(
-            object : ServiceWorkerMessageCodec<StatusPush> {
-                override val typeId: String = "jvmtest.StatusPush"
-                override val messageClass = StatusPush::class
-                override fun encode(value: StatusPush): PreferenceElement =
-                    PreferenceElement.ofObject(mapOf("status" to PreferenceElement.ofString(value.status)))
-
-                override fun decode(element: PreferenceElement): StatusPush =
-                    StatusPush(element.mapEntries["status"]?.asString().orEmpty())
-            }
-        )
+    override fun onClientConnected(client: ServiceWorkerClient) {
+        if (!connectedClient.isCompleted) {
+            connectedClient.complete(client.clientId)
+        }
     }
 
-    @BeforeTest
-    fun setUpCodecs() {
+    override fun onClientDisconnected(client: ServiceWorkerClient) {
+        if (!disconnectedClient.isCompleted) {
+            disconnectedClient.complete(client.clientId)
+        }
+    }
+}
+private fun registerTestCodecs() {
+    ServiceWorkerCodecRegistry.register(
+        object : ServiceWorkerMessageCodec<JobMsg> {
+            override val typeId: String = "jvmtest.JobMsg"
+            override val messageClass = JobMsg::class
+            override fun encode(value: JobMsg): BinaryValue =
+                BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(value.name)))
+
+            override fun decode(element: BinaryValue): JobMsg =
+                JobMsg(element.mapEntries["name"]?.asString().orEmpty())
+        }
+    )
+    ServiceWorkerCodecRegistry.register(
+        object : ServiceWorkerMessageCodec<ComputeReq> {
+            override val typeId: String = "jvmtest.ComputeReq"
+            override val messageClass = ComputeReq::class
+            override fun encode(value: ComputeReq): BinaryValue =
+                BinaryValue.ofObject(
+                    mapOf(
+                        "x" to BinaryValue.ofInt(value.x),
+                        "y" to BinaryValue.ofInt(value.y)
+                    )
+                )
+
+            override fun decode(element: BinaryValue): ComputeReq =
+                ComputeReq(
+                    element.mapEntries["x"]?.asInt() ?: 0,
+                    element.mapEntries["y"]?.asInt() ?: 0
+                )
+        }
+    )
+    ServiceWorkerCodecRegistry.register(
+        object : ServiceWorkerMessageCodec<ComputeResp> {
+            override val typeId: String = "jvmtest.ComputeResp"
+            override val messageClass = ComputeResp::class
+            override fun encode(value: ComputeResp): BinaryValue =
+                BinaryValue.ofObject(mapOf("result" to BinaryValue.ofInt(value.result)))
+
+            override fun decode(element: BinaryValue): ComputeResp =
+                ComputeResp(element.mapEntries["result"]?.asInt() ?: 0)
+        }
+    )
+    ServiceWorkerCodecRegistry.register(
+        object : ServiceWorkerMessageCodec<StatusPush> {
+            override val typeId: String = "jvmtest.StatusPush"
+            override val messageClass = StatusPush::class
+            override fun encode(value: StatusPush): BinaryValue =
+                BinaryValue.ofObject(mapOf("status" to BinaryValue.ofString(value.status)))
+
+            override fun decode(element: BinaryValue): StatusPush =
+                StatusPush(element.mapEntries["status"]?.asString().orEmpty())
+        }
+    )
+}
+
+@JestSuite
+val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRuntimeAndIpcTest") {
+    beforeEach {
+
         registerTestCodecs()
+
     }
 
-    @AfterTest
-    fun cleanUpCodecs() {
+    afterEach {
+
         ServiceWorkerCodecRegistry.unregister("jvmtest.JobMsg")
         ServiceWorkerCodecRegistry.unregister("jvmtest.ComputeReq")
         ServiceWorkerCodecRegistry.unregister("jvmtest.ComputeResp")
         ServiceWorkerCodecRegistry.unregister("jvmtest.StatusPush")
         DesktopOsHelpers.releaseSingleInstanceLock()
+
     }
 
-    @Test
-    fun unixSocketHostAndAuthenticatedClientSupportTypedMessagesRequestsAndBroadcasts() = runBlocking {
+
+    it("unixSocketHostAndAuthenticatedClientSupportTypedMessagesRequestsAndBroadcasts") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-ipc").toFile()
         try {
             val endpointFile = File(tempDir, "serviceworker-endpoint.json")
@@ -152,36 +147,33 @@ class ServiceWorkerRuntimeAndIpcTest {
                 stopEventLoop = { loopStopped = true },
                 lockRelease = {}
             )
-            assertTrue(host.start(), "DesktopServiceWorkerHost should bind native IPC endpoint")
+            expect(host.start()).toBe(true)
             val expectedTransport = IpcChannelAddress.resolveDesktopEndpoint(options.appId, tempDir.absolutePath).transportKind
-            assertEquals(expectedTransport, host.boundTransport)
-            assertTrue(host.boundAddress.isNotBlank())
+            expect(host.boundTransport).toEqual(expectedTransport)
+            expect(host.boundAddress.isNotBlank()).toBe(true)
             val socketAddress = host.boundAddress
             if (expectedTransport == IpcChannelAddress.TRANSPORT_UNIX_SOCKET) {
-                assertTrue(File(socketAddress).exists(), "Bound Unix domain socket file must exist while running")
+                expect(File(socketAddress).exists()).toBe(true)
             } else {
-                assertEquals(IpcChannelAddress.TRANSPORT_WINDOWS_NAMED_PIPE, expectedTransport)
-                assertTrue(socketAddress.startsWith("\\\\.\\pipe\\genericui."))
+                expect(expectedTransport).toEqual(IpcChannelAddress.TRANSPORT_WINDOWS_NAMED_PIPE)
+                expect(socketAddress.startsWith("\\\\.\\pipe\\${IpcChannelAddress.DEFAULT_NAMESPACE_PREFIX}.")).toBe(true)
             }
             worker.attachAndStart(host, options)
             try {
                 withTimeout(5_000) { worker.started.await() }
-                assertTrue(endpointFile.isFile)
+                expect(endpointFile.isFile).toBe(true)
                 val parsedEndpoint = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-                assertNotNull(parsedEndpoint)
-                assertEquals(host.boundTransport, parsedEndpoint.transport)
-                assertEquals(host.boundAddress, parsedEndpoint.address)
-                assertEquals(host.token, parsedEndpoint.token)
+                expect(parsedEndpoint).toBeNotNull(); if (parsedEndpoint == null) throw AssertionError("Expected parsedEndpoint to be non-null")
+                expect(parsedEndpoint.transport).toEqual(host.boundTransport)
+                expect(parsedEndpoint.address).toEqual(host.boundAddress)
+                expect(parsedEndpoint.token).toEqual(host.token)
 
                 val badClient = DesktopServiceWorkerChannelClient()
-                assertFalse(
-                    badClient.connectToEndpoint(
+                expect(badClient.connectToEndpoint(
                         descriptor = parsedEndpoint.copy(token = "0000badtoken"),
                         onIncomingEnvelope = {},
                         onConnectionStateChanged = {}
-                    ),
-                    "Invalid authentication token must be rejected"
-                )
+                    )).toBe(false)
                 badClient.disconnect()
 
                 val validIpcClient = DesktopServiceWorkerChannelClient()
@@ -249,63 +241,59 @@ class ServiceWorkerRuntimeAndIpcTest {
                     }
                 }
 
-                assertTrue(channel.connect())
+                expect(channel.connect()).toBe(true)
                 val connectedCid = withTimeout(5_000) { worker.connectedClient.await() }
-                assertTrue(connectedCid.isNotBlank())
+                expect(connectedCid.isNotBlank()).toBe(true)
 
                 channel.send(JobMsg("encode-video"))
                 val receivedJob = withTimeout(5_000) { worker.jobArrived.await() }
-                assertEquals("encode-video", receivedJob.name)
+                expect(receivedJob.name).toEqual("encode-video")
 
                 val resp = channel.request<ComputeResp>(ComputeReq(6, 7), timeoutMs = 5_000)
-                assertEquals(42, resp.result)
+                expect(resp.result).toEqual(42)
 
                 val deliveredCount = worker.broadcast(StatusPush("ready"))
-                assertEquals(1, deliveredCount)
+                expect(deliveredCount).toEqual(1)
                 val push = withTimeout(5_000) { pushedDeferred.await() }
-                assertEquals("ready", push.status)
+                expect(push.status).toEqual("ready")
 
                 channel.disconnect()
                 withTimeout(5_000) { worker.disconnectedClient.await() }
-                assertFalse(loopStopped)
+                expect(loopStopped).toBe(false)
             } finally {
                 worker.performStop()
                 host.shutdown()
             }
             if (expectedTransport == IpcChannelAddress.TRANSPORT_UNIX_SOCKET) {
-                assertFalse(File(socketAddress).exists(), "Unix domain socket file must be removed on host shutdown")
+                expect(File(socketAddress).exists()).toBe(false)
             }
-            assertFalse(endpointFile.exists(), "Endpoint descriptor file must be removed on host shutdown")
+            expect(endpointFile.exists()).toBe(false)
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun longRuntimeDirectoryShortensUnixSocketPathBelowLimitAndConnectsEndToEnd() = runBlocking {
+
+    it("longRuntimeDirectoryShortensUnixSocketPathBelowLimitAndConnectsEndToEnd") {
+
         val baseTempDir = Files.createTempDirectory("genericui-sw-long").toFile()
         try {
             val longRuntimeDir = File(
                 baseTempDir,
                 "segment-alpha-0123456789/segment-beta-0123456789/segment-gamma-0123456789/segment-delta-0123456789/runtime"
             )
-            assertTrue(longRuntimeDir.mkdirs())
-            assertTrue(
-                longRuntimeDir.absolutePath.toByteArray(Charsets.UTF_8).size > 120,
-                "Test runtimeDir must exceed 120 UTF-8 bytes"
-            )
+            expect(longRuntimeDir.mkdirs()).toBe(true)
+            expect(longRuntimeDir.absolutePath.toByteArray(Charsets.UTF_8).size > 120).toBe(true)
             val appId = "com.nexustools.test.longpath.${System.nanoTime()}"
             val resolvedUnixAddress = IpcChannelAddress.resolveDesktopEndpoint(
                 channelName = appId,
                 runtimeDir = longRuntimeDir.absolutePath,
                 osHint = "linux"
             )
-            assertEquals(IpcChannelAddress.TRANSPORT_UNIX_SOCKET, resolvedUnixAddress.transportKind)
-            assertTrue(
-                resolvedUnixAddress.endpointAddress.toByteArray(Charsets.UTF_8).size <= 96,
-                "Shortened AF_UNIX socket path must fit within 96 UTF-8 bytes"
-            )
-            assertFalse(resolvedUnixAddress.endpointAddress.startsWith(longRuntimeDir.absolutePath))
+            expect(resolvedUnixAddress.transportKind).toEqual(IpcChannelAddress.TRANSPORT_UNIX_SOCKET)
+            expect(resolvedUnixAddress.endpointAddress.toByteArray(Charsets.UTF_8).size <= 96).toBe(true)
+            expect(resolvedUnixAddress.endpointAddress.startsWith(longRuntimeDir.absolutePath)).toBe(false)
 
             val endpointFile = File(longRuntimeDir, "serviceworker-endpoint.json")
             val worker = SampleWorker()
@@ -323,23 +311,23 @@ class ServiceWorkerRuntimeAndIpcTest {
                 stopEventLoop = {},
                 lockRelease = {}
             )
-            assertTrue(host.start(), "Host must start using native IPC endpoint for long runtimeDir")
+            expect(host.start()).toBe(true)
             val expectedTransport = IpcChannelAddress.resolveDesktopEndpoint(appId, longRuntimeDir.absolutePath).transportKind
-            assertEquals(expectedTransport, host.boundTransport)
+            expect(host.boundTransport).toEqual(expectedTransport)
             val socketAddress = host.boundAddress
             if (expectedTransport == IpcChannelAddress.TRANSPORT_UNIX_SOCKET) {
-                assertTrue(socketAddress.toByteArray(Charsets.UTF_8).size <= 96)
-                assertTrue(File(socketAddress).exists())
+                expect(socketAddress.toByteArray(Charsets.UTF_8).size <= 96).toBe(true)
+                expect(File(socketAddress).exists()).toBe(true)
             } else {
-                assertEquals(IpcChannelAddress.TRANSPORT_WINDOWS_NAMED_PIPE, expectedTransport)
-                assertTrue(socketAddress.startsWith("\\\\.\\pipe\\genericui."))
+                expect(expectedTransport).toEqual(IpcChannelAddress.TRANSPORT_WINDOWS_NAMED_PIPE)
+                expect(socketAddress.startsWith("\\\\.\\pipe\\${IpcChannelAddress.DEFAULT_NAMESPACE_PREFIX}.")).toBe(true)
             }
             worker.attachAndStart(host, options)
             try {
                 withTimeout(5_000) { worker.started.await() }
                 val parsedEndpoint = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-                assertNotNull(parsedEndpoint)
-                assertEquals(socketAddress, parsedEndpoint.address)
+                expect(parsedEndpoint).toBeNotNull(); if (parsedEndpoint == null) throw AssertionError("Expected parsedEndpoint to be non-null")
+                expect(parsedEndpoint.address).toEqual(socketAddress)
 
                 val ipcClient = DesktopServiceWorkerChannelClient()
                 val channelRuntime = object : ServiceWorkerPlatformRuntime {
@@ -366,11 +354,11 @@ class ServiceWorkerRuntimeAndIpcTest {
                     runtimeResolver = { channelRuntime },
                     optionsResolver = { options }
                 )
-                assertTrue(channel.connect())
+                expect(channel.connect()).toBe(true)
                 withTimeout(5_000) { worker.connectedClient.await() }
 
                 val resp = channel.request<ComputeResp>(ComputeReq(8, 9), timeoutMs = 5_000)
-                assertEquals(72, resp.result)
+                expect(resp.result).toEqual(72)
 
                 channel.disconnect()
                 withTimeout(5_000) { worker.disconnectedClient.await() }
@@ -379,62 +367,68 @@ class ServiceWorkerRuntimeAndIpcTest {
                 host.shutdown()
             }
             if (expectedTransport == IpcChannelAddress.TRANSPORT_UNIX_SOCKET) {
-                assertFalse(File(socketAddress).exists(), "Shortened AF_UNIX socket file must be removed on host shutdown")
+                expect(File(socketAddress).exists()).toBe(false)
             }
-            assertFalse(endpointFile.exists(), "Endpoint descriptor file must be removed on host shutdown")
+            expect(endpointFile.exists()).toBe(false)
         } finally {
             baseTempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun singleInstanceLockRejectsSecondAcquisitionUntilReleased() {
+
+    it("singleInstanceLockRejectsSecondAcquisitionUntilReleased") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-lock").toFile()
         try {
             val lockFile = File(tempDir, "serviceworker.lock").absolutePath
             val key = "GenericUI-Lock-Test-${System.nanoTime()}"
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile))
-            assertFalse(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile))
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile)).toBe(true)
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile)).toBe(false)
             DesktopOsHelpers.releaseSingleInstanceLock()
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile))
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(key, lockFile)).toBe(true)
             DesktopOsHelpers.releaseSingleInstanceLock()
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun windowsShortcutWriterProducesValidMsShllinkHeaderAndAtomicFilesRoundTrip() {
+
+    it("windowsShortcutWriterProducesValidMsShllinkHeaderAndAtomicFilesRoundTrip") {
+
         val bytes = WindowsShortcutWriter.buildLnkBytes(
             targetPath = "C:\\Program Files\\GenericUI\\genericui-sw.exe",
             arguments = "--autostart",
             workingDirectory = "C:\\Program Files\\GenericUI",
             description = "GenericUI Background Worker"
         )
-        assertTrue(bytes.size > 76)
-        assertEquals(0x4C.toByte(), bytes[0])
-        assertEquals(0x00.toByte(), bytes[1])
-        assertEquals(0x00.toByte(), bytes[2])
-        assertEquals(0x00.toByte(), bytes[3])
-        assertEquals(0x01.toByte(), bytes[4])
-        assertEquals(0x14.toByte(), bytes[5])
-        assertEquals(0x02.toByte(), bytes[6])
-        assertEquals(0x46.toByte(), bytes[19])
+        expect(bytes.size > 76).toBe(true)
+        expect(bytes[0]).toEqual(0x4C.toByte())
+        expect(bytes[1]).toEqual(0x00.toByte())
+        expect(bytes[2]).toEqual(0x00.toByte())
+        expect(bytes[3]).toEqual(0x00.toByte())
+        expect(bytes[4]).toEqual(0x01.toByte())
+        expect(bytes[5]).toEqual(0x14.toByte())
+        expect(bytes[6]).toEqual(0x02.toByte())
+        expect(bytes[19]).toEqual(0x46.toByte())
 
         val tempDir = Files.createTempDirectory("genericui-sw-atomic").toFile()
         try {
             val file = File(tempDir, "nested/atomic.json").absolutePath
-            assertTrue(DesktopOsHelpers.atomicWriteTextFile(file, "{\"ok\":true}", ownerOnlyPermissions = true))
-            assertEquals("{\"ok\":true}", DesktopOsHelpers.readTextFileOrNull(file))
-            assertTrue(DesktopOsHelpers.deleteFileIfExists(file))
-            assertNull(DesktopOsHelpers.readTextFileOrNull(file))
+            expect(DesktopOsHelpers.atomicWriteTextFile(file, "{\"ok\":true}", ownerOnlyPermissions = true)).toBe(true)
+            expect(DesktopOsHelpers.readTextFileOrNull(file)).toEqual("{\"ok\":true}")
+            expect(DesktopOsHelpers.deleteFileIfExists(file)).toBe(true)
+            expect(DesktopOsHelpers.readTextFileOrNull(file)).toBeNull()
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun notificationActionsExtendPreservesStopAndReplaceOverridesActions() {
+
+    it("notificationActionsExtendPreservesStopAndReplaceOverridesActions") {
+
         val recordedActions = mutableListOf<List<ServiceWorkerNotificationAction>>()
         val host = object : ServiceWorkerRuntimeHost {
             override val backendName: String = "Android"
@@ -485,24 +479,26 @@ class ServiceWorkerRuntimeAndIpcTest {
                 ServiceWorkerNotificationAction(id = "pause", label = "Pause")
             )
             val afterExtend = worker.getEffectiveNotificationActions()
-            assertEquals(2, afterExtend.size)
-            assertEquals(ServiceWorkerNotificationAction.DEFAULT_STOP_ACTION_ID, afterExtend[0].id)
-            assertEquals("pause", afterExtend[1].id)
+            expect(afterExtend.size).toEqual(2)
+            expect(afterExtend[0].id).toEqual(ServiceWorkerNotificationAction.DEFAULT_STOP_ACTION_ID)
+            expect(afterExtend[1].id).toEqual("pause")
 
             worker.replaceNotificationActions(
                 ServiceWorkerNotificationAction(id = "custom_only", label = "Custom")
             )
             val afterReplace = worker.getEffectiveNotificationActions()
-            assertEquals(1, afterReplace.size)
-            assertEquals("custom_only", afterReplace[0].id)
-            assertTrue(recordedActions.size >= 2)
+            expect(afterReplace.size).toEqual(1)
+            expect(afterReplace[0].id).toEqual("custom_only")
+            expect(recordedActions.size >= 2).toBe(true)
         } finally {
             worker.performStop()
         }
+
     }
 
-    @Test
-    fun multiKeySingleInstanceLockTracksIndependentKeysWithoutClobbering() {
+
+    it("multiKeySingleInstanceLockTracksIndependentKeysWithoutClobbering") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-multilock").toFile()
         try {
             val workerLockFile = File(tempDir, "serviceworker.lock").absolutePath
@@ -510,29 +506,28 @@ class ServiceWorkerRuntimeAndIpcTest {
             val workerKey = "GenericUI-Worker-Test-${System.nanoTime()}"
             val mainKey = "GenericUI-Main-Test-${System.nanoTime()}"
 
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile))
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile))
-            assertFalse(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile))
-            assertFalse(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile))
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile)).toBe(true)
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile)).toBe(true)
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile)).toBe(false)
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile)).toBe(false)
 
             DesktopOsHelpers.releaseSingleInstanceLock(mainKey)
-            assertFalse(
-                DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile),
-                "Releasing mainapp.lock key must not release held serviceworker.lock key"
-            )
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile))
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile)).toBe(false)
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(mainKey, mainAppLockFile)).toBe(true)
 
             DesktopOsHelpers.releaseSingleInstanceLock(workerKey)
             DesktopOsHelpers.releaseSingleInstanceLock(mainKey)
-            assertTrue(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile))
+            expect(DesktopOsHelpers.acquireSingleInstanceLock(workerKey, workerLockFile)).toBe(true)
             DesktopOsHelpers.releaseSingleInstanceLock()
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun prepareDesktopMainLaunchDeduplicatesDuplicateMainWindowAndForwardsActivateRequest() = runBlocking {
+
+    it("prepareDesktopMainLaunchDeduplicatesDuplicateMainWindowAndForwardsActivateRequest") {
+
         val testAppId = "com.nexustools.test.dedup.${System.nanoTime()}"
         val runtimeDataDir = File(DesktopOsHelpers.runtimeDataDirectory(testAppId))
         val endpointFile = File(runtimeDataDir, "serviceworker-endpoint.json")
@@ -555,16 +550,15 @@ class ServiceWorkerRuntimeAndIpcTest {
         val runtime = DesktopServiceWorkerRuntime(BackendTarget.Swing)
         val activeUiClient = DesktopServiceWorkerChannelClient()
         try {
-            assertTrue(host.start())
+            expect(host.start()).toBe(true)
             worker.attachAndStart(host, options)
             withTimeout(5_000) { worker.started.await() }
 
             val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-            assertNotNull(descriptor)
+            expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
 
             val receivedOpenRoute = CompletableDeferred<String>()
-            assertTrue(
-                activeUiClient.connectToEndpoint(
+            expect(activeUiClient.connectToEndpoint(
                     descriptor = descriptor,
                     onIncomingEnvelope = { env ->
                         if (env.kind == ServiceWorkerEnvelope.KIND_MESSAGE &&
@@ -575,28 +569,18 @@ class ServiceWorkerRuntimeAndIpcTest {
                         }
                     },
                     onConnectionStateChanged = {}
-                )
-            )
+                )).toBe(true)
             withTimeout(5_000) { worker.connectedClient.await() }
 
-            assertFalse(
-                runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName()),
-                "openWindowOnLaunch=false without --open-window should exit before acquiring mainapp.lock"
-            )
-            assertTrue(
-                runtime.prepareDesktopMainLaunch(arrayOf("--open-window"), options, options.resolvedWorkerBinaryBaseName()),
-                "First main window launch should acquire mainapp.lock and proceed"
-            )
-            assertFalse(
-                runtime.prepareDesktopMainLaunch(
+            expect(runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName())).toBe(false)
+            expect(runtime.prepareDesktopMainLaunch(arrayOf("--open-window"), options, options.resolvedWorkerBinaryBaseName())).toBe(true)
+            expect(runtime.prepareDesktopMainLaunch(
                     arrayOf("--open-window", "--route=settings"),
                     options,
                     options.resolvedWorkerBinaryBaseName()
-                ),
-                "Duplicate main window launch while mainapp.lock is held must return false"
-            )
+                )).toBe(false)
 
-            assertEquals("settings", withTimeout(5_000) { receivedOpenRoute.await() })
+            expect(withTimeout(5_000) { receivedOpenRoute.await() }).toEqual("settings")
         } finally {
             activeUiClient.disconnect()
             runtime.resetForTests()
@@ -604,10 +588,12 @@ class ServiceWorkerRuntimeAndIpcTest {
             host.shutdown()
             runtimeDataDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun openMainWindowDeduplicatesPendingSpawnsAndDeliversQueuedRouteOnConnect() = runBlocking {
+
+    it("openMainWindowDeduplicatesPendingSpawnsAndDeliversQueuedRouteOnConnect") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-spawn-dedup").toFile()
         try {
             val endpointFile = File(tempDir, "serviceworker-endpoint.json")
@@ -632,29 +618,24 @@ class ServiceWorkerRuntimeAndIpcTest {
                 },
                 siblingCommandResolver = { base, _ -> "/fake/bin/$base" to emptyList() }
             )
-            assertTrue(host.start())
+            expect(host.start()).toBe(true)
             worker.attachAndStart(host, options)
             val client = DesktopServiceWorkerChannelClient()
             try {
                 withTimeout(5_000) { worker.started.await() }
 
                 host.openMainWindow(null)
-                assertEquals(1, spawnedCalls.size)
-                assertEquals(listOf("--open-window"), spawnedCalls[0].second)
+                expect(spawnedCalls.size).toEqual(1)
+                expect(spawnedCalls[0].second).toEqual(listOf("--open-window"))
 
                 host.openMainWindow("settings")
-                assertEquals(
-                    1,
-                    spawnedCalls.size,
-                    "In-flight pending spawn must deduplicate subsequent openMainWindow requests"
-                )
+                expect(spawnedCalls.size).toEqual(1)
 
                 val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-                assertNotNull(descriptor)
+                expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
                 val queuedOpenRoute = CompletableDeferred<String>()
                 val liveOpenRoute = CompletableDeferred<String>()
-                assertTrue(
-                    client.connectToEndpoint(
+                expect(client.connectToEndpoint(
                         descriptor = descriptor,
                         onIncomingEnvelope = { env ->
                             if (env.kind == ServiceWorkerEnvelope.KIND_MESSAGE &&
@@ -668,18 +649,13 @@ class ServiceWorkerRuntimeAndIpcTest {
                             }
                         },
                         onConnectionStateChanged = {}
-                    )
-                )
+                    )).toBe(true)
 
-                assertEquals("settings", withTimeout(5_000) { queuedOpenRoute.await() })
+                expect(withTimeout(5_000) { queuedOpenRoute.await() }).toEqual("settings")
 
                 host.openMainWindow("about")
-                assertEquals(
-                    1,
-                    spawnedCalls.size,
-                    "Connected main app must receive openMainWindow over IPC without spawning a second OS process"
-                )
-                assertEquals("about", withTimeout(5_000) { liveOpenRoute.await() })
+                expect(spawnedCalls.size).toEqual(1)
+                expect(withTimeout(5_000) { liveOpenRoute.await() }).toEqual("about")
             } finally {
                 client.disconnect()
                 worker.performStop()
@@ -688,10 +664,12 @@ class ServiceWorkerRuntimeAndIpcTest {
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun trayMenuWithoutClickListenerKeepsOnClickNullAndWiresMacosTrayIcon() {
+
+    it("trayMenuWithoutClickListenerKeepsOnClickNullAndWiresMacosTrayIcon") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-tray").toFile()
         try {
             val endpointFile = File(tempDir, "serviceworker-endpoint.json")
@@ -746,9 +724,9 @@ class ServiceWorkerRuntimeAndIpcTest {
             )
             val spyWorker = SampleWorker()
             spyWorker.attachAndStart(spyHost, optionsWithMacIcon)
-            assertEquals("icons/macos-tray.svg", recordedMacosIcons.last())
+            expect(recordedMacosIcons.last()).toEqual("icons/macos-tray.svg")
             spyWorker.setMacosTrayIcon("icons/override-macos.png")
-            assertEquals("icons/override-macos.png", recordedMacosIcons.last())
+            expect(recordedMacosIcons.last()).toEqual("icons/override-macos.png")
             spyWorker.performStop()
 
             val menuWorker = object : ServiceWorker() {
@@ -771,16 +749,13 @@ class ServiceWorkerRuntimeAndIpcTest {
             menuWorker.attachAndStart(host, optionsWithMacIcon)
             try {
                 val tray = host.currentTrayForTests
-                assertNotNull(tray)
-                assertEquals("icons/macos-tray.svg", tray.macosIconPathOrUrl)
-                assertEquals("icons/tray.svg", tray.iconPathOrUrl)
-                assertNotNull(tray.contextMenu)
-                assertNull(
-                    tray.onClick,
-                    "When a ContextMenu is configured without an explicit click listener, tray.onClick must stay null so native menu opens"
-                )
+                expect(tray).toBeNotNull(); if (tray == null) throw AssertionError("Expected tray to be non-null")
+                expect(tray.macosIconPathOrUrl).toEqual("icons/macos-tray.svg")
+                expect(tray.iconPathOrUrl).toEqual("icons/tray.svg")
+                expect(tray.contextMenu).toBeNotNull()
+                expect(tray.onClick).toBeNull()
                 menuWorker.setTrayClickListener {}
-                assertNotNull(tray.onClick, "Explicit click listener should still attach when requested")
+                expect(tray.onClick).toBeNotNull()
             } finally {
                 menuWorker.performStop()
                 host.shutdown()
@@ -788,10 +763,12 @@ class ServiceWorkerRuntimeAndIpcTest {
         } finally {
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun serviceWorkerChannelDispatchesOpenMainWindowControlToExtensionListener() = runBlocking {
+
+    it("serviceWorkerChannelDispatchesOpenMainWindowControlToExtensionListener") {
+
         val tempDir = Files.createTempDirectory("genericui-sw-open-listener").toFile()
         val openedRoutes = mutableListOf<String?>()
         val handle = ServiceWorkerExtension.onOpenMainWindowRequested { route ->
@@ -810,12 +787,12 @@ class ServiceWorkerRuntimeAndIpcTest {
                 stopEventLoop = {},
                 lockRelease = {}
             )
-            assertTrue(host.start())
+            expect(host.start()).toBe(true)
             worker.attachAndStart(host, options)
             val tcpClient = DesktopServiceWorkerChannelClient()
             try {
                 val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-                assertNotNull(descriptor)
+                expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
                 val channelRuntime = object : ServiceWorkerPlatformRuntime {
                     override val isSupported: Boolean = true
                     override val supportsMultipleWindows: Boolean = true
@@ -840,7 +817,7 @@ class ServiceWorkerRuntimeAndIpcTest {
                     runtimeResolver = { channelRuntime },
                     optionsResolver = { options }
                 )
-                assertTrue(channel.connect())
+                expect(channel.connect()).toBe(true)
                 withTimeout(5_000) { worker.connectedClient.await() }
 
                 host.openMainWindow("settings")
@@ -849,7 +826,7 @@ class ServiceWorkerRuntimeAndIpcTest {
                     GenericUiThreading.flushAllQueues()
                     Thread.sleep(20)
                 }
-                assertEquals(listOf<String?>("settings"), openedRoutes)
+                expect(openedRoutes).toEqual(listOf<String?>("settings"))
                 channel.disconnect()
             } finally {
                 worker.performStop()
@@ -859,10 +836,12 @@ class ServiceWorkerRuntimeAndIpcTest {
             handle.dispose()
             tempDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun prepareDesktopMainLaunchQueriesRunningWorkerAndRespectsShouldOpenMainWindow() = runBlocking {
+
+    it("prepareDesktopMainLaunchQueriesRunningWorkerAndRespectsShouldOpenMainWindow") {
+
         val testAppId = "com.nexustools.test.launchquery.${System.nanoTime()}"
         val runtimeDataDir = File(DesktopOsHelpers.runtimeDataDirectory(testAppId))
         val endpointFile = File(runtimeDataDir, "serviceworker-endpoint.json")
@@ -895,29 +874,22 @@ class ServiceWorkerRuntimeAndIpcTest {
         val runtime = DesktopServiceWorkerRuntime(BackendTarget.Swing)
         val activeUiClient = DesktopServiceWorkerChannelClient()
         try {
-            assertTrue(host.start())
+            expect(host.start()).toBe(true)
             worker.attachAndStart(host, options)
             withTimeout(5_000) { worker.started.await() }
 
             // 1. Running worker returns false -> prepareDesktopMainLaunch returns false without acquiring mainapp.lock
             allowOpen = false
-            assertFalse(
-                runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName()),
-                "When running worker returns onMainAppLaunchedWhileRunning() == false, prepareDesktopMainLaunch must return false"
-            )
+            expect(runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName())).toBe(false)
 
             // 2. Running worker returns true -> first launch acquires mainapp.lock and returns true
             allowOpen = true
-            assertTrue(
-                runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName()),
-                "When running worker returns onMainAppLaunchedWhileRunning() == true, first launch must return true"
-            )
+            expect(runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName())).toBe(true)
 
             val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
-            assertNotNull(descriptor)
+            expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
             val activated = CompletableDeferred<Unit>()
-            assertTrue(
-                activeUiClient.connectToEndpoint(
+            expect(activeUiClient.connectToEndpoint(
                     descriptor = descriptor,
                     onIncomingEnvelope = { env ->
                         if (env.kind == ServiceWorkerEnvelope.KIND_MESSAGE &&
@@ -928,14 +900,10 @@ class ServiceWorkerRuntimeAndIpcTest {
                         }
                     },
                     onConnectionStateChanged = {}
-                )
-            )
+                )).toBe(true)
 
             // 3. Second launch while running worker returns true & mainapp.lock held activates existing window and returns false
-            assertFalse(
-                runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName()),
-                "Second launch while mainapp.lock is held must return false after activating existing window"
-            )
+            expect(runtime.prepareDesktopMainLaunch(emptyArray(), options, options.resolvedWorkerBinaryBaseName())).toBe(false)
             withTimeout(5_000) { activated.await() }
         } finally {
             activeUiClient.disconnect()
@@ -944,27 +912,25 @@ class ServiceWorkerRuntimeAndIpcTest {
             host.shutdown()
             runtimeDataDir.deleteRecursively()
         }
+
     }
 
-    @Test
-    fun serviceWorkerOptionsResolvesDefaultAndExplicitWorkerBinaryBaseNames() {
-        assertEquals("app-sw", ServiceWorkerOptions.defaultWorkerBinaryBaseName(""))
-        assertEquals("app-sw", ServiceWorkerOptions(baseName = "   ").resolvedWorkerBinaryBaseName())
-        assertEquals(
-            "episode-caster-receiver-sw",
-            ServiceWorkerOptions(baseName = "episode-caster-receiver").resolvedWorkerBinaryBaseName()
-        )
-        assertEquals(
-            "custom-sw",
-            ServiceWorkerOptions(
+
+    it("serviceWorkerOptionsResolvesDefaultAndExplicitWorkerBinaryBaseNames") {
+
+        expect(ServiceWorkerOptions.defaultWorkerBinaryBaseName("")).toEqual("app-sw")
+        expect(ServiceWorkerOptions(baseName = "   ").resolvedWorkerBinaryBaseName()).toEqual("app-sw")
+        expect(ServiceWorkerOptions(baseName = "episode-caster-receiver").resolvedWorkerBinaryBaseName()).toEqual("episode-caster-receiver-sw")
+        expect(ServiceWorkerOptions(
                 baseName = "episode-caster-receiver",
                 workerBinaryBaseName = " custom-sw "
-            ).resolvedWorkerBinaryBaseName()
-        )
+            ).resolvedWorkerBinaryBaseName()).toEqual("custom-sw")
+
     }
 
-    @Test
-    fun prepareDesktopMainLaunchDefaultsWorkerBinaryBaseNameFromOptions() = runBlocking {
+
+    it("prepareDesktopMainLaunchDefaultsWorkerBinaryBaseNameFromOptions") {
+
         var recordedWorkerBinaryBaseName: String? = null
         val recordingRuntime = object : ServiceWorkerPlatformRuntime {
             override val isSupported: Boolean = true
@@ -1003,11 +969,12 @@ class ServiceWorkerRuntimeAndIpcTest {
                         baseName = "episode-caster-receiver"
                     )
                 )
-                assertTrue(ServiceWorkerExtension.prepareDesktopMainLaunch(arrayOf("--open-window")))
-                assertEquals("episode-caster-receiver-sw", recordedWorkerBinaryBaseName)
+                expect(ServiceWorkerExtension.prepareDesktopMainLaunch(arrayOf("--open-window"))).toBe(true)
+                expect(recordedWorkerBinaryBaseName).toEqual("episode-caster-receiver-sw")
             }
         } finally {
             ServiceWorkerExtension.resetForTests()
         }
+
     }
 }

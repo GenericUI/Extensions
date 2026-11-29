@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -39,13 +40,11 @@ kotlin {
 
     js {
         browser()
-        nodejs()
     }
 
     @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
         browser()
-        nodejs()
     }
 
     sourceSets {
@@ -67,7 +66,7 @@ kotlin {
             dependsOn(systemMain)
             dependencies {
                 api(project(":desktop"))
-                api(project(":extensions:system:ipc"))
+                api("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
             }
         }
 
@@ -133,7 +132,7 @@ kotlin {
             dependsOn(mobileMain)
             dependencies {
                 api(project(":jvm"))
-                api(project(":extensions:system:ipc"))
+                api("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.androidx.appcompat)
                 implementation(libs.kotlinx.coroutinesAndroid)
@@ -173,7 +172,7 @@ kotlin {
 
         val commonTest by getting {
             dependencies {
-                implementation(libs.kotlin.test)
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
                 implementation(libs.kotlinx.coroutines.core)
             }
         }
@@ -188,9 +187,6 @@ kotlin {
 
         val jvmTest by getting {
             dependsOn(desktopTest)
-            dependencies {
-                implementation(libs.kotlin.testJunit)
-            }
         }
 
         val appleTest by creating {
@@ -237,7 +233,6 @@ kotlin {
         val androidHostTest by getting {
             dependsOn(mobileTest)
             dependencies {
-                implementation(libs.kotlin.testJunit)
                 implementation("org.robolectric:robolectric:4.16.1")
             }
         }

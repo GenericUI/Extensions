@@ -4,11 +4,14 @@ package com.nexustools.genericui.ext.webview.desktop.njs
 
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
+import com.nexustools.genericui.ext.webview.desktop.engine.KNodeWebSocketNativeAdapter
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceResult
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
+import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
+import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.njs.compiler.RuntimeCompiler
+import com.nexustools.njs.runtime.AbstractArray
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
@@ -21,12 +24,14 @@ import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Scope
 import com.nexustools.njs.runtime.Uint8Array
+import com.nexustools.njs.runtime.Uint8ClampedArray
 import com.nexustools.njs.runtime.Undefined
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlin.concurrent.atomics.AtomicInt
 
@@ -35,7 +40,7 @@ import kotlin.concurrent.atomics.AtomicInt
  * and `<iframe>` sub-document bindings onto an NJS worker runtime:
  * - `Headers`, `Blob`, `File`, `FormData`, `Request`, `Response`, `fetch(input, init?)`
  * - `XMLHttpRequest`
- * - `WebSocket` (backed by [WebSocketNativeImpl] with thread-safe callback marshalling)
+ * - `WebSocket` (backed by `knode:extensions:websockets:client` with lock-free event posting)
  * - `console` (`debug`, `info`, `log`, `warn`, `error`, `assert`)
  * - `window.postMessage` & `window.genericUi` (`registerCommunicationFunction`,
  *   `unregisterCommunicationFunction`, `callCommunicationFunction`, `postMessage`, `onMessage`, `capabilities`)
@@ -54,9 +59,9 @@ class NjsNetworkAndHostBridge(
     private val onHostBridgeCall: (String, String) -> String
 ) {
     private val wsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val wsQueueLock = AtomicInt(0)
-    private val pendingWsActions = ArrayList<() -> Unit>()
-    private val activeSockets = ArrayList<WebSocketNativeImpl>()
+    private val pendingWsActions = Channel<() -> Unit>(Channel.UNLIMITED)
+    private val pendingWsCount = AtomicInt(0)
+    private val activeSockets = ArrayList<KNodeWebSocketNativeAdapter>()
 
     private val guestBridgeFunctions = LinkedHashMap<String, BaseFunction>()
     private lateinit var genericUiObj: GenericObject
@@ -95,35 +100,37 @@ class NjsNetworkAndHostBridge(
                 onConsoleLog("warn", "WebSocket dispose error: ${t.message}")
             }
         }
-        withWsLock { pendingWsActions.clear() }
+        while (pendingWsActions.tryReceive().isSuccess) {
+            pendingWsCount.fetchAndAdd(-1)
+        }
     }
 
     fun dispose() {
         closeAllSockets()
+        pendingWsActions.close()
         wsScope.cancel()
     }
 
     fun pollPendingAsyncNetworkCallbacks(): Boolean {
-        val batch = withWsLock {
-            if (pendingWsActions.isEmpty()) return false
-            val copy = pendingWsActions.toList()
-            pendingWsActions.clear()
-            copy
-        }
-        for (act in batch) {
+        var ranAny = false
+        while (true) {
+            val act = pendingWsActions.tryReceive().getOrNull() ?: break
+            pendingWsCount.fetchAndAdd(-1)
+            ranAny = true
             try {
                 act()
             } catch (t: Throwable) {
                 onConsoleLog("error", "Network async callback error: ${t.message}")
             }
         }
+        if (!ranAny) return false
         scheduler.drainMicrotasks()
         return true
     }
 
     fun hasActiveWebSockets(): Boolean = activeSockets.isNotEmpty()
 
-    fun hasPendingAsyncCallbacks(): Boolean = withWsLock { pendingWsActions.isNotEmpty() }
+    fun hasPendingAsyncCallbacks(): Boolean = pendingWsCount.load() > 0
 
     fun invokeGuestCommunicationFunction(name: String, payloadJson: String): Pair<Boolean, String> {
         val fn = guestBridgeFunctions[name] ?: return false to ""
@@ -802,37 +809,91 @@ class NjsNetworkAndHostBridge(
     }
 
     private fun installWebSocket() {
+        fun domException(name: String, message: String): BaseObject =
+            (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
+                ?.construct(jsGlobal.wrap(message), jsGlobal.wrap(name))
+                ?: jsGlobal.wrap("$name: $message")
+
+        fun parseProtocols(arg: BaseObject?): List<String> {
+            if (arg == null || arg === Undefined || arg === Null) return emptyList()
+            val list = ArrayList<String>()
+            val lenObj = arg.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+            if (arg is GenericArray || arg is AbstractArray<*> ||
+                (arg !is com.nexustools.njs.runtime.JSString.Instance && lenObj != null && arg.get("0", Scopable.OR_NULL) !== Undefined)
+            ) {
+                val count = lenObj?.toInt()?.coerceAtLeast(0) ?: 0
+                for (i in 0 until count) {
+                    list.add(arg.get(i).toString())
+                }
+            } else {
+                list.add(arg.toString())
+            }
+            val seen = HashSet<String>()
+            for (proto in list) {
+                if (proto.isEmpty() || proto.any { it.isWhitespace() || it == ',' } || !seen.add(proto)) {
+                    throw JSError.Thrown(domException("SyntaxError", "Invalid WebSocket subprotocol '$proto'"))
+                }
+            }
+            return list
+        }
+
         val wsCtor = object : AbstractFunction(jsGlobal) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
                 if (!engine.capabilities.webSockets) {
-                    val err = (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
-                        ?.construct(jsGlobal.wrap("WebSocket is disabled by WebView capabilities"), jsGlobal.wrap("SecurityError"))
-                        ?: jsGlobal.wrap("SecurityError: WebSocket disabled")
-                    throw JSError.Thrown(err)
+                    throw JSError.Thrown(domException("SecurityError", "WebSocket is disabled by WebView capabilities"))
                 }
                 val wsUrl = params.getOrNull(0)?.toString().orEmpty()
-                val nativeWs = engine.hostFactory.createWebSocket()
-                activeSockets.add(nativeWs)
+                if (!wsUrl.startsWith("ws://", ignoreCase = true) && !wsUrl.startsWith("wss://", ignoreCase = true)) {
+                    throw JSError.Thrown(domException("SyntaxError", "The URL's scheme must be either 'ws' or 'wss': $wsUrl"))
+                }
+                val protocols = parseProtocols(params.getOrNull(1))
+                val knodeAdapter = WorkerPlatformServices.createWebSocket()
+                activeSockets.add(knodeAdapter)
 
                 var state = 0 // CONNECTING
+                var binaryTypeState = "blob"
+                var negotiatedProtocol = ""
                 val inst = GenericObject(this, jsGlobal)
                 events.attachEventTargetMethods(inst, inst)
                 inst.setHidden("url", jsGlobal.wrap(wsUrl))
-                inst.setHidden("binaryType", jsGlobal.wrap("blob"))
-                inst.setHidden("protocol", jsGlobal.wrap(""))
-                inst.setHidden("extensions", jsGlobal.wrap(""))
-                inst.setHidden("bufferedAmount", jsGlobal.wrap(0.0))
+                inst.defineProperty(
+                    "binaryType",
+                    fn("get_binaryType") { _, _ -> jsGlobal.wrap(binaryTypeState) },
+                    fn("set_binaryType") { _, args ->
+                        val next = args.getOrNull(0)?.toString()?.lowercase()
+                        if (next == "blob" || next == "arraybuffer") {
+                            binaryTypeState = next
+                        }
+                        Undefined
+                    }
+                )
+                inst.defineProperty(
+                    "protocol",
+                    fn("get_protocol") { _, _ -> jsGlobal.wrap(knodeAdapter.protocol.ifEmpty { negotiatedProtocol }) },
+                    jsGlobal.NOOP
+                )
+                inst.defineProperty(
+                    "extensions",
+                    fn("get_extensions") { _, _ -> jsGlobal.wrap(knodeAdapter.extensions) },
+                    jsGlobal.NOOP
+                )
+                inst.defineProperty(
+                    "bufferedAmount",
+                    fn("get_bufferedAmount") { _, _ -> jsGlobal.wrap(knodeAdapter.bufferedAmount.toDouble()) },
+                    jsGlobal.NOOP
+                )
                 for (h in listOf("onopen", "onmessage", "onerror", "onclose")) inst.setHidden(h, Null)
                 inst.defineProperty("readyState", fn("get_readyState") { _, _ -> jsGlobal.wrap(state.toDouble()) }, jsGlobal.NOOP)
 
-                nativeWs.setOnOpen {
+                knodeAdapter.setOnOpen {
                     enqueueWsAction {
                         state = 1
+                        negotiatedProtocol = knodeAdapter.protocol
                         events.dispatchSimpleEvent(inst, "open", bubbles = false, cancelable = false)
                     }
                 }
-                nativeWs.setOnTextMessage { msg ->
+                knodeAdapter.setOnTextMessage { msg ->
                     enqueueWsAction {
                         events.dispatchSimpleEvent(
                             inst,
@@ -846,10 +907,9 @@ class NjsNetworkAndHostBridge(
                         )
                     }
                 }
-                nativeWs.setOnBinaryMessage { data ->
+                knodeAdapter.setOnBinaryMessage { data ->
                     enqueueWsAction {
-                        val bType = inst.get("binaryType", Scopable.OR_NULL)?.toString() ?: "blob"
-                        val payloadObj = if (bType == "arraybuffer") {
+                        val payloadObj = if (binaryTypeState == "arraybuffer") {
                             createArrayBufferFromBytes(data)
                         } else {
                             createBlobObject(blobCtor, data, "application/octet-stream")
@@ -866,38 +926,50 @@ class NjsNetworkAndHostBridge(
                         )
                     }
                 }
-                nativeWs.setOnError { err ->
+                knodeAdapter.setOnError { err ->
                     enqueueWsAction {
                         onConsoleLog("error", "WebSocket error ($wsUrl): ${err.message}")
                         events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
                     }
                 }
-                nativeWs.setOnClose { code, reason ->
+                knodeAdapter.setOnClose { code, reason ->
                     enqueueWsAction {
-                        state = 3
-                        activeSockets.remove(nativeWs)
-                        events.dispatchSimpleEvent(
-                            inst,
-                            "close",
-                            bubbles = false,
-                            cancelable = false,
-                            extraProps = { ev ->
-                                ev.set("code", jsGlobal.wrap(code.toDouble()))
-                                ev.set("reason", jsGlobal.wrap(reason))
-                                ev.set("wasClean", jsGlobal.wrap(code == 1000))
-                            }
-                        )
+                        if (state != 3) {
+                            state = 3
+                            activeSockets.remove(knodeAdapter)
+                            events.dispatchSimpleEvent(
+                                inst,
+                                "close",
+                                bubbles = false,
+                                cancelable = false,
+                                extraProps = { ev ->
+                                    ev.set("code", jsGlobal.wrap(code.toDouble()))
+                                    ev.set("reason", jsGlobal.wrap(reason))
+                                    ev.set("wasClean", jsGlobal.wrap(code == 1000))
+                                }
+                            )
+                        }
                     }
                 }
 
                 inst.setHidden("send", fn("send") { _, args ->
+                    if (state == 0) {
+                        throw JSError.Thrown(
+                            domException("InvalidStateError", "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.")
+                        )
+                    }
+                    if (state >= 2) return@fn Undefined
                     val data = args.getOrNull(0) ?: return@fn Undefined
-                    if (state != 1) return@fn Undefined
-                    if (data.get("__bytes", Scopable.OR_NULL) != null || data is Uint8Array.Instance) {
+                    val hasBufferBacking = data.get("buffer", Scopable.OR_NULL)?.get("__bytes", Scopable.OR_NULL) != null
+                    if (data.get("__bytes", Scopable.OR_NULL) != null ||
+                        data is Uint8Array.Instance ||
+                        data is Uint8ClampedArray.Instance ||
+                        hasBufferBacking
+                    ) {
                         val bytes = bomBridge.extractByteArrayFromJs(data)
                         wsScope.launch {
                             try {
-                                nativeWs.sendBinary(bytes)
+                                knodeAdapter.sendBinary(bytes)
                             } catch (t: Throwable) {
                                 enqueueWsAction {
                                     onConsoleLog("error", "WebSocket binary send failed: ${t.message}")
@@ -909,7 +981,7 @@ class NjsNetworkAndHostBridge(
                         val text = data.toString()
                         wsScope.launch {
                             try {
-                                nativeWs.sendText(text)
+                                knodeAdapter.sendText(text)
                             } catch (t: Throwable) {
                                 enqueueWsAction {
                                     onConsoleLog("error", "WebSocket text send failed: ${t.message}")
@@ -921,17 +993,33 @@ class NjsNetworkAndHostBridge(
                     Undefined
                 })
                 inst.setHidden("close", fn("close") { _, args ->
+                    val rawCode = args.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }
+                    val code = if (rawCode != null) {
+                        val c = rawCode.toInt()
+                        if (c != 1000 && c !in 3000..4999) {
+                            throw JSError.Thrown(
+                                domException("InvalidAccessError", "Invalid WebSocket close code: $c")
+                            )
+                        }
+                        c
+                    } else {
+                        1000
+                    }
+                    val reason = args.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
+                    if (reason.encodeToByteArray().size > 123) {
+                        throw JSError.Thrown(
+                            domException("SyntaxError", "WebSocket close reason exceeds 123 UTF-8 bytes")
+                        )
+                    }
                     if (state >= 2) return@fn Undefined
                     state = 2
-                    val code = args.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 1000
-                    val reason = args.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toString() ?: "Normal Closure"
                     wsScope.launch {
                         try {
-                            nativeWs.close(code, reason)
+                            knodeAdapter.close(code, reason)
                         } catch (t: Throwable) {
                             enqueueWsAction {
                                 state = 3
-                                activeSockets.remove(nativeWs)
+                                activeSockets.remove(knodeAdapter)
                                 onConsoleLog("warn", "WebSocket close error: ${t.message}")
                             }
                         }
@@ -941,29 +1029,31 @@ class NjsNetworkAndHostBridge(
 
                 wsScope.launch {
                     try {
-                        val connected = nativeWs.connect(wsUrl)
+                        val connected = knodeAdapter.connect(wsUrl, protocols)
                         if (!connected) {
                             enqueueWsAction {
-                                state = 3
-                                activeSockets.remove(nativeWs)
-                                events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                                events.dispatchSimpleEvent(
-                                    inst,
-                                    "close",
-                                    bubbles = false,
-                                    cancelable = false,
-                                    extraProps = { ev ->
-                                        ev.set("code", jsGlobal.wrap(1006.0))
-                                        ev.set("reason", jsGlobal.wrap("Connection failed"))
-                                        ev.set("wasClean", jsGlobal.wrap(false))
-                                    }
-                                )
+                                if (state != 3) {
+                                    state = 3
+                                    activeSockets.remove(knodeAdapter)
+                                    events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
+                                    events.dispatchSimpleEvent(
+                                        inst,
+                                        "close",
+                                        bubbles = false,
+                                        cancelable = false,
+                                        extraProps = { ev ->
+                                            ev.set("code", jsGlobal.wrap(1006.0))
+                                            ev.set("reason", jsGlobal.wrap("Connection failed"))
+                                            ev.set("wasClean", jsGlobal.wrap(false))
+                                        }
+                                    )
+                                }
                             }
                         }
                     } catch (t: Throwable) {
                         enqueueWsAction {
                             state = 3
-                            activeSockets.remove(nativeWs)
+                            activeSockets.remove(knodeAdapter)
                             onConsoleLog("error", "WebSocket connect error ($wsUrl): ${t.message}")
                             events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
                         }
@@ -1134,7 +1224,11 @@ class NjsNetworkAndHostBridge(
             docUrl = "about:blank"
         }
 
-        val subDoc = WebHtml5Parser.parseDocument(htmlText, docUrl, engine.capabilities.storage)
+        val subDoc = WebDomHtmlParser.toWebDomDocument(
+            DomHandler.parseDocument(htmlText, WebDomHtmlParser.HTML_OPTIONS),
+            url = docUrl,
+            allowStorage = engine.capabilities.storage
+        )
         val subGlobal = Global(RuntimeCompiler()).apply { initStandards() }
         val subScheduler = NjsEventScheduler().also { subSched ->
             subSched.onError = { t -> onConsoleLog("error", "Iframe script error: ${t.message}") }
@@ -1214,19 +1308,10 @@ class NjsNetworkAndHostBridge(
         return JSPromise(jsGlobal).construct(fnObj)
     }
 
-    private inline fun <T> withWsLock(block: () -> T): T {
-        while (!wsQueueLock.compareAndSet(0, 1)) {
-            // Brief spin lock synchronizing async WebSocket callbacks with worker loop.
-        }
-        return try {
-            block()
-        } finally {
-            wsQueueLock.store(0)
-        }
-    }
-
     private fun enqueueWsAction(action: () -> Unit) {
-        withWsLock { pendingWsActions.add(action) }
+        if (pendingWsActions.trySend(action).isSuccess) {
+            pendingWsCount.fetchAndAdd(1)
+        }
     }
 
     private fun fn(name: String, body: (BaseObject, Array<out BaseObject>) -> BaseObject): AbstractFunction =

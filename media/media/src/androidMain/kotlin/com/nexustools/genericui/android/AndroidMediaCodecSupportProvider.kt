@@ -18,8 +18,11 @@ import java.util.concurrent.ConcurrentHashMap
 class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
 
     private val cachedCodecInfos: Array<MediaCodecInfo> by lazy {
-        runCatching { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos ?: emptyArray() }
-            .getOrDefault(emptyArray())
+        try {
+            MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos ?: emptyArray()
+        } catch (_: Throwable) {
+            emptyArray()
+        }
     }
 
     private val cachedSupportByMimeKey = ConcurrentHashMap<String, CodecSupportLevel>()
@@ -27,7 +30,7 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
     private fun queryDecoderSupportLevel(mimeTypes: Set<String>): CodecSupportLevel {
         val key = mimeTypes.map { it.lowercase() }.sorted().joinToString("|")
         return cachedSupportByMimeKey.getOrPut(key) {
-            runCatching {
+            try {
                 var foundSoftware = false
                 for (info in cachedCodecInfos) {
                     if (info.isEncoder) continue
@@ -51,7 +54,9 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
                     }
                 }
                 if (foundSoftware) CodecSupportLevel.SOFTWARE_ONLY else CodecSupportLevel.UNSUPPORTED
-            }.getOrDefault(CodecSupportLevel.UNSUPPORTED)
+            } catch (_: Throwable) {
+                CodecSupportLevel.UNSUPPORTED
+            }
         }
     }
 

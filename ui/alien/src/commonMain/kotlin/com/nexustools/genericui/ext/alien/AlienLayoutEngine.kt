@@ -11,6 +11,8 @@ import com.nexustools.genericui.enums.css.CssBoxSizing
 import com.nexustools.genericui.enums.css.CssVerticalAlign
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.style.css.ComponentStyle
+import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -268,12 +270,44 @@ class AlienLayoutEngine {
         // Synchronize underlay native widget bounds if this is an UnalienContainer or Extension slot
         val underlay = node.wrappedUnderlayNativeImpl
         if (underlay != null) {
-            underlay.setPreferredSize(Size(effectiveBounds.width.coerceAtLeast(1), effectiveBounds.height.coerceAtLeast(1)))
+            val uw = effectiveBounds.width.coerceAtLeast(1)
+            val uh = effectiveBounds.height.coerceAtLeast(1)
+            if (node.lastUnderlaySyncedW != uw || node.lastUnderlaySyncedH != uh) {
+                node.lastUnderlaySyncedW = uw
+                node.lastUnderlaySyncedH = uh
+                underlay.applyComponentStyle(
+                    ComponentStyle().apply {
+                        width = CssLength.px(uw)
+                        height = CssLength.px(uh)
+                    }
+                )
+            }
         }
 
+        val borderL = style.borderLeftWidthPx.roundToInt()
+        val borderT = style.borderTopWidthPx.roundToInt()
+        val borderR = style.borderRightWidthPx.roundToInt()
+        val borderB = style.borderBottomWidthPx.roundToInt()
+
         if (node.children.isEmpty()) {
-            node.scrollWidth = effectiveBounds.width
-            node.scrollHeight = effectiveBounds.height
+            val sbEmpty = AlienScrollbarPainter.shared.computeMetrics(
+                bounds = effectiveBounds,
+                style = style,
+                scrollWidth = 0,
+                scrollHeight = 0,
+                scrollOffsetX = 0,
+                scrollOffsetY = 0
+            )
+            node.viewportContentWidth = (effectiveBounds.width - borderL - borderR - sbEmpty.gutterRightPx).coerceAtLeast(1)
+            node.viewportContentHeight = (effectiveBounds.height - borderT - borderB - sbEmpty.gutterBottomPx).coerceAtLeast(1)
+            node.scrollWidth = node.viewportContentWidth
+            node.scrollHeight = node.viewportContentHeight
+            if (style.overflowX == OverflowBehavior.CLIP || style.overflowX == OverflowBehavior.VISIBLE) {
+                node.scrollOffsetX = 0
+            }
+            if (style.overflowY == OverflowBehavior.CLIP || style.overflowY == OverflowBehavior.VISIBLE) {
+                node.scrollOffsetY = 0
+            }
             return
         }
 
@@ -290,14 +324,56 @@ class AlienLayoutEngine {
             }
         }
 
-        val borderL = style.borderLeftWidthPx.roundToInt()
-        val borderT = style.borderTopWidthPx.roundToInt()
-        val borderR = style.borderRightWidthPx.roundToInt()
-        val borderB = style.borderBottomWidthPx.roundToInt()
+        val initialSb = AlienScrollbarPainter.shared.computeMetrics(node, style)
+        arrangeFlowAndPositionedChildren(
+            node = node,
+            style = style,
+            effectiveBounds = effectiveBounds,
+            borderL = borderL,
+            borderT = borderT,
+            borderR = borderR,
+            borderB = borderB,
+            gutterR = initialSb.gutterRightPx,
+            gutterB = initialSb.gutterBottomPx,
+            updateTracker = updateTracker
+        )
+        updateScrollExtents(node, style, effectiveBounds, borderL, borderT, borderR, borderB, initialSb.gutterRightPx, initialSb.gutterBottomPx)
+
+        // If AUTO overflow newly triggered or hid a scrollbar, re-arrange once with updated gutter reservation
+        val updatedSb = AlienScrollbarPainter.shared.computeMetrics(node, style)
+        if (updatedSb.gutterRightPx != initialSb.gutterRightPx || updatedSb.gutterBottomPx != initialSb.gutterBottomPx) {
+            arrangeFlowAndPositionedChildren(
+                node = node,
+                style = style,
+                effectiveBounds = effectiveBounds,
+                borderL = borderL,
+                borderT = borderT,
+                borderR = borderR,
+                borderB = borderB,
+                gutterR = updatedSb.gutterRightPx,
+                gutterB = updatedSb.gutterBottomPx,
+                updateTracker = updateTracker
+            )
+            updateScrollExtents(node, style, effectiveBounds, borderL, borderT, borderR, borderB, updatedSb.gutterRightPx, updatedSb.gutterBottomPx)
+        }
+    }
+
+    private fun arrangeFlowAndPositionedChildren(
+        node: AlienWidgetNode,
+        style: AlienResolvedVisualStyle,
+        effectiveBounds: Rect,
+        borderL: Int,
+        borderT: Int,
+        borderR: Int,
+        borderB: Int,
+        gutterR: Int,
+        gutterB: Int,
+        updateTracker: AlienUpdateRegionTracker?
+    ) {
         val contentX = effectiveBounds.x + style.padding.left + borderL - node.scrollOffsetX
         val contentY = effectiveBounds.y + style.padding.top + borderT - node.scrollOffsetY
-        val contentW = (effectiveBounds.width - style.padding.left - style.padding.right - borderL - borderR).coerceAtLeast(0)
-        val contentH = (effectiveBounds.height - style.padding.top - style.padding.bottom - borderT - borderB).coerceAtLeast(0)
+        val contentW = (effectiveBounds.width - style.padding.left - style.padding.right - borderL - borderR - gutterR).coerceAtLeast(0)
+        val contentH = (effectiveBounds.height - style.padding.top - style.padding.bottom - borderT - borderB - gutterB).coerceAtLeast(0)
 
         val visibleFlow = node.children.filter {
             isNodeRendered(it) && it.resolveVisualStyle().position.let { p -> p != "absolute" && p != "fixed" }
@@ -364,9 +440,6 @@ class AlienLayoutEngine {
                 arrangeVertical(node, style, effectiveBounds, contentX, contentY, contentW, contentH, gapPx, updateTracker)
             }
         }
-
-        // Track scroll content extents and clamp scroll offsets within valid bounds
-        updateScrollExtents(node, style, effectiveBounds)
     }
 
     private fun resolveStickyBounds(
@@ -386,34 +459,58 @@ class AlienLayoutEngine {
             }
             scrollParent = scrollParent.parent
         }
-        val anchorBounds = scrollParent?.bounds ?: node.parent?.bounds ?: return assignedBounds
+        val rawAnchor = scrollParent ?: node.parent ?: return assignedBounds
+        val anchorStyle = rawAnchor.resolveVisualStyle()
+        val anchorPadL = anchorStyle.borderLeftWidthPx.roundToInt() + anchorStyle.padding.left
+        val anchorPadT = anchorStyle.borderTopWidthPx.roundToInt() + anchorStyle.padding.top
+        val anchorPadR = anchorStyle.borderRightWidthPx.roundToInt() + anchorStyle.padding.right
+        val anchorPadB = anchorStyle.borderBottomWidthPx.roundToInt() + anchorStyle.padding.bottom
+        val anchorBounds = Rect(
+            rawAnchor.bounds.x + anchorPadL,
+            rawAnchor.bounds.y + anchorPadT,
+            (rawAnchor.bounds.width - anchorPadL - anchorPadR).coerceAtLeast(1),
+            (rawAnchor.bounds.height - anchorPadT - anchorPadB).coerceAtLeast(1)
+        )
         val topThreshold = resolveSignedCssDimensionPx(style.topCss, anchorBounds.height, style.fontSizePx)
         val bottomThreshold = resolveSignedCssDimensionPx(style.bottomCss, anchorBounds.height, style.fontSizePx)
         val leftThreshold = resolveSignedCssDimensionPx(style.leftCss, anchorBounds.width, style.fontSizePx)
         val rightThreshold = resolveSignedCssDimensionPx(style.rightCss, anchorBounds.width, style.fontSizePx)
 
-        val parentBounds = node.parent?.bounds ?: anchorBounds
+        val parentNode = node.parent
+        val pStyle = parentNode?.resolveVisualStyle()
+        val parentBounds = if (parentNode != null && pStyle != null) {
+            val pbL = pStyle.borderLeftWidthPx.roundToInt() + pStyle.padding.left
+            val pbT = pStyle.borderTopWidthPx.roundToInt() + pStyle.padding.top
+            val pbR = pStyle.borderRightWidthPx.roundToInt() + pStyle.padding.right
+            val pbB = pStyle.borderBottomWidthPx.roundToInt() + pStyle.padding.bottom
+            Rect(
+                parentNode.bounds.x + pbL,
+                parentNode.bounds.y + pbT,
+                (parentNode.bounds.width - pbL - pbR).coerceAtLeast(assignedBounds.width),
+                (parentNode.bounds.height - pbT - pbB).coerceAtLeast(assignedBounds.height)
+            )
+        } else {
+            anchorBounds
+        }
         var stickyX = assignedBounds.x
         var stickyY = assignedBounds.y
 
         if (topThreshold != null) {
-            val minY = anchorBounds.y + topThreshold
-            val maxY = (parentBounds.bottom - assignedBounds.height).coerceAtLeast(minY)
-            stickyY = stickyY.coerceIn(minY, maxY)
+            val desiredMinY = anchorBounds.y + topThreshold
+            val maxContainerY = (parentBounds.bottom - assignedBounds.height).coerceAtLeast(parentBounds.y)
+            stickyY = stickyY.coerceAtLeast(min(desiredMinY, maxContainerY))
         } else if (bottomThreshold != null) {
-            val maxY = anchorBounds.bottom - bottomThreshold - assignedBounds.height
-            val minY = parentBounds.y.coerceAtMost(maxY)
-            stickyY = stickyY.coerceIn(minY, maxY)
+            val desiredMaxY = anchorBounds.bottom - bottomThreshold - assignedBounds.height
+            stickyY = stickyY.coerceAtMost(max(desiredMaxY, parentBounds.y))
         }
 
         if (leftThreshold != null) {
-            val minX = anchorBounds.x + leftThreshold
-            val maxX = (parentBounds.right - assignedBounds.width).coerceAtLeast(minX)
-            stickyX = stickyX.coerceIn(minX, maxX)
+            val desiredMinX = anchorBounds.x + leftThreshold
+            val maxContainerX = (parentBounds.right - assignedBounds.width).coerceAtLeast(parentBounds.x)
+            stickyX = stickyX.coerceAtLeast(min(desiredMinX, maxContainerX))
         } else if (rightThreshold != null) {
-            val maxX = anchorBounds.right - rightThreshold - assignedBounds.width
-            val minX = parentBounds.x.coerceAtMost(maxX)
-            stickyX = stickyX.coerceIn(minX, maxX)
+            val desiredMaxX = anchorBounds.right - rightThreshold - assignedBounds.width
+            stickyX = stickyX.coerceAtMost(max(desiredMaxX, parentBounds.x))
         }
 
         return Rect(stickyX, stickyY, assignedBounds.width, assignedBounds.height)
@@ -422,12 +519,23 @@ class AlienLayoutEngine {
     private fun updateScrollExtents(
         node: AlienWidgetNode,
         style: AlienResolvedVisualStyle,
-        effectiveBounds: Rect
+        effectiveBounds: Rect,
+        borderL: Int,
+        borderT: Int,
+        borderR: Int,
+        borderB: Int,
+        gutterR: Int,
+        gutterB: Int
     ) {
-        var maxR = effectiveBounds.width
-        var maxB = effectiveBounds.height
-        val baseX = effectiveBounds.x - node.scrollOffsetX
-        val baseY = effectiveBounds.y - node.scrollOffsetY
+        val viewW = (effectiveBounds.width - borderL - borderR - gutterR).coerceAtLeast(1)
+        val viewH = (effectiveBounds.height - borderT - borderB - gutterB).coerceAtLeast(1)
+        node.viewportContentWidth = viewW
+        node.viewportContentHeight = viewH
+
+        var maxR = viewW
+        var maxB = viewH
+        val baseX = effectiveBounds.x + borderL - node.scrollOffsetX
+        val baseY = effectiveBounds.y + borderT - node.scrollOffsetY
         for (child in node.children) {
             if (!isNodeRendered(child)) continue
             val cs = child.resolveVisualStyle()
@@ -437,10 +545,16 @@ class AlienLayoutEngine {
             if (r > maxR) maxR = r
             if (b > maxB) maxB = b
         }
-        node.scrollWidth = max(maxR, effectiveBounds.width)
-        node.scrollHeight = max(maxB, effectiveBounds.height)
-        val maxScrollX = (node.scrollWidth - effectiveBounds.width).coerceAtLeast(0)
-        val maxScrollY = (node.scrollHeight - effectiveBounds.height).coerceAtLeast(0)
+        node.scrollWidth = max(maxR, viewW)
+        node.scrollHeight = max(maxB, viewH)
+        val allowScrollX = style.overflowX == OverflowBehavior.AUTO ||
+            style.overflowX == OverflowBehavior.SCROLL ||
+            style.overflowX == OverflowBehavior.HIDDEN
+        val allowScrollY = style.overflowY == OverflowBehavior.AUTO ||
+            style.overflowY == OverflowBehavior.SCROLL ||
+            style.overflowY == OverflowBehavior.HIDDEN
+        val maxScrollX = if (allowScrollX) (node.scrollWidth - viewW).coerceAtLeast(0) else 0
+        val maxScrollY = if (allowScrollY) (node.scrollHeight - viewH).coerceAtLeast(0) else 0
         if (node.scrollOffsetX > maxScrollX) node.scrollOffsetX = maxScrollX
         if (node.scrollOffsetY > maxScrollY) node.scrollOffsetY = maxScrollY
     }
@@ -661,41 +775,46 @@ class AlienLayoutEngine {
             }
 
             var idx = 0
+            var prevCollapsedBottom: Int? = null
             while (idx < flowChildren.size) {
                 val child = flowChildren[idx]
                 val childStyle = child.resolveVisualStyle()
                 if (isInlineFlowChild(child, childStyle)) {
-                    var rowW = 0
-                    var rowH = 0
+                    prevCollapsedBottom = null
+                    val inlineGroup = mutableListOf<Pair<AlienWidgetNode, AlienResolvedVisualStyle>>()
                     while (idx < flowChildren.size) {
                         val c = flowChildren[idx]
                         val cs = c.resolveVisualStyle()
                         if (!isInlineFlowChild(c, cs)) break
-                        val cw = c.measuredSize.width + cs.margin.left + cs.margin.right
-                        val ch = c.measuredSize.height + cs.margin.top + cs.margin.bottom
-                        if (innerAvailW > 0 && rowW > 0 && rowW + cw > innerAvailW) {
-                            if (!hasNonShrinkingFlowChild) accumW = max(accumW, rowW)
-                            accumH += rowH + gapPx
-                            rowW = 0
-                            rowH = 0
-                        }
-                        if (!hasNonShrinkingFlowChild || !isShrinkCrossAxisChild(c)) {
-                            rowW += cw + (if (rowW > 0) gapPx else 0)
-                        }
-                        rowH = max(rowH, ch)
+                        inlineGroup.add(c to cs)
                         idx++
                     }
-                    accumW = max(accumW, rowW)
-                    accumH += rowH + (if (idx < flowChildren.size) gapPx else 0)
+                    val inlineMeasure = AlienInlineFormattingContext.measureInlineGroup(
+                        engine = this,
+                        parentStyle = style,
+                        group = inlineGroup,
+                        availWidth = innerAvailW,
+                        gapPx = gapPx
+                    )
+                    if (!hasNonShrinkingFlowChild) accumW = max(accumW, inlineMeasure.maxWidth)
+                    accumH += inlineMeasure.totalHeight + (if (idx < flowChildren.size) gapPx else 0)
                 } else {
                     val isHr = child.tagName == "hr" || child.componentClassPrefix == "hr"
                     val cw = (if (isHr && style.widthCss == null && !shouldStretchHorizontally(node, style)) 0 else child.measuredSize.width) +
                         childStyle.margin.left + childStyle.margin.right
-                    val ch = child.measuredSize.height + childStyle.margin.top + childStyle.margin.bottom
                     if (!hasNonShrinkingFlowChild || !isShrinkCrossAxisChild(child)) {
                         accumW = max(accumW, cw)
                     }
-                    accumH += ch + (if (idx > 0) gapPx else 0)
+                    val mTop = childStyle.margin.top
+                    val mBot = childStyle.margin.bottom
+                    val chBody = child.measuredSize.height
+                    val effectiveTopGap = if (gapPx == 0 && prevCollapsedBottom != null && childStyle.clearMode == "none") {
+                        collapseMargins(prevCollapsedBottom, mTop) - prevCollapsedBottom
+                    } else {
+                        mTop + (if (idx > 0) gapPx else 0)
+                    }
+                    accumH += effectiveTopGap + chBody + mBot
+                    prevCollapsedBottom = if (gapPx == 0 && childStyle.clearMode == "none") mBot else null
                     idx++
                 }
             }
@@ -777,6 +896,8 @@ class AlienLayoutEngine {
         }
         val remainingFlexH = (contentH - fixedFlowHeight).coerceAtLeast(0)
 
+        val floatTracker = AlienInlineFormattingContext.BfcFloatTracker()
+        var prevCollapsedBottom: Int? = null
         var cursorY = contentY
         var i = 0
         while (i < visibleChildren.size) {
@@ -789,8 +910,9 @@ class AlienLayoutEngine {
                 continue
             }
 
-            // Group consecutive inline / inline-block / floated children into horizontal rows
+            // Group consecutive inline / inline-block / floated children into IFC line boxes
             if (isInlineFlowChild(child, childStyle)) {
+                prevCollapsedBottom = null
                 val inlineGroup = mutableListOf<Pair<AlienWidgetNode, AlienResolvedVisualStyle>>()
                 while (i < visibleChildren.size) {
                     val c = visibleChildren[i]
@@ -799,7 +921,8 @@ class AlienLayoutEngine {
                     inlineGroup.add(c to cs)
                     i++
                 }
-                cursorY = arrangeInlineFlowGroup(
+                cursorY = AlienInlineFormattingContext.arrangeInlineGroup(
+                    engine = this,
                     parentStyle = style,
                     group = inlineGroup,
                     contentX = contentX,
@@ -807,12 +930,26 @@ class AlienLayoutEngine {
                     contentW = contentW,
                     contentH = contentH,
                     gapPx = gapPx,
+                    floatTracker = floatTracker,
                     updateTracker = updateTracker
                 )
                 continue
             }
 
+            // Clear any floats matching `clear: left | right | both` before placing this block
+            if (childStyle.clearMode != "none") {
+                cursorY = floatTracker.clearY(childStyle.clearMode, cursorY)
+                prevCollapsedBottom = null
+            }
+
             val m = childStyle.margin
+            // CSS2.1 §8.3.1: vertical margin collapsing across normal-flow block siblings (when gapPx == 0)
+            val collapsedTopAdvance = if (gapPx == 0 && prevCollapsedBottom != null) {
+                collapseMargins(prevCollapsedBottom, m.top) - prevCollapsedBottom
+            } else {
+                m.top
+            }
+
             val isShrinkCross = isShrinkCrossAxisChild(child)
             val isChildTable = childStyle.display == "table" || "d-table" in child.styleSnapshot.customClasses
             val stretchWidth = shouldStretchHorizontally(child, childStyle)
@@ -824,17 +961,28 @@ class AlienLayoutEngine {
             val cPadBorderV = childStyle.padding.top + childStyle.padding.bottom +
                 childStyle.borderTopWidthPx.roundToInt() + childStyle.borderBottomWidthPx.roundToInt()
             val cIsContentBox = childStyle.boxSizing == CssBoxSizing.CONTENT_BOX
+
+            // Establish available horizontal band narrowing around active BFC floats when child establishes a BFC
+            val tentativeY = cursorY + collapsedTopAdvance
+            val childEstablishesBfc = establishesBlockFormattingContext(child, childStyle)
+            val (bandLeft, bandRight) = if (childEstablishesBfc) {
+                floatTracker.availableBand(tentativeY, child.measuredSize.height.coerceAtLeast(1), contentX, contentX + contentW)
+            } else {
+                contentX to (contentX + contentW)
+            }
+            val bandW = (bandRight - bandLeft).coerceAtLeast(0)
+
             var childW = when {
                 isShrinkCross ->
-                    (contentW - m.left - m.right).coerceAtLeast(1)
+                    (bandW - m.left - m.right).coerceAtLeast(1)
                 effectiveWidthCss != null -> {
-                    val raw = resolveCssDimensionPx(effectiveWidthCss, contentW, childStyle.fontSizePx)
+                    val raw = resolveCssDimensionPx(effectiveWidthCss, bandW, childStyle.fontSizePx)
                     if (raw != null) (if (cIsContentBox) raw + cPadBorderH else raw) else child.measuredSize.width
                 }
                 isChildTable ->
                     child.measuredSize.width.coerceAtLeast(1)
                 stretchWidth ->
-                    (contentW - m.left - m.right).coerceAtLeast(child.measuredSize.width.coerceAtMost(contentW))
+                    (bandW - m.left - m.right).coerceAtLeast(child.measuredSize.width.coerceAtMost(bandW))
                 else ->
                     child.measuredSize.width.coerceAtLeast(1)
             }
@@ -842,12 +990,12 @@ class AlienLayoutEngine {
                 isShrinkCross && it.trim() == "100%"
             }
             if (!isChildTable) {
-                resolveCssDimensionPx(effectiveMaxWidthCss, contentW, childStyle.fontSizePx)?.let { maxW ->
+                resolveCssDimensionPx(effectiveMaxWidthCss, bandW, childStyle.fontSizePx)?.let { maxW ->
                     val outerMaxW = if (cIsContentBox) maxW + cPadBorderH else maxW
                     childW = childW.coerceAtMost(outerMaxW)
                 }
             }
-            resolveCssDimensionPx(childStyle.minWidthCss, contentW, childStyle.fontSizePx)?.let { minW ->
+            resolveCssDimensionPx(childStyle.minWidthCss, bandW, childStyle.fontSizePx)?.let { minW ->
                 val outerMinW = if (cIsContentBox) minW + cPadBorderH else minW
                 childW = childW.coerceAtLeast(outerMinW)
             }
@@ -876,127 +1024,40 @@ class AlienLayoutEngine {
 
             val childX = when {
                 childStyle.marginLeftAuto && childStyle.marginRightAuto ->
-                    contentX + ((contentW - childW) / 2).coerceAtLeast(0)
+                    bandLeft + ((bandW - childW) / 2).coerceAtLeast(0)
                 childStyle.marginLeftAuto ->
-                    contentX + (contentW - childW - m.right).coerceAtLeast(0)
-                style.textAlign == "center" && childW < contentW && !stretchWidth ->
-                    contentX + ((contentW - childW) / 2).coerceAtLeast(0)
-                style.textAlign == "right" && childW < contentW && !stretchWidth ->
-                    contentX + (contentW - childW - m.right).coerceAtLeast(0)
+                    bandLeft + (bandW - childW - m.right).coerceAtLeast(0)
+                style.textAlign == "center" && childW < bandW && !stretchWidth ->
+                    bandLeft + ((bandW - childW) / 2).coerceAtLeast(0)
+                style.textAlign == "right" && childW < bandW && !stretchWidth ->
+                    bandLeft + (bandW - childW - m.right).coerceAtLeast(0)
                 else ->
-                    contentX + m.left
+                    bandLeft + m.left
             }
-            val childY = cursorY + m.top
+            val childY = tentativeY
 
             arrangeNode(child, Rect(childX, childY, childW, childH), updateTracker)
             cursorY = childY + childH + m.bottom + gapPx
+            prevCollapsedBottom = if (gapPx == 0) m.bottom else null
             i++
         }
     }
 
-    private fun arrangeInlineFlowGroup(
-        parentStyle: AlienResolvedVisualStyle,
-        group: List<Pair<AlienWidgetNode, AlienResolvedVisualStyle>>,
-        contentX: Int,
-        startY: Int,
-        contentW: Int,
-        contentH: Int = 0,
-        gapPx: Int,
-        updateTracker: AlienUpdateRegionTracker?
-    ): Int {
-        if (group.isEmpty()) return startY
+    private fun collapseMargins(m1: Int, m2: Int): Int = when {
+        m1 >= 0 && m2 >= 0 -> max(m1, m2)
+        m1 < 0 && m2 < 0 -> min(m1, m2)
+        else -> m1 + m2
+    }
 
-        // Split into wrapped lines based on contentW
-        val lines = mutableListOf<MutableList<Triple<AlienWidgetNode, AlienResolvedVisualStyle, Size>>>()
-        var currentLine = mutableListOf<Triple<AlienWidgetNode, AlienResolvedVisualStyle, Size>>()
-        var currentLineW = 0
-
-        for ((c, cs) in group) {
-            if (c.tagName.equals("br", ignoreCase = true)) {
-                if (currentLine.isNotEmpty()) {
-                    lines.add(currentLine)
-                    currentLine = mutableListOf()
-                    currentLineW = 0
-                }
-                arrangeNode(c, Rect(contentX, startY, 0, 0), updateTracker)
-                continue
-            }
-            val resolvedW = resolveCssDimensionPx(cs.widthCss, contentW, cs.fontSizePx) ?: c.measuredSize.width
-            val resolvedH = if (cs.aspectRatio != null && cs.aspectRatio > 0f && cs.heightCss == null) {
-                (resolvedW / cs.aspectRatio).roundToInt()
-            } else {
-                resolveCssDimensionPx(cs.heightCss, contentW, cs.fontSizePx) ?: c.measuredSize.height
-            }
-            val itemOuterW = resolvedW + cs.margin.left + cs.margin.right
-            if (contentW > 0 && currentLine.isNotEmpty() && currentLineW + itemOuterW > contentW) {
-                lines.add(currentLine)
-                currentLine = mutableListOf()
-                currentLineW = 0
-            }
-            currentLine.add(Triple(c, cs, Size(resolvedW, resolvedH)))
-            currentLineW += itemOuterW
+    private fun establishesBlockFormattingContext(node: AlienWidgetNode, style: AlienResolvedVisualStyle): Boolean {
+        if (node.parent == null) return true
+        if (style.overflowX != OverflowBehavior.VISIBLE || style.overflowY != OverflowBehavior.VISIBLE) return true
+        if (style.floatMode != "none") return true
+        if (style.position == "absolute" || style.position == "fixed") return true
+        return when (style.display) {
+            "flow-root", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "table", "table-cell" -> true
+            else -> false
         }
-        if (currentLine.isNotEmpty()) {
-            lines.add(currentLine)
-        }
-
-        var cursorY = startY
-        for (line in lines) {
-            var lineH = 0
-            var normalTotalW = 0
-            for ((_, cs, sz) in line) {
-                lineH = max(lineH, sz.height + cs.margin.top + cs.margin.bottom)
-                if (cs.floatMode == "none") {
-                    normalTotalW += sz.width + cs.margin.left + cs.margin.right
-                }
-            }
-            val effectiveLineH = if (lines.size == 1 &&
-                (parentStyle.verticalAlign == CssVerticalAlign.BOTTOM || parentStyle.verticalAlign == CssVerticalAlign.MIDDLE) &&
-                contentH > lineH
-            ) {
-                contentH
-            } else {
-                lineH
-            }
-
-            var leftFloatCursor = contentX
-            var rightFloatCursor = contentX + contentW
-            var normalCursor = when (parentStyle.textAlign) {
-                "center" -> contentX + ((contentW - normalTotalW) / 2).coerceAtLeast(0)
-                "right", "end" -> contentX + (contentW - normalTotalW).coerceAtLeast(0)
-                else -> contentX
-            }
-
-            for ((c, cs, sz) in line) {
-                val m = cs.margin
-                val alignMode = if (cs.verticalAlign != CssVerticalAlign.BASELINE) cs.verticalAlign else parentStyle.verticalAlign
-                val cy = when (alignMode) {
-                    CssVerticalAlign.BOTTOM -> cursorY + (effectiveLineH - sz.height - m.bottom).coerceAtLeast(m.top)
-                    CssVerticalAlign.MIDDLE -> cursorY + ((effectiveLineH - sz.height - m.top - m.bottom) / 2).coerceAtLeast(0) + m.top
-                    else -> cursorY + m.top
-                }
-                val cx = when (cs.floatMode) {
-                    "left" -> {
-                        val x = leftFloatCursor + m.left
-                        leftFloatCursor = x + sz.width + m.right
-                        x
-                    }
-                    "right" -> {
-                        val x = rightFloatCursor - m.right - sz.width
-                        rightFloatCursor = x - m.left
-                        x
-                    }
-                    else -> {
-                        val x = normalCursor + m.left
-                        normalCursor = x + sz.width + m.right
-                        x
-                    }
-                }
-                arrangeNode(c, Rect(cx, cy, sz.width, sz.height), updateTracker)
-            }
-            cursorY += effectiveLineH + gapPx
-        }
-        return cursorY
     }
 
     private fun resolvePositionedContainingBlockBounds(
@@ -1004,10 +1065,13 @@ class AlienLayoutEngine {
         childStyle: AlienResolvedVisualStyle,
         fallbackBounds: Rect
     ): Rect {
+        if (childStyle.position == "fixed") {
+            return Rect(0, 0, currentViewportWidthPx, currentViewportHeightPx)
+        }
         var root: AlienWidgetNode? = child.parent
         var firstPositioned: AlienWidgetNode? = null
         while (root != null) {
-            if (childStyle.position != "fixed" && firstPositioned == null) {
+            if (firstPositioned == null) {
                 val ancPos = root.resolveVisualStyle().position
                 if (ancPos != "static") {
                     firstPositioned = root
@@ -1083,16 +1147,18 @@ class AlienLayoutEngine {
         var absX = when {
             leftPx != null -> cbBounds.x + leftPx
             rightPx != null -> cbBounds.right - rightPx - absW
+            childStyle.position == "fixed" -> childStyle.margin.left
             else -> contentX + childStyle.margin.left
         }
         var absY = when {
             topPx != null -> cbBounds.y + topPx
             bottomPx != null -> cbBounds.bottom - bottomPx - absH
+            childStyle.position == "fixed" -> childStyle.margin.top
             else -> contentY + childStyle.margin.top
         }
 
         // Apply CSS `transform: translate(dx, dy)` (e.g. `translate(-50%, -50%)`) directly to positioned bounds
-        val (dx, dy) = childStyle.transform2D.resolveTranslationPx(absW, absH)
+        val (dx, dy) = childStyle.transform.resolveTranslationPx(absW, absH)
         absX += dx.roundToInt()
         absY += dy.roundToInt()
 
@@ -1402,8 +1468,8 @@ class AlienLayoutEngine {
             (hasBootstrap && "flex-column" in classes) ||
             node.styleSnapshot.flexDirection == FlexDirection.COLUMN ||
             node.styleSnapshot.flexDirection == FlexDirection.COLUMN_REVERSE ||
-            node.inlineComponentStyle?.getFlexDirection() == FlexDirection.COLUMN ||
-            node.inlineComponentStyle?.getFlexDirection() == FlexDirection.COLUMN_REVERSE
+            node.inlineComponentStyle?.flexDirection == FlexDirection.COLUMN ||
+            node.inlineComponentStyle?.flexDirection == FlexDirection.COLUMN_REVERSE
         ) {
             return false
         }
@@ -1420,8 +1486,8 @@ class AlienLayoutEngine {
         }
         if (node.styleSnapshot.flexDirection == FlexDirection.ROW ||
             node.styleSnapshot.flexDirection == FlexDirection.ROW_REVERSE ||
-            node.inlineComponentStyle?.getFlexDirection() == FlexDirection.ROW ||
-            node.inlineComponentStyle?.getFlexDirection() == FlexDirection.ROW_REVERSE
+            node.inlineComponentStyle?.flexDirection == FlexDirection.ROW ||
+            node.inlineComponentStyle?.flexDirection == FlexDirection.ROW_REVERSE
         ) {
             return true
         }

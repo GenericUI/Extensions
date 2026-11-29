@@ -19,94 +19,97 @@ import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.ext.overlay.res.R
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.sass.SassCompiler
 import com.nexustools.genericui.window.TitleCapabilities
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class OverlayExtensionTest {
+@JestSuite
+val overlayExtensionSuite: JestSuiteNode = jestSuite("OverlayExtensionTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Animator.cancelAllAnimations()
         UiTimerScheduler.clearAllTimers()
         OverlayExtension.activeApplication = null
         OverlayExtension.defaultThemeColorHex = "#0d6efd"
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Animator.cancelAllAnimations()
         UiTimerScheduler.clearAllTimers()
         OverlayExtension.activeApplication = null
         OverlayExtension.defaultThemeColorHex = "#0d6efd"
+
     }
 
-    @Test
-    fun testOverlayTimeFormatterMinutesAndForcedHoursAndUnknown() {
-        assertEquals("0:05", OverlayTimeFormatter.formatPosition(5.0, 120.0))
-        assertEquals("2:00", OverlayTimeFormatter.formatDuration(5.0, 120.0))
-        assertEquals("0:05 / 2:00", OverlayTimeFormatter.formatPositionAndDuration(5.0, 120.0))
-        assertEquals("--:--", OverlayTimeFormatter.formatDuration(5.0, 0.0))
-        assertEquals("0:05:00", OverlayTimeFormatter.formatPosition(300.0, 3600.0))
-        assertEquals("1:00:00", OverlayTimeFormatter.formatDuration(300.0, 3600.0))
+
+    it("testOverlayTimeFormatterMinutesAndForcedHoursAndUnknown") {
+
+        expect(OverlayTimeFormatter.formatPosition(5.0, 120.0)).toEqual("0:05")
+        expect(OverlayTimeFormatter.formatDuration(5.0, 120.0)).toEqual("2:00")
+        expect(OverlayTimeFormatter.formatPositionAndDuration(5.0, 120.0)).toEqual("0:05 / 2:00")
+        expect(OverlayTimeFormatter.formatDuration(5.0, 0.0)).toEqual("--:--")
+        expect(OverlayTimeFormatter.formatPosition(300.0, 3600.0)).toEqual("0:05:00")
+        expect(OverlayTimeFormatter.formatDuration(300.0, 3600.0)).toEqual("1:00:00")
+
     }
 
-    @Test
-    fun testOverlayExtensionPureOverlayAndHostBoxAreTransparentWithNoDefaultOverlay() {
+
+    it("testOverlayExtensionPureOverlayAndHostBoxAreTransparentWithNoDefaultOverlay") {
+
         val target = Container("gui-target").apply {
-            widthPx = 1280
-            heightPx = 720
+            style.width = CssLength.px(1280)
+            style.height = CssLength.px(720)
         }
         val host = OverlayHostBox(content = target)
         host.applyStyleSheet(OverlayExtension.defaultStyleSheet())
-        assertNull(host.overlay)
-        assertNull(host.activeOverlay)
-        assertSame(target, host.targetComponent)
-        assertSame(target, host.contentComponent)
-        assertNull(host.style.backgroundColor, "OverlayHostBox must rely on style.scss rather than inline backgroundColor")
-        assertEquals(RgbaColor.TRANSPARENT, host.computedStyle?.backgroundColor)
-        assertEquals(RgbaColor.TRANSPARENT, host.overlayRoot.computedStyle?.backgroundColor)
-        assertEquals(RgbaColor.TRANSPARENT, host.persistentOverlayRoot.computedStyle?.backgroundColor)
-        assertEquals(1.0f, host.persistentOverlayRoot.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(false, host.persistentOverlayRoot.computedStyle?.pointerEventsEnabled)
-        assertEquals(10, host.overlayRoot.style.zIndex)
-        assertEquals(20, host.persistentOverlayRoot.style.zIndex)
-        assertEquals(CssPointerEvents.NONE, host.overlayRoot.style.pointerEvents)
-        assertEquals(1280, host.overlayRoot.widthPx)
-        assertEquals(720, host.overlayRoot.heightPx)
-        assertEquals(1280, host.persistentOverlayRoot.widthPx)
-        assertEquals(720, host.persistentOverlayRoot.heightPx)
+        expect(host.overlay).toBeNull()
+        expect(host.activeOverlay).toBeNull()
+        expect(host.targetComponent === target).toBe(true)
+        expect(host.contentComponent === target).toBe(true)
+        expect(host.style.backgroundColor).toBeNull()
+        expect(host.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
+        expect(host.overlayRoot.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
+        expect(host.persistentOverlayRoot.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
+        expect(kotlin.math.abs((host.persistentOverlayRoot.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(host.persistentOverlayRoot.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(host.overlayRoot.style.zIndex).toEqual(10)
+        expect(host.persistentOverlayRoot.style.zIndex).toEqual(20)
+        expect(host.overlayRoot.style.pointerEvents).toEqual(CssPointerEvents.NONE)
+        expect(host.overlayRoot.style.width).toEqual(CssLength.px(1280))
+        expect(host.overlayRoot.style.height).toEqual(CssLength.px(720))
+        expect(host.persistentOverlayRoot.style.width).toEqual(CssLength.px(1280))
+        expect(host.persistentOverlayRoot.style.height).toEqual(CssLength.px(720))
 
         val overlay = OverlayExtension.createOverlay(tagName = "test-overlay", host = host)
         host.applyStyleSheet(OverlayExtension.defaultStyleSheet())
-        assertTrue(overlay.hasClass("overlay-fading-root"))
-        assertNull(overlay.style.backgroundColor, "Overlay must rely on style.scss rather than inline backgroundColor")
-        assertEquals(RgbaColor.TRANSPARENT, overlay.computedStyle?.backgroundColor)
-        assertEquals(10, host.overlayRoot.style.zIndex)
-        assertNull(host.overlayRoot.style.pointerEvents)
-        assertTrue(host.overlayRoot.pointerEventsEnabled)
-        assertSame(overlay, host.overlay)
-        assertSame(overlay, host.activeOverlay)
-        assertEquals(1280, overlay.targetWidthPx)
-        assertEquals(720, overlay.targetHeightPx)
-        assertEquals(1280, overlay.widthPx)
-        assertEquals(720, overlay.heightPx)
+        expect(overlay.hasClass("overlay-fading-root")).toBe(true)
+        expect(overlay.style.backgroundColor).toBeNull()
+        expect(overlay.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
+        expect(host.overlayRoot.style.zIndex).toEqual(10)
+        expect(host.overlayRoot.style.pointerEvents).toBeNull()
+        expect(host.overlayRoot.resolveEffectiveStyle().pointerEventsEnabled).toBe(true)
+        expect(host.overlay === overlay).toBe(true)
+        expect(host.activeOverlay === overlay).toBe(true)
+        expect(overlay.targetWidthPx).toEqual(1280)
+        expect(overlay.targetHeightPx).toEqual(720)
+        expect(overlay.style.width).toEqual(CssLength.px(1280))
+        expect(overlay.style.height).toEqual(CssLength.px(720))
 
         host.detachOverlay()
-        assertNull(host.overlay)
-        assertNull(host.activeOverlay)
+        expect(host.overlay).toBeNull()
+        expect(host.activeOverlay).toBeNull()
         host.dispose()
+
     }
 
-    @Test
-    fun testOverlayFillAndFloatingLayersAndRenderResizeSynchronization() {
+
+    it("testOverlayFillAndFloatingLayersAndRenderResizeSynchronization") {
+
         val overlay = Overlay()
         val fillChild = Container("gui-fill-child")
         val floatChild = Container("gui-float-child")
@@ -140,32 +143,34 @@ class OverlayExtensionTest {
         }
         overlay.addElement(floatElement)
 
-        assertEquals(2, overlay.elements.size)
-        assertSame(fillElement, overlay.elements[0])
-        assertSame(floatElement, overlay.getElement("floating-bubble"))
-        assertEquals(LayerSizingMode.FILL, overlay.getLayerConstraint(fillChild)?.sizingMode)
-        assertEquals(LayerSizingMode.FLOAT, overlay.getLayerConstraint(floatChild)?.sizingMode)
-        assertEquals(LayerAlignment.BOTTOM_START, overlay.getLayerConstraint(floatChild)?.alignment)
+        expect(overlay.elements.size).toEqual(2)
+        expect(overlay.elements[0] === fillElement).toBe(true)
+        expect(overlay.getElement("floating-bubble") === floatElement).toBe(true)
+        expect(overlay.getLayerConstraint(fillChild)?.sizingMode).toEqual(LayerSizingMode.FILL)
+        expect(overlay.getLayerConstraint(floatChild)?.sizingMode).toEqual(LayerSizingMode.FLOAT)
+        expect(overlay.getLayerConstraint(floatChild)?.alignment).toEqual(LayerAlignment.BOTTOM_START)
 
         val host = OverlayHostBox(initialOverlay = overlay)
         host.syncWithTargetResize(1920, 1080)
-        assertEquals(1920, overlay.targetWidthPx)
-        assertEquals(1080, overlay.targetHeightPx)
-        assertEquals(1920, lastResizeW)
-        assertEquals(1080, lastResizeH)
+        expect(overlay.targetWidthPx).toEqual(1920)
+        expect(overlay.targetHeightPx).toEqual(1080)
+        expect(lastResizeW).toEqual(1920)
+        expect(lastResizeH).toEqual(1080)
 
         host.syncWithTargetRender(frameTimestampMs = 42_000L)
-        assertEquals(42_000L, overlay.lastFrameTimestampMs)
-        assertEquals(42_000L, lastRenderFrameTs)
+        expect(overlay.lastFrameTimestampMs).toEqual(42_000L)
+        expect(lastRenderFrameTs).toEqual(42_000L)
 
-        assertTrue(overlay.removeElement("floating-bubble"))
-        assertEquals(1, overlay.elements.size)
-        assertNull(overlay.getElement("floating-bubble"))
+        expect(overlay.removeElement("floating-bubble")).toBe(true)
+        expect(overlay.elements.size).toEqual(1)
+        expect(overlay.getElement("floating-bubble")).toBeNull()
         host.dispose()
+
     }
 
-    @Test
-    fun testAutoHideAndKeyboardShortcutRouting() {
+
+    it("testAutoHideAndKeyboardShortcutRouting") {
+
         val overlay = Overlay()
         var playPauseCount = 0
         var fullscreenCount = 0
@@ -190,38 +195,40 @@ class OverlayExtensionTest {
             )
         )
 
-        assertTrue(overlay.inputRouter.handleKeyDown(KeyEvent(key = "Space"), overlay.state, overlay.actions))
-        assertEquals(1, playPauseCount)
-        assertTrue(overlay.inputRouter.handleKeyDown(KeyEvent(key = "f"), overlay.state, overlay.actions))
-        assertEquals(1, fullscreenCount)
-        assertTrue(overlay.inputRouter.handleKeyDown(KeyEvent(key = "m"), overlay.state, overlay.actions))
-        assertEquals(1, muteCount)
-        assertTrue(overlay.inputRouter.handleKeyDown(KeyEvent(key = "ArrowRight"), overlay.state, overlay.actions))
-        assertEquals(35.0, lastSeekSec)
+        expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = "Space"), overlay.state, overlay.actions)).toBe(true)
+        expect(playPauseCount).toEqual(1)
+        expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = "f"), overlay.state, overlay.actions)).toBe(true)
+        expect(fullscreenCount).toEqual(1)
+        expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = "m"), overlay.state, overlay.actions)).toBe(true)
+        expect(muteCount).toEqual(1)
+        expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = "ArrowRight"), overlay.state, overlay.actions)).toBe(true)
+        expect(lastSeekSec).toEqual(35.0)
 
         overlay.autoHideController.setPinned("scrubbing", true)
-        assertTrue(overlay.autoHideController.isPinned)
+        expect(overlay.autoHideController.isPinned).toBe(true)
         overlay.autoHideController.hideOverlay()
-        assertTrue(overlay.autoHideController.isOverlayVisible)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
 
         overlay.autoHideController.setPinned("scrubbing", false)
-        assertFalse(overlay.autoHideController.isPinned)
+        expect(overlay.autoHideController.isPinned).toBe(false)
         overlay.autoHideController.hideOverlay(instant = true)
-        assertFalse(overlay.autoHideController.isOverlayVisible)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
 
         overlay.dispose()
+
     }
 
-    @Test
-    fun testAutoHideTogglesHiddenClassAndResolvesCssKeyframesCleanly() {
+
+    it("testAutoHideTogglesHiddenClassAndResolvesCssKeyframesCleanly") {
+
         val sheet = OverlayExtension.defaultStyleSheet()
-        assertTrue(sheet.keyframes.containsKey("overlayFadeIn"))
-        assertTrue(sheet.keyframes.containsKey("overlayFadeOut"))
+        expect(sheet.keyframes.containsKey("overlayFadeIn")).toBe(true)
+        expect(sheet.keyframes.containsKey("overlayFadeOut")).toBe(true)
         val rawScss = Resources.getRawText(R.style.style)
-        assertTrue(!rawScss.isNullOrBlank())
-        assertFalse(rawScss.contains("\$accent"), "style.scss must stay 100% theme-independent")
-        assertFalse(rawScss.contains("\$primary"), "style.scss must stay 100% theme-independent")
-        assertEquals(sheet.rules.size, SassCompiler.compileToStyleSheet(rawScss).rules.size)
+        expect(!rawScss.isNullOrBlank()).toBe(true)
+        expect(rawScss.contains("\$accent")).toBe(false)
+        expect(rawScss.contains("\$primary")).toBe(false)
+        expect(SassCompiler.compileToStyleSheet(rawScss).rules.size).toEqual(sheet.rules.size)
 
         val hudLayer = Container("hud-layer").apply {
             addClass("overlay-fading-root")
@@ -232,39 +239,39 @@ class OverlayExtensionTest {
             targetComponent = hudLayer
         )
 
-        assertTrue(hudLayer.isVisible)
-        assertFalse(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertEquals(1.0f, hudLayer.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(true, hudLayer.computedStyle?.pointerEventsEnabled)
+        expect(hudLayer.isVisible).toBe(true)
+        expect(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
+        expect(kotlin.math.abs((hudLayer.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(hudLayer.computedStyle?.pointerEventsEnabled).toEqual(true)
 
         // Hide toggles .hidden CSS class cleanly while keeping target mounted with CSS opacity: 0 & cursor: none
         controller.hideOverlay(instant = false)
-        assertTrue(hudLayer.isVisible)
-        assertFalse(controller.isOverlayVisible)
-        assertTrue(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertFalse(hudLayer.hasClass(AutoHideController.INSTANT_FADE_CLASS))
-        assertEquals("0.0", hudLayer.getAttribute("data-hud-opacity"))
-        assertEquals(0.0f, hudLayer.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(false, hudLayer.computedStyle?.pointerEventsEnabled)
-        assertEquals("none", hudLayer.computedStyle?.cursor)
+        expect(hudLayer.isVisible).toBe(true)
+        expect(controller.isOverlayVisible).toBe(false)
+        expect(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
+        expect(hudLayer.hasClass(AutoHideController.INSTANT_FADE_CLASS)).toBe(false)
+        expect(hudLayer.getAttribute("data-hud-opacity")).toEqual("0.0")
+        expect(kotlin.math.abs((hudLayer.computedStyle?.opacity ?: -1f) - (0.0f)) <= (0.001f)).toBe(true)
+        expect(hudLayer.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(hudLayer.computedStyle?.cursor).toEqual(CssCursor.NONE)
 
         // Show removes .hidden CSS class cleanly and restores pointer-events & opacity: 1
         controller.showOverlay(scheduleHide = false)
-        assertTrue(controller.isOverlayVisible)
-        assertTrue(hudLayer.isVisible)
-        assertFalse(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertEquals("1.0", hudLayer.getAttribute("data-hud-opacity"))
-        assertEquals(1.0f, hudLayer.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(true, hudLayer.computedStyle?.pointerEventsEnabled)
+        expect(controller.isOverlayVisible).toBe(true)
+        expect(hudLayer.isVisible).toBe(true)
+        expect(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
+        expect(hudLayer.getAttribute("data-hud-opacity")).toEqual("1.0")
+        expect(kotlin.math.abs((hudLayer.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(hudLayer.computedStyle?.pointerEventsEnabled).toEqual(true)
 
         // Instant hide/show toggles .overlay-instant-fade and .hidden cleanly
         controller.hideOverlay(instant = true)
-        assertFalse(controller.isOverlayVisible)
-        assertTrue(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertTrue(hudLayer.hasClass(AutoHideController.INSTANT_FADE_CLASS))
+        expect(controller.isOverlayVisible).toBe(false)
+        expect(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
+        expect(hudLayer.hasClass(AutoHideController.INSTANT_FADE_CLASS)).toBe(true)
         controller.showOverlay(scheduleHide = false)
-        assertTrue(controller.isOverlayVisible)
-        assertFalse(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(true)
+        expect(hudLayer.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         // Zero-duration AutoHideSpec marks instant fade
         val zeroFadeHud = Container("zero-fade").apply {
@@ -276,20 +283,22 @@ class OverlayExtensionTest {
             targetComponent = zeroFadeHud
         )
         zeroFadeController.hideOverlay(instant = false)
-        assertFalse(zeroFadeController.isOverlayVisible)
-        assertTrue(zeroFadeHud.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertTrue(zeroFadeHud.hasClass(AutoHideController.INSTANT_FADE_CLASS))
+        expect(zeroFadeController.isOverlayVisible).toBe(false)
+        expect(zeroFadeHud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
+        expect(zeroFadeHud.hasClass(AutoHideController.INSTANT_FADE_CLASS)).toBe(true)
         zeroFadeController.showOverlay(scheduleHide = false)
-        assertTrue(zeroFadeHud.isVisible)
-        assertFalse(zeroFadeHud.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertTrue(zeroFadeHud.hasClass(AutoHideController.INSTANT_FADE_CLASS))
+        expect(zeroFadeHud.isVisible).toBe(true)
+        expect(zeroFadeHud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
+        expect(zeroFadeHud.hasClass(AutoHideController.INSTANT_FADE_CLASS)).toBe(true)
 
         zeroFadeController.dispose()
         controller.dispose()
+
     }
 
-    @Test
-    fun testFullscreenEntryAndExitClearNativeTitleBarHoverPinSoOverlayHides() {
+
+    it("testFullscreenEntryAndExitClearNativeTitleBarHoverPinSoOverlayHides") {
+
         val window = object : Window(title = "Fullscreen Pin Stage") {
             override val titleCapabilities: TitleCapabilities = TitleCapabilities(
                 isTitleBarRequired = true,
@@ -303,8 +312,8 @@ class OverlayExtensionTest {
         }
         val host = OverlayHostBox(
             content = Container("stage").apply {
-                widthPx = 1280
-                heightPx = 720
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
             },
             initialOverlay = overlay
         )
@@ -312,37 +321,39 @@ class OverlayExtensionTest {
 
         val bar = overlay.windowTitleBar
         val autoHide = overlay.autoHideController
-        assertEquals("true", bar.getAttribute("data-titlebar-enabled"))
-        assertEquals("true", bar.getAttribute("data-native-titlebar-controls"))
-        assertEquals("true", bar.getAttribute("data-titlebar-active"))
+        expect(bar.getAttribute("data-titlebar-enabled")).toEqual("true")
+        expect(bar.getAttribute("data-native-titlebar-controls")).toEqual("true")
+        expect(bar.getAttribute("data-titlebar-active")).toEqual("true")
 
         // Pin via native titlebar hover, then enter & exit fullscreen.
         bar.setNativeTitleBarHoverActive(true)
-        assertTrue(autoHide.activePinReasons.contains("native-titlebar-hover"))
+        expect(autoHide.activePinReasons.contains("native-titlebar-hover")).toBe(true)
         autoHide.hideOverlay(instant = true)
-        assertTrue(autoHide.isOverlayVisible, "Overlay stays visible while pinned")
+        expect(autoHide.isOverlayVisible).toBe(true)
 
         window.setFullscreen(true)
-        assertEquals("false", bar.getAttribute("data-titlebar-active"))
-        assertEquals("true", bar.getAttribute("data-titlebar-enabled"))
-        assertFalse(autoHide.activePinReasons.contains("native-titlebar-hover"))
+        expect(bar.getAttribute("data-titlebar-active")).toEqual("false")
+        expect(bar.getAttribute("data-titlebar-enabled")).toEqual("true")
+        expect(autoHide.activePinReasons.contains("native-titlebar-hover")).toBe(false)
 
         // Even if setPinned was re-asserted out-of-band before syncFromWindow completes on exit, unpins cleanly.
         autoHide.setPinned("native-titlebar-hover", true)
         window.setFullscreen(false)
-        assertEquals("true", bar.getAttribute("data-titlebar-active"))
-        assertFalse(autoHide.activePinReasons.contains("native-titlebar-hover"))
-        assertFalse(autoHide.isPinned)
+        expect(bar.getAttribute("data-titlebar-active")).toEqual("true")
+        expect(autoHide.activePinReasons.contains("native-titlebar-hover")).toBe(false)
+        expect(autoHide.isPinned).toBe(false)
 
         autoHide.hideOverlay(instant = true)
-        assertFalse(autoHide.isOverlayVisible, "Overlay must hide once fullscreen exit clears hover pin")
+        expect(autoHide.isOverlayVisible).toBe(false)
 
         window.dispose()
         host.dispose()
+
     }
 
-    @Test
-    fun testUnpinningInactiveReasonAndClearingEmptyPinsDoNotResetAutoHideTimer() {
+
+    it("testUnpinningInactiveReasonAndClearingEmptyPinsDoNotResetAutoHideTimer") {
+
         val hud = Container("hud-layer").apply {
             addClass("overlay-fading-root")
         }
@@ -352,52 +363,54 @@ class OverlayExtensionTest {
         )
 
         controller.showOverlay(scheduleHide = true)
-        assertTrue(controller.isOverlayVisible)
-        assertFalse(hud.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(true)
+        expect(hud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         // Advance 1000ms, then unpin an inactive reason 3 times -> must NOT reset 3000ms countdown
         UiTimerScheduler.advanceTimeBy(1000)
         repeat(3) {
             controller.setPinned("native-titlebar-hover", false)
         }
-        assertTrue(controller.isOverlayVisible)
-        assertFalse(hud.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(true)
+        expect(hud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         UiTimerScheduler.advanceTimeBy(1000)
-        assertTrue(controller.isOverlayVisible, "Overlay should still be visible at 2000ms")
+        expect(controller.isOverlayVisible).toBe(true)
 
         UiTimerScheduler.advanceTimeBy(1000)
-        assertFalse(controller.isOverlayVisible, "Overlay must hide at 3000ms total")
-        assertTrue(hud.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(false)
+        expect(hud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
 
         // Clearing pins when already empty must also NOT reset an active countdown
         controller.showOverlay(scheduleHide = true)
-        assertTrue(controller.isOverlayVisible)
+        expect(controller.isOverlayVisible).toBe(true)
         UiTimerScheduler.advanceTimeBy(1500)
         controller.clearAllPins()
-        assertTrue(controller.isOverlayVisible)
+        expect(controller.isOverlayVisible).toBe(true)
         UiTimerScheduler.advanceTimeBy(1500)
-        assertFalse(controller.isOverlayVisible, "clearAllPins() when empty must not reset 3000ms timer")
-        assertTrue(hud.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(false)
+        expect(hud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
 
         // Unpinning an active pin DOES schedule the auto-hide countdown cleanly
         controller.setPinned("native-titlebar-hover", true)
-        assertTrue(controller.isOverlayVisible)
+        expect(controller.isOverlayVisible).toBe(true)
         UiTimerScheduler.advanceTimeBy(3000)
-        assertTrue(controller.isOverlayVisible, "Active pin keeps overlay visible")
+        expect(controller.isOverlayVisible).toBe(true)
 
         controller.setPinned("native-titlebar-hover", false)
         UiTimerScheduler.advanceTimeBy(2999)
-        assertTrue(controller.isOverlayVisible)
+        expect(controller.isOverlayVisible).toBe(true)
         UiTimerScheduler.advanceTimeBy(1)
-        assertFalse(controller.isOverlayVisible)
-        assertTrue(hud.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(controller.isOverlayVisible).toBe(false)
+        expect(hud.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
 
         controller.dispose()
+
     }
 
-    @Test
-    fun testFullscreenPeriodicStateUpdatesAllowOverlayAutoHideAtDelayMs() {
+
+    it("testFullscreenPeriodicStateUpdatesAllowOverlayAutoHideAtDelayMs") {
+
         val window = object : Window(title = "Fullscreen Auto-Hide Stage") {
             override val titleCapabilities: TitleCapabilities = TitleCapabilities(
                 isTitleBarRequired = true,
@@ -413,8 +426,8 @@ class OverlayExtensionTest {
         }
         val host = OverlayHostBox(
             content = Container("stage").apply {
-                widthPx = 1280
-                heightPx = 720
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
             },
             initialOverlay = overlay
         )
@@ -423,32 +436,34 @@ class OverlayExtensionTest {
 
         val autoHide = overlay.autoHideController
         autoHide.showOverlay(scheduleHide = true)
-        assertTrue(autoHide.isOverlayVisible)
-        assertFalse(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(autoHide.isOverlayVisible).toBe(true)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         // Periodic state updates every 1000ms trigger syncWindowTitleBar() -> syncFromWindow(),
         // which must NOT reset the 3000ms auto-hide countdown in fullscreen mode.
         host.updateState { it.copy(positionSec = it.positionSec + 1.0) }
         UiTimerScheduler.advanceTimeBy(1000)
-        assertTrue(autoHide.isOverlayVisible)
-        assertFalse(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(autoHide.isOverlayVisible).toBe(true)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         host.updateState { it.copy(positionSec = it.positionSec + 1.0) }
         UiTimerScheduler.advanceTimeBy(1000)
-        assertTrue(autoHide.isOverlayVisible)
-        assertFalse(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(autoHide.isOverlayVisible).toBe(true)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
 
         host.updateState { it.copy(positionSec = it.positionSec + 1.0) }
         UiTimerScheduler.advanceTimeBy(1000)
-        assertFalse(autoHide.isOverlayVisible, "Overlay must auto-hide at 3000ms despite periodic updateState calls")
-        assertTrue(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
+        expect(autoHide.isOverlayVisible).toBe(false)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
 
         window.dispose()
         host.dispose()
+
     }
 
-    @Test
-    fun testIsolateInteractiveComponentRecursesIntoCompositeChildrenOnly() {
+
+    it("testIsolateInteractiveComponentRecursesIntoCompositeChildrenOnly") {
+
         class TestComposite(vararg children: AbstractComponent) : Composite(classPrefix = "test-composite") {
             init {
                 for (child in children) {
@@ -478,10 +493,10 @@ class OverlayExtensionTest {
 
         overlay.inputRouter.isolateInteractiveComponent(outerComposite)
 
-        assertEquals("true", outerComposite.getAttribute("data-overlay-input-isolated"))
-        assertEquals("true", leafButton.getAttribute("data-overlay-input-isolated"))
-        assertEquals("true", innerComposite.getAttribute("data-overlay-input-isolated"))
-        assertEquals("true", nestedButton.getAttribute("data-overlay-input-isolated"))
+        expect(outerComposite.getAttribute("data-overlay-input-isolated")).toEqual("true")
+        expect(leafButton.getAttribute("data-overlay-input-isolated")).toEqual("true")
+        expect(innerComposite.getAttribute("data-overlay-input-isolated")).toEqual("true")
+        expect(nestedButton.getAttribute("data-overlay-input-isolated")).toEqual("true")
 
         // Non-Composite AbstractContainer children must NOT be recursively isolated.
         val plainContainer = Container("plain-container")
@@ -489,8 +504,8 @@ class OverlayExtensionTest {
         plainContainer.addChild(plainChild)
         overlay.inputRouter.isolateInteractiveComponent(plainContainer)
 
-        assertEquals("true", plainContainer.getAttribute("data-overlay-input-isolated"))
-        assertNull(plainChild.getAttribute("data-overlay-input-isolated"))
+        expect(plainContainer.getAttribute("data-overlay-input-isolated")).toEqual("true")
+        expect(plainChild.getAttribute("data-overlay-input-isolated")).toBeNull()
 
         // Interacting with Composite's internal children must not trigger stage drag or play/pause.
         leafButton.onPointerDown?.invoke(PointerEvent(x = 10f, y = 10f))
@@ -502,9 +517,9 @@ class OverlayExtensionTest {
         overlay.onClick?.invoke()
         UiTimerScheduler.advanceTimeBy(OverlayInputRouter.DEFAULT_CLICK_DEBOUNCE_MS + 10)
 
-        assertEquals(1, leafClickCount)
-        assertEquals(0, dragCount)
-        assertEquals(0, playPauseCount)
+        expect(leafClickCount).toEqual(1)
+        expect(dragCount).toEqual(0)
+        expect(playPauseCount).toEqual(0)
 
         nestedButton.onPointerDown?.invoke(PointerEvent(x = 12f, y = 12f))
         overlay.onPointerDown?.invoke(PointerEvent(x = 12f, y = 12f))
@@ -515,12 +530,13 @@ class OverlayExtensionTest {
         overlay.onClick?.invoke()
         UiTimerScheduler.advanceTimeBy(OverlayInputRouter.DEFAULT_CLICK_DEBOUNCE_MS + 10)
 
-        assertEquals(1, nestedClickCount)
-        assertEquals(0, dragCount)
-        assertEquals(0, playPauseCount)
+        expect(nestedClickCount).toEqual(1)
+        expect(dragCount).toEqual(0)
+        expect(playPauseCount).toEqual(0)
 
         plainContainer.dispose()
         outerComposite.dispose()
         overlay.dispose()
+
     }
 }

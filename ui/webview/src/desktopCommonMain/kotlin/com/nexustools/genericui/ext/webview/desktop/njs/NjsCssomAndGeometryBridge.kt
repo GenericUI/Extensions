@@ -1,9 +1,12 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.ext.webview.desktop.css.WebCssMediaL4Evaluator
 import com.nexustools.genericui.ext.webview.desktop.dom.WebCssStyleSheetModel
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomShadowRoot
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.njs.runtime.AbstractArray
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.GenericArray
@@ -11,6 +14,7 @@ import com.nexustools.njs.runtime.GenericObject
 import com.nexustools.njs.runtime.Global
 import com.nexustools.njs.runtime.JSBoolean
 import com.nexustools.njs.runtime.JSNumber
+import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.JSString
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Or
@@ -53,6 +57,7 @@ class NjsCssomAndGeometryBridge(
     )
 
     private val sheetWrappers = LinkedHashMap<WebCssStyleSheetModel, GenericObject>()
+    private val jsToSheetModel = LinkedHashMap<BaseObject, WebCssStyleSheetModel>()
     private val activeTransitions = ArrayList<ActiveTransition>()
     private val activeAnimations = LinkedHashMap<WebDomElement, ActiveAnimation>()
     private val completedAnimations = LinkedHashMap<WebDomElement, String>()
@@ -62,6 +67,18 @@ class NjsCssomAndGeometryBridge(
     fun install() {
         registry.geometryBindHook = { el, js -> attachGeometryProperties(el, js) }
         registry.documentCssomBindHook = { doc, docJs -> attachDocumentStyleSheets(doc, docJs) }
+        registry.shadowCssomBindHook = { sr, srJs -> attachShadowStyleSheets(sr, srJs) }
+
+        val cssStyleSheetCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
+                val model = WebCssStyleSheetModel(ownerNode = null, initialCss = "")
+                return wrapStyleSheet(model)
+            }
+            override fun construct(vararg params: BaseObject): BaseObject = call(Undefined, *params)
+            override fun name(): String = "CSSStyleSheet"
+        }
+        windowObj.setHidden("CSSStyleSheet", cssStyleSheetCtor)
+        jsGlobal.setHidden("CSSStyleSheet", cssStyleSheetCtor)
 
         windowObj.setHidden("getComputedStyle", fn("getComputedStyle") { _, params ->
             val el = registry.unwrapElement(params.getOrNull(0)) ?: return@fn GenericObject(jsGlobal)
@@ -71,7 +88,7 @@ class NjsCssomAndGeometryBridge(
 
         windowObj.setHidden("matchMedia", fn("matchMedia") { _, params ->
             val query = params.getOrNull(0)?.toString().orEmpty()
-            val matches = evaluateMediaQuery(query, engine.session.viewportWidth, engine.session.viewportHeight)
+            val matches = WebCssMediaL4Evaluator.matches(query, engine.session.viewportWidth, engine.session.viewportHeight)
             GenericObject(jsGlobal).apply {
                 set("media", jsGlobal.wrap(query))
                 set("matches", jsGlobal.wrap(matches))
@@ -85,6 +102,7 @@ class NjsCssomAndGeometryBridge(
 
     fun clearTransientState() {
         sheetWrappers.clear()
+        jsToSheetModel.clear()
         activeTransitions.clear()
         activeAnimations.clear()
         completedAnimations.clear()
@@ -92,6 +110,7 @@ class NjsCssomAndGeometryBridge(
 
     fun resetStylesheets() {
         sheetWrappers.clear()
+        jsToSheetModel.clear()
         activeTransitions.clear()
         activeAnimations.clear()
         completedAnimations.clear()
@@ -347,12 +366,44 @@ class NjsCssomAndGeometryBridge(
             val wrapped = doc.styleSheets.map { wrapStyleSheet(it) as BaseObject? }.toTypedArray()
             GenericArray(jsGlobal, jsGlobal.Array, wrapped)
         }, jsGlobal.NOOP)
+        docJs.defineProperty("adoptedStyleSheets", fn("get_adoptedStyleSheets") { _, _ ->
+            val wrapped = doc.adoptedStyleSheets.map { wrapStyleSheet(it) as BaseObject? }.toTypedArray()
+            GenericArray(jsGlobal, jsGlobal.Array, wrapped)
+        }, fn("set_adoptedStyleSheets") { _, p ->
+            doc.adoptedStyleSheets.clear()
+            val arr = p.getOrNull(0) as? AbstractArray<*>
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    jsToSheetModel[arr.get(i)]?.let { doc.adoptedStyleSheets.add(it) }
+                }
+            }
+            engine.markStyleAndDomDirty()
+            Undefined
+        })
+    }
+
+    private fun attachShadowStyleSheets(sr: WebDomShadowRoot, srJs: GenericObject) {
+        srJs.defineProperty("adoptedStyleSheets", fn("get_adoptedStyleSheets") { _, _ ->
+            val wrapped = sr.adoptedStyleSheets.map { wrapStyleSheet(it) as BaseObject? }.toTypedArray()
+            GenericArray(jsGlobal, jsGlobal.Array, wrapped)
+        }, fn("set_adoptedStyleSheets") { _, p ->
+            sr.adoptedStyleSheets.clear()
+            val arr = p.getOrNull(0) as? AbstractArray<*>
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    jsToSheetModel[arr.get(i)]?.let { sr.adoptedStyleSheets.add(it) }
+                }
+            }
+            engine.markStyleAndDomDirty()
+            Undefined
+        })
     }
 
     private fun wrapStyleSheet(model: WebCssStyleSheetModel): GenericObject {
         sheetWrappers[model]?.let { return it }
         val js = GenericObject(jsGlobal)
         sheetWrappers[model] = js
+        jsToSheetModel[js] = model
 
         js.defineProperty("href", fn("get_href") { _, _ ->
             model.href?.let { jsGlobal.wrap(it) } ?: Null
@@ -388,6 +439,18 @@ class NjsCssomAndGeometryBridge(
             model.deleteRule(idx)
             engine.markStyleAndDomDirty()
             Undefined
+        })
+        js.setHidden("replaceSync", fn("replaceSync") { _, p ->
+            val cssText = p.getOrNull(0)?.toString().orEmpty()
+            model.replaceCss(cssText)
+            engine.markStyleAndDomDirty()
+            Undefined
+        })
+        js.setHidden("replace", fn("replace") { _, p ->
+            val cssText = p.getOrNull(0)?.toString().orEmpty()
+            model.replaceCss(cssText)
+            engine.markStyleAndDomDirty()
+            JSPromise.Instance(jsGlobal, jsGlobal.Promise).apply { resolve(js) }
         })
         return js
     }

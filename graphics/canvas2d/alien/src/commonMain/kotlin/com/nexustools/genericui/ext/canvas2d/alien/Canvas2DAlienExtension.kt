@@ -6,6 +6,7 @@ import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.alien.AlienExtensionImplProvider
 import com.nexustools.genericui.ext.alien.AlienRenderSession
+import kotlin.math.roundToInt
 
 /**
  * Registers [Canvas2DAlienImpl] with `:extensions:ui:alien` so [Canvas2D] components mounted
@@ -22,8 +23,8 @@ object Canvas2DAlienExtension {
             component.getAttribute("alienCanvas2D") == "true" -> null
             else -> Canvas2DAlienImpl(
                 canvasComponent = component,
-                initialWidth = (component.widthPx ?: 800).coerceAtLeast(1),
-                initialHeight = (component.heightPx ?: 600).coerceAtLeast(1),
+                initialWidth = (component.style.width?.resolvePx()?.roundToInt() ?: 800).coerceAtLeast(1),
+                initialHeight = (component.style.height?.resolvePx()?.roundToInt() ?: 600).coerceAtLeast(1),
                 doubleBuffer = component.doubleBuffer,
                 initialAntialias = component.antialias,
                 session = session

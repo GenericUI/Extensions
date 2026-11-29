@@ -2,12 +2,12 @@
 
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * Thread-safe RGBA8888 host framebuffer receiving dirty rectangle tile updates from the isolated
- * worker OS process via BinaryJson `PreferenceElement.ofBytes` packets.
+ * worker OS process via BinaryJson `BinaryValue.ofBytes` packets.
  */
 class WebViewHostFramebuffer(
     initialWidth: Int = 1024,
@@ -68,7 +68,7 @@ class WebViewHostFramebuffer(
         frameWidth: Int,
         frameHeight: Int,
         frameSeq: Long,
-        tiles: List<PreferenceElement>
+        tiles: List<BinaryValue>
     ) {
         val fw = frameWidth.coerceAtLeast(1)
         val fh = frameHeight.coerceAtLeast(1)

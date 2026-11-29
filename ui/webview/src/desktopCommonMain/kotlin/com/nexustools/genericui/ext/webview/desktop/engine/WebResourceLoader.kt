@@ -1,36 +1,57 @@
 package com.nexustools.genericui.ext.webview.desktop.engine
 
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.net.http.HttpMethod
-import com.nexustools.genericui.net.http.HttpRequest
 import com.nexustools.genericui.res.DataUrlCodec
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.knode.KNode
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.events.KNodeAbortController
+import com.nexustools.knode.exception.KNodeException
+import com.nexustools.knode.loop.KNodeEventLoop
+import com.nexustools.knode.model.KNodeFetchRequestInit
 import kotlin.time.TimeSource
 
 /**
  * Resolves and fetches URLs (`data:`, `blob:`, `file://`, `http://`, `https://`, and relative
- * asset paths resolved against `baseUrl`) using [FileSystemNativeImpl] and [HttpClientNativeImpl]
+ * asset paths resolved against `baseUrl`) using `knode` (`KNode.fs`, `KNode.fetch`, `KNode.http`)
  * with explicit timeouts, subresource deduplication/budgets, and `allowFileAccess` / origin policy enforcement.
  */
 class WebResourceLoader(
-    private val fileSystem: FileSystemNativeImpl,
-    private val httpClient: HttpClientNativeImpl,
     var allowFileAccess: Boolean = false
 ) {
     companion object {
         const val DEFAULT_MAIN_TIMEOUT_MS: Long = 15_000L
         const val DEFAULT_SUBRESOURCE_TIMEOUT_MS: Long = 4_000L
         const val DEFAULT_PAGE_SUBRESOURCE_BUDGET_MS: Long = 10_000L
+        const val DEFAULT_CHROME_USER_AGENT: String =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
+
+    private class HttpCacheEntry(
+        val result: WebResourceResult,
+        val etag: String?,
+        val lastModified: String?
+    )
+
+    val cookieJar: WebCookieJar = WebCookieJar()
+    var defaultUserAgent: String = DEFAULT_CHROME_USER_AGENT
 
     private val blobRegistry = LinkedHashMap<String, Pair<String, ByteArray>>()
     private val subresourceCache = LinkedHashMap<String, WebResourceResult>()
+    private val httpConditionalCache = LinkedHashMap<String, HttpCacheEntry>()
     private var nextBlobId: Long = 1L
     private var subresourceBudgetStart: TimeSource.Monotonic.ValueTimeMark? = null
     private var subresourceBudgetMs: Long = DEFAULT_PAGE_SUBRESOURCE_BUDGET_MS
     private var subresourceSessionActive: Boolean = false
+
+    var http304Hits: Int = 0
+        private set
+
+    fun getCachedConditionalValidators(rawUrl: String, baseUrl: String? = null): Pair<String?, String?>? {
+        val resolved = resolveUrl(rawUrl, baseUrl)
+        val entry = httpConditionalCache[resolved] ?: return null
+        if (entry.etag == null && entry.lastModified == null) return null
+        return entry.etag to entry.lastModified
+    }
 
     var isAbortedProvider: (() -> Boolean)? = null
 
@@ -204,40 +225,114 @@ class WebResourceLoader(
         }
 
         if (resolved.startsWith("http://", ignoreCase = true) || resolved.startsWith("https://", ignoreCase = true)) {
-            return runBlocking {
-                val httpMethod = when (method.trim().uppercase()) {
-                    "POST" -> HttpMethod.POST
-                    "PUT" -> HttpMethod.PUT
-                    "PATCH" -> HttpMethod.PATCH
-                    "DELETE" -> HttpMethod.DELETE
-                    "HEAD" -> HttpMethod.HEAD
-                    "OPTIONS" -> HttpMethod.OPTIONS
-                    else -> HttpMethod.GET
+            ensureKNodeIoProvidersRegistered()
+            val effectiveTimeoutMs = timeoutMs.coerceAtLeast(1L)
+            val loop = KNodeEventLoop()
+            val abortController = KNodeAbortController()
+            var responseResult: WebResourceResult? = null
+            var requestError: Throwable? = null
+            var timedOut = false
+            val upperMethod = method.trim().uppercase().ifEmpty { "GET" }
+            val cachedHttp = if (upperMethod == "GET" || upperMethod == "HEAD") httpConditionalCache[resolved] else null
+            val requestHeaders = LinkedHashMap<String, String>(headers.size + 5).apply {
+                putAll(headers)
+                if (keys.none { it.equals("user-agent", ignoreCase = true) } && defaultUserAgent.isNotBlank()) {
+                    put("user-agent", defaultUserAgent)
                 }
-                val req = HttpRequest(
-                    url = resolved,
-                    method = httpMethod,
-                    headers = headers,
-                    bodyBytes = bodyBytes,
-                    timeoutMs = timeoutMs
-                )
-                val resp = try {
-                    withTimeoutOrNull(timeoutMs) {
-                        httpClient.execute(req)
+                if (keys.none { it.equals("accept-encoding", ignoreCase = true) }) {
+                    put("accept-encoding", "gzip, deflate")
+                }
+                val jarCookie = cookieJar.cookieHeaderForUrl(resolved)
+                if (jarCookie.isNotEmpty()) {
+                    val existingCookieKey = keys.firstOrNull { it.equals("cookie", ignoreCase = true) }
+                    val existingVal = existingCookieKey?.let { get(it) }?.trim().orEmpty()
+                    put(existingCookieKey ?: "cookie", if (existingVal.isEmpty()) jarCookie else "$existingVal; $jarCookie")
+                }
+                if (cachedHttp != null) {
+                    val hasIfNoneMatch = keys.any { it.equals("if-none-match", ignoreCase = true) }
+                    val hasIfModifiedSince = keys.any { it.equals("if-modified-since", ignoreCase = true) }
+                    if (!hasIfNoneMatch && !cachedHttp.etag.isNullOrBlank()) {
+                        put("if-none-match", cachedHttp.etag)
                     }
-                } catch (t: Throwable) {
-                    throw IllegalStateException("HTTP request failed for $resolved: ${t.message ?: t::class.simpleName}", t)
-                } ?: throw IllegalStateException("HTTP request timed out after ${timeoutMs}ms: $resolved")
-                val ct = resp.header("content-type") ?: DataUrlCodec.guessMimeType(resolved)
-                WebResourceResult(
-                    url = resp.url.ifBlank { resolved },
-                    status = resp.statusCode,
-                    statusText = resp.statusText.ifBlank { if (resp.isSuccessful) "OK" else "HTTP ${resp.statusCode}" },
-                    mimeType = ct,
-                    headers = resp.headers,
-                    bytes = resp.bodyBytes
-                )
+                    if (!hasIfModifiedSince && !cachedHttp.lastModified.isNullOrBlank()) {
+                        put("if-modified-since", cachedHttp.lastModified)
+                    }
+                }
             }
+
+            loop.withCurrent {
+                val timeoutHandle = loop.setTimeout(effectiveTimeoutMs) {
+                    timedOut = true
+                    abortController.abort(KNodeException("HTTP request timed out after ${effectiveTimeoutMs}ms", code = "ETIMEDOUT"))
+                    loop.stop(0)
+                }
+                val init = KNodeFetchRequestInit(
+                    method = upperMethod,
+                    headers = requestHeaders,
+                    body = bodyBytes?.let { KNodeBuffer.wrap(it) },
+                    redirect = "follow",
+                    signal = abortController.signal
+                )
+                KNode.fetch.fetch(resolved, init).thenCompose { resp ->
+                    resp.bytes().then { buf ->
+                        val headerMap = LinkedHashMap<String, String>()
+                        for ((k, v) in resp.headers.entries()) {
+                            headerMap[k.lowercase()] = v
+                        }
+                        val finalUrl = resp.url.ifBlank { resolved }
+                        headerMap["set-cookie"]?.let { sc ->
+                            cookieJar.storeFromSetCookieHeader(finalUrl, sc)
+                        }
+                        if (resp.status == 304 && cachedHttp != null) {
+                            http304Hits++
+                            val mergedHeaders = LinkedHashMap(cachedHttp.result.headers).apply {
+                                putAll(headerMap)
+                            }
+                            val nextEtag = headerMap["etag"] ?: cachedHttp.etag
+                            val nextLastMod = headerMap["last-modified"] ?: cachedHttp.lastModified
+                            val refreshed = cachedHttp.result.copy(headers = mergedHeaders)
+                            httpConditionalCache[resolved] = HttpCacheEntry(refreshed, nextEtag, nextLastMod)
+                            responseResult = refreshed
+                        } else {
+                            val ct = resp.headers.get("content-type") ?: DataUrlCodec.guessMimeType(resolved)
+                            val decodedBytes = decodeCompressedBytesIfNeeded(
+                                rawBytes = buf.toByteArray(),
+                                contentEncoding = headerMap["content-encoding"]
+                            )
+                            val fetched = WebResourceResult(
+                                url = finalUrl,
+                                status = resp.status,
+                                statusText = resp.statusText.ifBlank { if (resp.ok) "OK" else "HTTP ${resp.status}" },
+                                mimeType = ct,
+                                headers = headerMap,
+                                bytes = decodedBytes
+                            )
+                            val respEtag = headerMap["etag"]
+                            val respLastMod = headerMap["last-modified"]
+                            if (fetched.ok && (upperMethod == "GET" || upperMethod == "HEAD") &&
+                                (respEtag != null || respLastMod != null)
+                            ) {
+                                httpConditionalCache[resolved] = HttpCacheEntry(fetched, respEtag, respLastMod)
+                            }
+                            responseResult = fetched
+                        }
+                        timeoutHandle.cancel()
+                        loop.stop(0)
+                    }
+                }.catchError { err ->
+                    requestError = err
+                    timeoutHandle.cancel()
+                    loop.stop(0)
+                }
+            }
+            loop.run()
+            if (timedOut) {
+                throw IllegalStateException("HTTP request timed out after ${effectiveTimeoutMs}ms: $resolved")
+            }
+            requestError?.let { err ->
+                throw IllegalStateException("HTTP request failed for $resolved: ${err.message ?: err::class.simpleName}", err)
+            }
+            return responseResult ?: throw IllegalStateException("HTTP request completed without response: $resolved")
         }
 
         // Local file resolution (file:// URI or relative/local asset path)
@@ -247,11 +342,8 @@ class WebResourceLoader(
             return WebResourceResult(resolved, 403, "File Access Disallowed", "text/plain")
         }
 
-        val bytes = runBlocking {
-            withTimeoutOrNull(timeoutMs) {
-                if (fileSystem.exists(localPath)) fileSystem.readFile(localPath) else null
-            }
-        } ?: return WebResourceResult(resolved, 404, "Not Found", "text/plain")
+        val bytes = readLocalFileBytesOrNull(localPath)
+            ?: return WebResourceResult(resolved, 404, "Not Found", "text/plain")
 
         val mime = DataUrlCodec.guessMimeType(localPath)
         return WebResourceResult(
@@ -274,10 +366,45 @@ class WebResourceLoader(
             return null
         }
         val path = fileUrlToLocalPath(resolved)
-        val exists = runBlocking {
-            withTimeoutOrNull(3_000L) { fileSystem.exists(path) } ?: false
+        ensureKNodeIoProvidersRegistered()
+        val exists = try {
+            KNode.fs.existsSync(path)
+        } catch (_: Throwable) {
+            false
         }
         return if (exists) path else null
+    }
+
+    private fun readLocalFileBytesOrNull(localPath: String): ByteArray? {
+        ensureKNodeIoProvidersRegistered()
+        return try {
+            val fs = KNode.fs
+            if (!fs.existsSync(localPath)) return null
+            if (fs.statSync(localPath).isDirectory) return null
+            fs.readFileSync(localPath).toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decodeCompressedBytesIfNeeded(rawBytes: ByteArray, contentEncoding: String?): ByteArray {
+        val enc = contentEncoding?.trim()?.lowercase().orEmpty()
+        if (enc.isEmpty() || rawBytes.size < 2) return rawBytes
+        return try {
+            when {
+                enc.contains("gzip") && rawBytes[0] == 0x1f.toByte() && rawBytes[1] == 0x8b.toByte() ->
+                    KNode.zlib.gunzipSync(KNodeBuffer.wrap(rawBytes)).toByteArray()
+                enc.contains("deflate") && rawBytes[0] == 0x78.toByte() ->
+                    KNode.zlib.inflateSync(KNodeBuffer.wrap(rawBytes)).toByteArray()
+                else -> rawBytes
+            }
+        } catch (_: Throwable) {
+            rawBytes
+        }
+    }
+
+    private fun ensureKNodeIoProvidersRegistered() {
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
     }
 
     private fun fileUrlToLocalPath(urlOrPath: String): String {

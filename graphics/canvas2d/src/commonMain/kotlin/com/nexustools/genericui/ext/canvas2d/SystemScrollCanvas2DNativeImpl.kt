@@ -140,64 +140,15 @@ class SystemScrollCanvas2DNativeImpl(
     override fun hasClass(className: String): Boolean =
         className in classStr.split(Regex("\\s+"))
 
-    override fun setType(type: BootstrapType?) {}
-    override fun getType(): BootstrapType? = null
-    override fun setOutline(outline: Boolean) {}
-    override fun isOutline(): Boolean = false
-    override fun setSize(size: BootstrapSize?) {}
-    override fun getSize(): BootstrapSize? = null
-    override fun setBackgroundType(type: BootstrapType?) {}
-    override fun getBackgroundType(): BootstrapType? = null
-    override fun setTextColorType(type: BootstrapType?) {}
-    override fun getTextColorType(): BootstrapType? = null
-    override fun setBorderType(type: BootstrapType?) {}
-    override fun getBorderType(): BootstrapType? = null
-    override fun setTextAlignment(alignment: TextAlignment?) {}
-    override fun getTextAlignment(): TextAlignment? = null
-    override fun setFontWeight(weight: FontWeight?) {}
-    override fun getFontWeight(): FontWeight? = null
-    override fun setTextTransform(transform: TextTransform?) {}
-    override fun getTextTransform(): TextTransform? = null
-    override fun setTextOverflow(overflow: TextOverflow?) {}
-    override fun getTextOverflow(): TextOverflow? = null
-    override fun setBorderRadius(radius: BorderRadiusStyle?) {}
-    override fun getBorderRadius(): BorderRadiusStyle? = null
-    override fun setShadow(shadow: ShadowElevation?) {}
-    override fun getShadow(): ShadowElevation? = null
-    override fun setDisplay(display: DisplayMode?) {}
-    override fun getDisplay(): DisplayMode? = null
-    override fun setFlexDirection(direction: FlexDirection?) {}
-    override fun getFlexDirection(): FlexDirection? = null
-    override fun setFlexWrap(wrap: FlexWrap?) {}
-    override fun getFlexWrap(): FlexWrap? = null
-    override fun setJustifyContent(justify: JustifyContent?) {}
-    override fun getJustifyContent(): JustifyContent? = null
-    override fun setAlignItems(align: AlignItems?) {}
-    override fun getAlignItems(): AlignItems? = null
-    override fun setAlignSelf(align: AlignSelf?) {}
-    override fun getAlignSelf(): AlignSelf? = null
-    override fun setOverflow(overflow: OverflowBehavior?) {}
-    override fun getOverflow(): OverflowBehavior? = null
-    override fun setPosition(position: PositionMode?) {}
-    override fun getPosition(): PositionMode? = null
-    override fun setMarginAll(scale: SpacingScale?) {}
-    override fun getMarginAll(): SpacingScale? = null
-    override fun setPaddingAll(scale: SpacingScale?) {}
-    override fun getPaddingAll(): SpacingScale? = null
     override fun setVisible(visible: Boolean) { visibleFlag = visible }
     override fun isVisible(): Boolean = visibleFlag
     override fun setEnabled(enabled: Boolean) { enabledFlag = enabled }
     override fun isEnabled(): Boolean = enabledFlag
-    override fun setOpacity(opacity: Float) { opacityVal = opacity }
-    override fun getOpacity(): Float = opacityVal
     override fun setTooltipText(tooltip: String?) { tooltipVal = tooltip }
     override fun getTooltipText(): String? = tooltipVal
     override fun setAttribute(name: String, value: String?) {}
     override fun applyComputedStyle(style: ComputedStyle) {}
-    override fun setPreferredSize(size: Size?) { preferredSizeVal = size }
     override fun getBounds(): Rect = Rect(0, 0, viewportW, viewportH)
-    override fun setPadding(padding: EdgeInsets) {}
-    override fun setMargin(margin: EdgeInsets) {}
     override fun setOnClick(listener: (() -> Unit)?) {}
     override fun setOnDoubleClick(listener: (() -> Unit)?) {}
     override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) {}

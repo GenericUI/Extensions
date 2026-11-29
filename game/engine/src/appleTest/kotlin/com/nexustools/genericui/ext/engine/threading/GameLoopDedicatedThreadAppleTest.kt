@@ -7,14 +7,15 @@ import platform.darwin.DISPATCH_TIME_FOREVER
 import platform.darwin.dispatch_semaphore_create
 import platform.darwin.dispatch_semaphore_signal
 import platform.darwin.dispatch_semaphore_wait
-import kotlin.test.Test
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GameLoopDedicatedThreadAppleTest {
+@JestSuite
+val gameLoopDedicatedThreadAppleSuite: JestSuiteNode = jestSuite("GameLoopDedicatedThreadAppleTest") {
 
-    @Test
-    fun asyncTickRunsOnDedicatedGcdGameLogicQueue() {
+    it("asyncTickRunsOnDedicatedGcdGameLogicQueue") {
+
         val scene = GameScene("AppleThreadTest")
         var onDedicated = false
         var wasMainThread = true
@@ -33,8 +34,9 @@ class GameLoopDedicatedThreadAppleTest {
         }
         sem?.let { dispatch_semaphore_wait(it, DISPATCH_TIME_FOREVER) }
 
-        assertTrue(onDedicated)
-        assertFalse(wasMainThread)
-        assertTrue(scheduler.lastTickExecutedOnDedicatedThread)
+        expect(onDedicated).toBe(true)
+        expect(wasMainThread).toBe(false)
+        expect(scheduler.lastTickExecutedOnDedicatedThread).toBe(true)
+
     }
 }

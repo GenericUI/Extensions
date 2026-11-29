@@ -43,35 +43,9 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     override val componentClassPrefix: String = "video-player"
 
     private var classString: String = ""
-    private var bootstrapType: BootstrapType? = null
-    private var bootstrapOutline: Boolean = false
-    private var bootstrapSize: BootstrapSize? = null
-    private var backgroundType: BootstrapType? = null
-    private var textColorType: BootstrapType? = null
-    private var borderType: BootstrapType? = null
-    private var textAlignment: TextAlignment? = null
-    private var fontWeight: FontWeight? = null
-    private var textTransform: TextTransform? = null
-    private var textOverflow: TextOverflow? = null
-    private var borderRadiusStyle: BorderRadiusStyle? = null
-    private var shadowElevation: ShadowElevation? = null
-    private var displayMode: DisplayMode? = null
-    private var flexDirection: FlexDirection? = null
-    private var flexWrap: FlexWrap? = null
-    private var justifyContent: JustifyContent? = null
-    private var alignItems: AlignItems? = null
-    private var alignSelf: AlignSelf? = null
-    private var overflowBehavior: OverflowBehavior? = null
-    private var positionMode: PositionMode? = null
-    private var marginAllScale: SpacingScale? = null
-    private var paddingAllScale: SpacingScale? = null
     private var visibleFlag: Boolean = true
     private var enabledFlag: Boolean = true
-    private var opacityValue: Float = 1f
     private var tooltipValue: String? = null
-    private var preferredSizeValue: Size? = null
-    private var paddingInsets: EdgeInsets = EdgeInsets.ZERO
-    private var marginInsets: EdgeInsets = EdgeInsets.ZERO
     private var lastComputedStyle: ComputedStyle? = null
 
     override fun setClass(className: String) {
@@ -97,62 +71,13 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         return target.isNotEmpty() && classString.split(Regex("\\s+")).any { it == target }
     }
 
-    override fun setType(type: BootstrapType?) { bootstrapType = type }
-    override fun getType(): BootstrapType? = bootstrapType
-    override fun setOutline(outline: Boolean) { bootstrapOutline = outline }
-    override fun isOutline(): Boolean = bootstrapOutline
-    override fun setSize(size: BootstrapSize?) { bootstrapSize = size }
-    override fun getSize(): BootstrapSize? = bootstrapSize
-    override fun setBackgroundType(type: BootstrapType?) { backgroundType = type }
-    override fun getBackgroundType(): BootstrapType? = backgroundType
-    override fun setTextColorType(type: BootstrapType?) { textColorType = type }
-    override fun getTextColorType(): BootstrapType? = textColorType
-    override fun setBorderType(type: BootstrapType?) { borderType = type }
-    override fun getBorderType(): BootstrapType? = borderType
-    override fun setTextAlignment(alignment: TextAlignment?) { textAlignment = alignment }
-    override fun getTextAlignment(): TextAlignment? = textAlignment
-    override fun setFontWeight(weight: FontWeight?) { fontWeight = weight }
-    override fun getFontWeight(): FontWeight? = fontWeight
-    override fun setTextTransform(transform: TextTransform?) { textTransform = transform }
-    override fun getTextTransform(): TextTransform? = textTransform
-    override fun setTextOverflow(overflow: TextOverflow?) { textOverflow = overflow }
-    override fun getTextOverflow(): TextOverflow? = textOverflow
-    override fun setBorderRadius(radius: BorderRadiusStyle?) { borderRadiusStyle = radius }
-    override fun getBorderRadius(): BorderRadiusStyle? = borderRadiusStyle
-    override fun setShadow(shadow: ShadowElevation?) { shadowElevation = shadow }
-    override fun getShadow(): ShadowElevation? = shadowElevation
-    override fun setDisplay(display: DisplayMode?) { displayMode = display }
-    override fun getDisplay(): DisplayMode? = displayMode
-    override fun setFlexDirection(direction: FlexDirection?) { flexDirection = direction }
-    override fun getFlexDirection(): FlexDirection? = flexDirection
-    override fun setFlexWrap(wrap: FlexWrap?) { flexWrap = wrap }
-    override fun getFlexWrap(): FlexWrap? = flexWrap
-    override fun setJustifyContent(justify: JustifyContent?) { justifyContent = justify }
-    override fun getJustifyContent(): JustifyContent? = justifyContent
-    override fun setAlignItems(align: AlignItems?) { alignItems = align }
-    override fun getAlignItems(): AlignItems? = alignItems
-    override fun setAlignSelf(align: AlignSelf?) { alignSelf = align }
-    override fun getAlignSelf(): AlignSelf? = alignSelf
-    override fun setOverflow(overflow: OverflowBehavior?) { overflowBehavior = overflow }
-    override fun getOverflow(): OverflowBehavior? = overflowBehavior
-    override fun setPosition(position: PositionMode?) { positionMode = position }
-    override fun getPosition(): PositionMode? = positionMode
-    override fun setMarginAll(scale: SpacingScale?) { marginAllScale = scale }
-    override fun getMarginAll(): SpacingScale? = marginAllScale
-    override fun setPaddingAll(scale: SpacingScale?) { paddingAllScale = scale }
-    override fun getPaddingAll(): SpacingScale? = paddingAllScale
     override fun setVisible(visible: Boolean) { visibleFlag = visible }
     override fun isVisible(): Boolean = visibleFlag
     override fun setEnabled(enabled: Boolean) { enabledFlag = enabled }
     override fun isEnabled(): Boolean = enabledFlag
-    override fun setOpacity(opacity: Float) { opacityValue = opacity }
-    override fun getOpacity(): Float = opacityValue
     override fun setTooltipText(tooltip: String?) { tooltipValue = tooltip }
     override fun getTooltipText(): String? = tooltipValue
-    override fun setPreferredSize(size: Size?) { preferredSizeValue = size }
     override fun getBounds(): Rect = Rect(0, 0, naturalWidth, naturalHeight)
-    override fun setPadding(padding: EdgeInsets) { paddingInsets = padding }
-    override fun setMargin(margin: EdgeInsets) { marginInsets = margin }
     override fun applyComputedStyle(style: ComputedStyle) { lastComputedStyle = style }
     override fun setOnClick(listener: (() -> Unit)?) {}
     override fun setOnDoubleClick(listener: (() -> Unit)?) {}

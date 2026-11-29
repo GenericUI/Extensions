@@ -26,12 +26,12 @@ import com.nexustools.genericui.style.css.ComponentStyle
 inline fun <T : AbstractComponent> T.style(
     block: (@GenericUiDslMarker ComponentStyle).() -> Unit
 ): T {
-    getStyle().block()
+    style.block()
     return this
 }
 
 /**
- * Configures this component's Bootstrap 5 utility properties via [ComponentBootstrap] (`getBootstrap()`)
+ * Configures this component's Bootstrap 5 utility properties via [ComponentBootstrap] (`bootstrap`)
  * inside the `:extensions:dsl` builder.
  *
  * All Bootstrap enum utilities configured here are mapped to invisible enum classes on `:web`
@@ -41,7 +41,7 @@ inline fun <T : AbstractComponent> T.style(
 inline fun <T : AbstractComponent> T.bootstrap(
     block: (@GenericUiDslMarker ComponentBootstrap).() -> Unit
 ): T {
-    getBootstrap().block()
+    bootstrap.block()
     return this
 }
 
@@ -49,13 +49,9 @@ inline fun <T : AbstractComponent> T.bootstrap(
  * DSL scope helper inside `style { ... }` that marks every property assigned within [block] as `!important`.
  */
 inline fun ComponentStyle.important(
-    block: (@GenericUiDslMarker ComponentStyle).() -> Unit
+    crossinline block: (@GenericUiDslMarker ComponentStyle).() -> Unit
 ) {
-    val previous = isDefaultImportant()
-    setDefaultImportant(true)
-    try {
+    this.important(fun ComponentStyle.() {
         this.block()
-    } finally {
-        setDefaultImportant(previous)
-    }
+    })
 }

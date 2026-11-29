@@ -4,19 +4,18 @@ import com.nexustools.genericui.ext.webview.WebView
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewEngineType
 import com.nexustools.genericui.ext.webview.WebViewExtension
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AndroidNativeWebViewTest {
+@JestSuite
+val androidNativeWebViewSuite: JestSuiteNode = jestSuite("AndroidNativeWebViewTest") {
 
-    @Test
-    fun testAndroidNativeWebViewEngineAndViewHandle() {
+    it("testAndroidNativeWebViewEngineAndViewHandle") {
+
         AndroidWebViewExtensionProvider.install()
-        assertEquals(WebViewEngineType.ANDROID_WEBVIEW, WebViewExtension.activeEngineType)
-        assertFalse(WebViewExtension.activeEngineType.usesNjsJitRuntime)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.ANDROID_WEBVIEW)
+        expect(WebViewExtension.activeEngineType.usesNjsJitRuntime).toBe(false)
 
         val config = WebViewConfig(
             enableJavaScript = true,
@@ -25,45 +24,49 @@ class AndroidNativeWebViewTest {
             allowFileAccess = true
         )
         val impl = AndroidNativeWebViewImpl(config)
-        assertEquals("android.webkit.WebView", impl.nativeWidget.viewClassName)
-        assertEquals("true", impl.nativeWidget.attributes["javaScriptEnabled"])
-        assertEquals("true", impl.nativeWidget.attributes["domStorageEnabled"])
-        assertEquals("true", impl.nativeWidget.attributes["allowFileAccess"])
-        assertEquals("GenericUI-AndroidTest/1.0", impl.nativeWidget.attributes["userAgent"])
+        expect(impl.nativeWidget.viewClassName).toEqual("android.webkit.WebView")
+        expect(impl.nativeWidget.attributes["javaScriptEnabled"]).toEqual("true")
+        expect(impl.nativeWidget.attributes["domStorageEnabled"]).toEqual("true")
+        expect(impl.nativeWidget.attributes["allowFileAccess"]).toEqual("true")
+        expect(impl.nativeWidget.attributes["userAgent"]).toEqual("GenericUI-AndroidTest/1.0")
+
     }
 
-    @Test
-    fun testAndroidWebViewNavigationHistoryAndHtmlLoading() {
+
+    it("testAndroidWebViewNavigationHistoryAndHtmlLoading") {
+
         AndroidWebViewExtensionProvider.install()
         val impl = AndroidNativeWebViewImpl()
         val finishedPages = ArrayList<String>()
         impl.setOnPageFinished { finishedPages.add(it) }
 
         impl.loadUrl("https://android.example.com/home")
-        assertEquals("https://android.example.com/home", impl.getUrl())
-        assertEquals("https://android.example.com/home", impl.nativeWidget.attributes["url"])
-        assertFalse(impl.canGoBack())
+        expect(impl.getUrl()).toEqual("https://android.example.com/home")
+        expect(impl.nativeWidget.attributes["url"]).toEqual("https://android.example.com/home")
+        expect(impl.canGoBack()).toBe(false)
 
         impl.loadUrl("https://android.example.com/details")
-        assertEquals("https://android.example.com/details", impl.getUrl())
-        assertTrue(impl.canGoBack())
-        assertFalse(impl.canGoForward())
+        expect(impl.getUrl()).toEqual("https://android.example.com/details")
+        expect(impl.canGoBack()).toBe(true)
+        expect(impl.canGoForward()).toBe(false)
 
         impl.goBack()
-        assertEquals("https://android.example.com/home", impl.getUrl())
-        assertTrue(impl.canGoForward())
+        expect(impl.getUrl()).toEqual("https://android.example.com/home")
+        expect(impl.canGoForward()).toBe(true)
 
         impl.goForward()
-        assertEquals("https://android.example.com/details", impl.getUrl())
+        expect(impl.getUrl()).toEqual("https://android.example.com/details")
 
         impl.loadHtml("<html><body><h1>Android WebView</h1></body></html>", "https://android.example.com/local")
-        assertEquals("https://android.example.com/local", impl.getUrl())
-        assertTrue(impl.nativeWidget.attributes["html"]?.contains("Android WebView") == true)
-        assertEquals(5, finishedPages.size)
+        expect(impl.getUrl()).toEqual("https://android.example.com/local")
+        expect(impl.nativeWidget.attributes["html"]?.contains("Android WebView") == true).toBe(true)
+        expect(finishedPages.size).toEqual(5)
+
     }
 
-    @Test
-    fun testAndroidJavascriptInterfaceAndCommunicationFunctions() {
+
+    it("testAndroidJavascriptInterfaceAndCommunicationFunctions") {
+
         AndroidWebViewExtensionProvider.install()
         val impl = AndroidNativeWebViewImpl()
         val receivedMessages = ArrayList<String>()
@@ -74,22 +77,23 @@ class AndroidNativeWebViewTest {
         }
 
         // Direct @JavascriptInterface invocation
-        assertEquals("android:test-payload", impl.call("androidEcho", "test-payload"))
+        expect(impl.call("androidEcho", "test-payload")).toEqual("android:test-payload")
         impl.postMessage("from-js-interface")
-        assertTrue(receivedMessages.contains("from-js-interface"))
+        expect(receivedMessages.contains("from-js-interface")).toBe(true)
 
         // evaluateJavascript bridge invocation
         var evalOut: String? = null
         impl.evaluateJavascript("window.genericUi.call('androidEcho', 'via-eval')") { evalOut = it }
-        assertEquals("android:via-eval", evalOut)
+        expect(evalOut).toEqual("android:via-eval")
 
         val webView = WebView()
-        assertEquals(WebViewEngineType.ANDROID_WEBVIEW, webView.engineType)
+        expect(webView.engineType).toEqual(WebViewEngineType.ANDROID_WEBVIEW)
 
         // Verify disabled JS blocks evaluation
         val noJs = AndroidNativeWebViewImpl(WebViewConfig(enableJavaScript = false))
         var disabledOut: String? = "non-null"
         noJs.evaluateJavascript("1 + 1") { disabledOut = it }
-        assertNull(disabledOut)
+        expect(disabledOut).toBeNull()
+
     }
 }

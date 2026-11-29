@@ -56,21 +56,24 @@ abstract class AndroidAbstractCanvasImpl<C>(
 
     protected open fun onAfterVBlankFrame() {}
 
-    protected fun isMainLooperAvailable(): Boolean = runCatching {
+    protected fun isMainLooperAvailable(): Boolean = try {
         val looper = Looper.getMainLooper()
         looper != null && looper.thread != null
-    }.getOrDefault(false)
+    } catch (_: Throwable) {
+        false
+    }
 
     protected fun runOnMainThread(block: () -> Unit) {
-        val looper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
-        val thread = runCatching { looper.thread }.getOrNull() ?: return
+        val looper = try { Looper.getMainLooper() } catch (_: Throwable) { null } ?: return
+        val thread = try { looper.thread } catch (_: Throwable) { null } ?: return
         if (Thread.currentThread() === thread) {
-            runCatching { block() }
+            try { block() } catch (_: Throwable) {}
         } else {
-            runCatching {
+            try {
                 Handler(looper).post {
-                    runCatching { block() }
+                    try { block() } catch (_: Throwable) {}
                 }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -79,8 +82,8 @@ abstract class AndroidAbstractCanvasImpl<C>(
         if (!isMainLooperAvailable()) return
         runOnMainThread {
             if (!vblankLoopActive) return@runOnMainThread
-            runCatching {
-                val looper = Looper.getMainLooper() ?: return@runCatching
+            try {
+                val looper = Looper.getMainLooper() ?: return@runOnMainThread
                 val handler = Handler(looper)
                 if (IS_ROBOLECTRIC) {
                     val runnable = robolectricFrameRunnable ?: object : Runnable {
@@ -90,13 +93,16 @@ abstract class AndroidAbstractCanvasImpl<C>(
                             vblankCallback?.invoke(timestampMs)
                             onAfterVBlankFrame()
                             if (vblankLoopActive) {
-                                runCatching { handler.postDelayed(this, 16L) }
+                                try {
+                                    handler.postDelayed(this, 16L)
+                                } catch (_: Throwable) {
+                                }
                             }
                         }
                     }.also { robolectricFrameRunnable = it }
                     handler.removeCallbacks(runnable)
                     handler.postDelayed(runnable, 16L)
-                    return@runCatching
+                    return@runOnMainThread
                 }
                 val cb = choreographerCallback ?: Choreographer.FrameCallback { frameTimeNanos ->
                     if (!vblankLoopActive) return@FrameCallback
@@ -104,13 +110,15 @@ abstract class AndroidAbstractCanvasImpl<C>(
                     vblankCallback?.invoke(timestampMs)
                     onAfterVBlankFrame()
                     if (vblankLoopActive) {
-                        runCatching {
+                        try {
                             Choreographer.getInstance().postFrameCallback(choreographerCallback)
+                        } catch (_: Throwable) {
                         }
                     }
                 }.also { choreographerCallback = it }
                 Choreographer.getInstance().removeFrameCallback(cb)
                 Choreographer.getInstance().postFrameCallback(cb)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -124,7 +132,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
             return
         }
         runOnMainThread {
-            runCatching {
+            try {
                 if (runnable != null) {
                     Looper.getMainLooper()?.let { Handler(it).removeCallbacks(runnable) }
                 }
@@ -132,6 +140,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
                 if (cb != null) {
                     Choreographer.getInstance().removeFrameCallback(cb)
                 }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -146,7 +155,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
         val h = getSurfaceHeight().coerceAtLeast(1)
         val view = nativeWidget.androidView
         if (view != null) {
-            val captured = runCatching {
+            val captured = try {
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 try {
                     val canvas = Canvas(bmp)
@@ -174,7 +183,9 @@ abstract class AndroidAbstractCanvasImpl<C>(
                 } finally {
                     bmp.recycle()
                 }
-            }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
             if (captured != null) return captured
         }
         return ByteArray(w * h * 4)
@@ -196,9 +207,11 @@ abstract class AndroidAbstractCanvasImpl<C>(
     }
 
     companion object {
-        private val IS_ROBOLECTRIC: Boolean = runCatching {
+        private val IS_ROBOLECTRIC: Boolean = try {
             Class.forName("org.robolectric.Robolectric")
             true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

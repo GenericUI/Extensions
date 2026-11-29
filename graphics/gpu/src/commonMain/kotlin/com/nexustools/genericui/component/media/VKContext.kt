@@ -4,7 +4,7 @@ import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 
 /**
- * Typed WebGPU / Vulkan rendering context interface.
+ * Typed WebGPU / Vulkan rendering and compute context interface.
  */
 interface VKContext : GpuRenderContext {
     override val backendType: GpuBackendType
@@ -57,4 +57,77 @@ interface VKContext : GpuRenderContext {
 
     fun readPixels(x: Int, y: Int, width: Int, height: Int): ByteArray
     fun waitIdle()
+
+    fun createComputePipeline(descriptor: VKComputePipelineDescriptor): VKComputePipeline {
+        throw IllegalStateException("Compute pipelines are not supported on ${contextInfo.backend}")
+    }
+
+    fun destroyComputePipeline(pipeline: VKComputePipeline) {}
+
+    fun beginComputePass(label: String? = null) {
+        throw IllegalStateException("Compute passes are not supported on ${contextInfo.backend}")
+    }
+
+    fun bindComputePipeline(pipeline: VKComputePipeline) {
+        throw IllegalStateException("Compute pipelines are not supported on ${contextInfo.backend}")
+    }
+
+    fun bindComputeGroup(groupIndex: Int, bindGroup: VKBindGroup, dynamicOffsets: IntArray = IntArray(0)) {
+        throw IllegalStateException("Compute bind groups are not supported on ${contextInfo.backend}")
+    }
+
+    fun pushComputeConstants(offsetBytes: Int, data: ByteArray) {
+        throw IllegalStateException("Compute push constants are not supported on ${contextInfo.backend}")
+    }
+
+    fun dispatchCompute(groupCountX: Int, groupCountY: Int = 1, groupCountZ: Int = 1) {
+        throw IllegalStateException("Compute dispatch is not supported on ${contextInfo.backend}")
+    }
+
+    fun dispatchComputeIndirect(indirectBuffer: VKBuffer, offsetBytes: Long = 0L) {
+        throw IllegalStateException("Indirect compute dispatch is not supported on ${contextInfo.backend}")
+    }
+
+    fun computeMemoryBarrier(scope: VKMemoryBarrierScope = VKMemoryBarrierScope.SHADER_WRITE_TO_SHADER_READ) {}
+
+    fun endComputePass() {}
+
+    fun copyBuffer(src: VKBuffer, srcOffset: Long, dst: VKBuffer, dstOffset: Long, byteLength: Long) {
+        throw IllegalStateException("Buffer copy is not supported on ${contextInfo.backend}")
+    }
+
+    fun fillBuffer(dst: VKBuffer, dstOffset: Long, byteLength: Long, uint32Pattern: Int) {
+        throw IllegalStateException("Buffer fill is not supported on ${contextInfo.backend}")
+    }
+
+    fun readBufferBytes(buffer: VKBuffer, offsetBytes: Long = 0L, byteLength: Int): ByteArray {
+        throw IllegalStateException("Buffer readback is not supported on ${contextInfo.backend}")
+    }
+
+    fun readBufferFloats(buffer: VKBuffer, offsetBytes: Long = 0L, floatCount: Int): FloatArray {
+        val bytes = readBufferBytes(buffer, offsetBytes, floatCount * 4)
+        return FloatArray(floatCount) { i ->
+            val o = i * 4
+            val bits = (bytes[o].toInt() and 0xFF) or
+                ((bytes[o + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[o + 2].toInt() and 0xFF) shl 16) or
+                ((bytes[o + 3].toInt() and 0xFF) shl 24)
+            Float.fromBits(bits)
+        }
+    }
+
+    fun readBufferInts(buffer: VKBuffer, offsetBytes: Long = 0L, intCount: Int): IntArray {
+        val bytes = readBufferBytes(buffer, offsetBytes, intCount * 4)
+        return IntArray(intCount) { i ->
+            val o = i * 4
+            (bytes[o].toInt() and 0xFF) or
+                ((bytes[o + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[o + 2].toInt() and 0xFF) shl 16) or
+                ((bytes[o + 3].toInt() and 0xFF) shl 24)
+        }
+    }
+
+    fun flushAndWaitCompute() {
+        waitIdle()
+    }
 }

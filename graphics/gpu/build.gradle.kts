@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -62,14 +63,14 @@ kotlin {
             dependencies {
                 api(project(":desktop"))
                 implementation(libs.kotlinx.coroutinesSwing)
-                compileOnly(libs.lwjgl.core)
+                implementation(libs.lwjgl.core)
                 compileOnly(libs.lwjgl.jawt)
                 compileOnly(libs.lwjgl.egl)
                 compileOnly(libs.lwjgl.opengles)
                 compileOnly(libs.lwjgl.opengl)
-                compileOnly(libs.lwjgl.vulkan)
-                compileOnly(libs.lwjgl.shaderc)
-                compileOnly(libs.lwjgl.vma)
+                implementation(libs.lwjgl.vulkan)
+                implementation(libs.lwjgl.shaderc)
+                implementation(libs.lwjgl.vma)
             }
         }
 
@@ -151,15 +152,52 @@ kotlin {
 
         val commonTest by getting {
             dependencies {
-                implementation(libs.kotlin.test)
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
             }
         }
 
         val jvmTest by getting {
             dependsOn(commonTest)
             dependencies {
-                implementation(libs.kotlin.testJunit)
+                val lwjglVersion = libs.versions.lwjgl.get()
+                val lwjglNatives = listOf(
+                    "natives-windows",
+                    "natives-linux",
+                    "natives-linux-arm64",
+                    "natives-macos-arm64"
+                )
+                for (classifier in lwjglNatives) {
+                    runtimeOnly("org.lwjgl:lwjgl:$lwjglVersion:$classifier")
+                    runtimeOnly("org.lwjgl:lwjgl-shaderc:$lwjglVersion:$classifier")
+                    runtimeOnly("org.lwjgl:lwjgl-vma:$lwjglVersion:$classifier")
+                }
+                runtimeOnly("org.lwjgl:lwjgl-vulkan:$lwjglVersion:natives-macos-arm64")
             }
+        }
+
+        val nativeDesktopTest = maybeCreate("nativeDesktopTest").apply {
+            dependsOn(commonTest)
+        }
+        val mingwTest = maybeCreate("mingwTest").apply {
+            dependsOn(nativeDesktopTest)
+        }
+        val mingwX64Test by getting {
+            dependsOn(mingwTest)
+        }
+        val linuxTest = maybeCreate("linuxTest").apply {
+            dependsOn(nativeDesktopTest)
+        }
+        val linuxX64Test by getting {
+            dependsOn(linuxTest)
+        }
+        val linuxArm64Test by getting {
+            dependsOn(linuxTest)
+        }
+        val macosTest = maybeCreate("macosTest").apply {
+            dependsOn(nativeDesktopTest)
+        }
+        val macosArm64Test by getting {
+            dependsOn(macosTest)
         }
 
         val webTest = maybeCreate("webTest").apply {

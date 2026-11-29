@@ -30,7 +30,7 @@ internal class CubicBezierSchemaFieldController(
     init {
         val labels = listOf("X1", "Y1", "X2", "Y2")
         val row = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
         }
         for (i in 0 until 4) {
             val isX = (i == 0 || i == 2)

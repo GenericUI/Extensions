@@ -3,10 +3,12 @@ package com.nexustools.genericui.ext.engine.ui
 import com.nexustools.genericui.component.layout.Container
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.ext.engine.GameEngineExtension
 import com.nexustools.genericui.ext.engine.scene.GameScene
 import com.nexustools.genericui.ext.engine.scene.SceneEntity
 import com.nexustools.genericui.ext.engine.threading.GameLoopScheduler
+import kotlin.math.roundToInt
 
 /**
  * Pure-UI host mounting a [GameScene] onto a GenericUI [Container] / [Window] with zero canvas
@@ -43,8 +45,8 @@ class UiStageHost(
         component: AbstractComponent,
         x: Float = 0f,
         y: Float = 0f,
-        widthPx: Int? = component.widthPx,
-        heightPx: Int? = component.heightPx
+        widthPx: Int? = component.style.width?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt(),
+        heightPx: Int? = component.style.height?.takeIf { it.unit == CssUnit.PX }?.value?.roundToInt()
     ): SceneEntity {
         if (component.parent !== rootContainer) {
             rootContainer.addChild(component)

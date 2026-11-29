@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.ext.ipc.IpcChannelAddress
+import com.nexustools.knode.ipc.IpcChannelAddress
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader

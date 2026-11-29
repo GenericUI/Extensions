@@ -19,6 +19,7 @@ import com.nexustools.njs.runtime.JSNumber
 import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.JSString
 import com.nexustools.njs.runtime.Null
+import com.nexustools.njs.runtime.Or
 import com.nexustools.njs.runtime.RegEx
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Symbol
@@ -47,6 +48,7 @@ object NjsEs6Polyfills {
         installPromiseExtensions(global)
         installUriFunctions(global)
         installMapAndSet(global)
+        installWeakCollectionsProxyAndReflect(global)
         installArrayBufferAndTypedArrayHelpers(global)
         installStructuredCloneAndMicrotask(global, scheduler)
     }
@@ -993,7 +995,330 @@ object NjsEs6Polyfills {
         })
     }
 
+    private fun isPrimitiveJsValue(v: BaseObject?): Boolean =
+        v == null || v === Undefined || v === Null || v is JSBoolean.Instance || v is JSNumber.Instance || v is JSString.Instance
+
+    private fun installWeakCollectionsProxyAndReflect(global: Global) {
+        // WeakMap
+        val weakMapCtor = object : AbstractFunction(global) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val entries = ArrayList<Pair<BaseObject, BaseObject>>()
+                val inst = GenericObject(this, global)
+                fun findIdx(key: BaseObject?): Int {
+                    if (isPrimitiveJsValue(key)) return -1
+                    for (i in entries.indices) {
+                        if (entries[i].first === key) return i
+                    }
+                    return -1
+                }
+                inst.setHidden("set", fn(global, "set") { _, args ->
+                    val k = args.getOrNull(0)
+                    if (isPrimitiveJsValue(k)) {
+                        throw JSError.JavaException("TypeError", "Invalid value used as weak map key")
+                    }
+                    val v = args.getOrNull(1) ?: Undefined
+                    val idx = findIdx(k)
+                    if (idx >= 0) entries[idx] = entries[idx].first to v else entries.add(k!! to v)
+                    inst
+                })
+                inst.setHidden("get", fn(global, "get") { _, args ->
+                    val idx = findIdx(args.getOrNull(0))
+                    if (idx >= 0) entries[idx].second else Undefined
+                })
+                inst.setHidden("has", fn(global, "has") { _, args ->
+                    global.wrap(findIdx(args.getOrNull(0)) >= 0)
+                })
+                inst.setHidden("delete", fn(global, "delete") { _, args ->
+                    val idx = findIdx(args.getOrNull(0))
+                    if (idx >= 0) {
+                        entries.removeAt(idx)
+                        global.wrap(true)
+                    } else global.wrap(false)
+                })
+                val initArg = params.getOrNull(0)
+                if (initArg != null && initArg !== Undefined && initArg !== Null) {
+                    val len = initArg.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                    val setFn = inst.get("set") as BaseFunction
+                    for (i in 0 until len) {
+                        val pair = initArg.get(i)
+                        setFn.call(inst, pair.get(0), pair.get(1))
+                    }
+                }
+                return inst
+            }
+            override fun name(): String = "WeakMap"
+        }
+        global.setHidden("WeakMap", weakMapCtor)
+
+        // WeakSet
+        val weakSetCtor = object : AbstractFunction(global) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val items = ArrayList<BaseObject>()
+                val inst = GenericObject(this, global)
+                fun findIdx(v: BaseObject?): Int {
+                    if (isPrimitiveJsValue(v)) return -1
+                    for (i in items.indices) {
+                        if (items[i] === v) return i
+                    }
+                    return -1
+                }
+                inst.setHidden("add", fn(global, "add") { _, args ->
+                    val v = args.getOrNull(0)
+                    if (isPrimitiveJsValue(v)) {
+                        throw JSError.JavaException("TypeError", "Invalid value used in weak set")
+                    }
+                    if (findIdx(v) < 0) items.add(v!!)
+                    inst
+                })
+                inst.setHidden("has", fn(global, "has") { _, args ->
+                    global.wrap(findIdx(args.getOrNull(0)) >= 0)
+                })
+                inst.setHidden("delete", fn(global, "delete") { _, args ->
+                    val idx = findIdx(args.getOrNull(0))
+                    if (idx >= 0) {
+                        items.removeAt(idx)
+                        global.wrap(true)
+                    } else global.wrap(false)
+                })
+                val initArg = params.getOrNull(0)
+                if (initArg != null && initArg !== Undefined && initArg !== Null) {
+                    val len = initArg.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                    val addFn = inst.get("add") as BaseFunction
+                    for (i in 0 until len) {
+                        addFn.call(inst, initArg.get(i))
+                    }
+                }
+                return inst
+            }
+            override fun name(): String = "WeakSet"
+        }
+        global.setHidden("WeakSet", weakSetCtor)
+
+        // Reflect
+        val reflectObj = GenericObject(global).apply {
+            setHidden("get", fn(global, "get") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.get called on non-object")
+                val prop = args.getOrNull(1)?.toString().orEmpty()
+                val receiver = args.getOrNull(2)?.takeIf { it !== Undefined } ?: target
+                target.get(prop, receiver, Scopable.OR_NULL) ?: Undefined
+            })
+            setHidden("set", fn(global, "set") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.set called on non-object")
+                val prop = args.getOrNull(1)?.toString().orEmpty()
+                val value = args.getOrNull(2) ?: Undefined
+                val receiver = args.getOrNull(3)?.takeIf { it !== Undefined } ?: target
+                target.set(prop, value, receiver)
+                global.wrap(true)
+            })
+            setHidden("has", fn(global, "has") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.has called on non-object")
+                val prop = args.getOrNull(1)?.toString().orEmpty()
+                global.wrap(target.hasOwnProperty(prop) || target.get(prop, Scopable.OR_NULL) !== null)
+            })
+            setHidden("deleteProperty", fn(global, "deleteProperty") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.deleteProperty called on non-object")
+                val prop = args.getOrNull(1)?.toString().orEmpty()
+                global.wrap(target.deleteProperty(prop))
+            })
+            setHidden("apply", fn(global, "apply") { _, args ->
+                val targetFn = args.getOrNull(0) as? BaseFunction
+                    ?: throw JSError.JavaException("TypeError", "Reflect.apply target is not callable")
+                val thisArg = args.getOrNull(1) ?: Undefined
+                val argList = args.getOrNull(2)
+                val len = if (argList != null && argList !== Undefined && argList !== Null) {
+                    argList.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                } else 0
+                val callArgs = Array<BaseObject>(len) { i -> argList!!.get(i) }
+                targetFn.call(thisArg, *callArgs)
+            })
+            setHidden("construct", fn(global, "construct") { _, args ->
+                val targetCtor = args.getOrNull(0) as? BaseFunction
+                    ?: throw JSError.JavaException("TypeError", "Reflect.construct target is not a constructor")
+                val argList = args.getOrNull(1)
+                val len = if (argList != null && argList !== Undefined && argList !== Null) {
+                    argList.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                } else 0
+                val callArgs = Array<BaseObject>(len) { i -> argList!!.get(i) }
+                targetCtor.construct(*callArgs)
+            })
+            setHidden("ownKeys", fn(global, "ownKeys") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.ownKeys called on non-object")
+                GenericArray(global, global.Array, target.keys().map { global.wrap(it) as BaseObject? }.toTypedArray())
+            })
+            setHidden("getPrototypeOf", fn(global, "getPrototypeOf") { _, args ->
+                val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.getPrototypeOf called on non-object")
+                target.prototypeOf() ?: Null
+            })
+            setHidden("setPrototypeOf", fn(global, "setPrototypeOf") { _, args ->
+                val target = args.getOrNull(0) as? GenericObject ?: return@fn global.wrap(false)
+                val proto = args.getOrNull(1)?.takeIf { it !== Null && it !== Undefined }
+                target.setPrototypeOf(proto)
+                global.wrap(true)
+            })
+            setHidden("defineProperty", fn(global, "defineProperty") { _, args ->
+                val target = args.getOrNull(0) ?: return@fn global.wrap(false)
+                val objDefineProp = global.Object.get("defineProperty", Scopable.OR_NULL) as? BaseFunction
+                if (objDefineProp != null) {
+                    objDefineProp.call(global.Object, target, args.getOrNull(1) ?: Undefined, args.getOrNull(2) ?: Undefined)
+                    global.wrap(true)
+                } else {
+                    global.wrap(false)
+                }
+            })
+        }
+        global.setHidden("Reflect", reflectObj)
+
+        // Proxy
+        fun createProxyInstance(target: BaseObject, handler: BaseObject, revokedFlag: () -> Boolean): BaseObject {
+            fun checkNotRevoked() {
+                if (revokedFlag()) throw JSError.JavaException("TypeError", "Cannot perform operation on a revoked Proxy")
+            }
+            if (target is BaseFunction) {
+                return object : AbstractFunction(global) {
+                    override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
+                        checkNotRevoked()
+                        val trap = handler.get("apply", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) {
+                            val argsArr = GenericArray(global, global.Array, params.map { it as BaseObject? }.toTypedArray())
+                            return trap.call(handler, target, _this, argsArr)
+                        }
+                        return target.call(_this, *params)
+                    }
+                    override fun construct(vararg params: BaseObject): BaseObject {
+                        checkNotRevoked()
+                        val trap = handler.get("construct", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) {
+                            val argsArr = GenericArray(global, global.Array, params.map { it as BaseObject? }.toTypedArray())
+                            return trap.call(handler, target, argsArr, this)
+                        }
+                        return target.construct(*params)
+                    }
+                    override fun get(key: String, _this: BaseObject, or: Or<out BaseObject?>): BaseObject? {
+                        checkNotRevoked()
+                        val trap = handler.get("get", Scopable.OR_NULL) as? BaseFunction
+                        return if (trap != null) trap.call(handler, target, global.wrap(key), _this) else target.get(key, _this, or)
+                    }
+                    override fun set(key: String, value: BaseObject, _this: BaseObject, or: Or<Unit>) {
+                        checkNotRevoked()
+                        val trap = handler.get("set", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) trap.call(handler, target, global.wrap(key), value, _this)
+                        else target.set(key, value, _this, or)
+                    }
+                    override fun name(): String = target.name()
+                }
+            }
+            return object : GenericObject(global) {
+                override fun get(key: String, _this: BaseObject, or: Or<out BaseObject?>): BaseObject? {
+                    checkNotRevoked()
+                    val trap = handler.get("get", Scopable.OR_NULL) as? BaseFunction
+                    return if (trap != null) trap.call(handler, target, global.wrap(key), _this) else target.get(key, _this, or)
+                }
+                override fun set(key: String, value: BaseObject, _this: BaseObject, or: Or<Unit>) {
+                    checkNotRevoked()
+                    val trap = handler.get("set", Scopable.OR_NULL) as? BaseFunction
+                    if (trap != null) trap.call(handler, target, global.wrap(key), value, _this)
+                    else target.set(key, value, _this, or)
+                }
+                override fun deleteProperty(key: String): Boolean {
+                    checkNotRevoked()
+                    val trap = handler.get("deleteProperty", Scopable.OR_NULL) as? BaseFunction
+                    return if (trap != null) trap.call(handler, target, global.wrap(key)).toBool() else target.deleteProperty(key)
+                }
+                override fun hasOwnProperty(key: String): Boolean {
+                    checkNotRevoked()
+                    val trap = handler.get("has", Scopable.OR_NULL) as? BaseFunction
+                    return if (trap != null) trap.call(handler, target, global.wrap(key)).toBool() else target.hasOwnProperty(key)
+                }
+                override fun keys(): Set<String> {
+                    checkNotRevoked()
+                    val trap = handler.get("ownKeys", Scopable.OR_NULL) as? BaseFunction
+                    if (trap != null) {
+                        val arr = trap.call(handler, target)
+                        val len = arr.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                        val out = LinkedHashSet<String>(len)
+                        for (i in 0 until len) out.add(arr.get(i).toString())
+                        return out
+                    }
+                    return target.keys()
+                }
+            }
+        }
+        val proxyCtor = object : AbstractFunction(global) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Constructor Proxy requires 'new'")
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val target = params.getOrNull(0)
+                    ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as target")
+                val handler = params.getOrNull(1)
+                    ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as handler")
+                if (isPrimitiveJsValue(target) || isPrimitiveJsValue(handler)) {
+                    throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as target or handler")
+                }
+                return createProxyInstance(target, handler) { false }
+            }
+            override fun name(): String = "Proxy"
+        }
+        proxyCtor.setHidden("revocable", fn(global, "revocable") { _, args ->
+            val target = args.getOrNull(0)
+                ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as target")
+            val handler = args.getOrNull(1)
+                ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as handler")
+            var revoked = false
+            val proxy = createProxyInstance(target, handler) { revoked }
+            GenericObject(global).apply {
+                set("proxy", proxy)
+                setHidden("revoke", fn(global, "revoke") { _, _ -> revoked = true; Undefined })
+            }
+        })
+        global.setHidden("Proxy", proxyCtor)
+    }
+
     private fun installStructuredCloneAndMicrotask(global: Global, scheduler: NjsEventScheduler) {
+        global.setHidden("__njsToArray", fn(global, "__njsToArray") { _, params ->
+            val iterable = params.getOrNull(0) ?: return@fn GenericArray(global)
+            if (iterable === Undefined || iterable === Null) return@fn GenericArray(global)
+            if (iterable is GenericArray) return@fn iterable
+            if (iterable is AbstractArray<*>) {
+                val len = iterable.length()
+                val items = arrayOfNulls<BaseObject>(len)
+                for (i in 0 until len) items[i] = iterable.get(i)
+                return@fn GenericArray(global, global.Array, items)
+            }
+            if (iterable is JSString.Instance) {
+                val str = iterable.string
+                val items = arrayOfNulls<BaseObject>(str.length)
+                for (i in str.indices) items[i] = global.wrap(str[i].toString())
+                return@fn GenericArray(global, global.Array, items)
+            }
+            val iterSym = global.Symbol.iteratorSymbol
+            val iterMethod = (iterable as? GenericObject)?.get(iterSym) as? BaseFunction
+            if (iterMethod != null) {
+                val iterator = iterMethod.call(iterable)
+                val nextFn = iterator.get("next", Scopable.OR_NULL) as? BaseFunction
+                if (nextFn != null) {
+                    val out = ArrayList<BaseObject>()
+                    var guard = 0
+                    while (guard++ < 1_000_000) {
+                        val step = nextFn.call(iterator)
+                        if (step.get("done", Scopable.OR_NULL)?.toBool() == true) break
+                        out.add(step.get("value", Scopable.OR_NULL) ?: Undefined)
+                    }
+                    return@fn GenericArray(global, global.Array, out.toTypedArray())
+                }
+            }
+            val valuesFn = iterable.get("values", Scopable.OR_NULL) as? BaseFunction
+            if (valuesFn != null) {
+                val vals = valuesFn.call(iterable)
+                if (vals is GenericArray) return@fn vals
+            }
+            val lenObj = iterable.get("length", Scopable.OR_NULL)
+            val len = if (lenObj is JSNumber.Instance) lenObj.value.toInt().coerceAtLeast(0) else 0
+            val out = arrayOfNulls<BaseObject>(len)
+            for (i in 0 until len) out[i] = iterable.get(i)
+            GenericArray(global, global.Array, out)
+        })
         global.setHidden("queueMicrotask", fn(global, "queueMicrotask") { _, params ->
             val cb = params.getOrNull(0) as? BaseFunction
             if (cb != null) scheduler.queueMicrotask { cb.call(Undefined) }

@@ -1,7 +1,20 @@
 package com.nexustools.genericui.ext.gpu
 
 import com.nexustools.genericui.component.media.GLContext
+import com.nexustools.genericui.component.media.GpuShaderStageSource
+import com.nexustools.genericui.component.media.VKBindGroupDescriptor
+import com.nexustools.genericui.component.media.VKBindGroupEntry
+import com.nexustools.genericui.component.media.VKBindingLayout
+import com.nexustools.genericui.component.media.VKBindingType
+import com.nexustools.genericui.component.media.VKBuffer
+import com.nexustools.genericui.component.media.VKBufferDescriptor
+import com.nexustools.genericui.component.media.VKBufferUsage
+import com.nexustools.genericui.component.media.VKComputeCapabilities
+import com.nexustools.genericui.component.media.VKComputePipeline
+import com.nexustools.genericui.component.media.VKComputePipelineDescriptor
 import com.nexustools.genericui.component.media.VKContext
+import com.nexustools.genericui.component.media.VKShaderModule
+import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 
@@ -134,12 +147,21 @@ object GpuDevice {
         override val backendType: GpuBackendType = type
         override val deviceName: String = name
         override val apiVersion: String = version
-        override val vkContext: VKContext? = null
+        private val softwareVk = SoftwareVulkanComputeContext(deviceName = name)
+        override val vkContext: VKContext? = if (type == GpuBackendType.VULKAN) softwareVk else null
         override val glContext: GLContext? = null
+
+        override val graphicsExecutionMode: GpuExecutionMode = GpuExecutionMode.SOFTWARE
+        override val computeExecutionMode: GpuExecutionMode =
+            if (type == GpuBackendType.VULKAN) GpuExecutionMode.SOFTWARE else GpuExecutionMode.UNAVAILABLE
+        override val computeCapabilities: VKComputeCapabilities =
+            if (type == GpuBackendType.VULKAN) softwareVk.contextInfo.computeCapabilities else VKComputeCapabilities()
 
         private var nextHandle = 1L
         private val textures = mutableMapOf<Long, ImageBuffer>()
-        private val buffers = mutableMapOf<Long, FloatArray>()
+        private val vkBuffers = mutableMapOf<Long, VKBuffer>()
+        private val vkShaders = mutableMapOf<Long, VKShaderModule>()
+        private val vkPipelines = mutableMapOf<String, VKComputePipeline>()
 
         override fun uploadTexture(imageBuffer: ImageBuffer): GpuTexture {
             val id = nextHandle++
@@ -177,17 +199,23 @@ object GpuDevice {
         }
 
         override fun createBuffer(sizeBytes: Long, usage: GpuBufferUsage): GpuBuffer {
-            val id = nextHandle++
-            buffers[id] = FloatArray((sizeBytes / 4L).toInt().coerceAtLeast(1))
-            return GpuBuffer(id, sizeBytes, usage, backendType)
+            val vkBuf = softwareVk.createBuffer(
+                VKBufferDescriptor(
+                    sizeBytes = sizeBytes,
+                    usage = setOf(VKBufferUsage.STORAGE, VKBufferUsage.UNIFORM, VKBufferUsage.COPY_SRC, VKBufferUsage.COPY_DST)
+                )
+            )
+            vkBuffers[vkBuf.id] = vkBuf
+            return GpuBuffer(vkBuf.id, sizeBytes, usage, backendType)
         }
 
         override fun uploadBufferFloats(buffer: GpuBuffer, data: FloatArray) {
-            buffers[buffer.id] = data.copyOf()
+            val vkBuf = vkBuffers[buffer.id] ?: return
+            softwareVk.writeBuffer(vkBuf, data)
         }
 
         override fun destroyBuffer(buffer: GpuBuffer) {
-            buffers.remove(buffer.id)
+            vkBuffers.remove(buffer.id)?.let { softwareVk.destroyBuffer(it) }
         }
 
         override fun compileComputeOrFragmentKernel(
@@ -201,7 +229,11 @@ object GpuDevice {
             backendType = backendType
         )
 
-        override fun destroyShaderProgram(program: GpuShaderProgram) {}
+        override fun destroyShaderProgram(program: GpuShaderProgram) {
+            if (program.vulkanModuleHandle != 0L) {
+                vkShaders.remove(program.vulkanModuleHandle)?.let { softwareVk.destroyShaderModule(it) }
+            }
+        }
 
         override fun dispatchImageKernel(
             program: GpuShaderProgram,
@@ -213,6 +245,94 @@ object GpuDevice {
             if (firstInput != null) {
                 textures[output.id] = firstInput.copy()
             }
+        }
+
+        override fun createComputeProgram(
+            spirvBytes: ByteArray,
+            entryPoint: String,
+            label: String?
+        ): GpuShaderProgram {
+            val module = softwareVk.createShaderModule(
+                GpuShaderStageSource(
+                    stage = ShaderType.COMPUTE,
+                    spirvBytes = spirvBytes
+                )
+            )
+            vkShaders[module.id] = module
+            return GpuShaderProgram(
+                id = nextHandle++,
+                vulkanGlsl450Source = label ?: "",
+                gles300ShaderSource = "",
+                stage = GpuShaderStage.COMPUTE,
+                backendType = backendType,
+                vulkanModuleHandle = module.id
+            )
+        }
+
+        override fun createComputeProgramFromGlsl(glslSource: String, label: String?): GpuShaderProgram {
+            val module = softwareVk.createShaderModule(
+                GpuShaderStageSource(
+                    stage = ShaderType.COMPUTE,
+                    glsl450Source = glslSource
+                )
+            )
+            vkShaders[module.id] = module
+            return GpuShaderProgram(
+                id = nextHandle++,
+                vulkanGlsl450Source = glslSource,
+                gles300ShaderSource = "",
+                stage = GpuShaderStage.COMPUTE,
+                backendType = backendType,
+                vulkanModuleHandle = module.id
+            )
+        }
+
+        override fun dispatchCompute(
+            program: GpuShaderProgram,
+            storageBuffers: Map<Int, GpuBuffer>,
+            pushConstants: ByteArray?,
+            groupX: Int,
+            groupY: Int,
+            groupZ: Int
+        ) {
+            val module = vkShaders[program.vulkanModuleHandle]
+                ?: throw IllegalStateException("Shader module missing for program ${program.id}")
+            val sortedBindings = storageBuffers.keys.sorted()
+            val pcLen = pushConstants?.size ?: 0
+            val cacheKey = "${program.id}:${sortedBindings.joinToString(",")}:$pcLen"
+            val pipeline = vkPipelines.getOrPut(cacheKey) {
+                softwareVk.createComputePipeline(
+                    VKComputePipelineDescriptor(
+                        computeShader = module,
+                        bindings = sortedBindings.map { VKBindingLayout(it, VKBindingType.STORAGE_BUFFER) },
+                        pushConstantSizeBytes = pcLen
+                    )
+                )
+            }
+            val entries = sortedBindings.mapNotNull { binding ->
+                val gpuBuf = storageBuffers[binding] ?: return@mapNotNull null
+                val vkBuf = vkBuffers[gpuBuf.id] ?: return@mapNotNull null
+                VKBindGroupEntry(binding = binding, buffer = vkBuf)
+            }
+            val bindGroup = softwareVk.createBindGroup(VKBindGroupDescriptor(entries))
+            try {
+                softwareVk.beginComputePass()
+                softwareVk.bindComputePipeline(pipeline)
+                softwareVk.bindComputeGroup(0, bindGroup)
+                if (pushConstants != null && pushConstants.isNotEmpty()) {
+                    softwareVk.pushComputeConstants(0, pushConstants)
+                }
+                softwareVk.dispatchCompute(groupX, groupY, groupZ)
+                softwareVk.endComputePass()
+                softwareVk.flushAndWaitCompute()
+            } finally {
+                softwareVk.destroyBindGroup(bindGroup)
+            }
+        }
+
+        override fun downloadBufferBytes(buffer: GpuBuffer, offset: Long, byteLength: Int): ByteArray {
+            val vkBuf = vkBuffers[buffer.id] ?: return ByteArray(0)
+            return softwareVk.readBufferBytes(vkBuf, offset, byteLength)
         }
     }
 }

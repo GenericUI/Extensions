@@ -70,18 +70,6 @@ import platform.windows.WM_SYSKEYDOWN
 import platform.windows.WNDPROC
 import platform.windows.WPARAM
 
-private typealias OleCoInitializeExFn = CFunction<(COpaquePointer?, UInt) -> HRESULT>
-private typealias OleCoCreateInstanceFn = CFunction<
-    (COpaquePointer?, COpaquePointer?, UInt, COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT
->
-
-private typealias ComReleaseFn = CFunction<(COpaquePointer?) -> ULONG>
-private typealias ComHrInitFn = CFunction<(COpaquePointer?) -> HRESULT>
-private typealias ComSetProgressValueFn = CFunction<(COpaquePointer?, HWND?, ULONGLONG, ULONGLONG) -> HRESULT>
-private typealias ComSetProgressStateFn = CFunction<(COpaquePointer?, HWND?, Int) -> HRESULT>
-private typealias ComThumbBarButtonsFn = CFunction<(COpaquePointer?, HWND?, UINT, COpaquePointer?) -> HRESULT>
-private typealias ComSetThumbnailTooltipFn = CFunction<(COpaquePointer?, HWND?, CPointer<UShortVar>?) -> HRESULT>
-
 private val activeWindowsMediaControlsInstances = mutableListOf<WindowsMediaControlsImpl>()
 private var sharedKeyboardHookHandle: HHOOK? = null
 private var subclassedHwnd: HWND? = null
@@ -566,8 +554,8 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         val ole32 = LoadLibraryW("ole32.dll") ?: return
         val coInitProc = GetProcAddress(ole32, "CoInitializeEx")
         val coCreateProc = GetProcAddress(ole32, "CoCreateInstance") ?: return
-        val coInitFn = coInitProc?.reinterpret<OleCoInitializeExFn>()
-        val coCreateFn = coCreateProc.reinterpret<OleCoCreateInstanceFn>()
+        val coInitFn = coInitProc?.reinterpret<CFunction<(COpaquePointer?, UInt) -> HRESULT>>()
+        val coCreateFn = coCreateProc.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?, UInt, COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT>>()
 
         memScoped {
             coInitFn?.invoke(null, COINIT_APARTMENTTHREADED)
@@ -583,12 +571,12 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
             if (hr >= 0 && created != null) {
                 val vtable = created.reinterpret<CPointerVar<CPointerVar<COpaque>>>().pointed.value
                 if (vtable != null) {
-                    val hrInitFn = (vtable + 3)!!.pointed.value?.reinterpret<ComHrInitFn>()
+                    val hrInitFn = (vtable + 3)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?) -> HRESULT>>()
                     val initRes = hrInitFn?.invoke(created) ?: -1
                     if (initRes >= 0) {
                         taskbarList3Ptr = created
                     } else {
-                        val releaseFn = (vtable + 2)!!.pointed.value?.reinterpret<ComReleaseFn>()
+                        val releaseFn = (vtable + 2)!!.pointed.value?.reinterpret<CFunction<(COpaquePointer?) -> ULONG>>()
                         releaseFn?.invoke(created)
                     }
                 }
@@ -637,7 +625,8 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
             }
 
             val slotIndex = if (!taskbarButtonsAdded) 15 else 16
-            val thumbFn = (vtable + slotIndex)!!.pointed.value?.reinterpret<ComThumbBarButtonsFn>()
+            val thumbFn = (vtable + slotIndex)!!.pointed.value
+                ?.reinterpret<CFunction<(COpaquePointer?, HWND?, UINT, COpaquePointer?) -> HRESULT>>()
             val hr = thumbFn?.invoke(comPtr, hwnd, buttons.size.convert(), rawBuffer) ?: -1
             if (hr >= 0) {
                 taskbarButtonsAdded = true
@@ -686,18 +675,21 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
                 }
                 tipWide[tooltipText.length] = 0u
 
-                val setTooltipFn = (vtable + 19)!!.pointed.value?.reinterpret<ComSetThumbnailTooltipFn>()
+                val setTooltipFn = (vtable + 19)!!.pointed.value
+                    ?.reinterpret<CFunction<(COpaquePointer?, HWND?, CPointer<UShortVar>?) -> HRESULT>>()
                 setTooltipFn?.invoke(comPtr, hwnd, if (tooltipText.isNotEmpty()) tipWide else null)
                 lastSyncedTooltipText = tooltipText
             }
 
             if (needProgressState) {
-                val setProgressStateFn = (vtable + 10)!!.pointed.value?.reinterpret<ComSetProgressStateFn>()
+                val setProgressStateFn = (vtable + 10)!!.pointed.value
+                    ?.reinterpret<CFunction<(COpaquePointer?, HWND?, Int) -> HRESULT>>()
                 setProgressStateFn?.invoke(comPtr, hwnd, targetProgressState)
                 lastSyncedProgressState = targetProgressState
             }
             if (needProgressValue) {
-                val setProgressValueFn = (vtable + 9)!!.pointed.value?.reinterpret<ComSetProgressValueFn>()
+                val setProgressValueFn = (vtable + 9)!!.pointed.value
+                    ?.reinterpret<CFunction<(COpaquePointer?, HWND?, ULONGLONG, ULONGLONG) -> HRESULT>>()
                 setProgressValueFn?.invoke(
                     comPtr,
                     hwnd,
@@ -724,7 +716,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         lastSyncedProgressBucket = -1L
         if (comPtr != null) {
             val vtable = comPtr.reinterpret<CPointerVar<CPointerVar<COpaque>>>().pointed.value
-            val releaseFn = vtable?.let { (it + 2)?.pointed?.value?.reinterpret<ComReleaseFn>() }
+            val releaseFn = vtable?.let { (it + 2)?.pointed?.value?.reinterpret<CFunction<(COpaquePointer?) -> ULONG>>() }
             releaseFn?.invoke(comPtr)
         }
         iconFactory.destroyIcons()

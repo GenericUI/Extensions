@@ -13,6 +13,8 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
+import com.nexustools.genericui.style.css.ComputedStyle
 
 /**
  * Self-rendered Bootstrap 5.3 `.nav-tabs` / `.nav-pills` + `.tab-content` container
@@ -194,15 +196,24 @@ class TabContainerAlienImpl(
         wirePointerDown()
     }
 
-    override fun setPadding(padding: EdgeInsets) {
-        super.setPadding(
-            EdgeInsets(
-                top = maxOf(padding.top, 42),
-                right = padding.right,
-                bottom = padding.bottom,
-                left = padding.left
-            )
-        )
+    override fun applyComputedStyle(style: ComputedStyle) {
+        super<ContainerAlienImpl>.applyComputedStyle(style)
+        val pad = style.padding?.toEdgeInsets()
+        if (pad != null && pad.top < 42) {
+            node.padding = EdgeInsets(42, pad.right, pad.bottom, pad.left)
+        } else if (node.padding.top < 42) {
+            node.padding = node.padding.copy(top = 42)
+        }
+    }
+
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<ContainerAlienImpl>.applyComponentStyle(style)
+        val pad = style.padding?.toEdgeInsets()
+        if (pad != null && pad.top < 42) {
+            node.padding = EdgeInsets(42, pad.right, pad.bottom, pad.left)
+        } else if (node.padding.top < 42) {
+            node.padding = node.padding.copy(top = 42)
+        }
     }
 
     override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {

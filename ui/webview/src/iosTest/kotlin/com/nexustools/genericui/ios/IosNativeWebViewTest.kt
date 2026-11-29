@@ -9,26 +9,24 @@ import com.nexustools.genericui.ext.webview.WebViewEngineType
 import com.nexustools.genericui.ext.webview.WebViewExtension
 import com.nexustools.genericui.ext.webview.mobile.MobileWebViewExtensionProvider
 import platform.WebKit.WKWebView
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class IosNativeWebViewTest {
+@JestSuite
+val iosNativeWebViewSuite: JestSuiteNode = jestSuite("IosNativeWebViewTest") {
 
-    @Test
-    fun testIosAndIpadosWkWebViewEngineAndNativeView() {
-        assertTrue(IosWebViewExtensionProvider.supportsTarget(BackendTarget.IOS))
-        assertTrue(IosWebViewExtensionProvider.supportsTarget(BackendTarget.IPadOS))
+    it("testIosAndIpadosWkWebViewEngineAndNativeView") {
+
+        expect(IosWebViewExtensionProvider.supportsTarget(BackendTarget.IOS)).toBe(true)
+        expect(IosWebViewExtensionProvider.supportsTarget(BackendTarget.IPadOS)).toBe(true)
 
         MobileWebViewExtensionProvider.install(BackendTarget.IPadOS)
-        assertEquals(WebViewEngineType.APPLE_WKWEBVIEW, WebViewExtension.activeEngineType)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.APPLE_WKWEBVIEW)
 
         IosWebViewExtensionProvider.install()
-        assertEquals(WebViewEngineType.APPLE_WKWEBVIEW, WebViewExtension.activeEngineType)
-        assertFalse(WebViewExtension.activeEngineType.usesNjsJitRuntime)
+        expect(WebViewExtension.activeEngineType).toEqual(WebViewEngineType.APPLE_WKWEBVIEW)
+        expect(WebViewExtension.activeEngineType.usesNjsJitRuntime).toBe(false)
 
         val impl = IosNativeWebViewImpl(
             WebViewConfig(
@@ -37,34 +35,37 @@ class IosNativeWebViewTest {
                 userAgentOverride = "GenericUI-iOS/1.0"
             )
         )
-        assertSame(impl.wkWebView, impl.nativeWidget.uiView)
-        assertTrue(impl.nativeWidget.uiView is WKWebView)
-        assertTrue(impl.wkWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
-        assertEquals("GenericUI-iOS/1.0", impl.wkWebView.customUserAgent)
+        expect(impl.nativeWidget.uiView === impl.wkWebView).toBe(true)
+        expect(impl.nativeWidget.uiView is WKWebView).toBe(true)
+        expect(impl.wkWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript).toBe(true)
+        expect(impl.wkWebView.customUserAgent).toEqual("GenericUI-iOS/1.0")
+
     }
 
-    @Test
-    fun testIosWkWebViewNavigationAndBridge() {
+
+    it("testIosWkWebViewNavigationAndBridge") {
+
         IosWebViewExtensionProvider.install()
         val impl = IosNativeWebViewImpl()
         impl.loadUrl("https://apple.example.com/first")
         impl.loadUrl("https://apple.example.com/second")
-        assertTrue(impl.canGoBack())
+        expect(impl.canGoBack()).toBe(true)
         impl.goBack()
-        assertEquals("https://apple.example.com/first", impl.getUrl())
+        expect(impl.getUrl()).toEqual("https://apple.example.com/first")
 
         impl.registerCommunicationFunction("iosPing") { "ios:$it" }
         var out: String? = null
         impl.evaluateJavascript("window.genericUi.call('iosPing', 'wk')") { out = it }
-        assertEquals("ios:wk", out)
+        expect(out).toEqual("ios:wk")
 
         val webView = WebView()
-        assertEquals(WebViewEngineType.APPLE_WKWEBVIEW, webView.engineType)
+        expect(webView.engineType).toEqual(WebViewEngineType.APPLE_WKWEBVIEW)
 
         val disabled = IosNativeWebViewImpl(WebViewConfig(enableJavaScript = false))
-        assertFalse(disabled.wkWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        expect(disabled.wkWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript).toBe(false)
         var blocked: String? = "non-null"
         disabled.evaluateJavascript("1 + 1") { blocked = it }
-        assertNull(blocked)
+        expect(blocked).toBeNull()
+
     }
 }

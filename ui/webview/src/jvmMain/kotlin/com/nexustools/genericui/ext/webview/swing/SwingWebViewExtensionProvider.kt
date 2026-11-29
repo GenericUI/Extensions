@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.webview.swing
 
-import com.nexustools.genericui.ext.ipc.IpcExtension
+import com.nexustools.knode.ipc.IpcExtension
 import com.nexustools.genericui.ext.webview.WebViewEngineType
 import com.nexustools.genericui.ext.webview.WebViewExtension
 import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap

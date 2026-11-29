@@ -31,7 +31,10 @@ class WebDomDocument(
     var visibilityState: String = "visible"
 
     val styleSheets: MutableList<WebCssStyleSheetModel> = ArrayList()
+    val adoptedStyleSheets: MutableList<WebCssStyleSheetModel> = ArrayList()
     internal val cookieStore: LinkedHashMap<String, String> = LinkedHashMap()
+    internal var cookieGetter: (() -> String)? = null
+    internal var cookieSetter: ((String) -> Unit)? = null
 
     var onMutation: ((WebDomMutationRecord) -> Unit)? = null
     var onDomChanged: (() -> Unit)? = null
@@ -68,8 +71,12 @@ class WebDomDocument(
         }
 
     var cookieString: String
-        get() = cookieStore.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        get() = cookieGetter?.invoke() ?: cookieStore.entries.joinToString("; ") { "${it.key}=${it.value}" }
         set(assignment) {
+            cookieSetter?.let {
+                it(assignment)
+                return
+            }
             val parts = assignment.split(';')
             val nv = parts.firstOrNull()?.trim().orEmpty()
             val eqIdx = nv.indexOf('=')
@@ -213,6 +220,29 @@ class WebDomDocument(
             for (c in n.childNodes.toList()) walk(c)
         }
         walk(node)
+    }
+
+    override fun insertBefore(newNode: WebDomNode, referenceNode: WebDomNode?): WebDomNode {
+        val inserted = super.insertBefore(newNode, referenceNode)
+        val curRoot = documentElement
+        if (curRoot == null || !childNodes.contains(curRoot)) {
+            documentElement = children.firstOrNull()
+        }
+        if (inserted is WebDomDocumentType) {
+            doctype = inserted
+        }
+        return inserted
+    }
+
+    override fun removeChild(child: WebDomNode): WebDomNode {
+        val removed = super.removeChild(child)
+        if (child === documentElement) {
+            documentElement = children.firstOrNull()
+        }
+        if (child === doctype) {
+            doctype = childNodes.filterIsInstance<WebDomDocumentType>().firstOrNull()
+        }
+        return removed
     }
 
     fun rebuildDocumentRoots(

@@ -30,127 +30,123 @@ import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.usleep
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MingwMediaAlienTestMp4PlaybackTest {
+private class MingwTestHostNativeFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendName: String = "mingw-test-host"
 
-    private class MingwTestHostNativeFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Windows
-        override val backendName: String = "mingw-test-host"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
-
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
-        override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
-        override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
-            delegate.createStyledContainer(classPrefix, tagName)
-        override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
-            delegate.createStyledComponent(classPrefix, tagName)
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
-            object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
-                private var txt = ""
-                private var icn: String? = null
-                override fun setText(text: String) { txt = text }
-                override fun getText(): String = txt
-                override fun setIcon(icon: String?) { icn = icon }
-                override fun getIcon(): String? = icn
-            }
-        override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
-            delegate.createStyledButton(classPrefix)
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
-            delegate.createCheckbox(switchStyle, radioStyle)
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
+    override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
+    override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
+        delegate.createStyledContainer(classPrefix, tagName)
+    override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
+        delegate.createStyledComponent(classPrefix, tagName)
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
+        object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
+            private var txt = ""
+            private var icn: String? = null
+            override fun setText(text: String) { txt = text }
+            override fun getText(): String = txt
+            override fun setIcon(icon: String?) { icn = icon }
+            override fun getIcon(): String? = icn
+        }
+    override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
+        delegate.createStyledButton(classPrefix)
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
+        delegate.createCheckbox(switchStyle, radioStyle)
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+private fun resolveTestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "../test.mp4",
+        "../../test.mp4",
+        "../../../test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4"
+    )
+    for (candidate in candidates) {
+        val fp = fopen(candidate, "rb")
+        if (fp != null) {
+            fclose(fp)
+            return candidate
+        }
     }
+    return "extensions/media/media/test.mp4"
+}
 
-    private lateinit var hostFactory: MingwTestHostNativeFactory
+@JestSuite
+val mingwMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("MingwMediaAlienTestMp4PlaybackTest") {
+    lateinit var hostFactory: MingwTestHostNativeFactory
 
-    @BeforeTest
-    fun setUp() {
+    beforeEach {
+
         AlienExtension.clearAlienExtensionImplsForTests()
         hostFactory = MingwTestHostNativeFactory()
         GenericUI.initialize(hostFactory, "MingwMediaAlienTestApp")
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaAlienExtension.unregister()
         AlienExtension.clearAlienExtensionImplsForTests()
+
     }
 
-    private fun resolveTestMp4Path(): String {
-        val candidates = listOf(
-            "test.mp4",
-            "../test.mp4",
-            "../../test.mp4",
-            "../../../test.mp4",
-            "extensions/media/media/test.mp4",
-            "../extensions/media/media/test.mp4",
-            "../../extensions/media/media/test.mp4",
-            "../../../extensions/media/media/test.mp4"
-        )
-        for (candidate in candidates) {
-            val fp = fopen(candidate, "rb")
-            if (fp != null) {
-                fclose(fp)
-                return candidate
-            }
-        }
-        return "extensions/media/media/test.mp4"
-    }
 
-    @Test
-    fun testDesktopLibVlcOrFallbackOffscreenRenderingInAlienSessionOnMingw() {
+    it("testDesktopLibVlcOrFallbackOffscreenRenderingInAlienSessionOnMingw") {
+
         MediaAlienExtension.register()
         val session = AlienRenderSession(
             hostFactory = hostFactory,
@@ -166,7 +162,7 @@ class MingwMediaAlienTestMp4PlaybackTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         player.ensureNativeImpl()
-        val impl = assertIs<VideoPlayerAlienImpl>(player.nativeImpl)
+        val impl = (player.nativeImpl).also { expect(it is VideoPlayerAlienImpl).toBe(true) } as VideoPlayerAlienImpl
         session.rootNode.addChild(impl.node)
 
         player.isMuted = true
@@ -183,10 +179,10 @@ class MingwMediaAlienTestMp4PlaybackTest {
             attempts++
         }
 
-        assertTrue(session.underlaySlots.isEmpty(), "Alien video must render offscreen without OS HWND underlay")
-        assertTrue(player.durationSeconds > 0.0, "Expected duration > 0 for $mp4Path (got ${player.durationSeconds})")
-        assertTrue(player.naturalWidth > 0 && player.naturalHeight > 0, "Expected natural dims > 0, got ${player.naturalWidth}x${player.naturalHeight}")
-        assertTrue(player.videoFrameVersion > 0L, "Expected captured offscreen frame version > 0")
+        expect(session.underlaySlots.isEmpty()).toBe(true)
+        expect(player.durationSeconds > 0.0).toBe(true)
+        expect(player.naturalWidth > 0 && player.naturalHeight > 0).toBe(true)
+        expect(player.videoFrameVersion > 0L).toBe(true)
 
         var hasOpaqueNonZero = false
         for (y in 20 until minOf(200, renderedBuf.height) step 12) {
@@ -199,7 +195,7 @@ class MingwMediaAlienTestMp4PlaybackTest {
             }
             if (hasOpaqueNonZero) break
         }
-        assertTrue(hasOpaqueNonZero, "Expected non-zero opaque RGBA pixels rendered in Alien offscreenBuffer")
+        expect(hasOpaqueNonZero).toBe(true)
 
         player.seekTo(5.0)
         var seekAttempts = 0
@@ -208,15 +204,16 @@ class MingwMediaAlienTestMp4PlaybackTest {
             session.renderFrameToBuffer(25f)
             seekAttempts++
         }
-        assertTrue(player.currentTimeSeconds >= 4.5, "Expected seekTo(5.0), got ${player.currentTimeSeconds}")
+        expect(player.currentTimeSeconds >= 4.5).toBe(true)
 
         player.loop = true
-        assertTrue(player.loop)
+        expect(player.loop).toBe(true)
         player.pause()
-        assertFalse(player.isPlaying)
-        assertEquals(0.7f, player.volume)
+        expect(player.isPlaying).toBe(false)
+        expect(player.volume).toEqual(0.7f)
 
         analyzer.dispose()
         player.dispose()
+
     }
 }

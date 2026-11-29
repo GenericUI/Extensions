@@ -20,10 +20,10 @@ import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.genericui.component.shell.ContextMenu
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcBundleCodec
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcClient
-import com.nexustools.genericui.ext.ipc.IpcPacket
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.knode.ipc.AndroidServiceIpcBundleCodec
+import com.nexustools.knode.ipc.AndroidServiceIpcClient
+import com.nexustools.knode.ipc.IpcPacket
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob

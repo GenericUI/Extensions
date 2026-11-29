@@ -39,6 +39,7 @@ import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
+import com.nexustools.knode.loop.KNodeEventLoop
 
 /**
  * [NativeFactory] implementation that provides self-rendered `*AlienImpl` instances for every
@@ -63,9 +64,9 @@ class AlienFactory(
     override val supportsNativeHtmlLabelFor: Boolean
         get() = false
 
-    override fun supportsTcp(): Boolean = hostFactory.supportsTcp()
-    override fun supportsUdp(): Boolean = hostFactory.supportsUdp()
-    override fun supportsMulticastUdp(): Boolean = hostFactory.supportsMulticastUdp()
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        hostFactory.configureKNodeRuntime(eventLoop)
+    }
 
     // Shell & Window (OS Window/Application delegated to hostFactory; UI chrome self-rendered)
     override fun createApplication(): ApplicationNativeImpl<*> = hostFactory.createApplication()

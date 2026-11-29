@@ -63,7 +63,7 @@ val saveButton = buildDiv {
 
 ## 2. Modular `:dsl` Architecture & Automatic Gradle Wiring (16 Companion `:dsl` Modules)
 
-To keep `:extensions:ui:dsl` lightweight and dependency-free outside `:common`, each UI/graphics/game/data extension with declarative tree builders ships its own dedicated `<ext>:dsl` module wired automatically whenever `dsl()` is enabled in `genericui { extensions { ... } }` (while non-UI utility and OS-bridge extensions such as `gamepad`, `mediacontrols`, `serviceworker`, `ipc`, and `pip` expose clean idiomatic Kotlin core APIs directly without `:dsl` modules):
+To keep `:extensions:ui:dsl` lightweight and dependency-free outside `:common`, each UI/graphics/game/data extension with declarative tree builders ships its own dedicated `<ext>:dsl` module wired automatically whenever `dsl()` is enabled in `genericui { extensions { ... } }` (while utility and OS-bridge modules such as `gamepad`, `mediacontrols`, `serviceworker`, `daemongui`, and `pip`, as well as `knode:extensions:ipc`, expose idiomatic Kotlin core APIs directly):
 
 ```mermaid
 flowchart TD
@@ -230,7 +230,7 @@ class CounterController(
 
 ## 6. Related Extensions & Cross-References
 
-- [`:extensions:data:schema` & `:dsl` (`schema.md`)](schema.md) · [`:extensions:system:serviceworker` (`serviceworker.md`)](serviceworker.md) · [`:extensions:system:ipc` (`ipc.md`)](ipc.md) · [`:extensions:ui:pip` (`pip.md`)](pip.md)
+- [`:extensions:data:schema` & `:dsl` (`schema.md`)](schema.md) · [`:extensions:system:serviceworker` (`serviceworker.md`)](serviceworker.md) · [`:extensions:system:daemongui` (`daemongui.md`)](daemongui.md) · [`knode:extensions:ipc` (`../../lib/knode/docs/ipc.md`)](../../lib/knode/docs/ipc.md) · [`:extensions:ui:pip` (`pip.md`)](pip.md)
 - [`:extensions:ui:overlay` & `:dsl` (`overlay.md`)](overlay.md) · [`:extensions:media:media` & `:dsl` (`media.md`)](media.md) · [`:extensions:media:mediacontrols` (`mediacontrols.md`)](mediacontrols.md)
 - [`:extensions:ui:alien` & `:dsl` (`alien.md`)](alien.md) · [`:extensions:ui:webview` & `:dsl` (`webview.md`)](webview.md) · [`:extensions:ui:codeeditor` & `:dsl` (`codeeditor.md`)](codeeditor.md) · [`:extensions:ui:aichat` & `:dsl` (`aichat.md`)](aichat.md)
 - [`:extensions:graphics:svg` & `:dsl` (`svg.md`)](svg.md) · [`:extensions:graphics:canvas2d` & `:dsl` (`canvas2d.md`)](canvas2d.md) · [`:extensions:graphics:canvas3d` & `:dsl` (`canvas3d.md`)](canvas3d.md) · [`:extensions:graphics:threejs` & `:dsl` (`threejs.md`)](threejs.md) · [`:extensions:physics:box2d` & `:dsl` (`box2d.md`)](box2d.md) · [`:extensions:physics:box3d` & `:dsl` (`box3d.md`)](box3d.md)

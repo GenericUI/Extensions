@@ -258,7 +258,11 @@ class TabAlienImpl(
         }
         val size = iconSizePx.coerceIn(12, 32)
         if (!raw.startsWith("http://", ignoreCase = true) && !raw.startsWith("https://", ignoreCase = true)) {
-            val cachedSync = runCatching { ImageCacheManager.loadCachedOrFetch(raw) }.getOrNull()
+            val cachedSync = try {
+                ImageCacheManager.loadCachedOrFetch(raw)
+            } catch (_: Throwable) {
+                null
+            }
             if (cachedSync != null && hasVisiblePixels(cachedSync)) {
                 decodedIconBuffer = cachedSync
                 return

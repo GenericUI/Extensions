@@ -1,7 +1,7 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.component.system.PreferenceElement
-import com.nexustools.genericui.component.system.PreferenceObjectCodec
+import com.nexustools.knode.codecs.BinaryObjectCodec
+import com.nexustools.knode.codecs.BinaryValue
 import kotlin.reflect.KClass
 
 /**
@@ -18,7 +18,7 @@ object ServiceWorkerCodecRegistry {
     private const val TYPE_FLOAT: String = "kotlin.Float"
     private const val TYPE_DOUBLE: String = "kotlin.Double"
     private const val TYPE_BOOLEAN: String = "kotlin.Boolean"
-    private const val TYPE_PREFERENCE_ELEMENT: String = "com.nexustools.genericui.component.system.PreferenceElement"
+    private const val TYPE_BINARY_VALUE: String = "com.nexustools.knode.codecs.BinaryValue"
     private const val TYPE_BYTE_ARRAY: String = "kotlin.ByteArray"
     private const val TYPE_LIST: String = "kotlin.collections.List"
     private const val TYPE_MAP: String = "kotlin.collections.Map"
@@ -48,7 +48,7 @@ object ServiceWorkerCodecRegistry {
             Float::class -> TYPE_FLOAT
             Double::class -> TYPE_DOUBLE
             Boolean::class -> TYPE_BOOLEAN
-            PreferenceElement::class -> TYPE_PREFERENCE_ELEMENT
+            BinaryValue::class -> TYPE_BINARY_VALUE
             ByteArray::class -> TYPE_BYTE_ARRAY
             List::class -> TYPE_LIST
             Map::class -> TYPE_MAP
@@ -57,9 +57,9 @@ object ServiceWorkerCodecRegistry {
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun encodePayload(value: Any?): Pair<String, PreferenceElement> {
-        if (value == null) return TYPE_NULL to PreferenceElement.Null
-        if (value === Unit) return TYPE_UNIT to PreferenceElement.Null
+    fun encodePayload(value: Any?): Pair<String, BinaryValue> {
+        if (value == null) return TYPE_NULL to BinaryValue.Null
+        if (value === Unit) return TYPE_UNIT to BinaryValue.Null
 
         val registered = codecsByClass[value::class] as? ServiceWorkerMessageCodec<Any>
         if (registered != null) {
@@ -67,24 +67,24 @@ object ServiceWorkerCodecRegistry {
         }
 
         return when (value) {
-            is String -> TYPE_STRING to PreferenceElement.ofString(value)
-            is Long -> TYPE_LONG to PreferenceElement.ofLong(value)
+            is String -> TYPE_STRING to BinaryValue.ofString(value)
+            is Long -> TYPE_LONG to BinaryValue.ofLong(value)
             is Number -> {
                 val asDouble = value.toDouble()
                 val asInt = asDouble.toInt()
                 val isWholeInt = asDouble.isFinite() && asInt.toDouble() == asDouble
                 when {
-                    value is Int && isWholeInt -> TYPE_INT to PreferenceElement.ofInt(asInt)
-                    value is Double -> TYPE_DOUBLE to PreferenceElement.ofDouble(asDouble)
-                    value is Float -> TYPE_FLOAT to PreferenceElement.ofFloat(value)
-                    else -> TYPE_DOUBLE to PreferenceElement.ofDouble(asDouble)
+                    value is Int && isWholeInt -> TYPE_INT to BinaryValue.ofInt(asInt)
+                    value is Double -> TYPE_DOUBLE to BinaryValue.ofDouble(asDouble)
+                    value is Float -> TYPE_FLOAT to BinaryValue.ofFloat(value)
+                    else -> TYPE_DOUBLE to BinaryValue.ofDouble(asDouble)
                 }
             }
-            is Boolean -> TYPE_BOOLEAN to PreferenceElement.ofBoolean(value)
-            is PreferenceElement -> TYPE_PREFERENCE_ELEMENT to value
-            is ByteArray -> TYPE_BYTE_ARRAY to PreferenceElement.ofBytes(value)
-            is List<*> -> TYPE_LIST to PreferenceObjectCodec.toElement(value)
-            is Map<*, *> -> TYPE_MAP to PreferenceObjectCodec.toElement(value)
+            is Boolean -> TYPE_BOOLEAN to BinaryValue.ofBoolean(value)
+            is BinaryValue -> TYPE_BINARY_VALUE to value
+            is ByteArray -> TYPE_BYTE_ARRAY to BinaryValue.ofBytes(value)
+            is List<*> -> TYPE_LIST to BinaryObjectCodec.toValue(value)
+            is Map<*, *> -> TYPE_MAP to BinaryObjectCodec.toValue(value)
             else -> throw IllegalArgumentException(
                 "No ServiceWorkerMessageCodec registered for ${value::class.simpleName ?: "Unknown"}. " +
                     "Annotate the payload data class with @ServiceWorkerMessage or register a codec explicitly."
@@ -92,7 +92,7 @@ object ServiceWorkerCodecRegistry {
         }
     }
 
-    fun decodePayload(typeId: String, payload: PreferenceElement): Any? {
+    fun decodePayload(typeId: String, payload: BinaryValue): Any? {
         if (typeId == TYPE_UNIT) return Unit
         if (typeId == TYPE_NULL) return null
 
@@ -108,7 +108,7 @@ object ServiceWorkerCodecRegistry {
             TYPE_FLOAT -> payload.asFloat(0f)
             TYPE_DOUBLE -> payload.asDouble(0.0)
             TYPE_BOOLEAN -> payload.asBoolean(false)
-            TYPE_PREFERENCE_ELEMENT -> payload
+            TYPE_BINARY_VALUE -> payload
             TYPE_BYTE_ARRAY -> payload.asBytes()
             TYPE_LIST -> payload.toPlainValue()
             TYPE_MAP -> payload.toPlainValue()
@@ -117,7 +117,7 @@ object ServiceWorkerCodecRegistry {
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun <T : Any> decodeAs(typeId: String, payload: PreferenceElement, expectedClass: KClass<T>): T {
+    fun <T : Any> decodeAs(typeId: String, payload: BinaryValue, expectedClass: KClass<T>): T {
         val raw = decodePayload(typeId, payload)
         if (expectedClass == Unit::class) {
             return Unit as T
@@ -137,7 +137,7 @@ object ServiceWorkerCodecRegistry {
             Double::class -> ((raw as? Number)?.toDouble() ?: raw.toString().toDouble()) as T
             Boolean::class -> ((raw as? Boolean) ?: raw.toString().toBoolean()) as T
             ByteArray::class -> (raw as? ByteArray ?: payload.asBytes()) as T
-            PreferenceElement::class -> (raw as? PreferenceElement ?: payload) as T
+            BinaryValue::class -> (raw as? BinaryValue ?: payload) as T
             else -> raw as? T ?: throw IllegalStateException(
                 "Decoded ServiceWorker payload of wire type '$typeId' is incompatible with expected class ${expectedClass.simpleName ?: "Unknown"}."
             )
@@ -153,7 +153,7 @@ object ServiceWorkerCodecRegistry {
             Float::class,
             Double::class,
             Boolean::class,
-            PreferenceElement::class,
+            BinaryValue::class,
             ByteArray::class,
             List::class,
             Map::class

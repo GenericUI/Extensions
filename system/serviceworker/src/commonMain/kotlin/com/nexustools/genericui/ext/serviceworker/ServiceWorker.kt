@@ -6,8 +6,8 @@ import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentBundle
 import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.genericui.component.shell.ContextMenu
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.core.Disposable
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.exception.FragmentMultipleWindowsUnsupportedException
 import com.nexustools.genericui.exception.FragmentNotRegisteredException
@@ -1274,7 +1274,7 @@ open class ServiceWorker {
         return true
     }
 
-    private fun handleFragmentMountedControl(client: ServiceWorkerClient, payload: PreferenceElement) {
+    private fun handleFragmentMountedControl(client: ServiceWorkerClient, payload: BinaryValue) {
         val (fragmentId, rawInstanceId, route) = ServiceWorkerFragmentLaunchRequest.decodeMountControlPayload(payload)
             ?: return
         val instanceId = rawInstanceId.ifEmpty { "default" }
@@ -1324,7 +1324,7 @@ open class ServiceWorker {
         }
     }
 
-    private fun handleFragmentUnmountedControl(client: ServiceWorkerClient, payload: PreferenceElement) {
+    private fun handleFragmentUnmountedControl(client: ServiceWorkerClient, payload: BinaryValue) {
         val (fragmentId, rawInstanceId, _) = ServiceWorkerFragmentLaunchRequest.decodeMountControlPayload(payload)
             ?: return
         val instanceId = rawInstanceId.takeIf { it.isNotEmpty() }

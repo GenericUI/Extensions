@@ -219,11 +219,12 @@ class SwingFloatingPipBackend : PipBackend {
         if (!GraphicsEnvironment.isHeadless() && factory != null) {
             val swingImpl = createdWindow.ensureNativeImpl() as? SwingWindowImpl
             swingImpl?.jFrame?.let { frame ->
-                runCatching {
+                try {
                     if (!frame.isDisplayable) {
                         frame.type = java.awt.Window.Type.UTILITY
                     }
                     frame.isAlwaysOnTop = true
+                } catch (_: Throwable) {
                 }
             }
         }

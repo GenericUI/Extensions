@@ -6,6 +6,7 @@ import com.nexustools.genericui.ext.canvas3d.ScrollCanvas3D
 import com.nexustools.genericui.ext.canvas3d.ScrollCanvas3DListener
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.ext.overlay.OverlayHostBox
+import kotlin.math.roundToInt
 
 /**
  * Generic overlay host wrapping a [ScrollCanvas3D] and extending [OverlayHostBox] where [overlayRoot]
@@ -38,13 +39,15 @@ open class ScrollCanvas3DOverlayHost(
      * Current width of [overlayRoot], matching [ScrollCanvas3D.viewportWidth].
      */
     val overlayViewportWidth: Int
-        get() = overlayRoot.widthPx ?: scrollCanvas.viewportWidth
+        get() = overlayRoot.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: scrollCanvas.viewportWidth
 
     /**
      * Current height of [overlayRoot], matching [ScrollCanvas3D.viewportHeight].
      */
     val overlayViewportHeight: Int
-        get() = overlayRoot.heightPx ?: scrollCanvas.viewportHeight
+        get() = overlayRoot.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+            ?: scrollCanvas.viewportHeight
 
     private val viewportSyncListener = ScrollCanvas3DListener { _, _, viewportWidth, viewportHeight, _, _ ->
         applyViewportOverlayBounds(viewportWidth, viewportHeight)

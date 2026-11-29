@@ -5,6 +5,7 @@ import java.time.Duration
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -103,7 +104,15 @@ kotlin {
             dependencies {
                 api(project(":desktop"))
                 api(project(":extensions:ui:alien"))
-                api(project(":extensions:system:ipc"))
+                api("com.nexustools.knode:common:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:binarycodecs:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:htmlparser:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.websockets:client:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:fs:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:http:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:https:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:fetch:0.1.0-SNAPSHOT")
                 api(project(":extensions:graphics:svg"))
                 api(project(":extensions:graphics:svg:alien"))
                 api(project(":extensions:graphics:canvas2d"))
@@ -215,7 +224,7 @@ kotlin {
         // Test source sets
         val commonTest by getting {
             dependencies {
-                implementation(libs.kotlin.test)
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
             }
         }
 
@@ -229,9 +238,6 @@ kotlin {
 
         val jvmTest by getting {
             dependsOn(desktopCommonTest)
-            dependencies {
-                implementation(libs.kotlin.testJunit)
-            }
         }
 
         val nativeDesktopTest by creating {
@@ -272,9 +278,6 @@ kotlin {
 
         val androidHostTest by getting {
             dependsOn(mobileTest)
-            dependencies {
-                implementation(libs.kotlin.testJunit)
-            }
         }
 
         val iosTest = maybeCreate("iosTest").apply {
@@ -301,6 +304,43 @@ kotlin {
             dependsOn(webTest)
         }
     }
+}
+
+val syncPrecompileWebViewUaScss by tasks.registering {
+    val scssFile = layout.projectDirectory.file("src/commonMain/resources/styles/web.scss")
+    val targetKtFile = layout.projectDirectory.file(
+        "src/commonMain/kotlin/com/nexustools/genericui/ext/webview/WebPrecompiledUaStyleSheet.kt"
+    )
+    inputs.file(scssFile)
+    outputs.file(targetKtFile)
+    doLast {
+        val scssSource = scssFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
+        val escapedScss = scssSource.replace("$", "\${'$'}")
+        val currentKt = targetKtFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n")
+        val beginMarker = "// BEGIN_PRECOMPILED_WEB_UA_SCSS"
+        val endMarker = "// END_PRECOMPILED_WEB_UA_SCSS"
+        val beginIdx = currentKt.indexOf(beginMarker)
+        val endIdx = currentKt.indexOf(endMarker)
+        if (beginIdx >= 0 && endIdx > beginIdx) {
+            val replacementBlock = buildString {
+                append(beginMarker).append("\n")
+                append("    const val WEB_UA_SCSS_SOURCE: String = \"\"\"\n")
+                append(escapedScss).append("\n")
+                append("\"\"\"\n")
+                append("    ").append(endMarker)
+            }
+            val updatedKt = currentKt.substring(0, beginIdx) +
+                replacementBlock +
+                currentKt.substring(endIdx + endMarker.length)
+            if (updatedKt != currentKt) {
+                targetKtFile.asFile.writeText(updatedKt, Charsets.UTF_8)
+            }
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("compile") || it.name.contains("SourcesJar") }.configureEach {
+    dependsOn(syncPrecompileWebViewUaScss)
 }
 
 tasks.withType<org.gradle.api.tasks.testing.AbstractTestTask>().configureEach {

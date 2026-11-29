@@ -8,6 +8,7 @@ import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
+import kotlin.math.roundToInt
 
 /**
  * Root host container implementation for an [com.nexustools.genericui.ext.alien.AlienContainer],
@@ -43,8 +44,8 @@ class AlienHostCanvasContainerAlienImpl(
     init {
         session.rootNode.ownerImpl = this
         session.rootNode.tagName = alienRoot.htmlTag
-        if (!alienRoot.getStyle().isEmpty()) {
-            session.rootNode.inlineComponentStyle = alienRoot.getStyle()
+        if (!alienRoot.style.isEmpty()) {
+            session.rootNode.inlineComponentStyle = alienRoot.style
         }
         alienRoot.computedStyle?.let { session.rootNode.computedStyle = it }
         hostContainerImpl.setAttribute("alienHostContainer", "true")
@@ -65,8 +66,12 @@ class AlienHostCanvasContainerAlienImpl(
 
     fun attachHostCanvasIfNeeded() {
         if (session.offscreenOnly) {
-            val initialW = alienRoot.widthPx ?: session.viewportWidth
-            val initialH = alienRoot.heightPx ?: session.viewportHeight
+            val initialW = alienRoot.style.width?.resolvePx()?.roundToInt()
+                ?: alienRoot.bounds.width.takeIf { it > 0 }
+                ?: session.viewportWidth
+            val initialH = alienRoot.style.height?.resolvePx()?.roundToInt()
+                ?: alienRoot.bounds.height.takeIf { it > 0 }
+                ?: session.viewportHeight
             if (initialW > 0 && initialH > 0) {
                 session.resizeViewport(initialW, initialH)
                 (alienRoot as? IFragment)?.onResize(initialW, initialH)
@@ -98,8 +103,12 @@ class AlienHostCanvasContainerAlienImpl(
                 hostContainerImpl.addChildNative(cImpl, -1)
             }
         }
-        val initialW = alienRoot.widthPx ?: session.viewportWidth
-        val initialH = alienRoot.heightPx ?: session.viewportHeight
+        val initialW = alienRoot.style.width?.resolvePx()?.roundToInt()
+            ?: alienRoot.bounds.width.takeIf { it > 0 }
+            ?: session.viewportWidth
+        val initialH = alienRoot.style.height?.resolvePx()?.roundToInt()
+            ?: alienRoot.bounds.height.takeIf { it > 0 }
+            ?: session.viewportHeight
         if (initialW > 0 && initialH > 0) {
             session.resizeViewport(initialW, initialH)
             (alienRoot as? IFragment)?.onResize(initialW, initialH)
@@ -107,11 +116,13 @@ class AlienHostCanvasContainerAlienImpl(
         session.requestLayoutAndRepaint()
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        hostContainerImpl.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
-            session.resizeViewport(size.width, size.height)
+    override fun applyComponentStyle(style: com.nexustools.genericui.style.css.ComponentStyle) {
+        super.applyComponentStyle(style)
+        hostContainerImpl.applyComponentStyle(style)
+        val w = style.width?.resolvePx()?.roundToInt()
+        val h = style.height?.resolvePx()?.roundToInt()
+        if (w != null && w > 0 && h != null && h > 0) {
+            session.resizeViewport(w, h)
         }
     }
 

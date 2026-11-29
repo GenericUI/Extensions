@@ -4,17 +4,16 @@ import com.nexustools.genericui.component.media.Canvas2D
 import com.nexustools.genericui.event.WheelEvent
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ScrollCanvas2DTest {
+@JestSuite
+val scrollCanvas2DSuite: JestSuiteNode = jestSuite("ScrollCanvas2DTest") {
 
-    @Test
-    fun testViewportOnlyCanvasAndSystemScrollbarsSimulateScrolling() {
+    it("testViewportOnlyCanvasAndSystemScrollbarsSimulateScrolling") {
+
         val scrollCanvas = ScrollCanvas2D(
             viewportWidth = 400,
             viewportHeight = 300,
@@ -23,24 +22,24 @@ class ScrollCanvas2DTest {
         )
 
         // The physical framebuffer is strictly viewport-sized (400x300), NOT 2400x1800!
-        assertEquals(400, scrollCanvas.viewportWidth)
-        assertEquals(300, scrollCanvas.viewportHeight)
-        assertEquals(2400, scrollCanvas.contentWidth)
-        assertEquals(1800, scrollCanvas.contentHeight)
-        assertEquals(400, scrollCanvas.imageBuffer.width)
-        assertEquals(300, scrollCanvas.imageBuffer.height)
-        assertEquals(2000, scrollCanvas.maxScrollX)
-        assertEquals(1500, scrollCanvas.maxScrollY)
+        expect(scrollCanvas.viewportWidth).toEqual(400)
+        expect(scrollCanvas.viewportHeight).toEqual(300)
+        expect(scrollCanvas.contentWidth).toEqual(2400)
+        expect(scrollCanvas.contentHeight).toEqual(1800)
+        expect(scrollCanvas.imageBuffer.width).toEqual(400)
+        expect(scrollCanvas.imageBuffer.height).toEqual(300)
+        expect(scrollCanvas.maxScrollX).toEqual(2000)
+        expect(scrollCanvas.maxScrollY).toEqual(1500)
 
         // On System targets, ScrollCanvas2D contains the viewportCanvas + right & bottom scrollbar components
-        assertEquals(3, scrollCanvas.children.size)
-        assertSame(scrollCanvas.viewportCanvas, scrollCanvas.children[0])
-        assertSame(scrollCanvas.rightScrollBar, scrollCanvas.children[1])
-        assertSame(scrollCanvas.bottomScrollBar, scrollCanvas.children[2])
-        assertTrue(scrollCanvas.rightScrollBar.hasClass("scroll-canvas-scrollbar-right"))
-        assertTrue(scrollCanvas.bottomScrollBar.hasClass("scroll-canvas-scrollbar-bottom"))
-        assertEquals(1500.0, scrollCanvas.rightScrollBar.max)
-        assertEquals(2000.0, scrollCanvas.bottomScrollBar.max)
+        expect(scrollCanvas.children.size).toEqual(3)
+        expect(scrollCanvas.children[0] === scrollCanvas.viewportCanvas).toBe(true)
+        expect(scrollCanvas.children[1] === scrollCanvas.rightScrollBar).toBe(true)
+        expect(scrollCanvas.children[2] === scrollCanvas.bottomScrollBar).toBe(true)
+        expect(scrollCanvas.rightScrollBar.hasClass("scroll-canvas-scrollbar-right")).toBe(true)
+        expect(scrollCanvas.bottomScrollBar.hasClass("scroll-canvas-scrollbar-bottom")).toBe(true)
+        expect(scrollCanvas.rightScrollBar.max).toEqual(1500.0)
+        expect(scrollCanvas.bottomScrollBar.max).toEqual(2000.0)
 
         var lastNotifiedX = -1
         var lastNotifiedY = -1
@@ -48,10 +47,10 @@ class ScrollCanvas2DTest {
         scrollCanvas.onScroll { sx, sy, vw, vh, cw, ch ->
             lastNotifiedX = sx
             lastNotifiedY = sy
-            assertEquals(400, vw)
-            assertEquals(300, vh)
-            assertEquals(2400, cw)
-            assertEquals(1800, ch)
+            expect(vw).toEqual(400)
+            expect(vh).toEqual(300)
+            expect(cw).toEqual(2400)
+            expect(ch).toEqual(1800)
 
             // Re-render viewport canvas for simulated scroll offset
             val ctx = scrollCanvas.getContext()
@@ -62,58 +61,60 @@ class ScrollCanvas2DTest {
 
         // Scroll via scrollTo -> updates scrollbars and fires listener
         scrollCanvas.scrollTo(320, 480)
-        assertEquals(320, scrollCanvas.scrollX)
-        assertEquals(480, scrollCanvas.scrollY)
-        assertEquals(320, lastNotifiedX)
-        assertEquals(480, lastNotifiedY)
-        assertEquals(320.0, scrollCanvas.bottomScrollBar.value)
-        assertEquals(480.0, scrollCanvas.rightScrollBar.value)
-        assertEquals(1, renderPassCount)
+        expect(scrollCanvas.scrollX).toEqual(320)
+        expect(scrollCanvas.scrollY).toEqual(480)
+        expect(lastNotifiedX).toEqual(320)
+        expect(lastNotifiedY).toEqual(480)
+        expect(scrollCanvas.bottomScrollBar.value).toEqual(320.0)
+        expect(scrollCanvas.rightScrollBar.value).toEqual(480.0)
+        expect(renderPassCount).toEqual(1)
 
         // Move right scrollbar -> updates scrollY and fires listener
         scrollCanvas.rightScrollBar.onValueChanged?.invoke(900.0)
-        assertEquals(320, scrollCanvas.scrollX)
-        assertEquals(900, scrollCanvas.scrollY)
-        assertEquals(900, lastNotifiedY)
-        assertEquals(2, renderPassCount)
+        expect(scrollCanvas.scrollX).toEqual(320)
+        expect(scrollCanvas.scrollY).toEqual(900)
+        expect(lastNotifiedY).toEqual(900)
+        expect(renderPassCount).toEqual(2)
 
         // Move bottom scrollbar -> updates scrollX and fires listener
         scrollCanvas.bottomScrollBar.onValueChanged?.invoke(1150.0)
-        assertEquals(1150, scrollCanvas.scrollX)
-        assertEquals(900, scrollCanvas.scrollY)
-        assertEquals(1150, lastNotifiedX)
-        assertEquals(3, renderPassCount)
+        expect(scrollCanvas.scrollX).toEqual(1150)
+        expect(scrollCanvas.scrollY).toEqual(900)
+        expect(lastNotifiedX).toEqual(1150)
+        expect(renderPassCount).toEqual(3)
 
         // Wheel event on canvas -> adjusts scrollX / scrollY and synchronizes scrollbars
         scrollCanvas.handleWheelEvent(WheelEvent(x = 100f, y = 100f, deltaX = 50f, deltaY = 120f))
-        assertEquals(1200, scrollCanvas.scrollX)
-        assertEquals(1020, scrollCanvas.scrollY)
-        assertEquals(1200.0, scrollCanvas.bottomScrollBar.value)
-        assertEquals(1020.0, scrollCanvas.rightScrollBar.value)
-        assertEquals(4, renderPassCount)
+        expect(scrollCanvas.scrollX).toEqual(1200)
+        expect(scrollCanvas.scrollY).toEqual(1020)
+        expect(scrollCanvas.bottomScrollBar.value).toEqual(1200.0)
+        expect(scrollCanvas.rightScrollBar.value).toEqual(1020.0)
+        expect(renderPassCount).toEqual(4)
 
         // Clamping beyond bounds
         scrollCanvas.scrollTo(99999, 99999)
-        assertEquals(2000, scrollCanvas.scrollX)
-        assertEquals(1500, scrollCanvas.scrollY)
-        assertEquals(400, scrollCanvas.imageBuffer.width)
-        assertEquals(300, scrollCanvas.imageBuffer.height)
+        expect(scrollCanvas.scrollX).toEqual(2000)
+        expect(scrollCanvas.scrollY).toEqual(1500)
+        expect(scrollCanvas.imageBuffer.width).toEqual(400)
+        expect(scrollCanvas.imageBuffer.height).toEqual(300)
+
     }
 
-    @Test
-    fun testCanvas2DAndScrollCanvas2DOverlayHostsExcludeScrollbarsAndHaveNoDefaultOverlay() {
+
+    it("testCanvas2DAndScrollCanvas2DOverlayHostsExcludeScrollbarsAndHaveNoDefaultOverlay") {
+
         val surface = Canvas2D(width = 640, height = 360)
         val surfaceHost = surface.withOverlay()
-        assertNull(surfaceHost.activeOverlay)
-        assertSame(surface, surfaceHost.canvas)
-        assertEquals(640, surfaceHost.overlayRoot.widthPx)
-        assertEquals(360, surfaceHost.overlayRoot.heightPx)
+        expect(surfaceHost.activeOverlay).toBeNull()
+        expect(surfaceHost.canvas === surface).toBe(true)
+        expect(surfaceHost.overlayRoot.style.width).toEqual(CssLength.px(640))
+        expect(surfaceHost.overlayRoot.style.height).toEqual(CssLength.px(360))
 
         val customOverlay = object : AbstractOverlay("test-2d-overlay") {}
         val attachedSurfaceHost = surface.attachOverlay(customOverlay)
-        assertSame(customOverlay, attachedSurfaceHost.activeOverlay)
-        assertEquals(640, customOverlay.widthPx)
-        assertEquals(360, customOverlay.heightPx)
+        expect(attachedSurfaceHost.activeOverlay === customOverlay).toBe(true)
+        expect(customOverlay.style.width).toEqual(CssLength.px(640))
+        expect(customOverlay.style.height).toEqual(CssLength.px(360))
 
         val scrollCanvas = ScrollCanvas2D(
             viewportWidth = 500,
@@ -122,22 +123,23 @@ class ScrollCanvas2DTest {
             contentHeight = 1400
         )
         val scrollHost = scrollCanvas.withOverlay()
-        assertNull(scrollHost.activeOverlay)
-        assertFalse(scrollHost.overlayCoversScrollbars)
-        assertEquals(500, scrollHost.overlayRoot.widthPx)
-        assertEquals(350, scrollHost.overlayRoot.heightPx)
-        assertEquals("true", scrollHost.overlayRoot.getAttribute("data-excludes-scrollbars"))
+        expect(scrollHost.activeOverlay).toBeNull()
+        expect(scrollHost.overlayCoversScrollbars).toBe(false)
+        expect(scrollHost.overlayRoot.style.width).toEqual(CssLength.px(500))
+        expect(scrollHost.overlayRoot.style.height).toEqual(CssLength.px(350))
+        expect(scrollHost.overlayRoot.getAttribute("data-excludes-scrollbars")).toEqual("true")
 
         val scrollOverlay = object : AbstractOverlay("scroll-2d-overlay") {}
         scrollHost.attachOverlay(scrollOverlay)
-        assertSame(scrollOverlay, scrollHost.activeOverlay)
-        assertEquals(500, scrollOverlay.widthPx)
-        assertEquals(350, scrollOverlay.heightPx)
+        expect(scrollHost.activeOverlay === scrollOverlay).toBe(true)
+        expect(scrollOverlay.style.width).toEqual(CssLength.px(500))
+        expect(scrollOverlay.style.height).toEqual(CssLength.px(350))
 
         scrollCanvas.setViewportSize(720, 480)
-        assertEquals(720, scrollHost.overlayRoot.widthPx)
-        assertEquals(480, scrollHost.overlayRoot.heightPx)
-        assertEquals(720, scrollOverlay.widthPx)
-        assertEquals(480, scrollOverlay.heightPx)
+        expect(scrollHost.overlayRoot.style.width).toEqual(CssLength.px(720))
+        expect(scrollHost.overlayRoot.style.height).toEqual(CssLength.px(480))
+        expect(scrollOverlay.style.width).toEqual(CssLength.px(720))
+        expect(scrollOverlay.style.height).toEqual(CssLength.px(480))
+
     }
 }

@@ -3,14 +3,15 @@ package com.nexustools.genericui.ext.canvas2d.web
 import com.nexustools.genericui.ext.canvas2d.Canvas2DExtension
 import com.nexustools.genericui.ext.canvas2d.ScrollCanvas2D
 import com.nexustools.genericui.web.WebScrollCanvas2DImpl
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebScrollCanvas2DTest {
+@JestSuite
+val webScrollCanvas2DSuite: JestSuiteNode = jestSuite("WebScrollCanvas2DTest") {
 
-    @Test
-    fun testWebScrollCanvas2DDomStructureAndSimulatedScrolling() {
+    it("testWebScrollCanvas2DDomStructureAndSimulatedScrolling") {
+
         WebCanvas2DProvider.install()
 
         val impl = Canvas2DExtension.createScrollCanvas2DNative(
@@ -20,27 +21,27 @@ class WebScrollCanvas2DTest {
             contentHeight = 2000
         ) as WebScrollCanvas2DImpl
 
-        assertTrue(impl.isWebScrollContainer)
+        expect(impl.isWebScrollContainer).toBe(true)
         val rootEl = impl.nativeWidget
-        assertEquals("genericui:scrollcanvas2d", rootEl.tagName)
-        assertEquals("relative", rootEl.style["position"])
-        assertEquals("auto", rootEl.style["overflow"])
+        expect(rootEl.tagName).toEqual("genericui:scrollcanvas2d")
+        expect(rootEl.style["position"]).toEqual("relative")
+        expect(rootEl.style["overflow"]).toEqual("auto")
 
-        assertEquals(2, rootEl.children.size)
+        expect(rootEl.children.size).toEqual(2)
         val sizerDiv = impl.contentSizerDiv
         val canvasEl = impl.canvasElement
-        assertEquals("div", sizerDiv.tagName)
-        assertEquals("3000px", sizerDiv.style["width"])
-        assertEquals("2000px", sizerDiv.style["height"])
+        expect(sizerDiv.tagName).toEqual("div")
+        expect(sizerDiv.style["width"]).toEqual("3000px")
+        expect(sizerDiv.style["height"]).toEqual("2000px")
 
-        assertEquals("canvas", canvasEl.tagName)
-        assertEquals("absolute", canvasEl.style["position"])
-        assertEquals("0", canvasEl.style["left"])
-        assertEquals("0", canvasEl.style["top"])
-        assertEquals("0", canvasEl.style["width"])
-        assertEquals("0", canvasEl.style["height"])
-        assertEquals("500", canvasEl.getAttribute("width"))
-        assertEquals("350", canvasEl.getAttribute("height"))
+        expect(canvasEl.tagName).toEqual("canvas")
+        expect(canvasEl.style["position"]).toEqual("absolute")
+        expect(canvasEl.style["left"]).toEqual("0")
+        expect(canvasEl.style["top"]).toEqual("0")
+        expect(canvasEl.style["width"]).toEqual("0")
+        expect(canvasEl.style["height"]).toEqual("0")
+        expect(canvasEl.getAttribute("width")).toEqual("500")
+        expect(canvasEl.getAttribute("height")).toEqual("350")
 
         // Bind to ScrollCanvas2D and verify bidirectional scroll synchronization
         val scrollCanvas = ScrollCanvas2D(
@@ -63,14 +64,15 @@ class WebScrollCanvas2DTest {
         rootEl.scrollTop = 680.0
         rootEl.dispatchEvent("scroll")
 
-        assertEquals(420, scrollCanvas.scrollX)
-        assertEquals(680, scrollCanvas.scrollY)
-        assertEquals(420, notifiedX)
-        assertEquals(680, notifiedY)
+        expect(scrollCanvas.scrollX).toEqual(420)
+        expect(scrollCanvas.scrollY).toEqual(680)
+        expect(notifiedX).toEqual(420)
+        expect(notifiedY).toEqual(680)
 
         // Programmatic scrollTo updates DOM scrollLeft / scrollTop
         scrollCanvas.scrollTo(800, 950)
-        assertEquals(800.0, rootEl.scrollLeft)
-        assertEquals(950.0, rootEl.scrollTop)
+        expect(rootEl.scrollLeft).toEqual(800.0)
+        expect(rootEl.scrollTop).toEqual(950.0)
+
     }
 }

@@ -135,19 +135,22 @@ class PipTargetBoundsTracker {
             cur = cur.parent
         }
 
-        val pref = targetComponent.getPreferredSize()
+        val prefWidthPx = (targetComponent.style.width ?: targetComponent.computedStyle?.width)
+            ?.resolvePx()?.roundToInt()
+        val prefHeightPx = (targetComponent.style.height ?: targetComponent.computedStyle?.height)
+            ?.resolvePx()?.roundToInt()
         val hasMeasuredSize = targetBounds.width > 0 && targetBounds.height > 0
         val resolvedSize = if (hasMeasuredSize) {
             Size(targetBounds.width, targetBounds.height)
         } else {
             val baseW = when {
                 targetBounds.width > 0 -> targetBounds.width
-                pref != null && pref.width > 0 -> pref.width
+                prefWidthPx != null && prefWidthPx > 0 -> prefWidthPx
                 else -> (winBounds.width * 0.5f).roundToInt().coerceAtLeast(DEFAULT_MIN_WIDTH)
             }
             val baseH = when {
                 targetBounds.height > 0 -> targetBounds.height
-                pref != null && pref.height > 0 -> pref.height
+                prefHeightPx != null && prefHeightPx > 0 -> prefHeightPx
                 else -> (baseW.toDouble() / aspectRatio).roundToInt().coerceAtLeast(DEFAULT_MIN_HEIGHT)
             }
             WindowAspectRatioHelper.clampClientSize(

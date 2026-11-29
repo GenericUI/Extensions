@@ -74,12 +74,12 @@ object AndroidPipIconRenderer {
         context: Context?,
         uriString: String,
         sizePx: Int
-    ): Bitmap? = runCatching {
+    ): Bitmap? = try {
         if (uriString.startsWith("data:image/", ignoreCase = true) && uriString.contains(";base64,")) {
             val b64 = uriString.substringAfter(";base64,")
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            if (decoded != null) return@runCatching scaleBitmapSquare(decoded, sizePx)
+            if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
         }
 
         if (uriString.startsWith("file://", ignoreCase = true) || uriString.startsWith("/")) {
@@ -91,14 +91,14 @@ object AndroidPipIconRenderer {
             val file = File(filePath)
             if (file.exists() && file.isFile) {
                 val decoded = BitmapFactory.decodeFile(file.absolutePath)
-                if (decoded != null) return@runCatching scaleBitmapSquare(decoded, sizePx)
+                if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
             }
         }
 
         if (context != null && uriString.startsWith("content://", ignoreCase = true)) {
             context.contentResolver.openInputStream(Uri.parse(uriString))?.use { stream ->
                 val decoded = BitmapFactory.decodeStream(stream)
-                if (decoded != null) return@runCatching scaleBitmapSquare(decoded, sizePx)
+                if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
             }
         }
 
@@ -113,10 +113,10 @@ object AndroidPipIconRenderer {
                 else -> 0
             }
             if (resId != 0) {
-                val drawable = runCatching { AppCompatResources.getDrawable(context, resId) }.getOrNull()
-                    ?: runCatching { context.getDrawable(resId) }.getOrNull()
+                val drawable = try { AppCompatResources.getDrawable(context, resId) } catch (_: Throwable) { null }
+                    ?: try { context.getDrawable(resId) } catch (_: Throwable) { null }
                 if (drawable != null) {
-                    return@runCatching drawableToBitmap(drawable, sizePx)
+                    return drawableToBitmap(drawable, sizePx)
                 }
             }
         }
@@ -134,19 +134,23 @@ object AndroidPipIconRenderer {
             .lowercase()
 
         if (context != null && cleanName.isNotEmpty()) {
-            var resId = runCatching {
+            var resId = try {
                 context.resources.getIdentifier(cleanName, "drawable", context.packageName)
-            }.getOrDefault(0)
+            } catch (_: Throwable) {
+                0
+            }
             if (resId == 0) {
-                resId = runCatching {
+                resId = try {
                     context.resources.getIdentifier(cleanName, "mipmap", context.packageName)
-                }.getOrDefault(0)
+                } catch (_: Throwable) {
+                    0
+                }
             }
             if (resId != 0) {
-                val drawable = runCatching { AppCompatResources.getDrawable(context, resId) }.getOrNull()
-                    ?: runCatching { context.getDrawable(resId) }.getOrNull()
+                val drawable = try { AppCompatResources.getDrawable(context, resId) } catch (_: Throwable) { null }
+                    ?: try { context.getDrawable(resId) } catch (_: Throwable) { null }
                 if (drawable != null) {
-                    return@runCatching drawableToBitmap(drawable, sizePx)
+                    return drawableToBitmap(drawable, sizePx)
                 }
             }
         }
@@ -160,7 +164,7 @@ object AndroidPipIconRenderer {
             if (!b64.isNullOrBlank()) {
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (decoded != null) return@runCatching scaleBitmapSquare(decoded, sizePx)
+                if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
             }
             if (drawableRes.svgPathDataList.isNotEmpty()) {
                 val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
@@ -179,17 +183,19 @@ object AndroidPipIconRenderer {
                     )
                 }
                 for (pathData in drawableRes.svgPathDataList) {
-                    val path = runCatching { PathParser.createPathFromPathData(pathData) }.getOrNull()
+                    val path = try { PathParser.createPathFromPathData(pathData) } catch (_: Throwable) { null }
                     if (path != null) {
                         path.transform(matrix)
                         canvas.drawPath(path, paint)
                     }
                 }
-                return@runCatching bmp
+                return bmp
             }
         }
         null
-    }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
         if (drawable is BitmapDrawable && drawable.bitmap != null) {

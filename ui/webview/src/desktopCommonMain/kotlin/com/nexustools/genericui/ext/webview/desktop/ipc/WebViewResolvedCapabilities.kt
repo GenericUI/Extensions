@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * Resolved feature capability flags transmitted to a worker OS process during `webview.init`
@@ -18,23 +18,23 @@ data class WebViewResolvedCapabilities(
     val iframes: Boolean = true,
     val workers: Boolean = true
 ) {
-    fun toPreferenceElement(): PreferenceElement = PreferenceElement.ofObject(
+    fun toBinaryValue(): BinaryValue = BinaryValue.ofObject(
         linkedMapOf(
-            "canvas2d" to PreferenceElement.ofBoolean(canvas2d),
-            "webgl" to PreferenceElement.ofBoolean(webgl),
-            "media" to PreferenceElement.ofBoolean(media),
-            "svg" to PreferenceElement.ofBoolean(svg),
-            "webAudio" to PreferenceElement.ofBoolean(webAudio),
-            "webSockets" to PreferenceElement.ofBoolean(webSockets),
-            "storage" to PreferenceElement.ofBoolean(storage),
-            "shadowDom" to PreferenceElement.ofBoolean(shadowDom),
-            "iframes" to PreferenceElement.ofBoolean(iframes),
-            "workers" to PreferenceElement.ofBoolean(workers)
+            "canvas2d" to BinaryValue.ofBoolean(canvas2d),
+            "webgl" to BinaryValue.ofBoolean(webgl),
+            "media" to BinaryValue.ofBoolean(media),
+            "svg" to BinaryValue.ofBoolean(svg),
+            "webAudio" to BinaryValue.ofBoolean(webAudio),
+            "webSockets" to BinaryValue.ofBoolean(webSockets),
+            "storage" to BinaryValue.ofBoolean(storage),
+            "shadowDom" to BinaryValue.ofBoolean(shadowDom),
+            "iframes" to BinaryValue.ofBoolean(iframes),
+            "workers" to BinaryValue.ofBoolean(workers)
         )
     )
 
     companion object {
-        fun fromPreferenceElement(element: PreferenceElement?): WebViewResolvedCapabilities {
+        fun fromBinaryValue(element: BinaryValue?): WebViewResolvedCapabilities {
             if (element == null || element.isNull) return WebViewResolvedCapabilities()
             return WebViewResolvedCapabilities(
                 canvas2d = element["canvas2d"]?.asBoolean(true) ?: true,

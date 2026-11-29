@@ -8,7 +8,8 @@ import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomNode
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomShadowRoot
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomText
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
+import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
@@ -42,6 +43,7 @@ class NjsDomNodeRegistry(
     var iframeBindHook: ((WebDomElement, GenericObject) -> Unit)? = null
     var geometryBindHook: ((WebDomElement, GenericObject) -> Unit)? = null
     var documentCssomBindHook: ((WebDomDocument, GenericObject) -> Unit)? = null
+    var shadowCssomBindHook: ((WebDomShadowRoot, GenericObject) -> Unit)? = null
     internal var customElementsRegistry: NjsCustomElementsRegistry? = null
 
     init {
@@ -295,6 +297,7 @@ class NjsDomNodeRegistry(
         js.defineProperty("host", fn("get_host") { _, _ -> wrapNode(sr.host) }, jsGlobal.NOOP)
         js.defineProperty("innerHTML", fn("get_innerHTML") { _, _ -> jsGlobal.wrap(sr.innerHTML) },
             fn("set_innerHTML") { _, p -> sr.innerHTML = p.getOrNull(0)?.toString().orEmpty(); Undefined })
+        shadowCssomBindHook?.invoke(sr, js)
     }
 
     private fun attachDocumentApis(doc: WebDomDocument, js: GenericObject) {
@@ -379,7 +382,10 @@ class NjsDomNodeRegistry(
         val implObj = GenericObject(jsGlobal).apply {
             setHidden("createHTMLDocument", fn("createHTMLDocument") { _, p ->
                 val newDoc = WebDomDocument(doc.url, doc.allowStorage)
-                WebHtml5Parser.parseDocument("<!DOCTYPE html><html><head><title></title></head><body></body></html>", newDoc)
+                WebDomHtmlParser.toWebDomDocument(
+                    DomHandler.parseDocument("<!DOCTYPE html><html><head><title></title></head><body></body></html>", WebDomHtmlParser.HTML_OPTIONS),
+                    newDoc
+                )
                 p.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toString()?.let { newDoc.title = it }
                 wrapNode(newDoc)
             })
@@ -516,7 +522,7 @@ class NjsDomNodeRegistry(
             val html = p.getOrNull(1)?.toString().orEmpty()
             val doc = el.ownerDocument ?: engine.document
             val ctx = if (position == "beforebegin" || position == "afterend") el.parentElement else el
-            val parsed = WebHtml5Parser.parseFragment(html, ctx, doc)
+            val parsed = WebDomHtmlParser.parseFragment(html, ctx, doc)
             when (position) {
                 "beforebegin" -> el.parentNode?.let { par -> for (n in parsed) par.insertBefore(n, el) }
                 "afterbegin" -> {

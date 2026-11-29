@@ -26,7 +26,7 @@
 
 ## 2. Gradle Plugin Configuration (`serviceWorker { ... }`)
 
-Enabling `serviceWorker()` in `build.gradle.kts` adds `:extensions:system:serviceworker` (and wires target-scoped `:extensions:system:ipc` on Desktop + Android). If a project defines **zero** `@MainServiceWorker` classes, the contributor produces zero-default footprint (no secondary binaries, no Android service/manifest entries, and no `.sw.wasm` web worker bundle):
+Enabling `serviceWorker()` in `build.gradle.kts` adds `:extensions:system:serviceworker` (and wires target-scoped `knode:extensions:ipc` + `knode:extensions:binarycodecs` on Desktop + Android). If a project defines **zero** `@MainServiceWorker` classes, the contributor produces zero-default footprint (no secondary binaries, no Android service/manifest entries, and no `.sw.wasm` web worker bundle):
 
 ```kotlin
 plugins {
@@ -219,7 +219,8 @@ class SyncDashboardFragment : Fragment() {
 
 ## 5. Related Documentation
 
-- [`:extensions:system:ipc` (`ipc.md`)](ipc.md) — Target-scoped Desktop + Android cross-process IPC transport.
+- [**`knode:extensions:ipc` (`../../lib/knode/ARCHITECTURE.md`)**](../../lib/knode/ARCHITECTURE.md) — Target-scoped Desktop + Android cross-process IPC transport and `knode:extensions:binarycodecs` (`lib/knode`).
+- [`:extensions:system:daemongui` (`daemongui.md`)](daemongui.md) — High-level `DaemonGuiServiceWorker`, `DaemonSupervisor`, `DaemonIpcBridge`, tray, `:curses`, and `:remote` daemon companion framework built atop `:extensions:system:serviceworker`.
 - [`:extensions:ui:dsl` (`dsl.md`)](dsl.md) — Base declarative Kotlin UI & Style DSL.
 - [GenericUI Root (`../../README.md`)](../../README.md) · [Extensions Architecture (`../../docs/extensions.md`)](../../docs/extensions.md) · [Application & Targets (`../../docs/application.md`)](../../docs/application.md) · [Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md)
 - [Desktop Backends (`../../desktop/README.md`)](../../desktop/README.md) · [Mobile Backends (`../../mobile/README.md`)](../../mobile/README.md) · [Web Backend (`../../web/README.md`)](../../web/README.md)

@@ -191,8 +191,8 @@ open class Svg(
         val natH = svgHeight?.takeIf { it > 0f } ?: vb?.height?.takeIf { it > 0f } ?: 150f
         val ratio = natW / natH.coerceAtLeast(1e-4f)
 
-        val expW = widthPx?.takeIf { it > 0 }
-        val expH = heightPx?.takeIf { it > 0 }
+        val expW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val expH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         var outW: Float
         var outH: Float
         when {

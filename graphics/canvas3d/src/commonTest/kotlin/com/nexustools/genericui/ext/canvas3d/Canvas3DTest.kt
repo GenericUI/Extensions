@@ -31,33 +31,42 @@ import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Canvas3DTest {
+@JestSuite
+val canvas3DSuite: JestSuiteNode = jestSuite("Canvas3DTest") {
+    afterEach {
 
-    @AfterTest
-    fun tearDown() {
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testFailFastWhenNoProviderRegistered() {
+
+    it("testFailFastWhenNoProviderRegistered") {
+
         Canvas3DRegistry.resetForTesting()
-        assertFailsWith<IllegalStateException> {
+        var caughtFailure1: Throwable? = null
+        try {
             Canvas3D.detectSupport(GpuBackendType.VULKAN)
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
-        assertFailsWith<IllegalStateException> {
+        expect(caughtFailure1 is IllegalStateException).toBe(true)
+        var caughtFailure2: Throwable? = null
+        try {
             Canvas3D(backend = GpuBackendType.VULKAN)
+        } catch (t: Throwable) {
+            caughtFailure2 = t
         }
+        expect(caughtFailure2 is IllegalStateException).toBe(true)
+
     }
 
-    @Test
-    fun testDetectSupportAndHardwareOnlyPolicyRejectsSoftwareOnly() {
+
+    it("testDetectSupportAndHardwareOnlyPolicyRejectsSoftwareOnly") {
+
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.VULKAN,
             GpuBackendSupport(
@@ -76,17 +85,21 @@ class Canvas3DTest {
         )
 
         val vkSupport = Canvas3D.detectSupport(GpuBackendType.VULKAN)
-        assertEquals(GpuBackendType.VULKAN, vkSupport.backend)
-        assertEquals(false, vkSupport.hardwareAvailable)
-        assertEquals(true, vkSupport.softwareAvailable)
+        expect(vkSupport.backend).toEqual(GpuBackendType.VULKAN)
+        expect(vkSupport.hardwareAvailable).toEqual(false)
+        expect(vkSupport.softwareAvailable).toEqual(true)
 
         // HARDWARE_ONLY must fail when only software is available
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure3: Throwable? = null
+        try {
             Canvas3D(
                 backend = GpuBackendType.VULKAN,
                 acceleration = GpuAccelerationPolicy.HARDWARE_ONLY
             )
+        } catch (t: Throwable) {
+            caughtFailure3 = t
         }
+        expect(caughtFailure3 is UnsupportedOperationException).toBe(true)
 
         // HARDWARE_PREFERRED falls back to SOFTWARE when hardwareAvailable == false and softwareAvailable == true
         val softVkCanvas = Canvas3D(
@@ -95,16 +108,20 @@ class Canvas3DTest {
             width = 64,
             height = 64
         )
-        val vkCtx = assertNotNull(softVkCanvas.context as? VKContext)
-        assertEquals(GpuAcceleration.SOFTWARE, vkCtx.acceleration)
+        val vkCtx = (softVkCanvas.context as? VKContext).also { expect(it).toBeNotNull() }!!
+        expect(vkCtx.acceleration).toEqual(GpuAcceleration.SOFTWARE)
 
         // SOFTWARE_ONLY must fail when softwareAvailable == false
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure4: Throwable? = null
+        try {
             Canvas3D(
                 backend = GpuBackendType.OPENGL_ES,
                 acceleration = GpuAccelerationPolicy.SOFTWARE_ONLY
             )
+        } catch (t: Throwable) {
+            caughtFailure4 = t
         }
+        expect(caughtFailure4 is UnsupportedOperationException).toBe(true)
 
         // HARDWARE_ONLY succeeds when hardwareAvailable == true
         val hwGlCanvas = Canvas3D(
@@ -113,17 +130,19 @@ class Canvas3DTest {
             width = 64,
             height = 64
         )
-        val glCtx = assertNotNull(hwGlCanvas.context as? GLContext)
-        assertEquals(GpuAcceleration.HARDWARE, glCtx.acceleration)
+        val glCtx = (hwGlCanvas.context as? GLContext).also { expect(it).toBeNotNull() }!!
+        expect(glCtx.acceleration).toEqual(GpuAcceleration.HARDWARE)
+
     }
 
-    @Test
-    fun testDesktopGLContextImplRendersNonBlackPixelsAndPresentsThroughOffscreenCanvas3D() {
+
+    it("testDesktopGLContextImplRendersNonBlackPixelsAndPresentsThroughOffscreenCanvas3D") {
+
         val width = 64
         val height = 64
         val gl = DesktopGLContextImpl(initialWidth = width, initialHeight = height)
         val offscreen = OffscreenCanvas3D(width = width, height = height, preferVulkan = false)
-        assertEquals(0L, offscreen.swapCount)
+        expect(offscreen.swapCount).toEqual(0L)
 
         val vs = gl.createShader(
             ShaderType.VERTEX,
@@ -148,7 +167,7 @@ class Canvas3DTest {
             """.trimIndent()
         )
         val prog = gl.createProgram(vs, fs)
-        assertTrue(prog.linkStatus.success)
+        expect(prog.linkStatus.success).toBe(true)
 
         // Render offscreen into an FBO first, then sample or render directly to default framebuffer
         val fboTex = gl.createTexture()
@@ -186,38 +205,40 @@ class Canvas3DTest {
             GLBufferUsage.STATIC_DRAW
         )
         gl.useProgram(prog)
-        val uColor = assertNotNull(gl.getUniformLocation(prog, "uColor"))
+        val uColor = (gl.getUniformLocation(prog, "uColor")).also { expect(it).toBeNotNull() }!!
         gl.uniform4f(uColor, 0.9f, 0.4f, 0.15f, 1.0f)
         gl.enableVertexAttribArray(0)
         gl.vertexAttribPointer(GLVertexAttribLayout(index = 0, size = 2, type = GLDataType.FLOAT))
         gl.drawArrays(GLPrimitive.TRIANGLES, 0, 6)
 
         val rgba = gl.readPixels(0, 0, width, height, GLReadFormat.RGBA8)
-        assertEquals(width * height * 4, rgba.size)
+        expect(rgba.size).toEqual(width * height * 4)
         val centerIdx = ((height / 2) * width + (width / 2)) * 4
         val r = rgba[centerIdx].toInt() and 0xFF
         val g = rgba[centerIdx + 1].toInt() and 0xFF
         val b = rgba[centerIdx + 2].toInt() and 0xFF
-        assertTrue(r > 200, "Expected non-black red channel > 200, got $r")
-        assertTrue(g > 80, "Expected non-black green channel > 80, got $g")
-        assertTrue(b > 20, "Expected non-black blue channel > 20, got $b")
+        expect(r > 200).toBe(true)
+        expect(g > 80).toBe(true)
+        expect(b > 20).toBe(true)
 
         offscreen.writeBackBufferRgba(rgba)
         offscreen.swapBuffers()
-        assertEquals(1L, offscreen.swapCount)
+        expect(offscreen.swapCount).toEqual(1L)
         val presentedPx = offscreen.presentFrontImageBuffer().getPixel(width / 2, height / 2)
-        assertEquals(r, presentedPx.r)
-        assertEquals(g, presentedPx.g)
-        assertEquals(b, presentedPx.b)
+        expect(presentedPx.r).toEqual(r)
+        expect(presentedPx.g).toEqual(g)
+        expect(presentedPx.b).toEqual(b)
+
     }
 
-    @Test
-    fun testDesktopVKContextImplRendersNonBlackPixelsAndPresentsThroughOffscreenCanvas3D() {
+
+    it("testDesktopVKContextImplRendersNonBlackPixelsAndPresentsThroughOffscreenCanvas3D") {
+
         val width = 64
         val height = 64
         val vk = DesktopVKContextImpl(initialWidth = width, initialHeight = height)
         val offscreen = OffscreenCanvas3D(width = width, height = height, preferVulkan = true)
-        assertEquals(0L, offscreen.swapCount)
+        expect(offscreen.swapCount).toEqual(0L)
 
         val vsMod = vk.createShaderModule(
             GpuShaderStageSource(
@@ -278,15 +299,16 @@ class Canvas3DTest {
         val r = rgba[centerIdx].toInt() and 0xFF
         val g = rgba[centerIdx + 1].toInt() and 0xFF
         val b = rgba[centerIdx + 2].toInt() and 0xFF
-        assertTrue(g > 180, "Expected green channel > 180, got $g")
-        assertTrue(b > 100, "Expected blue channel > 100, got $b")
+        expect(g > 180).toBe(true)
+        expect(b > 100).toBe(true)
 
         offscreen.writeBackBufferRgba(rgba)
         offscreen.swapBuffers()
-        assertEquals(1L, offscreen.swapCount)
+        expect(offscreen.swapCount).toEqual(1L)
         val presentedPx = offscreen.presentFrontImageBuffer().getPixel(width / 2, height / 2)
-        assertEquals(r, presentedPx.r)
-        assertEquals(g, presentedPx.g)
-        assertEquals(b, presentedPx.b)
+        expect(presentedPx.r).toEqual(r)
+        expect(presentedPx.g).toEqual(g)
+        expect(presentedPx.b).toEqual(b)
+
     }
 }

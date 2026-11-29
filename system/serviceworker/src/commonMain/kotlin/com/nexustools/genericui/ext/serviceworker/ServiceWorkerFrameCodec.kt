@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.util.BinaryJson
+import com.nexustools.knode.codecs.BinaryJson
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -13,7 +13,7 @@ internal object ServiceWorkerFrameCodec {
     const val MAX_FRAME_BYTES: Int = 16 * 1024 * 1024
 
     fun encodeBinaryBody(envelope: ServiceWorkerEnvelope): ByteArray {
-        val body = BinaryJson.encodeElement(envelope.toPreferenceElement())
+        val body = BinaryJson.encodeValue(envelope.toBinaryValue())
         if (body.size > MAX_FRAME_BYTES) {
             throw ServiceWorkerIpcException(
                 "ServiceWorker envelope size (${body.size} bytes) exceeds maximum ($MAX_FRAME_BYTES bytes)."
@@ -24,8 +24,8 @@ internal object ServiceWorkerFrameCodec {
 
     fun decodeBinaryBody(body: ByteArray): ServiceWorkerEnvelope? {
         if (body.isEmpty() || body.size > MAX_FRAME_BYTES) return null
-        val elem = BinaryJson.decodeElementOrNull(body) ?: return null
-        return ServiceWorkerEnvelope.fromPreferenceElement(elem)
+        val elem = BinaryJson.decodeValueOrNull(body) ?: return null
+        return ServiceWorkerEnvelope.fromBinaryValue(elem)
     }
 
     fun encodeLengthPrefixedFrame(envelope: ServiceWorkerEnvelope): ByteArray {

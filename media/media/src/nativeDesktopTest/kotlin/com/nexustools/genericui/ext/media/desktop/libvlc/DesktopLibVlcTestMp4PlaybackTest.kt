@@ -26,91 +26,91 @@ import platform.posix.fread
 import platform.posix.fseek
 import platform.posix.ftell
 import platform.posix.usleep
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
 /**
  * Tests `:extensions:media` desktop LibVLC playback, BGRA frame pool acquisition, and
  * [AudioAnalyzer] attachment using the shared `extensions/media/test.mp4` asset.
  */
-class DesktopLibVlcTestMp4PlaybackTest {
 
-    private fun resolveMediaExtensionTestMp4Path(): String {
-        val candidates = listOf(
-            "test.mp4",
-            "extensions/media/media/test.mp4",
-            "../extensions/media/media/test.mp4",
-            "../../extensions/media/media/test.mp4",
-            "../../../extensions/media/media/test.mp4",
-            "extensions\\media\\media\\test.mp4",
-            "..\\..\\test.mp4",
-            "..\\..\\..\\test.mp4",
-            "../test.mp4",
-            "../../test.mp4",
-            "../../../test.mp4"
-        )
-        for (path in candidates) {
-            val fp = fopen(path, "rb")
-            if (fp != null) {
-                fclose(fp)
-                return path
-            }
-        }
-        return "extensions/media/media/test.mp4"
-    }
-
-    @Test
-    fun testMediaExtensionTestMp4AssetExistsAndHasValidIsoBmffHeader() = memScoped {
-        val path = resolveMediaExtensionTestMp4Path()
+private fun resolveMediaExtensionTestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4",
+        "extensions\\media\\media\\test.mp4",
+        "..\\..\\test.mp4",
+        "..\\..\\..\\test.mp4",
+        "../test.mp4",
+        "../../test.mp4",
+        "../../../test.mp4"
+    )
+    for (path in candidates) {
         val fp = fopen(path, "rb")
-        assertNotNull(fp, "Expected test.mp4 to exist in :extensions:media at $path")
-        try {
-            fseek(fp, 0, SEEK_END)
-            val fileSize = ftell(fp)
-            assertTrue(fileSize > 100_000L, "Expected test.mp4 to be > 100 KB, got $fileSize bytes")
-
-            fseek(fp, 0, SEEK_SET)
-            val header = allocArray<ByteVar>(12)
-            val readCount = fread(header, 1u, 12u, fp)
-            assertEquals(12u, readCount, "Expected to read 12-byte ISO-BMFF header from test.mp4")
-            // Bytes 4..7 must be 'ftyp'
-            assertEquals('f'.code.toByte(), header[4])
-            assertEquals('t'.code.toByte(), header[5])
-            assertEquals('y'.code.toByte(), header[6])
-            assertEquals('p'.code.toByte(), header[7])
-        } finally {
+        if (fp != null) {
             fclose(fp)
+            return path
         }
     }
+    return "extensions/media/media/test.mp4"
+}
 
-    @Test
-    fun testDesktopVlcProviderHasNoClassOrTagFastPathsAndVideoWidgetMarksStageRoot() {
+@JestSuite
+val desktopLibVlcTestMp4PlaybackSuite: JestSuiteNode = jestSuite("DesktopLibVlcTestMp4PlaybackTest") {
+
+    it("testMediaExtensionTestMp4AssetExistsAndHasValidIsoBmffHeader") {
+        memScoped {
+                val path = resolveMediaExtensionTestMp4Path()
+                val fp = fopen(path, "rb")
+                expect(fp).toBeNotNull(); if (fp == null) throw AssertionError("Expected fp to be non-null")
+                try {
+                    fseek(fp, 0, SEEK_END)
+                    val fileSize = ftell(fp)
+                    expect(fileSize > 100_000L).toBe(true)
+
+                    fseek(fp, 0, SEEK_SET)
+                    val header = allocArray<ByteVar>(12)
+                    val readCount = fread(header, 1u, 12u, fp)
+                    expect(readCount).toEqual(12u)
+                    // Bytes 4..7 must be 'ftyp'
+                    expect(header[4]).toEqual('f'.code.toByte())
+                    expect(header[5]).toEqual('t'.code.toByte())
+                    expect(header[6]).toEqual('y'.code.toByte())
+                    expect(header[7]).toEqual('p'.code.toByte())
+                } finally {
+                    fclose(fp)
+                }
+            }
+    }
+
+
+    it("testDesktopVlcProviderHasNoClassOrTagFastPathsAndVideoWidgetMarksStageRoot") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val genericControlWidget = DesktopNativeWidget("Desktop", "div").apply {
             attributes["htmlTag"] = "genericui:expanding-volume-slider"
             rebuildClassTokensCache("seek-bar expanding-volume-slider expanding-volume-pill desktop-web-video-overlay")
         }
-        assertFalse(
-            genericControlWidget.isInsideIsolatedStageSubtree(),
-            "DesktopVlcMediaExtensionProvider must not register class/tag stage fast paths"
-        )
+        expect(genericControlWidget.isInsideIsolatedStageSubtree()).toBe(false)
 
         val videoWidget = DesktopNativeWidget("Desktop", "libvlc-video")
         val videoImpl = DesktopLibVlcVideoPlayerImpl(nativeWidget = videoWidget, platformName = "Desktop")
         try {
-            assertTrue(videoWidget.isIsolatedStageSubtreeRoot)
-            assertTrue(videoWidget.isInsideIsolatedStageSubtree())
+            expect(videoWidget.isIsolatedStageSubtreeRoot).toBe(true)
+            expect(videoWidget.isInsideIsolatedStageSubtree()).toBe(true)
         } finally {
             videoImpl.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcVideoPlayerDecodesFramesAndPopulatesBgraSurfaceFromTestMp4() {
+
+    it("testDesktopLibVlcVideoPlayerDecodesFramesAndPopulatesBgraSurfaceFromTestMp4") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val widget = DesktopNativeWidget("Desktop", "libvlc-video")
@@ -130,34 +130,33 @@ class DesktopLibVlcTestMp4PlaybackTest {
                 attempts++
             }
 
-            assertTrue(
-                playerImpl.frameSwapCounter > 0L,
-                "Expected DesktopLibVlcVideoPlayerImpl to decode real video frames from $path (swapCount=${playerImpl.frameSwapCounter})"
-            )
+            expect(playerImpl.frameSwapCounter > 0L).toBe(true)
 
             val surfaceSpec = widget.interactiveSurfaceSpec
-            assertNotNull(surfaceSpec, "Expected DesktopInteractiveSurfaceSpec to be attached to VideoPlayer widget")
-            assertTrue(surfaceSpec.surfaceWidth() > 0 && surfaceSpec.surfaceHeight() > 0)
-            assertTrue(surfaceSpec.swapCount() > 0L)
+            expect(surfaceSpec).toBeNotNull(); if (surfaceSpec == null) throw AssertionError("Expected surfaceSpec to be non-null")
+            expect(surfaceSpec.surfaceWidth() > 0 && surfaceSpec.surfaceHeight() > 0).toBe(true)
+            expect(surfaceSpec.swapCount() > 0L).toBe(true)
 
             val bgraPtr = surfaceSpec.acquireBgraPtr?.invoke()
-            assertNotNull(bgraPtr, "Expected acquireBgraPtr to return non-null decoded frame buffer pointer")
+            expect(bgraPtr).toBeNotNull(); if (bgraPtr == null) throw AssertionError("Expected bgraPtr to be non-null")
 
             val freqBytes = ByteArray(analyzer.frequencyBinCount)
             val timeBytes = ByteArray(analyzer.fftSize)
             analyzer.getByteFrequencyData(freqBytes)
             analyzer.getByteTimeDomainData(timeBytes)
-            assertEquals(512, freqBytes.size)
-            assertEquals(1024, timeBytes.size)
+            expect(freqBytes.size).toEqual(512)
+            expect(timeBytes.size).toEqual(1024)
         } finally {
             playerImpl.pause()
             playerImpl.dispose()
             analyzer.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcVideoPlayerSetSourceWithoutPlayPrerollsFirstFrameWhilePaused() {
+
+    it("testDesktopLibVlcVideoPlayerSetSourceWithoutPlayPrerollsFirstFrameWhilePaused") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val widget = DesktopNativeWidget("Desktop", "libvlc-video")
@@ -168,7 +167,7 @@ class DesktopLibVlcTestMp4PlaybackTest {
 
             // Call setSource WITH durationOverrideSeconds but WITHOUT calling play()
             playerImpl.setSource(path, 0.0, 10.0)
-            assertFalse(playerImpl.isPlaying(), "Expected playerImpl.isPlaying() to remain false during first-frame preroll")
+            expect(playerImpl.isPlaying()).toBe(false)
 
             var attempts = 0
             while (attempts < 120 && playerImpl.frameSwapCounter <= 0L) {
@@ -176,29 +175,28 @@ class DesktopLibVlcTestMp4PlaybackTest {
                 // Even if acquireReadFrameBgraPtr() is called before tickVBlank(), tickVBlank() must still dirty vblank
                 playerImpl.acquireReadFrameBgraPtr()
                 playerImpl.tickVBlank()
-                assertFalse(playerImpl.isPlaying(), "Expected playerImpl.isPlaying() to stay false throughout silent preroll")
+                expect(playerImpl.isPlaying()).toBe(false)
                 attempts++
             }
 
             if (LibVlcBindings.isAvailable) {
-                assertTrue(
-                    playerImpl.frameSwapCounter >= 1L,
-                    "Expected setSource without play() to preroll at least 1 frame from $path (swapCount=${playerImpl.frameSwapCounter})"
-                )
+                expect(playerImpl.frameSwapCounter >= 1L).toBe(true)
             }
-            assertTrue(playerImpl.isMediaReady(), "Expected isMediaReady() to be true once first frame is decoded")
-            assertTrue(mediaReadyCalled, "Expected onMediaReady listener to have been invoked")
-            assertFalse(playerImpl.isPlaying(), "Expected playerImpl.isPlaying() to be false after first-frame preroll pauses")
+            expect(playerImpl.isMediaReady()).toBe(true)
+            expect(mediaReadyCalled).toBe(true)
+            expect(playerImpl.isPlaying()).toBe(false)
             if (LibVlcBindings.isAvailable) {
-                assertEquals(true, widget.attributes["vblankDirtied"], "Expected tickVBlank() to mark vblankDirtied = true")
+                expect(widget.attributes["vblankDirtied"]).toEqual(true)
             }
         } finally {
             playerImpl.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcVideoPlayerPlaysFromZeroAfterPrerollAndAcrossSetSourceReloadsWithoutSeeking() {
+
+    it("testDesktopLibVlcVideoPlayerPlaysFromZeroAfterPrerollAndAcrossSetSourceReloadsWithoutSeeking") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val widget = DesktopNativeWidget("Desktop", "libvlc-video")
@@ -208,20 +206,20 @@ class DesktopLibVlcTestMp4PlaybackTest {
             playerImpl.setVolume(0.0f)
             playerImpl.setSource(path, 0.0, 10.0)
             // Internal preroll mute must never leak through isMuted()
-            assertFalse(playerImpl.isMuted(), "Expected logical isMuted() to remain false during silent preroll")
+            expect(playerImpl.isMuted()).toBe(false)
 
             var prerollTicks = 0
             while (prerollTicks < 120 && playerImpl.frameSwapCounter <= 0L) {
                 usleep(25_000u)
                 playerImpl.tickVBlank()
-                assertFalse(playerImpl.isMuted(), "Expected isMuted() to stay false during preroll")
+                expect(playerImpl.isMuted()).toBe(false)
                 prerollTicks++
             }
             val swapAfterPreroll = playerImpl.frameSwapCounter
 
             // Start playback at 0:00 without calling seekTo()
             playerImpl.play()
-            assertTrue(playerImpl.isPlaying(), "Expected isPlaying() to be true immediately after play() at 0:00")
+            expect(playerImpl.isPlaying()).toBe(true)
 
             var playTicks = 0
             while (playTicks < 120 && playerImpl.frameSwapCounter <= swapAfterPreroll + 3L) {
@@ -230,13 +228,10 @@ class DesktopLibVlcTestMp4PlaybackTest {
                 playTicks++
             }
             if (LibVlcBindings.isAvailable) {
-                assertTrue(
-                    playerImpl.frameSwapCounter > swapAfterPreroll + 2L,
-                    "Expected frames to advance from 0:00 without seeking (before=$swapAfterPreroll, after=${playerImpl.frameSwapCounter})"
-                )
+                expect(playerImpl.frameSwapCounter > swapAfterPreroll + 2L).toBe(true)
             }
-            assertTrue(playerImpl.isPlaying(), "Expected player to remain playing from 0:00")
-            assertFalse(playerImpl.isMuted(), "Expected player to remain unmuted while playing")
+            expect(playerImpl.isPlaying()).toBe(true)
+            expect(playerImpl.isMuted()).toBe(false)
 
             // Reloading a new/next item at 0:00 while already playing must auto-start without requiring seekTo()
             playerImpl.stop()
@@ -249,65 +244,65 @@ class DesktopLibVlcTestMp4PlaybackTest {
                 reloadTicks++
             }
             if (LibVlcBindings.isAvailable) {
-                assertTrue(
-                    playerImpl.frameSwapCounter >= 3L,
-                    "Expected setSource(0.0) while playing to decode frames without seeking (swapCount=${playerImpl.frameSwapCounter})"
-                )
+                expect(playerImpl.frameSwapCounter >= 3L).toBe(true)
             }
-            assertTrue(playerImpl.isPlaying(), "Expected player to remain playing after setSource(0.0) reload")
+            expect(playerImpl.isPlaying()).toBe(true)
         } finally {
             playerImpl.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcAudioPlayerWorksWithoutDesktopNativeWidgetAndPlaysTestMp4AsPlayer() {
+
+    it("testDesktopLibVlcAudioPlayerWorksWithoutDesktopNativeWidgetAndPlaysTestMp4AsPlayer") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val audioImpl = DesktopLibVlcAudioPlayerImpl()
-        assertIs<AudioPlayerNativeImpl>(audioImpl)
-
+        expect(audioImpl is AudioPlayerNativeImpl).toBe(true)
         val audioPlayer = AudioPlayer()
-        assertIs<Player>(audioPlayer)
-        assertFalse((audioPlayer as Any) is AbstractComponent)
+        expect(audioPlayer is Player).toBe(true)
+        expect((audioPlayer as Any) is AbstractComponent).toBe(false)
 
         try {
             audioPlayer.volume = 0.0f
             audioPlayer.setSource(path, seekOffsetSeconds = 0.0)
-            assertTrue(audioPlayer.isMediaReady)
+            expect(audioPlayer.isMediaReady).toBe(true)
             audioPlayer.play()
             usleep(50_000u)
             audioPlayer.pause()
-            assertFalse(audioPlayer.isPlaying)
+            expect(audioPlayer.isPlaying).toBe(false)
             audioPlayer.stop()
-            assertEquals(0.0, audioPlayer.currentTimeSeconds)
+            expect(audioPlayer.currentTimeSeconds).toEqual(0.0)
         } finally {
             audioPlayer.dispose()
             audioImpl.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcVideoPlayerWiresResizeModeObjectFitBackdropAndDetectedAspectRatio() {
+
+    it("testDesktopLibVlcVideoPlayerWiresResizeModeObjectFitBackdropAndDetectedAspectRatio") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val widget = DesktopNativeWidget("Desktop", "libvlc-video")
         val playerImpl = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
         try {
             val surfaceSpec = widget.interactiveSurfaceSpec
-            assertNotNull(surfaceSpec, "Expected DesktopInteractiveSurfaceSpec to be attached to VideoPlayer widget")
-            assertFalse(surfaceSpec.preferHardwareStretchBlit, "Expected preferHardwareStretchBlit to be false")
-            assertEquals(ObjectFit.CONTAIN, surfaceSpec.resolveContentFitMode())
-            assertTrue(surfaceSpec.shouldPaintBlackBackdrop(), "Expected shouldPaintBlackBackdrop() to be true")
+            expect(surfaceSpec).toBeNotNull(); if (surfaceSpec == null) throw AssertionError("Expected surfaceSpec to be non-null")
+            expect(surfaceSpec.preferHardwareStretchBlit).toBe(false)
+            expect(surfaceSpec.resolveContentFitMode()).toEqual(ObjectFit.CONTAIN)
+            expect(surfaceSpec.shouldPaintBlackBackdrop()).toBe(true)
 
             playerImpl.setResizeMode(VideoResizeMode.FILL)
-            assertEquals(ObjectFit.COVER, surfaceSpec.resolveContentFitMode())
+            expect(surfaceSpec.resolveContentFitMode()).toEqual(ObjectFit.COVER)
 
             playerImpl.setResizeMode(VideoResizeMode.STRETCH)
-            assertEquals(ObjectFit.FILL, surfaceSpec.resolveContentFitMode())
+            expect(surfaceSpec.resolveContentFitMode()).toEqual(ObjectFit.FILL)
 
             playerImpl.setResizeMode(VideoResizeMode.FIT)
-            assertEquals(ObjectFit.CONTAIN, surfaceSpec.resolveContentFitMode())
+            expect(surfaceSpec.resolveContentFitMode()).toEqual(ObjectFit.CONTAIN)
 
             playerImpl.setMuted(true)
             playerImpl.setSource(path, 0.0, null)
@@ -321,39 +316,35 @@ class DesktopLibVlcTestMp4PlaybackTest {
             }
             playerImpl.tickVBlank((attempts + 1) * 25.0)
 
-            assertTrue(
-                playerImpl.frameSwapCounter > 0L,
-                "Expected DesktopLibVlcVideoPlayerImpl to decode frames from $path (swapCount=${playerImpl.frameSwapCounter})"
-            )
+            expect(playerImpl.frameSwapCounter > 0L).toBe(true)
 
             val resolvedAspectRatio = surfaceSpec.resolveContentAspectRatio(1920, 1080)
-            assertTrue(
-                resolvedAspectRatio.isFinite() && resolvedAspectRatio > 0.5f,
-                "Expected resolved content aspect ratio to be finite and > 0.5f, got $resolvedAspectRatio"
-            )
+            expect(resolvedAspectRatio.isFinite() && resolvedAspectRatio > 0.5f).toBe(true)
             if (LibVlcBindings.isAvailable) {
                 val detected = playerImpl.detectedVideoAspectRatio
-                assertNotNull(detected, "Expected libvlc_video_get_size to detect video aspect ratio")
-                assertEquals(detected, resolvedAspectRatio)
+                expect(detected).toBeNotNull(); if (detected == null) throw AssertionError("Expected detected to be non-null")
+                expect(resolvedAspectRatio).toEqual(detected)
             }
         } finally {
             playerImpl.pause()
             playerImpl.dispose()
         }
+
     }
 
-    @Test
-    fun testDesktopLibVlcPreferredFrameRateUsesFullVBlankWhilePlayingAndThrottlesWhenPausedOrIdle() {
+
+    it("testDesktopLibVlcPreferredFrameRateUsesFullVBlankWhilePlayingAndThrottlesWhenPausedOrIdle") {
+
         DesktopVlcMediaExtensionProvider.install("Desktop")
         val path = resolveMediaExtensionTestMp4Path()
         val widget = DesktopNativeWidget("Desktop", "libvlc-video")
         val playerImpl = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
         try {
-            val spec = assertNotNull(widget.interactiveSurfaceSpec)
-            val rateProvider = assertNotNull(spec.preferredFrameRateHz)
+            val spec = (widget.interactiveSurfaceSpec).also { expect(it).toBeNotNull() }!!
+            val rateProvider = (spec.preferredFrameRateHz).also { expect(it).toBeNotNull() }!!
 
             // Idle (no source): throttle to 0.0
-            assertEquals(0.0, rateProvider())
+            expect(rateProvider()).toEqual(0.0)
 
             playerImpl.setMuted(true)
             playerImpl.setSource(path, 0.0, null)
@@ -368,15 +359,16 @@ class DesktopLibVlcTestMp4PlaybackTest {
             playerImpl.tickVBlank((attempts + 1) * 25.0)
 
             // Active playback must return null (full native display VSync rate) rather than throttling to sub-refresh source FPS
-            assertEquals(null, rateProvider(), "Active video playback must run at full display VBlank rate (null)")
+            expect(rateProvider()).toEqual(null)
 
             // Paused after media ready: throttle down to 2.0 Hz
             playerImpl.pause()
             playerImpl.tickVBlank((attempts + 2) * 25.0)
-            assertEquals(2.0, rateProvider(), "Paused ready player must throttle VBlank to 2.0 Hz")
+            expect(rateProvider()).toEqual(2.0)
         } finally {
             playerImpl.pause()
             playerImpl.dispose()
         }
+
     }
 }

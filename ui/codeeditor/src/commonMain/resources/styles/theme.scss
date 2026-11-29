@@ -15,3 +15,23 @@ $border: #334155 !default;
     border-color: $accent;
     outline: 2px solid rgba($primary, 0.35);
 }
+
+.code-gutter {
+    border-right-color: $border;
+}
+
+.code-minimap {
+    border-left-color: $border;
+}
+
+.code-fold-chip:hover {
+    border-color: $accent;
+}
+
+.code-completion-item.active {
+    background-color: rgba($primary, 0.28);
+}
+
+.code-minimap-viewport {
+    border-color: $accent;
+}

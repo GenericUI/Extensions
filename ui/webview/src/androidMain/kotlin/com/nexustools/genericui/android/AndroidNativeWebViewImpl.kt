@@ -57,7 +57,7 @@ class AndroidNativeWebViewImpl(
                 val fallbackIcon = resolveFallbackFaviconUrl(resolved)
                 updateFaviconUrl(fallbackIcon)
                 if (view != null && config.enableJavaScript) {
-                    runCatching {
+                    try {
                         view.evaluateJavascript(
                             "(function(){var l=document.querySelector('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');return l&&l.href?l.href:'';})();"
                         ) { raw ->
@@ -66,6 +66,7 @@ class AndroidNativeWebViewImpl(
                                 updateFaviconUrl(clean)
                             }
                         }
+                    } catch (_: Throwable) {
                     }
                 }
                 pageFinishedListener?.invoke(resolved)
@@ -121,7 +122,10 @@ class AndroidNativeWebViewImpl(
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching { view.loadUrl(url) }
+                try {
+                    view.loadUrl(url)
+                } catch (_: Throwable) {
+                }
             }
         } else {
             updateFaviconUrl(resolveFallbackFaviconUrl(url))
@@ -142,8 +146,9 @@ class AndroidNativeWebViewImpl(
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching {
+                try {
                     view.loadDataWithBaseURL(effectiveUrl, html, "text/html", "UTF-8", null)
+                } catch (_: Throwable) {
                 }
             }
         } else {
@@ -156,7 +161,10 @@ class AndroidNativeWebViewImpl(
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching { view.reload() }
+                try {
+                    view.reload()
+                } catch (_: Throwable) {
+                }
             }
         } else {
             currentUrl?.let { pageFinishedListener?.invoke(it) }
@@ -172,7 +180,10 @@ class AndroidNativeWebViewImpl(
             val view = nativeWidget.androidView as? WebView
             if (view != null) {
                 AndroidViewHandle.runOnMainThread {
-                    runCatching { view.goBack() }
+                    try {
+                        view.goBack()
+                    } catch (_: Throwable) {
+                    }
                 }
             } else {
                 pageFinishedListener?.invoke(url)
@@ -189,7 +200,10 @@ class AndroidNativeWebViewImpl(
             val view = nativeWidget.androidView as? WebView
             if (view != null) {
                 AndroidViewHandle.runOnMainThread {
-                    runCatching { view.goForward() }
+                    try {
+                        view.goForward()
+                    } catch (_: Throwable) {
+                    }
                 }
             } else {
                 pageFinishedListener?.invoke(url)
@@ -210,12 +224,12 @@ class AndroidNativeWebViewImpl(
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
             AndroidViewHandle.runOnMainThread {
-                runCatching {
+                try {
                     view.evaluateJavascript(script) { result ->
                         callback?.invoke(result)
                     }
-                }.onFailure {
-                    jsErrorListener?.invoke(it.message ?: "Android WebView evaluateJavascript error")
+                } catch (err: Throwable) {
+                    jsErrorListener?.invoke(err.message ?: "Android WebView evaluateJavascript error")
                     callback?.invoke(null)
                 }
             }

@@ -1,16 +1,15 @@
 package com.nexustools.genericui.ext.svg
 
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SvgRasterizerAndHitTestTest {
+@JestSuite
+val svgRasterizerAndHitTestSuite: JestSuiteNode = jestSuite("SvgRasterizerAndHitTestTest") {
 
-    @Test
-    fun renderShapesEvenOddHoleAndClipPath() {
+    it("renderShapesEvenOddHoleAndClipPath") {
+
         val svg = Svg(viewBox = SvgViewBox(0f, 0f, 100f, 100f)).apply {
             defs.addChild(
                 SvgClipPath(id = "left-half").apply {
@@ -34,32 +33,34 @@ class SvgRasterizerAndHitTestTest {
         }
 
         val buffer = svg.renderToImageBuffer(100, 100)
-        assertEquals(100, buffer.width)
-        assertEquals(100, buffer.height)
+        expect(buffer.width).toEqual(100)
+        expect(buffer.height).toEqual(100)
 
         // Clipped red rect: inside left clip half -> opaque red; outside left half -> transparent
         val insideClip = buffer.getPixel(25, 50)
-        assertTrue(insideClip.r > 240 && insideClip.g < 15 && insideClip.b < 15 && insideClip.a > 240)
+        expect(insideClip.r > 240 && insideClip.g < 15 && insideClip.b < 15 && insideClip.a > 240).toBe(true)
 
         val clippedOut = buffer.getPixel(52, 50)
-        assertEquals(0, clippedOut.a)
+        expect(clippedOut.a).toEqual(0)
 
         // EvenOdd donut on right half: outer ring is blue, interior hole center (75, 50) is transparent
         val ring = buffer.getPixel(60, 50)
-        assertTrue(ring.b > 240 && ring.r < 15 && ring.a > 240)
+        expect(ring.b > 240 && ring.r < 15 && ring.a > 240).toBe(true)
 
         val hole = buffer.getPixel(75, 50)
-        assertEquals(0, hole.a)
+        expect(hole.a).toEqual(0)
 
         // Hit-testing respects clip bounds & evenodd hole!
-        assertSame(svg.findById("clipped-rect"), svg.hitTest(25f, 50f, 100f, 100f))
-        assertNull(svg.hitTest(52f, 50f, 100f, 100f))
-        assertSame(svg.findById("donut"), svg.hitTest(60f, 50f, 100f, 100f))
-        assertNull(svg.hitTest(75f, 50f, 100f, 100f))
+        expect(svg.hitTest(25f, 50f, 100f, 100f) === svg.findById("clipped-rect")).toBe(true)
+        expect(svg.hitTest(52f, 50f, 100f, 100f)).toBeNull()
+        expect(svg.hitTest(60f, 50f, 100f, 100f) === svg.findById("donut")).toBe(true)
+        expect(svg.hitTest(75f, 50f, 100f, 100f)).toBeNull()
+
     }
 
-    @Test
-    fun renderLinearAndRadialGradientsAndDashedStroke() {
+
+    it("renderLinearAndRadialGradientsAndDashedStroke") {
+
         val svg = Svg(viewBox = SvgViewBox(0f, 0f, 100f, 100f)).apply {
             defs.addChild(
                 SvgLinearGradient(id = "lin", x1 = 0f, y1 = 0f, x2 = 1f, y2 = 0f).apply {
@@ -96,24 +97,26 @@ class SvgRasterizerAndHitTestTest {
         val leftGrad = buffer.getPixel(5, 20)
         val midGrad = buffer.getPixel(50, 20)
         val rightGrad = buffer.getPixel(95, 20)
-        assertTrue(leftGrad.r > 210 && leftGrad.b < 45)
-        assertTrue(midGrad.r in 90..165 && midGrad.b in 90..165)
-        assertTrue(rightGrad.b > 210 && rightGrad.r < 45)
+        expect(leftGrad.r > 210 && leftGrad.b < 45).toBe(true)
+        expect(midGrad.r in 90..165 && midGrad.b in 90..165).toBe(true)
+        expect(rightGrad.b > 210 && rightGrad.r < 45).toBe(true)
 
         val radCenter = buffer.getPixel(50, 70)
         val radOuter = buffer.getPixel(68, 70)
-        assertTrue(radCenter.r > 200 && radCenter.g > 200 && radCenter.b > 200)
-        assertTrue(radOuter.g > 90 && radOuter.r < 80)
+        expect(radCenter.r > 200 && radCenter.g > 200 && radCenter.b > 200).toBe(true)
+        expect(radOuter.g > 90 && radOuter.r < 80).toBe(true)
 
         // First dash [10..20] painted green, first gap [20..30] transparent
         val onDash = buffer.getPixel(15, 95)
         val inGap = buffer.getPixel(25, 95)
-        assertTrue(onDash.g > 200 && onDash.a > 200)
-        assertEquals(0, inGap.a)
+        expect(onDash.g > 200 && onDash.a > 200).toBe(true)
+        expect(inGap.a).toEqual(0)
+
     }
 
-    @Test
-    fun renderTransformedGroupTextAndViewportLetterboxHitTest() {
+
+    it("renderTransformedGroupTextAndViewportLetterboxHitTest") {
+
         val svg = Svg(viewBox = SvgViewBox(0f, 0f, 100f, 100f)).apply {
             addChild(
                 SvgGroup().apply {
@@ -143,7 +146,7 @@ class SvgRasterizerAndHitTestTest {
 
         // Transformed rect at viewBox (45, 60) -> viewport (50 + 45 = 95, 60)
         val rectPixel = buffer.getPixel(95, 60)
-        assertTrue(rectPixel.r > 230 && rectPixel.g in 140..190 && rectPixel.a > 230)
+        expect(rectPixel.r > 230 && rectPixel.g in 140..190 && rectPixel.a > 230).toBe(true)
 
         // Builtin stroke text "HI" around viewBox x=10..35, y=10..30 -> viewport x=60..85, y=10..30
         var litTextPixels = 0
@@ -152,11 +155,12 @@ class SvgRasterizerAndHitTestTest {
                 if (buffer.getPixel(px, py).a > 50) litTextPixels++
             }
         }
-        assertTrue(litTextPixels > 20, "Expected visible built-in glyph strokes, found $litTextPixels pixels")
+        expect(litTextPixels > 20).toBe(true)
 
         // Hit-test inverse transforms through letterboxed viewport + group transform!
         val hit = svg.hitTest(viewportX = 95f, viewportY = 60f, viewportWidth = 200f, viewportHeight = 100f)
-        assertSame(svg.findById("rotated-rect"), hit)
-        assertNull(svg.hitTest(viewportX = 10f, viewportY = 10f, viewportWidth = 200f, viewportHeight = 100f))
+        expect(hit === svg.findById("rotated-rect")).toBe(true)
+        expect(svg.hitTest(viewportX = 10f, viewportY = 10f, viewportWidth = 200f, viewportHeight = 100f)).toBeNull()
+
     }
 }

@@ -2,22 +2,21 @@ package com.nexustools.genericui.ext.webview.desktop
 
 import com.nexustools.genericui.ext.webview.WebView
 import com.nexustools.genericui.ext.webview.WebViewConfig
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
 import com.nexustools.genericui.ext.webview.desktop.njs.WebViewWorkerRuntime
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.htmlparser.DomHandler
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebViewEndToEndRenderingAndFaviconTest {
+@JestSuite
+val webViewEndToEndRenderingAndFaviconSuite: JestSuiteNode = jestSuite("WebViewEndToEndRenderingAndFaviconTest") {
 
-    @Test
-    fun testCssVarsCalcAndBodyCanvasBackgroundRenderRealColoredPixels() {
+    it("testCssVarsCalcAndBodyCanvasBackgroundRenderRealColoredPixels") {
+
         val html = """
             <!DOCTYPE html>
             <html>
@@ -53,23 +52,23 @@ class WebViewEndToEndRenderingAndFaviconTest {
             allowFileAccess = false
         )
         try {
-            val doc = WebHtml5Parser.parseDocument(html, "https://css-vars.test/")
+            val doc = WebDomHtmlParser.toWebDomDocument(DomHandler.parseDocument(html, WebDomHtmlParser.HTML_OPTIONS), "https://css-vars.test/")
             engine.replaceDocument(doc)
             val tiles = engine.renderAndConsumeDirtyTiles(fullFrame = true)
-            assertTrue(tiles.isNotEmpty(), "Expected dirty tiles from initial render")
+            expect(tiles.isNotEmpty()).toBe(true)
 
             val buf = engine.session.offscreenBuffer
             // Pixel at (40, 40) inside .panel (#e11d48 = 225, 29, 72)
             val panelPx = buf.getPixel(40, 40)
-            assertEquals(225, panelPx.r)
-            assertEquals(29, panelPx.g)
-            assertEquals(72, panelPx.b)
+            expect(panelPx.r).toEqual(225)
+            expect(panelPx.g).toEqual(29)
+            expect(panelPx.b).toEqual(72)
 
             // Pixel at (260, 200) on <body> canvas background (#0f172a = 15, 23, 42)
             val bgPx = buf.getPixel(260, 200)
-            assertEquals(15, bgPx.r)
-            assertEquals(23, bgPx.g)
-            assertEquals(42, bgPx.b)
+            expect(bgPx.r).toEqual(15)
+            expect(bgPx.g).toEqual(23)
+            expect(bgPx.b).toEqual(42)
         } finally {
             engine.dispose()
         }
@@ -83,24 +82,26 @@ class WebViewEndToEndRenderingAndFaviconTest {
             impl.resizeViewport(320, 240)
             impl.loadHtml(html, "https://css-vars-ipc.test/")
             val rgba = impl.captureViewportRgba()
-            assertNotNull(rgba)
+            expect(rgba).toBeNotNull(); if (rgba == null) throw AssertionError("Expected rgba to be non-null")
             val (w, _) = impl.captureViewportSize()!!
             val panelOff = (40 * w + 40) * 4
-            assertEquals(225, rgba[panelOff].toInt() and 0xFF)
-            assertEquals(29, rgba[panelOff + 1].toInt() and 0xFF)
-            assertEquals(72, rgba[panelOff + 2].toInt() and 0xFF)
+            expect(rgba[panelOff].toInt() and 0xFF).toEqual(225)
+            expect(rgba[panelOff + 1].toInt() and 0xFF).toEqual(29)
+            expect(rgba[panelOff + 2].toInt() and 0xFF).toEqual(72)
 
             val bgOff = (200 * w + 260) * 4
-            assertEquals(15, rgba[bgOff].toInt() and 0xFF)
-            assertEquals(23, rgba[bgOff + 1].toInt() and 0xFF)
-            assertEquals(42, rgba[bgOff + 2].toInt() and 0xFF)
+            expect(rgba[bgOff].toInt() and 0xFF).toEqual(15)
+            expect(rgba[bgOff + 1].toInt() and 0xFF).toEqual(23)
+            expect(rgba[bgOff + 2].toInt() and 0xFF).toEqual(42)
         } finally {
             impl.dispose()
         }
+
     }
 
-    @Test
-    fun testFaviconExtractionAndWebViewFaviconChangedCallback() {
+
+    it("testFaviconExtractionAndWebViewFaviconChangedCallback") {
+
         val engine = WebAlienDocumentEngine(
             initialWidth = 320,
             initialHeight = 240,
@@ -109,28 +110,31 @@ class WebViewEndToEndRenderingAndFaviconTest {
         )
         try {
             // Prefers standard icon over apple-touch-icon and resolves against <base href>
-            val docWithBase = WebHtml5Parser.parseDocument(
-                """
-                <html><head>
-                  <base href="https://cdn.example.org/assets/">
-                  <link rel="apple-touch-icon" href="touch.png">
-                  <link rel="shortcut icon" href="favicon-32.png">
-                </head><body></body></html>
-                """.trimIndent(),
+            val docWithBase = WebDomHtmlParser.toWebDomDocument(
+                DomHandler.parseDocument(
+                    """
+                    <html><head>
+                      <base href="https://cdn.example.org/assets/">
+                      <link rel="apple-touch-icon" href="touch.png">
+                      <link rel="shortcut icon" href="favicon-32.png">
+                    </head><body></body></html>
+                    """.trimIndent(),
+                    WebDomHtmlParser.HTML_OPTIONS
+                ),
                 "https://app.example.org/index.html"
             )
             engine.replaceDocument(docWithBase)
-            assertEquals("https://cdn.example.org/assets/favicon-32.png", engine.extractFaviconUrl("https://app.example.org/index.html"))
+            expect(engine.extractFaviconUrl("https://app.example.org/index.html")).toEqual("https://cdn.example.org/assets/favicon-32.png")
 
             // Falls back to /favicon.ico for http(s) without <link>
-            val docNoLink = WebHtml5Parser.parseDocument("<html><head><title>Plain</title></head><body>Hi</body></html>", "https://plain.example.com/sub/page?q=1")
+            val docNoLink = WebDomHtmlParser.toWebDomDocument(DomHandler.parseDocument("<html><head><title>Plain</title></head><body>Hi</body></html>", WebDomHtmlParser.HTML_OPTIONS), "https://plain.example.com/sub/page?q=1")
             engine.replaceDocument(docNoLink)
-            assertEquals("https://plain.example.com/favicon.ico", engine.extractFaviconUrl("https://plain.example.com/sub/page?q=1"))
+            expect(engine.extractFaviconUrl("https://plain.example.com/sub/page?q=1")).toEqual("https://plain.example.com/favicon.ico")
 
             // Returns null for about:blank without <link>
-            val docBlank = WebHtml5Parser.parseDocument("<html><head></head><body>Blank</body></html>", "about:blank")
+            val docBlank = WebDomHtmlParser.toWebDomDocument(DomHandler.parseDocument("<html><head></head><body>Blank</body></html>", WebDomHtmlParser.HTML_OPTIONS), "about:blank")
             engine.replaceDocument(docBlank)
-            assertNull(engine.extractFaviconUrl("about:blank"))
+            expect(engine.extractFaviconUrl("about:blank")).toBeNull()
         } finally {
             engine.dispose()
         }
@@ -146,29 +150,31 @@ class WebViewEndToEndRenderingAndFaviconTest {
                 "<html><head><link id='fav' rel='icon' href='/static/app.ico'></head><body>Hello</body></html>",
                 "https://fav.example.org/home"
             )
-            assertEquals("https://fav.example.org/static/app.ico", webView.currentFaviconUrl)
-            assertEquals("https://fav.example.org/static/app.ico", faviconHistory.lastOrNull())
+            expect(webView.currentFaviconUrl).toEqual("https://fav.example.org/static/app.ico")
+            expect(faviconHistory.lastOrNull()).toEqual("https://fav.example.org/static/app.ico")
 
             // Mutate <link href> dynamically via DOM JS
             var mutatedHref: String? = null
             webView.evaluateJavascript(
                 "document.getElementById('fav').setAttribute('href', 'https://cdn.example.net/v2.png'); document.getElementById('fav').getAttribute('href');"
             ) { mutatedHref = it }
-            assertEquals("https://cdn.example.net/v2.png", mutatedHref)
-            assertEquals("https://cdn.example.net/v2.png", webView.currentFaviconUrl)
-            assertEquals("https://cdn.example.net/v2.png", faviconHistory.lastOrNull())
+            expect(mutatedHref).toEqual("https://cdn.example.net/v2.png")
+            expect(webView.currentFaviconUrl).toEqual("https://cdn.example.net/v2.png")
+            expect(faviconHistory.lastOrNull()).toEqual("https://cdn.example.net/v2.png")
 
             // Fallback to /favicon.ico when no <link> exists
             webView.loadHtml("<html><head><title>NoIcon</title></head><body>Ok</body></html>", "https://nofav.example.com/docs/a")
-            assertEquals("https://nofav.example.com/favicon.ico", webView.currentFaviconUrl)
-            assertEquals("https://nofav.example.com/favicon.ico", faviconHistory.lastOrNull())
+            expect(webView.currentFaviconUrl).toEqual("https://nofav.example.com/favicon.ico")
+            expect(faviconHistory.lastOrNull()).toEqual("https://nofav.example.com/favicon.ico")
         } finally {
             webView.dispose()
         }
+
     }
 
-    @Test
-    fun testSpaCustomElementsTemplateHydrationNoscriptHidingAndErrorPage() {
+
+    it("testSpaCustomElementsTemplateHydrationNoscriptHidingAndErrorPage") {
+
         val progressiveFrames = ArrayList<Int>()
         val jsErrors = ArrayList<String>()
         val runtime = WebViewWorkerRuntime(
@@ -231,37 +237,36 @@ class WebViewEndToEndRenderingAndFaviconTest {
             """.trimIndent()
 
             runtime.loadHtml(spaHtml, "https://spa.example/")
-            assertTrue(jsErrors.isEmpty(), "Expected no JS errors, got: $jsErrors")
-            assertEquals("boot-script", runtime.evaluateJavaScript("window.__currentScriptId").second)
-            assertEquals("1", runtime.evaluateJavaScript("String(window.__connectedCount)").second)
-            assertTrue(
-                runtime.evaluateJavaScript("window.__attrChanges.join(',')").second?.contains("title:Initial->Updated") == true
-            )
+            expect(jsErrors.isEmpty()).toBe(true)
+            expect(runtime.evaluateJavaScript("window.__currentScriptId").second).toEqual("boot-script")
+            expect(runtime.evaluateJavaScript("String(window.__connectedCount)").second).toEqual("1")
+            expect(runtime.evaluateJavaScript("window.__attrChanges.join(',')").second?.contains("title:Initial->Updated") == true).toBe(true)
             // Verify customElements.get & instantiated element
-            assertEquals("true", runtime.evaluateJavaScript("typeof customElements.get('ytd-shell') === 'function'").second)
-            assertEquals("none", runtime.evaluateJavaScript("getComputedStyle(document.querySelector('noscript')).display").second)
+            expect(runtime.evaluateJavaScript("typeof customElements.get('ytd-shell') === 'function'").second).toEqual("true")
+            expect(runtime.evaluateJavaScript("getComputedStyle(document.querySelector('noscript')).display").second).toEqual("none")
 
             val buf = runtime.engine.session.offscreenBuffer
             // Top-left (40, 40) was hydrated from <template> inside <ytd-shell>, NOT hidden by red <noscript> (#ff0000)
             val cardPx = buf.getPixel(40, 40)
-            assertEquals(34, cardPx.r)
-            assertEquals(197, cardPx.g)
-            assertEquals(94, cardPx.b)
+            expect(cardPx.r).toEqual(34)
+            expect(cardPx.g).toEqual(197)
+            expect(cardPx.b).toEqual(94)
 
             // Outside card at (320, 220) shows dark surface #111827 (17, 24, 39)
             val bgPx = buf.getPixel(320, 220)
-            assertEquals(17, bgPx.r)
-            assertEquals(24, bgPx.g)
-            assertEquals(39, bgPx.b)
+            expect(bgPx.r).toEqual(17)
+            expect(bgPx.g).toEqual(24)
+            expect(bgPx.b).toEqual(39)
 
             // Verify diagnostic error fallback page when loading missing local/invalid URL renders cleanly (not white)
             runtime.loadUrl("file:///nonexistent_genericui_webview_missing_12345.html")
-            assertEquals("Page Load Error", runtime.currentTitle)
-            assertEquals("Retry", runtime.evaluateJavaScript("document.getElementById('gui-retry-btn').textContent").second)
+            expect(runtime.currentTitle).toEqual("Page Load Error")
+            expect(runtime.evaluateJavaScript("document.getElementById('gui-retry-btn').textContent").second).toEqual("Retry")
             val errRgba = runtime.engine.session.offscreenBuffer.bytes
-            assertFalse(errRgba.all { it == (-1).toByte() }, "Error fallback page must render visible styled pixels")
+            expect(errRgba.all { it == (-1).toByte() }).toBe(false)
         } finally {
             runtime.dispose()
         }
+
     }
 }

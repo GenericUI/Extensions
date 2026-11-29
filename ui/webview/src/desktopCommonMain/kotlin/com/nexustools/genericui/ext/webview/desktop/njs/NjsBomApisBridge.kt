@@ -4,7 +4,8 @@ import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomMutationRecord
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomNode
-import com.nexustools.genericui.ext.webview.desktop.dom.WebHtml5Parser
+import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
+import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.njs.compiler.RuntimeCompiler
 import com.nexustools.njs.runtime.AbstractArray
@@ -698,21 +699,97 @@ class NjsBomApisBridge(
         locationObj.setHidden("origin", jsGlobal.wrap(p.origin))
     }
 
+    private fun installTrustedTypesApi() {
+        val ttPolicies = LinkedHashMap<String, GenericObject>()
+        var defaultPolicyObj: BaseObject = Null
+
+        fun makeTrustedWrapper(typeTag: String, value: String): GenericObject = GenericObject(jsGlobal).apply {
+            setHidden("__trustedType", jsGlobal.wrap(typeTag))
+            setHidden("toString", fn("toString") { _, _ -> jsGlobal.wrap(value) })
+            setHidden("toJSON", fn("toJSON") { _, _ -> jsGlobal.wrap(value) })
+        }
+
+        val ttObj = GenericObject(jsGlobal).apply {
+            defineProperty("defaultPolicy", fn("get_defaultPolicy") { _, _ -> defaultPolicyObj }, jsGlobal.NOOP)
+            setHidden("emptyHTML", makeTrustedWrapper("TrustedHTML", ""))
+            setHidden("emptyScript", makeTrustedWrapper("TrustedScript", ""))
+            setHidden("isHTML", fn("isHTML") { _, p ->
+                val v = p.getOrNull(0) as? GenericObject
+                jsGlobal.wrap(v?.get("__trustedType", Scopable.OR_NULL)?.toString() == "TrustedHTML")
+            })
+            setHidden("isScript", fn("isScript") { _, p ->
+                val v = p.getOrNull(0) as? GenericObject
+                jsGlobal.wrap(v?.get("__trustedType", Scopable.OR_NULL)?.toString() == "TrustedScript")
+            })
+            setHidden("isScriptURL", fn("isScriptURL") { _, p ->
+                val v = p.getOrNull(0) as? GenericObject
+                jsGlobal.wrap(v?.get("__trustedType", Scopable.OR_NULL)?.toString() == "TrustedScriptURL")
+            })
+            setHidden("getAttributeType", fn("getAttributeType") { _, p ->
+                val tag = p.getOrNull(0)?.toString()?.lowercase().orEmpty()
+                val attr = p.getOrNull(1)?.toString()?.lowercase().orEmpty()
+                when {
+                    tag == "script" && attr == "src" -> jsGlobal.wrap("TrustedScriptURL")
+                    tag == "iframe" && attr == "srcdoc" -> jsGlobal.wrap("TrustedHTML")
+                    attr.startsWith("on") -> jsGlobal.wrap("TrustedScript")
+                    else -> Null
+                }
+            })
+            setHidden("getPropertyType", fn("getPropertyType") { _, p ->
+                val prop = p.getOrNull(1)?.toString()?.lowercase().orEmpty()
+                when (prop) {
+                    "innerhtml", "outerhtml" -> jsGlobal.wrap("TrustedHTML")
+                    "src" -> jsGlobal.wrap("TrustedScriptURL")
+                    else -> Null
+                }
+            })
+            setHidden("createPolicy", fn("createPolicy") { _, p ->
+                val name = p.getOrNull(0)?.toString().orEmpty()
+                val rules = p.getOrNull(1) as? GenericObject
+                val policy = GenericObject(jsGlobal).apply {
+                    setHidden("name", jsGlobal.wrap(name))
+                    fun attachCreator(methodName: String, fnName: String, typeTag: String) {
+                        val userFn = rules?.get(fnName, Scopable.OR_NULL) as? BaseFunction
+                        setHidden(methodName, fn(methodName) { _, args ->
+                            val input = args.getOrNull(0)?.toString().orEmpty()
+                            val res = if (userFn != null) {
+                                userFn.call(Undefined, *args).toString()
+                            } else {
+                                input
+                            }
+                            makeTrustedWrapper(typeTag, res)
+                        })
+                    }
+                    attachCreator("createHTML", "createHTML", "TrustedHTML")
+                    attachCreator("createScript", "createScript", "TrustedScript")
+                    attachCreator("createScriptURL", "createScriptURL", "TrustedScriptURL")
+                }
+                ttPolicies[name] = policy
+                if (name == "default") defaultPolicyObj = policy
+                policy
+            })
+        }
+        windowObj.setHidden("trustedTypes", ttObj)
+        jsGlobal.setHidden("trustedTypes", ttObj)
+    }
+
     private fun installNavigatorScreenAndPerf() {
         val ua = userAgentOverride?.takeIf { it.isNotBlank() }
-            ?: "Mozilla/5.0 (GenericUI Alien/1.0; NJS) AppleWebKit/537.36 (KHTML, like Gecko) GenericUI-WebView/1.0"
+            ?: com.nexustools.genericui.ext.webview.desktop.engine.WebResourceLoader.DEFAULT_CHROME_USER_AGENT
         val navObj = GenericObject(jsGlobal).apply {
             setHidden("userAgent", jsGlobal.wrap(ua))
             setHidden("language", jsGlobal.wrap("en-US"))
             setHidden("languages", GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap("en-US"), jsGlobal.wrap("en"))))
-            setHidden("platform", jsGlobal.wrap("GenericUI-Desktop"))
-            setHidden("vendor", jsGlobal.wrap("NexusTools"))
+            setHidden("platform", jsGlobal.wrap("Win32"))
+            setHidden("vendor", jsGlobal.wrap("Google Inc."))
             setHidden("onLine", jsGlobal.wrap(true))
             setHidden("cookieEnabled", jsGlobal.wrap(engine.capabilities.storage))
-            setHidden("hardwareConcurrency", jsGlobal.wrap(4.0))
+            setHidden("hardwareConcurrency", jsGlobal.wrap(8.0))
         }
         windowObj.setHidden("navigator", navObj)
         jsGlobal.setHidden("navigator", navObj)
+        installTrustedTypesApi()
+        installTrustedTypesApi()
 
         val screenObj = GenericObject(jsGlobal).apply {
             setHidden("width", jsGlobal.wrap(engine.session.viewportWidth.toDouble()))
@@ -893,7 +970,21 @@ class NjsBomApisBridge(
                 val inst = GenericObject(this, jsGlobal)
                 inst.setHidden("parseFromString", fn("parseFromString") { _, p ->
                     val markup = p.getOrNull(0)?.toString().orEmpty()
-                    val subDoc = WebHtml5Parser.parseDocument(markup, engine.document.url, engine.capabilities.storage)
+                    val mimeType = p.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toString()?.trim()?.lowercase()
+                    val xmlMode = mimeType == "text/xml" ||
+                        mimeType == "application/xml" ||
+                        mimeType == "application/xhtml+xml" ||
+                        mimeType == "image/svg+xml"
+                    val parsedDom = DomHandler.parseDocument(
+                        markup,
+                        if (xmlMode) WebDomHtmlParser.XML_OPTIONS else WebDomHtmlParser.HTML_OPTIONS
+                    )
+                    val subDoc = WebDomHtmlParser.toWebDomDocument(
+                        parsedDom,
+                        url = engine.document.url,
+                        allowStorage = engine.capabilities.storage,
+                        xmlMode = xmlMode
+                    )
                     registry.wrapNode(subDoc)
                 })
                 return inst
@@ -1364,6 +1455,16 @@ class NjsBomApisBridge(
         if (rawBytes?.arrayStorage != null) return rawBytes.arrayStorage!!
         if (input is Uint8Array.Instance && input.arrayStorage != null) return input.arrayStorage!!
         if (input is Uint8ClampedArray.Instance && input.arrayStorage != null) return input.arrayStorage!!
+        val backedBuffer = input.get("buffer", Scopable.OR_NULL)
+        val backedBytes = (backedBuffer?.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance)?.arrayStorage
+        if (backedBytes != null) {
+            val offset = (input.get("byteOffset", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 0)
+                .coerceIn(0, backedBytes.size)
+            val byteLen = (input.get("byteLength", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()
+                ?: (backedBytes.size - offset))
+                .coerceIn(0, backedBytes.size - offset)
+            return backedBytes.copyOfRange(offset, offset + byteLen)
+        }
         val len = input.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0)
             ?: input.get("size", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0)
             ?: return input.toString().encodeToByteArray()

@@ -14,6 +14,8 @@ import com.nexustools.genericui.ext.gpu.GpuTexture
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.css.CssLength
+import kotlin.math.roundToInt
 
 /**
  * Unified hardware-accelerated 3D rendering surface supporting Vulkan ([VKContext]) and
@@ -82,7 +84,9 @@ open class Canvas3D(
                 impl.setOnSurfaceCreated(value)
             } else if (value != null) {
                 resolveRenderingContext()?.let { ctx ->
-                    value(ctx, (widthPx ?: initialWidth).coerceAtLeast(1), (heightPx ?: initialHeight).coerceAtLeast(1))
+                    val w = (style.width?.resolvePx()?.roundToInt() ?: initialWidth).coerceAtLeast(1)
+                    val h = (style.height?.resolvePx()?.roundToInt() ?: initialHeight).coerceAtLeast(1)
+                    value(ctx, w, h)
                 }
             }
         }
@@ -94,8 +98,8 @@ open class Canvas3D(
         }
 
     init {
-        this.widthPx = initialWidth
-        this.heightPx = initialHeight
+        style.width = CssLength.px(initialWidth)
+        style.height = CssLength.px(initialHeight)
     }
 
     /**
@@ -143,8 +147,8 @@ open class Canvas3D(
                 backend = backend,
                 accelerationPolicy = acceleration,
                 config = config,
-                width = (widthPx ?: initialWidth).coerceAtLeast(1),
-                height = (heightPx ?: initialHeight).coerceAtLeast(1)
+                width = (style.width?.resolvePx()?.roundToInt() ?: initialWidth).coerceAtLeast(1),
+                height = (style.height?.resolvePx()?.roundToInt() ?: initialHeight).coerceAtLeast(1)
             )
         }
         return fallbackRenderContext

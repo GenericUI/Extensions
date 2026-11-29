@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
  *
  * - **Desktop (`:windows`, `:macos`, `:gtk`, `:kde`, `:swing`)**: Uses an isolated per-instance
  *   Alien DOM/CSS/Layout/Paint + companion extensions (`svg`, `canvas2d`, `canvas3d`, `media`)
- *   + **`NJS`** worker OS process communicating over `:extensions:system:ipc`.
+ *   + **`NJS`** worker OS process communicating over `knode:extensions:ipc`.
  * - **Mobile (`:android`, `:ios`) & `:web`**: Uses the native platform WebView
  *   (`android.webkit.WebView` on Android, `WKWebView` on iOS, and `<iframe>` on Web) and
  *   **never** uses NJS.
@@ -29,6 +29,8 @@ class WebView(
         private set
 
     private val communicationFunctions = LinkedHashMap<String, (String) -> String>()
+    private val devToolsEventListeners = ArrayList<(method: String, paramsJson: String) -> Unit>()
+    private var devToolsAttachedFlag: Boolean = config.enableDevTools
     private var standaloneWebViewImpl: WebViewNativeImpl<*>? = null
 
     var onWebMessageReceived: ((String) -> Unit)? = null
@@ -77,6 +79,18 @@ class WebView(
         set(value) {
             field = value
             activeWebViewImpl()?.setOnNavStateChanged(value)
+        }
+
+    var onInspectNodeRequested: ((nodeId: Int, x: Float, y: Float) -> Unit)? = null
+        set(value) {
+            field = value
+            activeWebViewImpl(autoCreate = false)?.setOnInspectNodeRequested(value)
+        }
+
+    var onWebViewContextMenuRequested: ((WebViewContextMenuTarget) -> Unit)? = null
+        set(value) {
+            field = value
+            activeWebViewImpl(autoCreate = false)?.setOnWebViewContextMenuRequested(value)
         }
 
     val currentTitle: String?
@@ -201,6 +215,29 @@ class WebView(
     fun getWorkerProcessId(): Long? =
         activeWebViewImpl(autoCreate = false)?.getWorkerProcessId()
 
+    suspend fun sendDevToolsCommand(method: String, paramsJson: String = "{}"): String =
+        activeWebViewImpl(autoCreate = true)?.sendDevToolsCommand(method, paramsJson) ?: "{}"
+
+    fun setDevToolsAttached(attached: Boolean) {
+        devToolsAttachedFlag = attached
+        activeWebViewImpl(autoCreate = attached)?.setDevToolsAttached(attached)
+    }
+
+    fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        if (!devToolsEventListeners.contains(listener)) {
+            devToolsEventListeners.add(listener)
+        }
+        activeWebViewImpl(autoCreate = false)?.addDevToolsEventListener(listener)
+    }
+
+    fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+        devToolsEventListeners.remove(listener)
+        activeWebViewImpl(autoCreate = false)?.removeDevToolsEventListener(listener)
+    }
+
+    fun requestContextMenuHitTest(x: Float, y: Float): WebViewContextMenuTarget? =
+        activeWebViewImpl(autoCreate = false)?.requestContextMenuHitTest(x, y)
+
     override fun dispose() {
         val standalone = standaloneWebViewImpl
         standaloneWebViewImpl = null
@@ -244,6 +281,12 @@ class WebView(
         impl.setOnFaviconChanged(onFaviconChanged)
         impl.setOnLoadingChanged(onLoadingChanged)
         impl.setOnNavStateChanged(onNavStateChanged)
+        impl.setOnInspectNodeRequested(onInspectNodeRequested)
+        impl.setOnWebViewContextMenuRequested(onWebViewContextMenuRequested)
+        impl.setDevToolsAttached(devToolsAttachedFlag)
+        for (listener in devToolsEventListeners) {
+            impl.addDevToolsEventListener(listener)
+        }
         for ((fnName, fnHandler) in communicationFunctions) {
             impl.registerCommunicationFunction(fnName, fnHandler)
         }

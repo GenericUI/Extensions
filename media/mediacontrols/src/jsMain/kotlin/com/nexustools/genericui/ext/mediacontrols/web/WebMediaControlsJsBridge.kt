@@ -22,11 +22,12 @@ internal actual fun webInstallMediaSessionAndKeyListeners(impl: WebMediaControls
             "seekforward"
         )
         for (act in actions) {
-            runCatching {
+            try {
                 ms.setActionHandler(act) { details: dynamic ->
                     val seekSec = (details?.seekTime as? Number)?.toDouble()
                     impl.handleMediaSessionAction(act, seekSec)
                 }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -59,12 +60,14 @@ internal actual fun webUninstallMediaSessionAndKeyListeners(impl: WebMediaContro
             "seekforward"
         )
         for (act in actions) {
-            runCatching {
+            try {
                 ms.setActionHandler(act, null)
+            } catch (_: Throwable) {
             }
         }
-        runCatching {
+        try {
             ms.playbackState = "none"
+        } catch (_: Throwable) {
         }
     }
     if (hasWindowDocument() && activeKeyListener != null) {
@@ -81,7 +84,7 @@ internal actual fun webSyncMediaSessionMetadata(
     artworkUrl: String
 ) {
     if (!hasNavigatorMediaSession()) return
-    runCatching {
+    try {
         if (js("typeof MediaMetadata !== 'undefined'") as Boolean) {
             val initObj: dynamic = js("({})")
             initObj.title = title
@@ -96,6 +99,7 @@ internal actual fun webSyncMediaSessionMetadata(
             val ms: dynamic = js("navigator.mediaSession")
             ms.metadata = meta
         }
+    } catch (_: Throwable) {
     }
 }
 
@@ -106,7 +110,7 @@ internal actual fun webSyncMediaSessionPlaybackState(
     playbackRate: Double
 ) {
     if (!hasNavigatorMediaSession()) return
-    runCatching {
+    try {
         val ms: dynamic = js("navigator.mediaSession")
         ms.playbackState = playbackState
         if (durationSeconds > 0.0 && (js("typeof ms.setPositionState === 'function'") as Boolean)) {
@@ -116,5 +120,6 @@ internal actual fun webSyncMediaSessionPlaybackState(
             posState.position = positionSeconds.coerceIn(0.0, durationSeconds)
             ms.setPositionState(posState)
         }
+    } catch (_: Throwable) {
     }
 }

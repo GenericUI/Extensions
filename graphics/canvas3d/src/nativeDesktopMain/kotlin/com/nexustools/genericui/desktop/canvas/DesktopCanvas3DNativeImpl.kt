@@ -13,11 +13,11 @@ import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.desktop.DesktopGpuDynamicLoader
 import com.nexustools.genericui.ext.gpu.desktop.DesktopGpuProvider
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -144,10 +144,15 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         applySurfaceResize(width, height)
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
-            applySurfaceResize(size.width, size.height)
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<DesktopBaseNativeImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
+            applySurfaceResize(
+                (explicitW ?: surfaceW).coerceAtLeast(1),
+                (explicitH ?: surfaceH).coerceAtLeast(1)
+            )
         }
     }
 
@@ -157,7 +162,10 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         onSurfaceCreatedListener = listener
         listener?.invoke(renderContext, surfaceW, surfaceH)
         if (vblankActive && offscreenCanvas3D.swapCount == 0L) {
-            runCatching { vblankCallback?.invoke(16.0) }
+            try {
+                vblankCallback?.invoke(16.0)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -223,7 +231,10 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         if (active) {
             nativeWidget.attributes["vblankDispatch"] = doubleBufferedCallback
             if (offscreenCanvas3D.swapCount == 0L) {
-                runCatching { doubleBufferedCallback(16.0) }
+                try {
+                    doubleBufferedCallback(16.0)
+                } catch (_: Throwable) {
+                }
             }
         } else {
             nativeWidget.attributes.remove("vblankDispatch")

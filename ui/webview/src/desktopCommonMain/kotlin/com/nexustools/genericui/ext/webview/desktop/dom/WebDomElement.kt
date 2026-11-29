@@ -86,6 +86,18 @@ class WebDomElement(
     internal val authorImportantSnapshot: LinkedHashSet<String> = LinkedHashSet()
     internal val animatedStyleOverrides: LinkedHashMap<String, String> = LinkedHashMap()
     internal var resolvedFontSizePx: Float = 16f
+    internal var inlineStyleRevision: Long = 1L
+    internal var cachedInlineCompileRevision: Long = -1L
+    internal var cachedInlineStaticStyle: com.nexustools.genericui.style.css.ComponentStyle? = null
+    internal var cachedInlineDeferredDecls: List<com.nexustools.genericui.ext.webview.desktop.css.WebDeferredVarDecl>? = null
+    internal var cachedInlineCustomProps: Map<String, String>? = null
+    internal var cachedInlineExtraDecls: Map<String, String>? = null
+    internal var cachedInlineExtraImportant: Set<String>? = null
+    internal var cachedResolvedElementStyle: com.nexustools.genericui.ext.webview.desktop.css.WebResolvedElementStyle? = null
+    internal var cachedResolvedSheetEpoch: Long = -1L
+    internal var cachedResolvedViewportW: Int = -1
+    internal var cachedResolvedViewportH: Int = -1
+    internal var cachedResolvedElementInlineRev: Long = -1L
 
     // CssSelectorNode implementation
     override val selectorTagName: String get() = lowerTagName
@@ -132,13 +144,13 @@ class WebDomElement(
                 targetContainer.removeChild(c)
             }
             if (doc != null && value.isNotEmpty()) {
-                val parsed = WebHtml5Parser.parseFragment(value, this, doc)
+                val parsed = WebDomHtmlParser.parseFragment(value, this, doc)
                 for (n in parsed) {
                     targetContainer.appendChild(n)
                 }
             } else if (value.isNotEmpty()) {
                 val standaloneDoc = WebDomDocument()
-                val parsed = WebHtml5Parser.parseFragment(value, this, standaloneDoc)
+                val parsed = WebDomHtmlParser.parseFragment(value, this, standaloneDoc)
                 for (n in parsed) {
                     n.ownerDocument = ownerDocument
                     targetContainer.appendChild(n)
@@ -154,7 +166,7 @@ class WebDomElement(
         set(value) {
             val parent = parentNode ?: return
             val doc = ownerDocument ?: WebDomDocument()
-            val fragment = WebHtml5Parser.parseFragment(value, parent as? WebDomElement, doc)
+            val fragment = WebDomHtmlParser.parseFragment(value, parent as? WebDomElement, doc)
             val ref = nextSibling
             parent.removeChild(this)
             for (node in fragment) {
@@ -201,6 +213,7 @@ class WebDomElement(
             "style" -> {
                 inlineStyleMap.clear()
                 inlineImportantProps.clear()
+                inlineStyleRevision++
             }
         }
         ownerDocument?.recordMutation(
@@ -808,9 +821,11 @@ class WebDomElement(
             inlineStyleMap[prop] = cleanVal
             if (isImportant) inlineImportantProps.add(prop)
         }
+        inlineStyleRevision++
     }
 
     private fun serializeInlineStyleToAttribute() {
+        inlineStyleRevision++
         val text = cssText()
         if (text.isEmpty()) {
             attributesMap.remove("style")

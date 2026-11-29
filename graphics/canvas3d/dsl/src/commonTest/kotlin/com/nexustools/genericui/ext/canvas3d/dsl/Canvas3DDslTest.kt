@@ -9,16 +9,15 @@ import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Canvas3DDslTest {
+@JestSuite
+val canvas3DDslSuite: JestSuiteNode = jestSuite("Canvas3DDslTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.OPENGL_ES,
             GpuBackendSupport(
@@ -35,15 +34,18 @@ class Canvas3DDslTest {
                 softwareAvailable = true
             )
         )
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testCanvas3DAndScrollCanvas3DDsl() {
+
+    it("testCanvas3DAndScrollCanvas3DDsl") {
+
         var lastScrollX = 0
         var lastScrollY = 0
         val root = buildDiv {
@@ -84,23 +86,25 @@ class Canvas3DDslTest {
                 id = "scrollVk"
             )
         }
-        assertEquals(4, root.children.size)
+        expect(root.children.size).toEqual(4)
         val gl = root.children[0] as Canvas3D
         val vk = root.children[1] as Canvas3D
         val scrollGl = root.children[2] as ScrollCanvas3D
         val scrollVk = root.children[3] as ScrollCanvas3D
-        assertEquals("gl3d", gl.id)
-        assertEquals("vk3d", vk.id)
-        assertEquals("scrollGl", scrollGl.id)
-        assertEquals("scrollVk", scrollVk.id)
+        expect(gl.id).toEqual("gl3d")
+        expect(vk.id).toEqual("vk3d")
+        expect(scrollGl.id).toEqual("scrollGl")
+        expect(scrollVk.id).toEqual("scrollVk")
 
         scrollGl.scrollTo(400, 600)
-        assertEquals(400, lastScrollX)
-        assertEquals(600, lastScrollY)
+        expect(lastScrollX).toEqual(400)
+        expect(lastScrollY).toEqual(600)
+
     }
 
-    @Test
-    fun testCanvas3DOverlayHostDslBuilders() {
+
+    it("testCanvas3DOverlayHostDslBuilders") {
+
         val root = buildDiv {
             canvas3DOverlayHost(
                 backend = GpuBackendType.OPENGL_ES,
@@ -135,18 +139,19 @@ class Canvas3DDslTest {
                 id = "scrollVkHost"
             )
         }
-        assertEquals(4, root.children.size)
+        expect(root.children.size).toEqual(4)
         val glHost = root.children[0] as Canvas3DOverlayHost
         val vkHost = root.children[1] as Canvas3DOverlayHost
         val scrollGlHost = root.children[2] as ScrollCanvas3DOverlayHost
         val scrollVkHost = root.children[3] as ScrollCanvas3DOverlayHost
-        assertNull(glHost.activeOverlay)
-        assertNull(vkHost.activeOverlay)
-        assertNull(scrollGlHost.activeOverlay)
-        assertNull(scrollVkHost.activeOverlay)
-        assertEquals(640, scrollGlHost.overlayRoot.widthPx)
-        assertEquals(480, scrollGlHost.overlayRoot.heightPx)
-        assertEquals(640, scrollVkHost.overlayRoot.widthPx)
-        assertEquals(480, scrollVkHost.overlayRoot.heightPx)
+        expect(glHost.activeOverlay).toBeNull()
+        expect(vkHost.activeOverlay).toBeNull()
+        expect(scrollGlHost.activeOverlay).toBeNull()
+        expect(scrollVkHost.activeOverlay).toBeNull()
+        expect(scrollGlHost.overlayRoot.style.width).toEqual(CssLength.px(640))
+        expect(scrollGlHost.overlayRoot.style.height).toEqual(CssLength.px(480))
+        expect(scrollVkHost.overlayRoot.style.width).toEqual(CssLength.px(640))
+        expect(scrollVkHost.overlayRoot.style.height).toEqual(CssLength.px(480))
+
     }
 }

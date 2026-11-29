@@ -96,7 +96,7 @@ internal class AppleNowPlayingBridge(
                     remoteCommandsInstalled = true
                 } catch (_: Throwable) {
                     for ((command, token) in installed) {
-                        runCatching { command.removeTarget(token) }
+                        try { command.removeTarget(token) } catch (_: Throwable) {}
                     }
                     return@runOnAppleMain
                 }

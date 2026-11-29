@@ -10,34 +10,34 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsRegistry
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AndroidMediaControlsTest {
+@JestSuite
+val androidMediaControlsSuite: JestSuiteNode = jestSuite("AndroidMediaControlsTest") {
+    afterEach {
 
-    @AfterTest
-    fun tearDown() {
         MediaControlsRegistry.resetToPlatformDefault()
+
     }
 
-    @Test
-    fun testAndroidMediaControlsSessionAndKeyEvents() {
-        assertTrue(AndroidMediaControlsProvider.supportsTarget(BackendTarget.Android))
-        assertFalse(AndroidMediaControlsProvider.supportsTarget(BackendTarget.IOS))
+
+    it("testAndroidMediaControlsSessionAndKeyEvents") {
+
+        expect(AndroidMediaControlsProvider.supportsTarget(BackendTarget.Android)).toBe(true)
+        expect(AndroidMediaControlsProvider.supportsTarget(BackendTarget.IOS)).toBe(false)
 
         val session = AndroidMediaControlsProvider.createSession()
         val impl = session.nativeImpl as AndroidMediaControlsImpl
-        assertTrue(session.capabilities.supportsSystemTransportControls)
-        assertTrue(session.capabilities.supportsKeyboardMediaKeyHook)
-        assertFalse(session.capabilities.supportsTaskbarThumbnailButtons)
+        expect(session.capabilities.supportsSystemTransportControls).toBe(true)
+        expect(session.capabilities.supportsKeyboardMediaKeyHook).toBe(true)
+        expect(session.capabilities.supportsTaskbarThumbnailButtons).toBe(false)
 
         val events = mutableListOf<MediaControlEvent>()
         session.addListener { events.add(it) }
 
-        assertFalse(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+        expect(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)).toBe(false)
         session.activate()
 
         session.updateMetadata(
@@ -48,27 +48,28 @@ class AndroidMediaControlsTest {
             )
         )
         session.updatePlaybackState(MediaPlaybackStatus.PLAYING, positionMs = 12_000L)
-        assertEquals(PlaybackState.STATE_PLAYING, impl.toAndroidPlaybackStateCode(MediaPlaybackStatus.PLAYING))
+        expect(impl.toAndroidPlaybackStateCode(MediaPlaybackStatus.PLAYING)).toEqual(PlaybackState.STATE_PLAYING)
 
-        assertTrue(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-        assertTrue(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_HEADSETHOOK))
-        assertTrue(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_NEXT))
-        assertFalse(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.ACTION_UP))
+        expect(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)).toBe(true)
+        expect(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_HEADSETHOOK)).toBe(true)
+        expect(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_NEXT)).toBe(true)
+        expect(impl.handleAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.ACTION_UP)).toBe(false)
 
-        assertTrue(impl.dispatchTransportAction(MediaControlAction.SEEK_TO, 30_000L))
+        expect(impl.dispatchTransportAction(MediaControlAction.SEEK_TO, 30_000L)).toBe(true)
         session.updateButtonConfig(MediaControlButtonConfig(stopEnabled = false, nextEnabled = false))
-        assertFalse(impl.dispatchTransportAction(MediaControlAction.STOP))
-        assertFalse(impl.dispatchTransportAction(MediaControlAction.NEXT))
-        assertTrue((impl.computeAllowedPlaybackActions() and PlaybackState.ACTION_SKIP_TO_NEXT) == 0L)
+        expect(impl.dispatchTransportAction(MediaControlAction.STOP)).toBe(false)
+        expect(impl.dispatchTransportAction(MediaControlAction.NEXT)).toBe(false)
+        expect((impl.computeAllowedPlaybackActions() and PlaybackState.ACTION_SKIP_TO_NEXT) == 0L).toBe(true)
 
-        assertEquals(4, events.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, events[0].action)
-        assertEquals(MediaControlEventSource.KEYBOARD_MEDIA_KEY, events[0].source)
-        assertEquals(MediaControlAction.SEEK_TO, events[3].action)
-        assertEquals(30_000L, events[3].seekPositionMs)
-        assertEquals(MediaControlEventSource.SYSTEM_TRANSPORT, events[3].source)
+        expect(events.size).toEqual(4)
+        expect(events[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(events[0].source).toEqual(MediaControlEventSource.KEYBOARD_MEDIA_KEY)
+        expect(events[3].action).toEqual(MediaControlAction.SEEK_TO)
+        expect(events[3].seekPositionMs).toEqual(30_000L)
+        expect(events[3].source).toEqual(MediaControlEventSource.SYSTEM_TRANSPORT)
 
         session.dispose()
-        assertTrue(session.isDisposed)
+        expect(session.isDisposed).toBe(true)
+
     }
 }

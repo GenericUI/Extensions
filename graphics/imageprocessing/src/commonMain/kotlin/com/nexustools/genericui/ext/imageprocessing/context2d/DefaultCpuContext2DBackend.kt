@@ -66,6 +66,7 @@ class DefaultCpuContext2DBackend(
     private var clipBoundsMinY: Int = 0
     private var clipBoundsMaxX: Int = Int.MAX_VALUE
     private var clipBoundsMaxY: Int = Int.MAX_VALUE
+    private var clipMask: Context2DClipMask = Context2DClipMask.unrestricted()
 
     private val currentPath = ImageBufferPath2D()
     private val stateStack = ArrayDeque<SavedContextState>()
@@ -103,6 +104,7 @@ class DefaultCpuContext2DBackend(
         clipBoundsMinY = 0
         clipBoundsMaxX = Int.MAX_VALUE
         clipBoundsMaxY = Int.MAX_VALUE
+        clipMask = Context2DClipMask.unrestricted()
         currentPath.reset()
         stateStack.clear()
         clearRect(0f, 0f, width.toFloat(), height.toFloat())
@@ -145,7 +147,8 @@ class DefaultCpuContext2DBackend(
                 clipMinX = clipBoundsMinX,
                 clipMinY = clipBoundsMinY,
                 clipMaxX = clipBoundsMaxX,
-                clipMaxY = clipBoundsMaxY
+                clipMaxY = clipBoundsMaxY,
+                clipMask = clipMask.copy()
             )
         )
     }
@@ -187,6 +190,7 @@ class DefaultCpuContext2DBackend(
         clipBoundsMinY = state.clipMinY
         clipBoundsMaxX = state.clipMaxX
         clipBoundsMaxY = state.clipMaxY
+        clipMask = state.clipMask
     }
 
     override fun scale(sx: Float, sy: Float) {
@@ -236,7 +240,24 @@ class DefaultCpuContext2DBackend(
         if (ex <= sx || ey <= sy) return
         for (py in sy until ey) {
             for (px in sx until ex) {
-                imageBuffer.setPixel(px, py, RgbaColor.TRANSPARENT)
+                val cov = if (clipMask.hasNonRectMask) clipMask.sampleCoverage(px, py) else 1f
+                if (cov <= 0.001f) continue
+                if (cov >= 0.999f) {
+                    imageBuffer.setPixel(px, py, RgbaColor.TRANSPARENT)
+                } else {
+                    val dst = imageBuffer.getPixel(px, py)
+                    val keep = 1f - cov
+                    imageBuffer.setPixel(
+                        px,
+                        py,
+                        RgbaColor(
+                            (dst.r * keep).roundToInt().coerceIn(0, 255),
+                            (dst.g * keep).roundToInt().coerceIn(0, 255),
+                            (dst.b * keep).roundToInt().coerceIn(0, 255),
+                            (dst.a * keep).roundToInt().coerceIn(0, 255)
+                        )
+                    )
+                }
             }
         }
         imageBuffer.markDirty(sx, sy, ex - sx, ey - sy)
@@ -542,28 +563,11 @@ class DefaultCpuContext2DBackend(
     }
 
     override fun clip(path: ImageBufferPath2D, fillRule: ImageBufferFillRule) {
-        val subpaths = transformPolylines(path, currentMatrix)
-        if (subpaths.isEmpty()) return
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-        for (poly in subpaths) {
-            var i = 0
-            while (i + 1 < poly.size) {
-                val px = poly[i]
-                val py = poly[i + 1]
-                if (px < minX) minX = px
-                if (py < minY) minY = py
-                if (px > maxX) maxX = px
-                if (py > maxY) maxY = py
-                i += 2
-            }
-        }
-        clipBoundsMinX = max(clipBoundsMinX, floor(minX).toInt())
-        clipBoundsMinY = max(clipBoundsMinY, floor(minY).toInt())
-        clipBoundsMaxX = min(clipBoundsMaxX, ceil(maxX).toInt())
-        clipBoundsMaxY = min(clipBoundsMaxY, ceil(maxY).toInt())
+        clipMask = clipMask.intersectWithPath(path, currentMatrix, fillRule, width, height)
+        clipBoundsMinX = clipMask.minX
+        clipBoundsMinY = clipMask.minY
+        clipBoundsMaxX = clipMask.maxX
+        clipBoundsMaxY = clipMask.maxY
     }
 
     override fun isPointInPath(x: Float, y: Float, fillRule: ImageBufferFillRule): Boolean =
@@ -612,11 +616,12 @@ class DefaultCpuContext2DBackend(
         var dirtyMaxY = 0
         var touched = false
 
-        ScalableVectorFontEngine.renderText(
+        PlatformFontEngine.renderText(
             text = text,
             x = x,
             y = y,
             maxWidth = maxWidth,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -656,8 +661,9 @@ class DefaultCpuContext2DBackend(
     }
 
     override fun measureText(text: String): ImageBufferTextMetrics =
-        ScalableVectorFontEngine.measureText(
+        PlatformFontEngine.measureText(
             text = text,
+            fontFamily = fontFamily,
             fontSizePx = fontSizePx,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
@@ -905,16 +911,19 @@ class DefaultCpuContext2DBackend(
             abs(a.a - b.a) <= tol
 
     private fun blendPixel(px: Int, py: Int, src: RgbaColor, coverage: Float = 1f) {
+        val clipCov = if (clipMask.hasNonRectMask) clipMask.sampleCoverage(px, py) else 1f
+        if (clipCov <= 0.001f) return
+        val effectiveCoverage = coverage * clipCov
         if (globalCompositeOperation == ImageBufferCompositeOperation.SOURCE_OVER &&
             src.a == 255 &&
             globalAlpha >= 0.999f &&
-            coverage >= 0.999f
+            effectiveCoverage >= 0.999f
         ) {
             imageBuffer.setPixel(px, py, src)
             return
         }
         val dst = imageBuffer.getPixel(px, py)
-        val out = globalCompositeOperation.blend(src, dst, globalAlpha, coverage)
+        val out = globalCompositeOperation.blend(src, dst, globalAlpha, effectiveCoverage)
         imageBuffer.setPixel(px, py, out)
     }
 
@@ -953,6 +962,7 @@ class DefaultCpuContext2DBackend(
         val clipMinX: Int,
         val clipMinY: Int,
         val clipMaxX: Int,
-        val clipMaxY: Int
+        val clipMaxY: Int,
+        val clipMask: Context2DClipMask
     )
 }

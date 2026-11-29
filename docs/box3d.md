@@ -2,15 +2,16 @@
 
 > **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
 
-`:extensions:physics:box3d` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) providing a full 3D rigid-body physics engine (**`World3D`**, **`RigidBody3D`**, **`Collider3D`**, 7 collision shape types, 5 3D joint constraints, **`CharacterController3D`**, 3D raycasting, and **`Box3DDebugRenderer`**) built directly atop [`:extensions:graphics:threejs`](threejs.md) and [`:extensions:graphics:canvas3d`](canvas3d.md). Every `RigidBody3D` can bind to a Three.js `Object3D` (`Mesh`, `Group`) so its 3D position and quaternion rotation are automatically synchronized on every simulation step.
+`:extensions:physics:box3d` is a **Single Consolidated KMP Project** (`src/commonMain` across all GenericUI targets) providing a full 3D rigid-body physics engine (**`World3D`**, **`RigidBody3D`**, **`Collider3D`**, 7 collision shape types, 5 3D joint constraints, **`CharacterController3D`**, 3D raycasting, and **`Box3DDebugRenderer`**) powered by **hardware Vulkan compute (`VulkanComputeBox3DBackend` 6-pass GLSL 450 SSBO solver)** with automatic **`SoftwareVulkanComputeContext` / `CpuBox3DBackend` fallback**, built directly atop [`:extensions:graphics:threejs`](threejs.md) and [`:extensions:graphics:canvas3d`](canvas3d.md). Every `RigidBody3D` can bind to a Three.js `Object3D` (`Mesh`, `Group`) so its 3D position and quaternion rotation are automatically synchronized on every simulation step.
 
 ---
 
-## 1. Architecture & Automatic Three.js Synchronization
+## 1. Architecture, Vulkan Compute Pipeline, & Three.js Sync
 
 ```mermaid
 flowchart LR
-    World3D["World3D(gravity = Vec3(0f, -9.81f, 0f))<br/>(step(dt, substeps))"]
+    World3D["World3D(gravity = Vec3(0f, -9.81f, 0f), config = World3DConfig(enableVulkan = true))"]
+    Solver3D["Physics3DSolverBackend<br/>(VulkanComputeBox3DBackend 6-Pass GLSL 450 -> SoftwareVulkanComputeContext / CpuBox3DBackend)"]
     RigidBodies["RigidBody3D (DYNAMIC, STATIC, KINEMATIC)<br/>+ Collider3D (Box, Sphere, Capsule, Cylinder, ConvexHull, TriMesh, Heightfield)"]
     JointsAndCC["Joint3D & CharacterController3D<br/>(HingeJoint3D, FixedJoint3D, SpringJoint3D, SliderJoint3D, SphericalJoint3D)"]
     Sync["Automatic Transform Sync<br/>(RigidBody3D.boundObject3D -> Three.js Object3D.position & quaternion)"]
@@ -18,15 +19,16 @@ flowchart LR
 
     RigidBodies --> World3D
     JointsAndCC --> World3D
+    World3D --> Solver3D
     World3D --> Sync
     World3D --> DebugRenderer
 ```
 
 ---
 
-## 2. Gradle Plugin Configuration
+## 2. Gradle Plugin Configuration (`box3d { ... }`)
 
-Enabling `box3d()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:physics:box3d`, `:extensions:graphics:threejs`, `:extensions:graphics:canvas3d`, `:extensions:ui:overlay`, `:extensions:graphics:gpu`, and (when `dsl()` is active) `:extensions:physics:box3d:dsl`:
+Enabling `box3d()` in the [GenericUI Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md) automatically configures `:extensions:physics:box3d`, `:extensions:graphics:threejs`, `:extensions:graphics:canvas3d`, `:extensions:ui:overlay`, `:extensions:graphics:gpu`, and (when `dsl()` is active) `:extensions:physics:box3d:dsl`, defaulting **`enableVulkan = true`**:
 
 ```kotlin
 plugins {
@@ -39,7 +41,10 @@ genericui {
     }
     extensions {
         dsl()   // Enables :extensions:ui:dsl + :extensions:physics:box3d:dsl
-        box3d() // Includes :extensions:physics:box3d, threeJs(), canvas3d(), gpu()
+        box3d { // Includes :extensions:physics:box3d, threeJs(), canvas3d(), gpu()
+            enableVulkan = true       // Default true: 6-pass GLSL 450 Vulkan compute + CPU fallback
+            preferGpuProcess = false  // Optional: step physics inside -gpu subprocess when gpuProcess() active
+        }
     }
 }
 ```

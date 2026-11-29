@@ -9,9 +9,10 @@ import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
 import java.awt.Graphics
+import kotlin.math.roundToInt
 import java.awt.image.BufferedImage
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -109,13 +110,15 @@ class SwingCanvas3DImpl(
     override fun getSurfaceWidth(): Int = surfaceW
     override fun getSurfaceHeight(): Int = surfaceH
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<SwingAbstractCanvasImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
             val prevW = surfaceW
             val prevH = surfaceH
-            val nextW = size.width.coerceAtLeast(1)
-            val nextH = size.height.coerceAtLeast(1)
+            val nextW = (explicitW ?: prevW).coerceAtLeast(1)
+            val nextH = (explicitH ?: prevH).coerceAtLeast(1)
             surfaceW = nextW
             surfaceH = nextH
             when (val ctx = renderContext) {

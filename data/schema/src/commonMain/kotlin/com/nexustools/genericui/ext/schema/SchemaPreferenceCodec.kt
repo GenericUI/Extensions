@@ -1,30 +1,30 @@
 package com.nexustools.genericui.ext.schema
 
-import com.nexustools.genericui.component.system.PreferenceElement
-import com.nexustools.genericui.component.system.PreferenceObjectCodec
 import com.nexustools.genericui.component.system.PreferenceStore
+import com.nexustools.knode.codecs.BinaryObjectCodec
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
- * Bridges [ObjectSchema] value maps directly with GenericUI's [PreferenceElement] AST and
+ * Bridges [ObjectSchema] value maps directly with `knode`'s [BinaryValue] AST and
  * [PreferenceStore] persistence.
  */
 object SchemaPreferenceCodec {
 
-    fun toPreferenceElement(schema: ObjectSchema, values: Map<String, Any?>): PreferenceElement {
+    fun toBinaryValue(schema: ObjectSchema, values: Map<String, Any?>): BinaryValue {
         val coerced = SchemaValueCodec.coerceObjectValues(schema, values)
-        val entries = LinkedHashMap<String, PreferenceElement>(coerced.size)
+        val entries = LinkedHashMap<String, BinaryValue>(coerced.size)
         for ((k, v) in coerced) {
-            entries[k] = PreferenceObjectCodec.toElement(v)
+            entries[k] = BinaryObjectCodec.toValue(v)
         }
-        return PreferenceElement.ofObject(entries)
+        return BinaryValue.ofObject(entries)
     }
 
-    fun fromPreferenceElement(schema: ObjectSchema, element: PreferenceElement?): LinkedHashMap<String, Any?> {
-        if (element == null || element.isNull) {
+    fun fromBinaryValue(schema: ObjectSchema, value: BinaryValue?): LinkedHashMap<String, Any?> {
+        if (value == null || value.isNull) {
             return schema.resolveDefaults()
         }
-        val rawMap = LinkedHashMap<String, Any?>(element.mapEntries.size)
-        for ((k, v) in element.mapEntries) {
+        val rawMap = LinkedHashMap<String, Any?>(value.mapEntries.size)
+        for ((k, v) in value.mapEntries) {
             rawMap[k] = v.toPlainValue()
         }
         return SchemaValueCodec.coerceObjectValues(schema, rawMap)
@@ -40,10 +40,10 @@ object SchemaPreferenceCodec {
         val coerced = SchemaValueCodec.coerceObjectValues(schema, values)
         if (perFieldKeys) {
             for ((k, v) in coerced) {
-                store.putElement("$keyOrPrefix.$k", PreferenceObjectCodec.toElement(v))
+                store.putValue("$keyOrPrefix.$k", BinaryObjectCodec.toValue(v))
             }
         } else {
-            store.putElement(keyOrPrefix, toPreferenceElement(schema, coerced))
+            store.putValue(keyOrPrefix, toBinaryValue(schema, coerced))
         }
         store.flush()
     }
@@ -53,22 +53,22 @@ object SchemaPreferenceCodec {
         keyOrPrefix: String,
         schema: ObjectSchema
     ): LinkedHashMap<String, Any?> {
-        val singleElement = store.getElement(keyOrPrefix)
-        if (singleElement != null && (singleElement.isObject || singleElement.isMap)) {
-            return fromPreferenceElement(schema, singleElement)
+        val singleValue = store.getValue(keyOrPrefix)
+        if (singleValue != null && (singleValue.isObject || singleValue.isMap)) {
+            return fromBinaryValue(schema, singleValue)
         }
         val prefix = "$keyOrPrefix."
         val gathered = LinkedHashMap<String, Any?>()
         var foundPrefixed = false
         for (node in schema.nodes) {
             if (node is SchemaSeparatorSpec) continue
-            val direct = store.getElement("$prefix${node.key}")
+            val direct = store.getValue("$prefix${node.key}")
             if (direct != null) {
                 gathered[node.key] = direct.toPlainValue()
                 foundPrefixed = true
             } else if (node is SchemaFieldSpec) {
                 for (legacy in node.legacyKeys) {
-                    val legacyElem = store.getElement("$prefix$legacy") ?: store.getElement(legacy)
+                    val legacyElem = store.getValue("$prefix$legacy") ?: store.getValue(legacy)
                     if (legacyElem != null) {
                         gathered[node.key] = legacyElem.toPlainValue()
                         foundPrefixed = true

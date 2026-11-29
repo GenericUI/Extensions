@@ -24,170 +24,163 @@ import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Canvas2DAlienExtensionTest {
+private class MockHostOsNativeFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendName: String = "mock-host-os"
 
-    private class MockHostOsNativeFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Windows
-        override val backendName: String = "mock-host-os"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
+    inner class HostOsContainerImpl(
+        override val componentClassPrefix: String,
+        tagName: String
+    ) : ContainerNativeImpl<Any?> by ContainerAlienImpl(componentClassPrefix, tagName) {
+        val attachedNativeChildren = mutableListOf<NativeImpl<*>>()
+        override val nativeWidget: Any = "host-container:$componentClassPrefix:$tagName"
 
-        inner class HostOsContainerImpl(
-            override val componentClassPrefix: String,
-            tagName: String
-        ) : ContainerNativeImpl<Any?> by ContainerAlienImpl(componentClassPrefix, tagName) {
-            val attachedNativeChildren = mutableListOf<NativeImpl<*>>()
-            override val nativeWidget: Any = "host-container:$componentClassPrefix:$tagName"
-
-            override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {
-                if (index < 0 || index >= attachedNativeChildren.size) {
-                    attachedNativeChildren.add(childImpl)
-                } else {
-                    attachedNativeChildren.add(index, childImpl)
-                }
-            }
-
-            override fun removeChildNative(childImpl: NativeImpl<*>) {
-                attachedNativeChildren.remove(childImpl)
-            }
-
-            override fun clearChildrenNative() {
-                attachedNativeChildren.clear()
+        override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {
+            if (index < 0 || index >= attachedNativeChildren.size) {
+                attachedNativeChildren.add(childImpl)
+            } else {
+                attachedNativeChildren.add(index, childImpl)
             }
         }
 
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-            HostOsContainerImpl(classPrefix, "div")
+        override fun removeChildNative(childImpl: NativeImpl<*>) {
+            attachedNativeChildren.remove(childImpl)
+        }
 
-        override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-            HostOsContainerImpl(classPrefix, tagName)
-
-        override fun createStyledContainer(classPrefix: String, tagName: String) =
-            delegate.createStyledContainer(classPrefix, tagName)
-
-        override fun createStyledComponent(classPrefix: String, tagName: String) =
-            delegate.createStyledComponent(classPrefix, tagName)
-
-        override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
-        override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
-            delegate.createCheckbox(switchStyle, radioStyle)
-
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+        override fun clearChildrenNative() {
+            attachedNativeChildren.clear()
+        }
     }
 
-    private lateinit var hostFactory: MockHostOsNativeFactory
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
+        HostOsContainerImpl(classPrefix, "div")
 
-    @BeforeTest
-    fun setUp() {
+    override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
+        HostOsContainerImpl(classPrefix, tagName)
+
+    override fun createStyledContainer(classPrefix: String, tagName: String) =
+        delegate.createStyledContainer(classPrefix, tagName)
+
+    override fun createStyledComponent(classPrefix: String, tagName: String) =
+        delegate.createStyledComponent(classPrefix, tagName)
+
+    override fun createButton(classPrefix: String) = delegate.createButton(classPrefix)
+    override fun createStyledButton(classPrefix: String) = delegate.createStyledButton(classPrefix)
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
+        delegate.createCheckbox(switchStyle, radioStyle)
+
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+
+@JestSuite
+val canvas2DAlienExtensionSuite: JestSuiteNode = jestSuite("Canvas2DAlienExtensionTest") {
+    lateinit var hostFactory: MockHostOsNativeFactory
+
+    beforeEach {
+
         AlienExtension.useSystemCanvasRenderer()
         hostFactory = MockHostOsNativeFactory()
         GenericUI.initialize(hostFactory, "Canvas2DAlienTest")
         Canvas2DAlienExtension.register()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas2DAlienExtension.unregister()
         AlienExtension.useSystemCanvasRenderer()
+
     }
 
-    @Test
-    fun testRegistrationAndIdempotencyAndSessionCanvasIsolation() {
-        assertTrue(Canvas2DAlienExtension.isRegistered)
+
+    it("testRegistrationAndIdempotencyAndSessionCanvasIsolation") {
+
+        expect(Canvas2DAlienExtension.isRegistered).toBe(true)
         // Idempotent second call
         Canvas2DAlienExtension.register()
-        assertTrue(Canvas2DAlienExtension.isRegistered)
+        expect(Canvas2DAlienExtension.isRegistered).toBe(true)
 
         val session = AlienRenderSession(hostFactory = hostFactory, initialWidth = 320, initialHeight = 240)
         // AlienRenderSession.canvas2D uses hostFactory directly and must NEVER be replaced with Canvas2DAlienImpl
-        assertFalse(session.canvas2D.nativeImpl is Canvas2DAlienImpl)
-        assertSame(null, session.alienFactory.createExtensionNativeImpl(session.canvas2D))
+        expect(session.canvas2D.nativeImpl is Canvas2DAlienImpl).toBe(false)
+        expect(session.alienFactory.createExtensionNativeImpl(session.canvas2D) === null).toBe(true)
 
         val childCanvas = Canvas2D(width = 100, height = 60)
         val createdImpl = session.alienFactory.createExtensionNativeImpl(childCanvas)
-        assertIs<Canvas2DAlienImpl>(createdImpl)
-
+        expect(createdImpl is Canvas2DAlienImpl).toBe(true)
         Canvas2DAlienExtension.unregister()
-        assertFalse(Canvas2DAlienExtension.isRegistered)
-        assertSame(null, session.alienFactory.createExtensionNativeImpl(childCanvas))
+        expect(Canvas2DAlienExtension.isRegistered).toBe(false)
+        expect(session.alienFactory.createExtensionNativeImpl(childCanvas) === null).toBe(true)
 
         // Re-register cleanly
         Canvas2DAlienExtension.register()
-        assertTrue(Canvas2DAlienExtension.isRegistered)
-        assertIs<Canvas2DAlienImpl>(session.alienFactory.createExtensionNativeImpl(childCanvas))
+        expect(Canvas2DAlienExtension.isRegistered).toBe(true)
+        expect(session.alienFactory.createExtensionNativeImpl(childCanvas) is Canvas2DAlienImpl).toBe(true)
     }
 
-    @Test
-    fun testCanvas2DInsideAlienContainerDrawsShapesAndUpdatesAlienFramebuffer() {
+
+    it("testCanvas2DInsideAlienContainerDrawsShapesAndUpdatesAlienFramebuffer") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 300
-            heightPx = 200
+            style.width = CssLength.px(300)
+            style.height = CssLength.px(200)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
 
         val canvas = Canvas2D(width = 120, height = 80, doubleBuffer = true)
         alienRoot.addChild(canvas)
 
-        val impl = assertIs<Canvas2DAlienImpl>(canvas.nativeImpl)
-        assertTrue(
-            session.underlaySlots.isEmpty(),
-            "Canvas2D in AlienContainer must render inline without creating an underlay hole slot"
-        )
+        val impl = (canvas.nativeImpl).also { expect(it is Canvas2DAlienImpl).toBe(true) } as Canvas2DAlienImpl
+        expect(session.underlaySlots.isEmpty()).toBe(true)
 
         val ctx = canvas.getContext()
         ctx.setFillColor(RgbaColor(255, 0, 0, 255))
@@ -199,13 +192,13 @@ class Canvas2DAlienExtensionTest {
         session.forceFullRepaint(0f)
 
         val redSample = session.canvas2D.imageBuffer.getPixel(10, 10)
-        assertTrue(redSample.r > 240 && redSample.g < 15 && redSample.b < 15 && redSample.a == 255)
+        expect(redSample.r > 240 && redSample.g < 15 && redSample.b < 15 && redSample.a == 255).toBe(true)
 
         val blueSample = session.canvas2D.imageBuffer.getPixel(40, 30)
-        assertTrue(blueSample.b > 240 && blueSample.r < 15 && blueSample.g < 15 && blueSample.a == 255)
+        expect(blueSample.b > 240 && blueSample.r < 15 && blueSample.g < 15 && blueSample.a == 255).toBe(true)
 
         val implPixel = impl.getPixel(40, 30)
-        assertTrue(implPixel.b > 240 && implPixel.a == 255)
+        expect(implPixel.b > 240 && implPixel.a == 255).toBe(true)
 
         // Mutate canvas pixels and swap buffers -> dirty repaint updates Alien framebuffer
         ctx.setFillColor(RgbaColor(0, 220, 40, 255))
@@ -213,19 +206,21 @@ class Canvas2DAlienExtensionTest {
         canvas.swapBuffers()
 
         val dirtyRects = session.repaintIfDirty(0f)
-        assertTrue(dirtyRects.isNotEmpty())
+        expect(dirtyRects.isNotEmpty()).toBe(true)
         val greenSample = session.canvas2D.imageBuffer.getPixel(40, 30)
-        assertTrue(greenSample.g > 200 && greenSample.r < 25 && greenSample.b < 60 && greenSample.a == 255)
+        expect(greenSample.g > 200 && greenSample.r < 25 && greenSample.b < 60 && greenSample.a == 255).toBe(true)
+
     }
 
-    @Test
-    fun testCanvas2DAlienResizeInputForwardingAndScrollCanvas2D() {
+
+    it("testCanvas2DAlienResizeInputForwardingAndScrollCanvas2D") {
+
         val alienRoot = AlienContainer().apply {
-            widthPx = 400
-            heightPx = 300
+            style.width = CssLength.px(400)
+            style.height = CssLength.px(300)
         }
         alienRoot.ensureNativeImpl()
-        val session = assertNotNull(alienRoot.renderSession)
+        val session = (alienRoot.renderSession).also { expect(it).toBeNotNull() }!!
 
         val canvas = Canvas2D(width = 100, height = 80)
         var resizedTo: Pair<Int, Int>? = null
@@ -238,35 +233,31 @@ class Canvas2DAlienExtensionTest {
         canvas.onKeyDown = { ev -> lastKey = ev.key }
 
         alienRoot.addChild(canvas)
-        val impl = assertIs<Canvas2DAlienImpl>(canvas.nativeImpl)
+        val impl = (canvas.nativeImpl).also { expect(it is Canvas2DAlienImpl).toBe(true) } as Canvas2DAlienImpl
         impl.setOnSurfaceResizedListener { w, h -> resizedTo = w to h }
 
         canvas.syncSurfaceSize(160, 100)
-        assertEquals(160 to 100, resizedTo)
-        assertEquals(160, canvas.surfaceWidth)
-        assertEquals(100, canvas.surfaceHeight)
+        expect(resizedTo).toEqual(160 to 100)
+        expect(canvas.surfaceWidth).toEqual(160)
+        expect(canvas.surfaceHeight).toEqual(100)
 
         session.forceFullRepaint(0f)
         val bounds = impl.getBounds()
-        assertEquals(160, bounds.width)
-        assertEquals(100, bounds.height)
+        expect(bounds.width).toEqual(160)
+        expect(bounds.height).toEqual(100)
 
-        assertTrue(
-            session.eventDispatcher.dispatchPointerDown(
+        expect(session.eventDispatcher.dispatchPointerDown(
                 PointerEvent(x = bounds.x + 25f, y = bounds.y + 35f)
-            )
-        )
-        assertEquals(25f to 35f, pointerDownLocal)
+            )).toBe(true)
+        expect(pointerDownLocal).toEqual(25f to 35f)
 
-        assertTrue(
-            session.eventDispatcher.dispatchWheel(
+        expect(session.eventDispatcher.dispatchWheel(
                 WheelEvent(x = bounds.x + 10f, y = bounds.y + 10f, deltaX = 0f, deltaY = 48f)
-            )
-        )
-        assertEquals(48f, wheelDeltaY)
+            )).toBe(true)
+        expect(wheelDeltaY).toEqual(48f)
 
-        assertTrue(session.eventDispatcher.dispatchKeyDown(KeyEvent(key = "Enter")))
-        assertEquals("Enter", lastKey)
+        expect(session.eventDispatcher.dispatchKeyDown(KeyEvent(key = "Enter"))).toBe(true)
+        expect(lastKey).toEqual("Enter")
 
         // Verify ScrollCanvas2D inside AlienContainer attaches Canvas2DAlienImpl for its viewportCanvas
         val scrollCanvas = ScrollCanvas2D(
@@ -276,16 +267,17 @@ class Canvas2DAlienExtensionTest {
             contentHeight = 300
         )
         alienRoot.addChild(scrollCanvas)
-        assertIs<ContainerAlienImpl>(scrollCanvas.nativeImpl)
-        assertIs<Canvas2DAlienImpl>(scrollCanvas.viewportCanvas.nativeImpl)
+        expect(scrollCanvas.nativeImpl is ContainerAlienImpl).toBe(true)
+        expect(scrollCanvas.viewportCanvas.nativeImpl is Canvas2DAlienImpl).toBe(true)
         scrollCanvas.getContext().apply {
             setFillColor(RgbaColor(240, 140, 20, 255))
             fillRect(0f, 0f, 100f, 80f)
         }
         scrollCanvas.swapBuffers()
         session.forceFullRepaint(0f)
-        val scrollBounds = assertNotNull(scrollCanvas.viewportCanvas.nativeImpl).getBounds()
+        val scrollBounds = (scrollCanvas.viewportCanvas.nativeImpl).also { expect(it).toBeNotNull() }!!.getBounds()
         val sampled = session.canvas2D.imageBuffer.getPixel(scrollBounds.x + 20, scrollBounds.y + 20)
-        assertTrue(sampled.r > 220 && sampled.g in 120..160 && sampled.b < 40)
+        expect(sampled.r > 220 && sampled.g in 120..160 && sampled.b < 40).toBe(true)
+
     }
 }

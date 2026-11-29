@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.alien.web
 
 import com.nexustools.genericui.ext.alien.AlienExtension
+import com.nexustools.genericui.ext.imageprocessing.codec.ImageProcessingCodecInstaller
 
 /**
  * Bootstrapper for `:extensions:alien:web` on the Web target (`js` and `wasmJs`).
@@ -14,6 +15,7 @@ object WebAlienBootstrap {
     }
 
     fun install() {
+        ImageProcessingCodecInstaller.install()
         AlienExtension.platformBridge = WebAlienPlatformBridge
     }
 }

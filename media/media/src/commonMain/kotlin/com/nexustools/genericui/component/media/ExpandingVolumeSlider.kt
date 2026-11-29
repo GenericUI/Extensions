@@ -340,6 +340,8 @@ open class ExpandingVolumeSlider(
         sizePx = 18
     ).apply {
         placeholderUrl = ""
+        style.width = null
+        style.height = null
         addClass(ICON_LAYER_CLASS)
         addClass("volume-layer-$layerTag")
         setAttribute("data-volume-layer", layerTag)

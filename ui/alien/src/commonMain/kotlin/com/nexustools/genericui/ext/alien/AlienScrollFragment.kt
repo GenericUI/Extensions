@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.alien
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
+import kotlin.math.roundToInt
 
 /**
  * Self-rendering scrollable [AlienFragment] (`AlienScrollFragment`) that combines the
@@ -16,11 +17,14 @@ abstract class AlienScrollFragment : AlienFragment(), IAlien {
     protected override val alienImplProvider: AlienImplProvider
         get() = super.alienImplProvider
 
-    var scrollX: Int = 0
-        private set
+    private var scrollXState: Int = 0
+    private var scrollYState: Int = 0
 
-    var scrollY: Int = 0
-        private set
+    override val scrollX: Int
+        get() = scrollXState
+
+    override val scrollY: Int
+        get() = scrollYState
 
     var contentWidth: Int = 0
         private set
@@ -48,18 +52,20 @@ abstract class AlienScrollFragment : AlienFragment(), IAlien {
     }
 
     fun scrollTo(x: Int, y: Int) {
-        val maxScrollX = if (contentWidth > 0 && (widthPx ?: 0) > 0) {
-            (contentWidth - (widthPx ?: 0)).coerceAtLeast(0)
+        val viewW = (style.width?.resolvePx()?.roundToInt() ?: bounds.width.takeIf { it > 0 } ?: 0)
+        val viewH = (style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 0)
+        val maxScrollX = if (contentWidth > 0 && viewW > 0) {
+            (contentWidth - viewW).coerceAtLeast(0)
         } else {
             Int.MAX_VALUE
         }
-        val maxScrollY = if (contentHeight > 0 && (heightPx ?: 0) > 0) {
-            (contentHeight - (heightPx ?: 0)).coerceAtLeast(0)
+        val maxScrollY = if (contentHeight > 0 && viewH > 0) {
+            (contentHeight - viewH).coerceAtLeast(0)
         } else {
             Int.MAX_VALUE
         }
-        scrollX = x.coerceIn(0, maxScrollX)
-        scrollY = y.coerceIn(0, maxScrollY)
+        scrollXState = x.coerceIn(0, maxScrollX)
+        scrollYState = y.coerceIn(0, maxScrollY)
         setAttribute("data-scroll-x", scrollX.toString())
         setAttribute("data-scroll-y", scrollY.toString())
         (nativeImpl as? ScrollViewNativeImpl<*>)?.scrollTo(scrollX, scrollY)
@@ -74,7 +80,8 @@ abstract class AlienScrollFragment : AlienFragment(), IAlien {
     }
 
     fun scrollToBottom() {
-        val targetY = (contentHeight - (heightPx ?: 600)).coerceAtLeast(0)
+        val viewH = style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 600
+        val targetY = (contentHeight - viewH).coerceAtLeast(0)
         scrollTo(scrollX, targetY)
     }
 

@@ -13,96 +13,96 @@ import platform.IOKit.IOPMAssertionCopyProperties
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.usleep
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosScreenWakeLockTest {
-
-    private fun resolveTestMp4Path(): String? {
-        val candidates = listOf(
-            "test.mp4",
-            "extensions/media/media/test.mp4",
-            "../extensions/media/media/test.mp4",
-            "../../extensions/media/media/test.mp4",
-            "../../../extensions/media/media/test.mp4",
-            "../test.mp4",
-            "../../test.mp4",
-            "../../../test.mp4"
-        )
-        for (path in candidates) {
-            val fp = fopen(path, "rb")
-            if (fp != null) {
-                fclose(fp)
-                return path
-            }
+private fun resolveTestMp4Path(): String? {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4",
+        "../test.mp4",
+        "../../test.mp4",
+        "../../../test.mp4"
+    )
+    for (path in candidates) {
+        val fp = fopen(path, "rb")
+        if (fp != null) {
+            fclose(fp)
+            return path
         }
-        return null
     }
+    return null
+}
 
-    @BeforeTest
-    fun setUp() {
+@JestSuite
+val macosScreenWakeLockSuite: JestSuiteNode = jestSuite("MacosScreenWakeLockTest") {
+    beforeEach {
+
         MediaScreenWakeController.releaseAll()
         DesktopVlcMediaExtensionProvider.install("macOS")
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaScreenWakeController.releaseAll()
+
     }
 
-    @Test
-    fun testVideoAndAudioPlayersAcquireAndReleaseRealMacosIoKitAssertionByDefault() {
+
+    it("testVideoAndAudioPlayersAcquireAndReleaseRealMacosIoKitAssertionByDefault") {
+
         val video = VideoPlayer()
         val audio = AudioPlayer()
 
-        assertTrue(video.keepScreenOn)
-        assertTrue(audio.keepScreenOn)
-        assertEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(video.keepScreenOn).toBe(true)
+        expect(audio.keepScreenOn).toBe(true)
+        expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         // Playing VideoPlayer acquires real macOS IOKit PreventUserIdleDisplaySleep assertion
         video.play()
         val assertionId = DesktopScreenWakePlatformBridge.activeDisplayAssertionId
-        assertNotEquals(0u, assertionId, "Expected non-zero macOS IOPMAssertionID while VideoPlayer is playing")
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(assertionId).not.toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         val props = IOPMAssertionCopyProperties(assertionId)
-        assertNotNull(props, "Expected IOPMAssertionCopyProperties to return live IOKit assertion dictionary")
+        expect(props).toBeNotNull(); if (props == null) throw AssertionError("Expected props to be non-null")
         CFRelease(props)
 
         // Playing AudioPlayer keeps assertion active across pause of VideoPlayer
         audio.play()
         video.pause()
-        assertNotEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).not.toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         // Disabling keepScreenOn on AudioPlayer releases IOKit assertion immediately
         audio.keepScreenOn = false
-        assertEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         // Re-enabling keepScreenOn while AudioPlayer is still playing re-acquires IOKit assertion
         audio.keepScreenOn = true
-        assertNotEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-        assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).not.toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
         // Stopping AudioPlayer releases IOKit assertion cleanly
         audio.stop()
-        assertEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-        assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+        expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).toEqual(0u)
+        expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
         video.dispose()
         audio.dispose()
+
     }
 
-    @Test
-    fun testPausedFirstFramePrerollDoesNotHoldScreenWakeLockUntilPlayCalled() {
+
+    it("testPausedFirstFramePrerollDoesNotHoldScreenWakeLockUntilPlayCalled") {
+
         val path = resolveTestMp4Path() ?: return
         val widget = DesktopNativeWidget("macOS", "libvlc-video")
         val impl = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "macOS")
@@ -113,23 +113,24 @@ class MacosScreenWakeLockTest {
             impl.tickVBlank()
 
             // During paused first-frame preroll, wake lock MUST remain false
-            assertFalse(impl.isPlaying())
-            assertEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-            assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+            expect(impl.isPlaying()).toBe(false)
+            expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).toEqual(0u)
+            expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
 
             // Calling play() immediately acquires the IOKit assertion
             impl.play()
-            assertTrue(impl.isPlaying())
-            assertNotEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-            assertTrue(MediaScreenWakeController.isNativeWakeLockHeld)
+            expect(impl.isPlaying()).toBe(true)
+            expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).not.toEqual(0u)
+            expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(true)
 
             // Calling pause() immediately releases the IOKit assertion
             impl.pause()
-            assertFalse(impl.isPlaying())
-            assertEquals(0u, DesktopScreenWakePlatformBridge.activeDisplayAssertionId)
-            assertFalse(MediaScreenWakeController.isNativeWakeLockHeld)
+            expect(impl.isPlaying()).toBe(false)
+            expect(DesktopScreenWakePlatformBridge.activeDisplayAssertionId).toEqual(0u)
+            expect(MediaScreenWakeController.isNativeWakeLockHeld).toBe(false)
         } finally {
             impl.dispose()
         }
+
     }
 }

@@ -4,25 +4,27 @@ import com.nexustools.genericui.component.layout.Container
 import com.nexustools.genericui.ext.box3d.BodyType3D
 import com.nexustools.genericui.ext.canvas3d.Canvas3DRegistry
 import com.nexustools.genericui.ext.engine.scene.FixedStepAccumulator
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Game3DDslTest {
-    @BeforeTest
-    fun setUp() {
+@JestSuite
+val game3DDslSuite: JestSuiteNode = jestSuite("Game3DDslTest") {
+    beforeEach {
+
         Canvas3DRegistry.overrideAllSupportForTesting()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
-    @Test
-    fun game3DCanvasDslComposesPhysicsMeshesLightsCamerasAndHumanoidRig() {
+
+
+    it("game3DCanvasDslComposesPhysicsMeshesLightsCamerasAndHumanoidRig") {
+
         val root = Container()
         var vblankAnimProgress = 0f
 
@@ -67,11 +69,12 @@ class Game3DDslTest {
         host.stepVBlank(250.0)
 
         val hero = host.scene.findEntityByName("Hero")
-        assertNotNull(hero)
+        expect(hero).toBeNotNull(); if (hero == null) throw AssertionError("Expected hero to be non-null")
         val rigMod = hero.getModule<com.nexustools.genericui.ext.engine3d.SkeletalModel3DModule>()
-        assertNotNull(rigMod)
-        assertEquals(15, rigMod.skeleton?.bones?.size)
-        assertTrue(vblankAnimProgress > 0.2f)
+        expect(rigMod).toBeNotNull(); if (rigMod == null) throw AssertionError("Expected rigMod to be non-null")
+        expect(rigMod.skeleton?.bones?.size).toEqual(15)
+        expect(vblankAnimProgress > 0.2f).toBe(true)
         host.dispose()
+
     }
 }

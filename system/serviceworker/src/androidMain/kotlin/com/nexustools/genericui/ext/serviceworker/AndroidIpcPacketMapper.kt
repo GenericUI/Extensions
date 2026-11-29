@@ -1,10 +1,10 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.ext.ipc.IpcPacket
+import com.nexustools.knode.ipc.IpcPacket
 
 /**
  * Bidirectional 1:1 mapper between internal [ServiceWorkerEnvelope] frames and
- * `:extensions:system:ipc` [IpcPacket] objects transported over Android Binder IPC.
+ * KNode IPC [IpcPacket] objects transported over Android Binder IPC.
  */
 internal object AndroidIpcPacketMapper {
     private const val HEADER_KIND: String = "sw.kind"

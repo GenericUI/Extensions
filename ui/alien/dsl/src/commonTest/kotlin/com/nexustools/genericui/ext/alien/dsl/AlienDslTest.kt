@@ -11,15 +11,15 @@ import com.nexustools.genericui.ext.dsl.bootstrap
 import com.nexustools.genericui.ext.dsl.button
 import com.nexustools.genericui.ext.dsl.h2
 import com.nexustools.genericui.ext.dsl.style
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AlienDslTest {
+@JestSuite
+val alienDslSuite: JestSuiteNode = jestSuite("AlienDslTest") {
 
-    @Test
-    fun testAlienAndUnalienDslBuilders() {
+    it("testAlienAndUnalienDslBuilders") {
+
         val root = Container()
         val alien = root.alienContainer(classes = "custom-alien", id = "main-alien") {
             style {
@@ -39,18 +39,19 @@ class AlienDslTest {
             }
         }
 
-        assertIs<AlienContainer>(alien)
-        assertEquals("main-alien", alien.id)
-        assertEquals(3, alien.children.size)
-        assertEquals(RgbaColor(18, 24, 38, 1.0), alien.getStyle().getBackgroundColor())
-        assertEquals(SpacingScale.THREE, alien.getBootstrap().getPadding())
-        assertEquals(BorderRadiusStyle.LARGE, alien.getBootstrap().getBorderRadius())
-        assertFalse(alien.hasClass("p-3"))
+        expect(alien is AlienContainer).toBe(true)
+        expect(alien.id).toEqual("main-alien")
+        expect(alien.children.size).toEqual(3)
+        expect(alien.style.backgroundColor).toEqual(RgbaColor(18, 24, 38, 1.0))
+        expect(alien.bootstrap.padding).toEqual(SpacingScale.THREE)
+        expect(alien.bootstrap.borderRadius).toEqual(BorderRadiusStyle.LARGE)
+        expect(alien.hasClass("p-3")).toBe(false)
 
-        val unalien = assertIs<UnalienContainer>(alien.children[2])
-        assertEquals("native-island", unalien.id)
-        assertEquals(1, unalien.children.size)
-        assertEquals(SpacingScale.TWO, unalien.getBootstrap().getMarginTop())
-        assertFalse(unalien.hasClass("mt-2"))
+        val unalien = (alien.children[2]).also { expect(it is UnalienContainer).toBe(true) } as UnalienContainer
+        expect(unalien.id).toEqual("native-island")
+        expect(unalien.children.size).toEqual(1)
+        expect(unalien.bootstrap.marginTop).toEqual(SpacingScale.TWO)
+        expect(unalien.hasClass("mt-2")).toBe(false)
+
     }
 }

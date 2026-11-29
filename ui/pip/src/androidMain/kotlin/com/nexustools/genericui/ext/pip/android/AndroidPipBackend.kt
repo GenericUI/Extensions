@@ -121,9 +121,11 @@ class AndroidPipBackend : PipBackend {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         resolveDelegate()?.let { return it.isPipSupportedOnDevice }
         val context = resolveAndroidContext() ?: return false
-        return runCatching {
+        return try {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun resolveAndroidContext(): Context? =
@@ -133,8 +135,8 @@ class AndroidPipBackend : PipBackend {
             ?: AndroidPreferenceStoreImpl.applicationContext
 
     private fun runOnUiBlocking(block: () -> Boolean): Boolean {
-        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        val mainThread = runCatching { mainLooper?.thread }.getOrNull()
+        val mainLooper = try { Looper.getMainLooper() } catch (_: Throwable) { null }
+        val mainThread = try { mainLooper?.thread } catch (_: Throwable) { null }
         if (mainLooper == null || mainThread == null || mainThread === Thread.currentThread()) {
             return block()
         }

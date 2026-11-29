@@ -9,43 +9,43 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
 import platform.windows.Sleep
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WindowsMediaControlsTest {
+@JestSuite
+val windowsMediaControlsSuite: JestSuiteNode = jestSuite("WindowsMediaControlsTest") {
 
-    @Test
-    fun testWindowsCapabilitiesAndMediaKeyHandling() {
+    it("testWindowsCapabilitiesAndMediaKeyHandling") {
+
         val session = WindowsMediaControlsProvider.createSession()
         val impl = session.nativeImpl as WindowsMediaControlsImpl
-        assertTrue(session.capabilities.supportsSystemTransportControls)
-        assertTrue(session.capabilities.supportsTaskbarThumbnailButtons)
-        assertTrue(session.capabilities.supportsKeyboardMediaKeyHook)
+        expect(session.capabilities.supportsSystemTransportControls).toBe(true)
+        expect(session.capabilities.supportsTaskbarThumbnailButtons).toBe(true)
+        expect(session.capabilities.supportsKeyboardMediaKeyHook).toBe(true)
 
         val events = mutableListOf<MediaControlEvent>()
         session.addListener { events.add(it) }
 
         session.activate()
-        assertTrue(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE))
-        assertTrue(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_NEXT_TRACK))
-        assertTrue(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_FAST_FORWARD))
+        expect(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE)).toBe(true)
+        expect(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_NEXT_TRACK)).toBe(true)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_FAST_FORWARD)).toBe(true)
 
-        assertEquals(3, events.size)
-        assertEquals(MediaControlAction.PLAY_PAUSE, events[0].action)
-        assertEquals(MediaControlEventSource.KEYBOARD_MEDIA_KEY, events[0].source)
-        assertEquals(MediaControlAction.NEXT, events[1].action)
-        assertEquals(MediaControlAction.FAST_FORWARD, events[2].action)
-        assertEquals(MediaControlEventSource.SYSTEM_TRANSPORT, events[2].source)
+        expect(events.size).toEqual(3)
+        expect(events[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
+        expect(events[0].source).toEqual(MediaControlEventSource.KEYBOARD_MEDIA_KEY)
+        expect(events[1].action).toEqual(MediaControlAction.NEXT)
+        expect(events[2].action).toEqual(MediaControlAction.FAST_FORWARD)
+        expect(events[2].source).toEqual(MediaControlEventSource.SYSTEM_TRANSPORT)
 
         session.dispose()
+
     }
 
-    @Test
-    fun testWindowsTaskbarButtonSnapshotAndClicks() {
+
+    it("testWindowsTaskbarButtonSnapshotAndClicks") {
+
         val session = WindowsMediaControlsProvider.createSession()
         val impl = session.nativeImpl as WindowsMediaControlsImpl
         val events = mutableListOf<MediaControlEvent>()
@@ -53,41 +53,43 @@ class WindowsMediaControlsTest {
         session.activate()
 
         val initialSnapshot = impl.resolveTaskbarButtonsSnapshot()
-        assertEquals(4, initialSnapshot.size)
-        assertEquals(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID, initialSnapshot[1].first)
-        assertEquals("", initialSnapshot[1].second)
+        expect(initialSnapshot.size).toEqual(4)
+        expect(initialSnapshot[1].first).toEqual(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID)
+        expect(initialSnapshot[1].second).toEqual("")
 
         session.updateButtonConfig(MediaControlButtonConfig(playTooltip = "Play", pauseTooltip = "Pause"))
-        assertEquals("Play", impl.resolveTaskbarButtonsSnapshot()[1].second)
+        expect(impl.resolveTaskbarButtonsSnapshot()[1].second).toEqual("Play")
 
         // Click Play/Pause while STOPPED -> dispatches PLAY
-        assertTrue(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID))
-        assertEquals(MediaControlAction.PLAY, events.last().action)
-        assertEquals(MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR, events.last().source)
+        expect(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID)).toBe(true)
+        expect(events.last().action).toEqual(MediaControlAction.PLAY)
+        expect(events.last().source).toEqual(MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR)
 
         // Update state to PLAYING -> tooltip changes to Pause and click dispatches PAUSE
         session.updatePlaybackState(MediaPlaybackStatus.PLAYING, positionMs = 10_000L, durationMs = 60_000L)
         val playingSnapshot = impl.resolveTaskbarButtonsSnapshot()
-        assertEquals("Pause", playingSnapshot[1].second)
-        assertTrue(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID))
-        assertEquals(MediaControlAction.PAUSE, events.last().action)
+        expect(playingSnapshot[1].second).toEqual("Pause")
+        expect(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID)).toBe(true)
+        expect(events.last().action).toEqual(MediaControlAction.PAUSE)
 
         // Stop button disabled by default -> click returns false
-        assertFalse(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_STOP_ID))
+        expect(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_STOP_ID)).toBe(false)
 
         // Enable stop button in config -> click dispatches STOP
         session.updateButtonConfig(MediaControlButtonConfig(stopEnabled = true, stopTooltip = "Stop Playback"))
         val updatedSnapshot = impl.resolveTaskbarButtonsSnapshot()
-        assertEquals("Stop Playback", updatedSnapshot[3].second)
-        assertEquals(WindowsMediaControlsImpl.THBF_ENABLED, updatedSnapshot[3].third)
-        assertTrue(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_STOP_ID))
-        assertEquals(MediaControlAction.STOP, events.last().action)
+        expect(updatedSnapshot[3].second).toEqual("Stop Playback")
+        expect(updatedSnapshot[3].third).toEqual(WindowsMediaControlsImpl.THBF_ENABLED)
+        expect(impl.handleTaskbarButtonClick(WindowsMediaControlsImpl.THUMB_BUTTON_STOP_ID)).toBe(true)
+        expect(events.last().action).toEqual(MediaControlAction.STOP)
 
         session.dispose()
+
     }
 
-    @Test
-    fun testWin32MediaThumbIconFactoryAndButtonIconResolution() {
+
+    it("testWin32MediaThumbIconFactoryAndButtonIconResolution") {
+
         val session = WindowsMediaControlsProvider.createSession()
         val impl = session.nativeImpl as WindowsMediaControlsImpl
         session.activate()
@@ -97,22 +99,24 @@ class WindowsMediaControlsTest {
         val nextIcon = impl.resolveTaskbarButtonIcon(WindowsMediaControlsImpl.THUMB_BUTTON_NEXT_ID)
         val stopIcon = impl.resolveTaskbarButtonIcon(WindowsMediaControlsImpl.THUMB_BUTTON_STOP_ID)
 
-        assertNotNull(prevIcon)
-        assertNotNull(playIcon)
-        assertNotNull(nextIcon)
-        assertNotNull(stopIcon)
-        assertEquals(prevIcon, impl.resolveTaskbarButtonIcon(WindowsMediaControlsImpl.THUMB_BUTTON_PREVIOUS_ID))
+        expect(prevIcon).toBeNotNull(); if (prevIcon == null) throw AssertionError("Expected prevIcon to be non-null")
+        expect(playIcon).toBeNotNull(); if (playIcon == null) throw AssertionError("Expected playIcon to be non-null")
+        expect(nextIcon).toBeNotNull(); if (nextIcon == null) throw AssertionError("Expected nextIcon to be non-null")
+        expect(stopIcon).toBeNotNull(); if (stopIcon == null) throw AssertionError("Expected stopIcon to be non-null")
+        expect(impl.resolveTaskbarButtonIcon(WindowsMediaControlsImpl.THUMB_BUTTON_PREVIOUS_ID)).toEqual(prevIcon)
 
         session.updatePlaybackState(MediaPlaybackStatus.PLAYING, positionMs = 5_000L, durationMs = 30_000L)
         val pauseIcon = impl.resolveTaskbarButtonIcon(WindowsMediaControlsImpl.THUMB_BUTTON_PLAY_PAUSE_ID)
-        assertNotNull(pauseIcon)
-        assertNotEquals(playIcon, pauseIcon)
+        expect(pauseIcon).toBeNotNull(); if (pauseIcon == null) throw AssertionError("Expected pauseIcon to be non-null")
+        expect(pauseIcon).not.toEqual(playIcon)
 
         session.dispose()
+
     }
 
-    @Test
-    fun testWindowsCrossSourceDeduplicationBetweenKeyboardHookAndAppCommand() {
+
+    it("testWindowsCrossSourceDeduplicationBetweenKeyboardHookAndAppCommand") {
+
         val session = WindowsMediaControlsProvider.createSession()
         val impl = session.nativeImpl as WindowsMediaControlsImpl
         val events = mutableListOf<MediaControlEvent>()
@@ -120,30 +124,31 @@ class WindowsMediaControlsTest {
         session.activate()
 
         // Same-source rapid virtual key presses are not suppressed.
-        assertTrue(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE))
-        assertTrue(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE))
-        assertEquals(2, events.size)
+        expect(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE)).toBe(true)
+        expect(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_PLAY_PAUSE)).toBe(true)
+        expect(events.size).toEqual(2)
 
         // Opposite-source WM_APPCOMMAND within 150ms across {PLAY, PAUSE, PLAY_PAUSE} is dropped.
-        assertFalse(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY_PAUSE))
-        assertFalse(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY))
-        assertFalse(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PAUSE))
-        assertEquals(2, events.size)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY_PAUSE)).toBe(false)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY)).toBe(false)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PAUSE)).toBe(false)
+        expect(events.size).toEqual(2)
 
         // simulateMediaKeyEvent bypasses cross-source dedupe.
         session.simulateMediaKey(MediaControlAction.PAUSE, MediaControlEventSource.SYSTEM_TRANSPORT)
-        assertEquals(3, events.size)
+        expect(events.size).toEqual(3)
 
         // Distinct action from WM_APPCOMMAND succeeds, and duplicate virtual key within 150ms is dropped.
-        assertTrue(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_NEXTTRACK))
-        assertFalse(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_NEXT_TRACK))
-        assertEquals(4, events.size)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_NEXTTRACK)).toBe(true)
+        expect(impl.handleVirtualKey(WindowsMediaControlsImpl.VK_MEDIA_NEXT_TRACK)).toBe(false)
+        expect(events.size).toEqual(4)
 
         // After >150ms, opposite-source WM_APPCOMMAND play/pause succeeds again.
         Sleep(170u)
-        assertTrue(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY_PAUSE))
-        assertEquals(5, events.size)
+        expect(impl.handleAppCommand(WindowsMediaControlsImpl.APPCOMMAND_MEDIA_PLAY_PAUSE)).toBe(true)
+        expect(events.size).toEqual(5)
 
         session.dispose()
+
     }
 }

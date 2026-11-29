@@ -104,7 +104,7 @@ internal class AppleMediaSessionBridge {
     private fun ensureRemoteCommandsInstalled() {
         if (remoteCommandsInstalled) return
         remoteCommandsInstalled = true
-        runCatching {
+        try {
             val center = MPRemoteCommandCenter.sharedCommandCenter()
             commandTargets.add(
                 center.playCommand to center.playCommand.addTargetWithHandler { _ ->
@@ -152,11 +152,12 @@ internal class AppleMediaSessionBridge {
                     MPRemoteCommandHandlerStatusSuccess
                 }
             )
+        } catch (_: Throwable) {
         }
     }
 
     private fun syncCommandEnabledFlags() {
-        runCatching {
+        try {
             val center = MPRemoteCommandCenter.sharedCommandCenter()
             center.playCommand.enabled = onPlay != null
             center.pauseCommand.enabled = onPause != null
@@ -164,6 +165,7 @@ internal class AppleMediaSessionBridge {
             center.nextTrackCommand.enabled = onNext != null
             center.previousTrackCommand.enabled = onPrevious != null
             center.changePlaybackPositionCommand.enabled = onSeekTo != null
+        } catch (_: Throwable) {
         }
     }
 
@@ -181,7 +183,7 @@ internal class AppleMediaSessionBridge {
         nowPlayingInfoDictionary["MPNowPlayingInfoPropertyElapsedPlaybackTime"] = positionSeconds
         nowPlayingInfoDictionary["MPNowPlayingInfoPropertyPlaybackRate"] = if (isPlaying) 1.0 else 0.0
 
-        runCatching {
+        try {
             val center = MPNowPlayingInfoCenter.defaultCenter()
             if (meta != null) {
                 val info = LinkedHashMap<Any?, Any?>(8)
@@ -204,18 +206,20 @@ internal class AppleMediaSessionBridge {
             } else {
                 MPNowPlayingPlaybackStateStopped
             }
+        } catch (_: Throwable) {
         }
     }
 
     fun dispose() {
         nowPlayingInfoDictionary.clear()
-        runCatching {
+        try {
             val center = MPNowPlayingInfoCenter.defaultCenter()
             center.nowPlayingInfo = null
             center.playbackState = MPNowPlayingPlaybackStateStopped
+        } catch (_: Throwable) {
         }
         if (remoteCommandsInstalled) {
-            runCatching {
+            try {
                 val center = MPRemoteCommandCenter.sharedCommandCenter()
                 center.playCommand.removeTarget(null)
                 center.pauseCommand.removeTarget(null)
@@ -223,6 +227,7 @@ internal class AppleMediaSessionBridge {
                 center.nextTrackCommand.removeTarget(null)
                 center.previousTrackCommand.removeTarget(null)
                 center.changePlaybackPositionCommand.removeTarget(null)
+            } catch (_: Throwable) {
             }
             commandTargets.clear()
             remoteCommandsInstalled = false

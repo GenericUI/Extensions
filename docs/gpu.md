@@ -2,7 +2,7 @@
 
 > **Navigation**: [**GenericUI Root (`../../README.md`)**](../../README.md) · [**Extensions Index (`../README.md`)**](../README.md) · [**Root Extensions Guide (`../../docs/extensions.md`)**](../../docs/extensions.md) · [**Fragments & Windows (`../../docs/fragments-and-windows.md`)**](../../docs/fragments-and-windows.md) · [**Source Sets (`../../docs/sourcesets.md`)**](../../docs/sourcesets.md) · [**Backends (`../../docs/backends.md`)**](../../docs/backends.md) · [**Gradle Plugin (`../../docs/gradle-plugin.md`)**](../../docs/gradle-plugin.md)
 
-`:extensions:graphics:gpu` is the foundational **Single Consolidated KMP Project** GPU compute, shader compilation, texture/buffer allocation, VBlank synchronization (`VBlankWatcher`, `VBlankTimer`), and double-buffered surface extension for GenericUI. It enforces a strict **Vulkan 1.2+ SPIR-V Primary + OpenGL ES 3.0+ Fallback** architecture across Desktop, Mobile, Swing, and Web, with typed `GpuAcceleration` (`HARDWARE`, `SOFTWARE`) and `GpuAccelerationPolicy` (`PREFER_HARDWARE`, `REQUIRE_HARDWARE`, `SOFTWARE_ONLY`), and powers [`:extensions:graphics:imageprocessing`](imageprocessing.md), [`:extensions:graphics:canvas2d`](canvas2d.md), [`:extensions:graphics:canvas3d`](canvas3d.md), [`:extensions:graphics:threejs`](threejs.md), [`:extensions:physics:box3d`](box3d.md), and [`:extensions:ui:alien`](alien.md).
+`:extensions:graphics:gpu` is the foundational **Single Consolidated KMP Project** GPU compute (`GpuComputeFactory`, `VKComputePipeline`, `SoftwareVulkanComputeContext`), shader compilation, texture/buffer allocation, VBlank synchronization (`VBlankWatcher`, `VBlankTimer`), and double-buffered surface extension for GenericUI. It enforces a strict **Vulkan 1.2+ SPIR-V Primary + OpenGL ES 3.0+ Fallback** architecture across Desktop, Mobile, Swing, and Web, with typed `GpuAcceleration` (`HARDWARE`, `SOFTWARE`), `GpuExecutionMode` (`HARDWARE`, `SOFTWARE`, `UNAVAILABLE`), and `GpuAccelerationPolicy` (`PREFER_HARDWARE`, `REQUIRE_HARDWARE`, `SOFTWARE_ONLY`), and powers [`:extensions:graphics:gpuprocess`](gpuprocess.md), [`:extensions:graphics:imageprocessing`](imageprocessing.md), [`:extensions:graphics:canvas2d`](canvas2d.md), [`:extensions:graphics:canvas3d`](canvas3d.md), [`:extensions:graphics:threejs`](threejs.md), [`:extensions:physics:box2d`](box2d.md), [`:extensions:physics:box3d`](box3d.md), and [`:extensions:ui:alien`](alien.md).
 
 ---
 
@@ -66,6 +66,7 @@ genericui {
 | Class / Interface / Enum | Description & Key Members |
 | :--- | :--- |
 | `GpuDevice` | Singleton factory & provider registry. Key methods: `querySupport(backendType): GpuBackendSupport`, `isSupported(backendType): Boolean`, `isHardwareAccelerated(backendType): Boolean`, `acquireOffscreenContext(preferVulkan: Boolean = true, accelerationPolicy: GpuAccelerationPolicy = GpuAccelerationPolicy.PREFER_HARDWARE): GpuOffscreenContext`, `createGLContext(width, height, attributes, accelerationPolicy): GLContext`, `createVKContext(width, height, attributes, accelerationPolicy): VKContext`. |
+| `GpuComputeFactory` & `SoftwareVulkanComputeContext` | Vulkan 1.2+ compute context factory (`createComputeContext(forceSoftware: Boolean)`) used by `VulkanComputeBox2DBackend` and `VulkanComputeBox3DBackend` to dispatch GLSL 450 `VKComputePipeline` shaders with seamless software fallback. |
 | `GpuBackendType` | Enum identifying the GPU API family: `VULKAN` (Vulkan 1.2+ / MoltenVK / WebGPU), `OPENGL_ES` (OpenGL ES 3.0+ / ANGLE / WebGL2). |
 | `GpuAcceleration` | Enum identifying the execution path: `HARDWARE` (native GPU driver), `SOFTWARE` (CPU software rasterizer/emulator). |
 | `GpuAccelerationPolicy` | Enum specifying acceleration requirement: `PREFER_HARDWARE`, `REQUIRE_HARDWARE`, `SOFTWARE_ONLY`. |
@@ -221,11 +222,12 @@ val gpuStatusPanel = buildDiv(classes = "p-3") {
 ## 6. Related Extensions & Cross-References
 
 - **Consumer Extensions**:
+  - [`:extensions:graphics:gpuprocess` (`gpuprocess.md`)](gpuprocess.md) — Isolated desktop `-gpu` subprocess supervision, watchdog, and crash/TDR recovery (`VULKAN` $\to$ `ANGLE_GLES` $\to$ `SWIFTSHADER` $\to$ `CPU_FALLBACK`).
   - [`:extensions:graphics:imageprocessing` (`imageprocessing.md`)](imageprocessing.md) — Uses `GpuOffscreenContext` for hardware-accelerated `ImageBuffer2DContext`, multi-pass GPU image filters, and layer compositing.
   - [`:extensions:graphics:canvas2d` (`canvas2d.md`)](canvas2d.md) — Uses `AbstractCanvas`, `VBlankWatcher`, and `ImageBuffer2DContext` for tear-free 2D rendering.
   - [`:extensions:graphics:canvas3d` (`canvas3d.md`)](canvas3d.md) — Exposes interactive `Canvas3D` and `ScrollCanvas3D` widgets backed by `:extensions:graphics:gpu`.
   - [`:extensions:graphics:threejs` (`threejs.md`)](threejs.md) — Renders 3D PBR scene graphs atop `:extensions:graphics:canvas3d` and `:extensions:graphics:gpu`.
-  - [`:extensions:physics:box3d` (`box3d.md`)](box3d.md) — Uses `:extensions:graphics:threejs` and `:extensions:graphics:canvas3d` for 3D rigid-body visualization.
+  - [`:extensions:physics:box2d` (`box2d.md`)](box2d.md) & [`:extensions:physics:box3d` (`box3d.md`)](box3d.md) — Dispatch 6-pass GLSL 450 Vulkan compute physics solvers via `GpuComputeFactory`.
   - [`:extensions:ui:dsl` (`dsl.md`)](dsl.md) — Declarative Kotlin UI & Style DSL.
 - **Root & Backend Documentation**:
   - [GenericUI Root (`../../README.md`)](../../README.md) · [Extensions Architecture (`../../docs/extensions.md`)](../../docs/extensions.md) · [Source Sets (`../../docs/sourcesets.md`)](../../docs/sourcesets.md) · [Backends (`../../docs/backends.md`)](../../docs/backends.md) · [Gradle Plugin (`../../docs/gradle-plugin.md`)](../../docs/gradle-plugin.md)

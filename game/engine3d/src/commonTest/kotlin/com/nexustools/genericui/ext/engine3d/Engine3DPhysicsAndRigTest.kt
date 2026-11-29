@@ -9,25 +9,27 @@ import com.nexustools.genericui.ext.threejs.geometries.BoxGeometry
 import com.nexustools.genericui.ext.threejs.materials.MeshStandardMaterial
 import com.nexustools.genericui.ext.threejs.math.Color
 import com.nexustools.genericui.ext.canvas3d.Canvas3DRegistry
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Engine3DPhysicsAndRigTest {
-    @BeforeTest
-    fun setUp() {
+@JestSuite
+val engine3DPhysicsAndRigSuite: JestSuiteNode = jestSuite("Engine3DPhysicsAndRigTest") {
+    beforeEach {
+
         Canvas3DRegistry.overrideAllSupportForTesting()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
-    @Test
-    fun box3dPhysicsCharacterControllerAnd15BoneHumanoidRigAnimateAcrossVBlank() {
+
+
+    it("box3dPhysicsCharacterControllerAnd15BoneHumanoidRigAnimateAcrossVBlank") {
+
         val host = Game3DCanvasHost()
         val physics = host.scene.registerSubsystem(PhysicsWorld3DSubsystem(gravity = Vec3(0f, -9.81f, 0f)))
 
@@ -52,10 +54,10 @@ class Engine3DPhysicsAndRigTest {
 
         // Procedural 15-bone rigged 3D humanoid + clip + VBlank bone lambda animation
         val rig = ProceduralHumanoidRig3D.create()
-        assertEquals(15, rig.skeleton.bones.size)
-        assertNotNull(rig.getBone("pelvis"))
-        assertNotNull(rig.getBone("forearmR"))
-        assertNotNull(rig.getBone("shinL"))
+        expect(rig.skeleton.bones.size).toEqual(15)
+        expect(rig.getBone("pelvis")).toBeNotNull()
+        expect(rig.getBone("forearmR")).toBeNotNull()
+        expect(rig.getBone("shinL")).toBeNotNull()
 
         var waveCallbackCount = 0
         val rigEntity = host.scene.createEntity("Humanoid").apply {
@@ -84,20 +86,21 @@ class Engine3DPhysicsAndRigTest {
         for (i in 0 until 20) {
             host.scene.stepLogicTick(1f / 60f, acc)
         }
-        assertTrue(boxEntity.transform.position.y < 5.75f, "Gravity must pull 3D box downward")
-        assertTrue(physics.world.bodies.size >= 3)
+        expect(boxEntity.transform.position.y < 5.75f).toBe(true)
+        expect(physics.world.bodies.size >= 3).toBe(true)
 
         val moved = charEntity.getModule<CharacterController3DModule>()?.move(Vec3f(0.25f, 0f, 0f), 1f / 60f)
-        assertNotNull(moved)
-        assertTrue(moved.x > 0.1f)
+        expect(moved).toBeNotNull(); if (moved == null) throw AssertionError("Expected moved to be non-null")
+        expect(moved.x > 0.1f).toBe(true)
 
         // Two VBlank frames evaluate skeletal tracks & lambda bone animation before Three.js render
         host.stepVBlank(0.0)
         host.stepVBlank(250.0)
         val modelMod = rigEntity.getModule<SkeletalModel3DModule>()!!
-        assertTrue(waveCallbackCount >= 1)
-        assertTrue(modelMod.getBone("upperArmR")!!.rotation.z > 0.05f)
-        assertTrue(modelMod.getBone("thighL") != null)
+        expect(waveCallbackCount >= 1).toBe(true)
+        expect(modelMod.getBone("upperArmR")!!.rotation.z > 0.05f).toBe(true)
+        expect(modelMod.getBone("thighL") != null).toBe(true)
         host.dispose()
+
     }
 }

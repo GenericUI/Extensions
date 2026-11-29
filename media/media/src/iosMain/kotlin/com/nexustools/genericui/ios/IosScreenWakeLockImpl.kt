@@ -27,8 +27,9 @@ class IosScreenWakeLockImpl : ScreenWakeLockNativeImpl {
         val targetEnabled = !isDisposed && enabled
         heldState = targetEnabled
         val applyOnMain = {
-            runCatching {
+            try {
                 UIApplication.sharedApplication.setIdleTimerDisabled(targetEnabled)
+            } catch (_: Throwable) {
             }
             Unit
         }

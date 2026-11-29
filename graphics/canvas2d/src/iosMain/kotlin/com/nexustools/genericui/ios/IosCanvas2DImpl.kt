@@ -4,13 +4,14 @@ package com.nexustools.genericui.ios
 
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.ext.imageprocessing.context2d.SystemGpuImageBuffer
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
 import platform.CoreGraphics.CGRectMake
 import platform.UIKit.UIImageView
 import platform.UIKit.UIViewContentMode
+import kotlin.math.roundToInt
 
 /**
  * iOS & iPadOS `UIImageView` + `CADisplayLink` implementation of [Canvas2DNativeImpl] backed by a
@@ -42,13 +43,15 @@ class IosCanvas2DImpl(
     private var onBeforeFramePresentListener: ((Long, Double) -> Unit)? = null
     private var presentedFrameCounter: Long = 0L
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
             val prevW = getSurfaceWidth()
             val prevH = getSurfaceHeight()
-            val nextW = size.width.coerceAtLeast(1)
-            val nextH = size.height.coerceAtLeast(1)
+            val nextW = (explicitW ?: prevW).coerceAtLeast(1)
+            val nextH = (explicitH ?: prevH).coerceAtLeast(1)
             initialSurfaceWidth = nextW
             initialSurfaceHeight = nextH
             if (imageBuffer.width != nextW || imageBuffer.height != nextH) {

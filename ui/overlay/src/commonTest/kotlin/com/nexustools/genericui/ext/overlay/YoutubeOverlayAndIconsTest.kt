@@ -13,35 +13,33 @@ import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.overlay.res.R
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class YoutubeOverlayAndIconsTest {
+@JestSuite
+val youtubeOverlayAndIconsSuite: JestSuiteNode = jestSuite("YoutubeOverlayAndIconsTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Animator.cancelAllAnimations()
         UiTimerScheduler.clearAllTimers()
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Animator.cancelAllAnimations()
         UiTimerScheduler.clearAllTimers()
+
     }
 
-    @Test
-    fun testAll9VectorIconsRegisteredInScopedRAndPureBezierZeroArc() {
+
+    it("testAll9VectorIconsRegisteredInScopedRAndPureBezierZeroArc") {
+
         val expectedMapping = mapOf(
             OverlayIconType.PLAY to R.drawable.ic_play,
             OverlayIconType.PAUSE to R.drawable.ic_pause,
@@ -53,42 +51,39 @@ class YoutubeOverlayAndIconsTest {
             OverlayIconType.FULLSCREEN_ENTER to R.drawable.ic_fullscreen_enter,
             OverlayIconType.FULLSCREEN_EXIT to R.drawable.ic_fullscreen_exit
         )
-        assertEquals(9, OverlayIconType.entries.size)
+        expect(OverlayIconType.entries.size).toEqual(9)
         val allowedPathCommands = setOf('M', 'L', 'H', 'V', 'C', 'Q', 'Z')
         val pathAttrRegex = Regex("""d\s*=\s*"([^"]+)"""")
 
         for (type in OverlayIconType.entries) {
             val resId = OverlayIcons.resourceFor(type)
-            assertEquals(expectedMapping[type], resId)
-            assertEquals("gui/ext/ui/overlay/drawable/${resId.name}.svg", resId.canonicalRelativePath)
-            assertEquals("gui_ext_ui_overlay_drawable_${resId.name}", resId.flatName)
-            assertEquals("genericui-ext-overlay", resId.nativeLibraryGroupId)
+            expect(resId).toEqual(expectedMapping[type])
+            expect(resId.canonicalRelativePath).toEqual("gui/ext/ui/overlay/drawable/${resId.name}.svg")
+            expect(resId.flatName).toEqual("gui_ext_ui_overlay_drawable_${resId.name}")
+            expect(resId.nativeLibraryGroupId).toEqual("genericui-ext-overlay")
 
             val drawable = Resources.getDrawable(resId)
-            assertNotNull(drawable, "DrawableResource missing for $type ($resId)")
-            assertEquals("svg", drawable.format)
-            assertEquals(24f, drawable.viewBoxWidth)
-            assertEquals(24f, drawable.viewBoxHeight)
+            expect(drawable).toBeNotNull(); if (drawable == null) throw AssertionError("Expected drawable to be non-null")
+            expect(drawable.format).toEqual("svg")
+            expect(drawable.viewBoxWidth).toEqual(24f)
+            expect(drawable.viewBoxHeight).toEqual(24f)
 
             val svg = drawable.svgSource
-            assertNotNull(svg, "svgSource missing for $type")
-            assertFalse(svg.contains("<circle", ignoreCase = true), "Unexpected <circle> in ${resId.name}")
-            assertFalse(svg.contains("<rect", ignoreCase = true), "Unexpected <rect> in ${resId.name}")
-            assertFalse(svg.contains("<ellipse", ignoreCase = true), "Unexpected <ellipse> in ${resId.name}")
-            assertFalse(svg.contains("<polygon", ignoreCase = true), "Unexpected <polygon> in ${resId.name}")
-            assertFalse(svg.contains("<polyline", ignoreCase = true), "Unexpected <polyline> in ${resId.name}")
-            assertFalse(svg.contains("<line", ignoreCase = true), "Unexpected <line> in ${resId.name}")
+            expect(svg).toBeNotNull(); if (svg == null) throw AssertionError("Expected svg to be non-null")
+            expect(svg.contains("<circle", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<rect", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<ellipse", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<polygon", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<polyline", ignoreCase = true)).toBe(false)
+            expect(svg.contains("<line", ignoreCase = true)).toBe(false)
 
             val matches = pathAttrRegex.findAll(svg).toList()
-            assertTrue(matches.isNotEmpty(), "Missing <path d=\"...\"> in ${resId.name}")
+            expect(matches.isNotEmpty()).toBe(true)
             for (match in matches) {
                 val pathData = match.groupValues[1]
                 for (ch in pathData) {
                     if (ch.isLetter()) {
-                        assertTrue(
-                            ch in allowedPathCommands,
-                            "Disallowed SVG path command '$ch' in ${resId.name}: $pathData"
-                        )
+                        expect(ch in allowedPathCommands).toBe(true)
                     }
                 }
             }
@@ -96,11 +91,13 @@ class YoutubeOverlayAndIconsTest {
 
         val enterSvg = Resources.getDrawable(R.drawable.ic_fullscreen_enter)?.svgSource.orEmpty()
         val exitSvg = Resources.getDrawable(R.drawable.ic_fullscreen_exit)?.svgSource.orEmpty()
-        assertNotEquals(enterSvg, exitSvg)
+        expect(exitSvg).not.toEqual(enterSvg)
+
     }
 
-    @Test
-    fun testOverlayControlButtonsZeroDefaultTooltipsAndVariants() {
+
+    it("testOverlayControlButtonsZeroDefaultTooltipsAndVariants") {
+
         val sheet = OverlayExtension.defaultStyleSheet()
         val frostedFilter = CssFilter(blur = CssLength.px(16f), saturate = 1.2f)
         val buttons = listOf(
@@ -118,13 +115,13 @@ class YoutubeOverlayAndIconsTest {
         )
         for (btn in buttons) {
             btn.applyStyleSheet(sheet)
-            assertNull(btn.tooltipText, "Overlay button must never define a default tooltipText")
-            assertTrue(btn.hasClass("player-btn"))
-            assertTrue(btn.hasClass("player-circle-btn"))
-            assertNull(btn.style.width)
-            assertNull(btn.style.backgroundColor)
-            assertEquals("40px", btn.computedStyle?.width)
-            assertEquals("40px", btn.computedStyle?.height)
+            expect(btn.tooltipText).toBeNull()
+            expect(btn.hasClass("player-btn")).toBe(true)
+            expect(btn.hasClass("player-circle-btn")).toBe(true)
+            expect(btn.style.width).toBeNull()
+            expect(btn.style.backgroundColor).toBeNull()
+            expect(btn.computedStyle?.width).toEqual(CssLength.px(40))
+            expect(btn.computedStyle?.height).toEqual(CssLength.px(40))
         }
 
         val centerPrimary = OverlayControlButton(
@@ -132,96 +129,100 @@ class YoutubeOverlayAndIconsTest {
             variant = OverlayButtonVariant.CENTER_PRIMARY,
             backdropFilter = frostedFilter
         ).apply { applyStyleSheet(sheet) }
-        assertNull(centerPrimary.tooltipText)
-        assertTrue(centerPrimary.hasClass("player-btn-center-primary"))
-        assertTrue(centerPrimary.hasClass("player-btn-frosted"))
-        assertTrue(centerPrimary.isFrosted)
-        assertEquals("64px", centerPrimary.computedStyle?.width)
-        assertEquals("64px", centerPrimary.computedStyle?.height)
-        assertEquals("primary-center-action", centerPrimary.getAttribute("data-overlay-role"))
-        assertEquals(frostedFilter, centerPrimary.computedStyle?.backdropFilter)
-        assertEquals(RgbaColor(20, 24, 32, 97), centerPrimary.computedStyle?.backgroundColor)
-        assertEquals(RgbaColor(255, 255, 255, 56), centerPrimary.computedStyle?.borderColor)
+        expect(centerPrimary.tooltipText).toBeNull()
+        expect(centerPrimary.hasClass("player-btn-center-primary")).toBe(true)
+        expect(centerPrimary.hasClass("player-btn-frosted")).toBe(true)
+        expect(centerPrimary.isFrosted).toBe(true)
+        expect(centerPrimary.computedStyle?.width).toEqual(CssLength.px(64))
+        expect(centerPrimary.computedStyle?.height).toEqual(CssLength.px(64))
+        expect(centerPrimary.getAttribute("data-overlay-role")).toEqual("primary-center-action")
+        expect(centerPrimary.computedStyle?.backdropFilter).toEqual(frostedFilter)
+        expect(centerPrimary.computedStyle?.backgroundColor).toEqual(RgbaColor(20, 24, 32, 97))
+        expect(centerPrimary.computedStyle?.borderColor).toEqual(RgbaColor(255, 255, 255, 56))
 
         val centerSecondary = OverlayControlButton(
             iconType = OverlayIconType.REWIND,
             variant = OverlayButtonVariant.CENTER_SECONDARY
         ).apply { applyStyleSheet(sheet) }
-        assertNull(centerSecondary.tooltipText)
-        assertTrue(centerSecondary.hasClass("player-btn-center-secondary"))
-        assertFalse(centerSecondary.isFrosted)
-        assertEquals("56px", centerSecondary.computedStyle?.width)
-        assertEquals("56px", centerSecondary.computedStyle?.height)
-        assertNull(centerSecondary.computedStyle?.backdropFilter)
+        expect(centerSecondary.tooltipText).toBeNull()
+        expect(centerSecondary.hasClass("player-btn-center-secondary")).toBe(true)
+        expect(centerSecondary.isFrosted).toBe(false)
+        expect(centerSecondary.computedStyle?.width).toEqual(CssLength.px(56))
+        expect(centerSecondary.computedStyle?.height).toEqual(CssLength.px(56))
+        expect(centerSecondary.computedStyle?.backdropFilter).toBeNull()
 
         val innerPillBtn = OverlayControlButton(
             iconType = OverlayIconType.NEXT,
             variant = OverlayButtonVariant.INNER_PILL,
             tooltipText = "Explicit Tooltip"
         ).apply { applyStyleSheet(sheet) }
-        assertEquals("Explicit Tooltip", innerPillBtn.tooltipText)
-        assertTrue(innerPillBtn.hasClass("player-pill-inner-btn"))
-        assertEquals("32px", innerPillBtn.computedStyle?.width)
-        assertEquals("32px", innerPillBtn.computedStyle?.height)
-        assertEquals(0f, innerPillBtn.computedStyle?.borderWidthPx)
-        assertEquals("none", innerPillBtn.computedStyle?.borderStyle)
-        assertEquals(RgbaColor.TRANSPARENT, innerPillBtn.computedStyle?.backgroundColor)
+        expect(innerPillBtn.tooltipText).toEqual("Explicit Tooltip")
+        expect(innerPillBtn.hasClass("player-pill-inner-btn")).toBe(true)
+        expect(innerPillBtn.computedStyle?.width).toEqual(CssLength.px(32))
+        expect(innerPillBtn.computedStyle?.height).toEqual(CssLength.px(32))
+        expect(innerPillBtn.computedStyle?.borderWidth).toEqual(CssEdgeLengths.ZERO)
+        expect(innerPillBtn.computedStyle?.borderStyle).toEqual(CssBorderStyle.NONE)
+        expect(innerPillBtn.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
 
         val controlsPill = OverlayControlButtons.createControlsPill().apply { applyStyleSheet(sheet) }
-        assertEquals("controls-right", controlsPill.getAttribute("data-overlay-role"))
-        assertTrue(controlsPill.hasClass("player-controls-pill"))
-        assertEquals("40px", controlsPill.computedStyle?.height)
+        expect(controlsPill.getAttribute("data-overlay-role")).toEqual("controls-right")
+        expect(controlsPill.hasClass("player-controls-pill")).toBe(true)
+        expect(controlsPill.computedStyle?.height).toEqual(CssLength.px(40))
 
         val timePill = OverlayControlButtons.createTimePill("1:23 / 4:56").apply { applyStyleSheet(sheet) }
-        assertEquals("time-readout", timePill.getAttribute("data-overlay-role"))
-        assertTrue(timePill.hasClass("player-time-pill"))
-        assertEquals("40px", timePill.computedStyle?.height)
+        expect(timePill.getAttribute("data-overlay-role")).toEqual("time-readout")
+        expect(timePill.hasClass("player-time-pill")).toBe(true)
+        expect(timePill.computedStyle?.height).toEqual(CssLength.px(40))
 
         val badge4k = OverlayControlButtons.createOutlinedBadge("4K", id = "badge-4k").apply { applyStyleSheet(sheet) }
-        assertNull(badge4k.tooltipText)
-        assertEquals("4K", badge4k.text)
-        assertTrue(badge4k.hasClass("overlay-active-feature-badge"))
-        assertEquals("outlined-feature-badge", badge4k.getAttribute("data-overlay-role"))
+        expect(badge4k.tooltipText).toBeNull()
+        expect(badge4k.text).toEqual("4K")
+        expect(badge4k.hasClass("overlay-active-feature-badge")).toBe(true)
+        expect(badge4k.getAttribute("data-overlay-role")).toEqual("outlined-feature-badge")
+
     }
 
-    @Test
-    fun testPlayPauseAndFullscreenButtonStateSwitching() {
+
+    it("testPlayPauseAndFullscreenButtonStateSwitching") {
+
         var playPauseClicks = 0
         val playPauseBtn = OverlayPlayPauseButton(isPlaying = false) {
             playPauseClicks++
         }
-        assertNull(playPauseBtn.tooltipText)
-        assertEquals(R.drawable.ic_play, playPauseBtn.iconRes)
+        expect(playPauseBtn.tooltipText).toBeNull()
+        expect(playPauseBtn.iconRes).toEqual(R.drawable.ic_play)
         playPauseBtn.isPlaying = true
-        assertEquals(R.drawable.ic_pause, playPauseBtn.iconRes)
+        expect(playPauseBtn.iconRes).toEqual(R.drawable.ic_pause)
         playPauseBtn.triggerClick()
-        assertEquals(1, playPauseClicks)
+        expect(playPauseClicks).toEqual(1)
 
         val toggleEvents = mutableListOf<Boolean>()
         val fullscreenBtn = OverlayFullscreenButton(isFullscreen = false) { next ->
             toggleEvents.add(next)
         }
-        assertNull(fullscreenBtn.tooltipText)
-        assertEquals(R.drawable.ic_fullscreen_enter, fullscreenBtn.iconRes)
-        assertFalse(fullscreenBtn.isFullscreen)
+        expect(fullscreenBtn.tooltipText).toBeNull()
+        expect(fullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(fullscreenBtn.isFullscreen).toBe(false)
 
         fullscreenBtn.triggerClick()
-        assertTrue(fullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_exit, fullscreenBtn.iconRes)
-        assertEquals(listOf(true), toggleEvents)
+        expect(fullscreenBtn.isFullscreen).toBe(true)
+        expect(fullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(toggleEvents).toEqual(listOf(true))
 
         fullscreenBtn.triggerClick()
-        assertFalse(fullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_enter, fullscreenBtn.iconRes)
-        assertEquals(listOf(true, false), toggleEvents)
+        expect(fullscreenBtn.isFullscreen).toBe(false)
+        expect(fullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(toggleEvents).toEqual(listOf(true, false))
 
         fullscreenBtn.isFullscreen = true
-        assertEquals(R.drawable.ic_fullscreen_exit, fullscreenBtn.iconRes)
-        assertEquals(listOf(true, false), toggleEvents)
+        expect(fullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(toggleEvents).toEqual(listOf(true, false))
+
     }
 
-    @Test
-    fun testYoutubePlayerOverlayLayersAutoHideCaptionsCursorPopoversAndTimelinePlacement() {
+
+    it("testYoutubePlayerOverlayLayersAutoHideCaptionsCursorPopoversAndTimelinePlacement") {
+
         val overlay = YoutubePlayerOverlay(
             config = YoutubeOverlayConfig(
                 showPrevious = true,
@@ -255,119 +256,115 @@ class YoutubeOverlayAndIconsTest {
             overlay.centerNextButton
         )
         for (btn in builtInButtons) {
-            assertNull(btn.tooltipText, "Built-in button ${btn.id} must have null tooltipText")
+            expect(btn.tooltipText).toBeNull()
         }
 
         // Layer structure
         val hudConstraint = overlay.getLayerConstraint(overlay.hudControlsContainer)
         val subConstraint = overlay.getEffectiveLayerConstraint(overlay.subtitleBanner)
-        assertEquals(10, hudConstraint?.zIndex)
-        assertEquals(15, subConstraint?.zIndex)
-        assertEquals(LayerAlignment.BOTTOM_CENTER, subConstraint?.alignment)
-        assertTrue(subConstraint?.passThroughPointerEvents == true)
-        assertSame(host.persistentOverlayRoot, overlay.subtitleBanner.parent)
-        assertSame(host.persistentOverlayRoot, overlay.loadingSpinner.parent)
-        assertEquals("controls-layer", overlay.hudControlsContainer.getAttribute("data-overlay-role"))
-        assertEquals("caption-banner", overlay.subtitleBanner.getAttribute("data-overlay-role"))
-        assertEquals("top-bar", overlay.topBar.getAttribute("data-overlay-role"))
-        assertEquals("center-zone", overlay.centerZone.getAttribute("data-overlay-role"))
-        assertEquals("bottom-bar", overlay.bottomBar.getAttribute("data-overlay-role"))
-        assertEquals("seek-container", overlay.timelineContainer.getAttribute("data-overlay-role"))
-        assertEquals("hover-bubble", overlay.seekHoverBubble.getAttribute("data-overlay-role"))
-        assertEquals("controls-left", overlay.leftControlsRow.getAttribute("data-overlay-role"))
-        assertEquals("controls-right", overlay.rightControlsRow.getAttribute("data-overlay-role"))
-        assertEquals("time-readout", overlay.timePillContainer.getAttribute("data-overlay-role"))
-        assertSame(overlay, overlay.autoHideController.targetComponent)
-        assertTrue(overlay.hasClass("overlay-fading-root"))
+        expect(hudConstraint?.zIndex).toEqual(10)
+        expect(subConstraint?.zIndex).toEqual(15)
+        expect(subConstraint?.alignment).toEqual(LayerAlignment.BOTTOM_CENTER)
+        expect(subConstraint?.passThroughPointerEvents == true).toBe(true)
+        expect(overlay.subtitleBanner.parent === host.persistentOverlayRoot).toBe(true)
+        expect(overlay.loadingSpinner.parent === host.persistentOverlayRoot).toBe(true)
+        expect(overlay.hudControlsContainer.getAttribute("data-overlay-role")).toEqual("controls-layer")
+        expect(overlay.subtitleBanner.getAttribute("data-overlay-role")).toEqual("caption-banner")
+        expect(overlay.topBar.getAttribute("data-overlay-role")).toEqual("top-bar")
+        expect(overlay.centerZone.getAttribute("data-overlay-role")).toEqual("center-zone")
+        expect(overlay.bottomBar.getAttribute("data-overlay-role")).toEqual("bottom-bar")
+        expect(overlay.timelineContainer.getAttribute("data-overlay-role")).toEqual("seek-container")
+        expect(overlay.seekHoverBubble.getAttribute("data-overlay-role")).toEqual("hover-bubble")
+        expect(overlay.leftControlsRow.getAttribute("data-overlay-role")).toEqual("controls-left")
+        expect(overlay.rightControlsRow.getAttribute("data-overlay-role")).toEqual("controls-right")
+        expect(overlay.timePillContainer.getAttribute("data-overlay-role")).toEqual("time-readout")
+        expect(overlay.autoHideController.targetComponent === overlay).toBe(true)
+        expect(overlay.hasClass("overlay-fading-root")).toBe(true)
 
         // Persistent captions survive HUD auto-hide in persistentOverlayRoot while fading overlay uses .hidden
         overlay.setSubtitleCueText("Subtitles stay visible")
-        assertTrue(overlay.subtitleBanner.isVisible)
-        assertEquals("Subtitles stay visible", overlay.subtitleBannerLabel.text)
-        assertEquals("caption-banner", overlay.subtitleBanner.getAttribute("data-overlay-role"))
-        assertNull(overlay.subtitleBanner.style.backgroundColor)
-        assertEquals(RgbaColor(0, 0, 0, 148), overlay.subtitleBanner.computedStyle?.backgroundColor)
-        assertEquals(CssFilter.blur(CssLength.px(12f)), overlay.subtitleBanner.computedStyle?.backdropFilter)
-        assertEquals(8f, overlay.subtitleBanner.computedStyle?.borderRadiusPx)
-        assertEquals(false, overlay.subtitleBanner.computedStyle?.pointerEventsEnabled)
+        expect(overlay.subtitleBanner.isVisible).toBe(true)
+        expect(overlay.subtitleBannerLabel.text).toEqual("Subtitles stay visible")
+        expect(overlay.subtitleBanner.getAttribute("data-overlay-role")).toEqual("caption-banner")
+        expect(overlay.subtitleBanner.style.backgroundColor).toBeNull()
+        expect(overlay.subtitleBanner.computedStyle?.backgroundColor).toEqual(RgbaColor(0, 0, 0, 148))
+        expect(overlay.subtitleBanner.computedStyle?.backdropFilter).toEqual(CssFilter.blur(CssLength.px(12f)))
+        expect(overlay.subtitleBanner.computedStyle?.borderRadius).toEqual(CssCornerRadii.px(8))
+        expect(overlay.subtitleBanner.computedStyle?.pointerEventsEnabled).toEqual(false)
 
         overlay.hideHud(instant = true)
-        assertFalse(overlay.isHudVisible)
-        assertTrue(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertTrue(overlay.hasClass(AutoHideController.INSTANT_FADE_CLASS))
-        assertEquals(0.0f, overlay.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(false, overlay.computedStyle?.pointerEventsEnabled)
-        assertEquals("none", overlay.computedStyle?.cursor)
-        assertFalse(host.persistentOverlayRoot.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertEquals(1.0f, host.persistentOverlayRoot.computedStyle?.opacity ?: -1f, 0.001f)
-        assertTrue(overlay.subtitleBanner.isVisible)
-        assertFalse(overlay.isCursorVisible)
-        assertTrue(overlay.hasClass("hud-cursor-hidden"))
-        assertEquals(listOf(false), cursorEvents)
+        expect(overlay.isHudVisible).toBe(false)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(true)
+        expect(overlay.hasClass(AutoHideController.INSTANT_FADE_CLASS)).toBe(true)
+        expect(kotlin.math.abs((overlay.computedStyle?.opacity ?: -1f) - (0.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(overlay.computedStyle?.cursor).toEqual(CssCursor.NONE)
+        expect(host.persistentOverlayRoot.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
+        expect(kotlin.math.abs((host.persistentOverlayRoot.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.subtitleBanner.isVisible).toBe(true)
+        expect(overlay.isCursorVisible).toBe(false)
+        expect(overlay.hasClass("hud-cursor-hidden")).toBe(true)
+        expect(cursorEvents).toEqual(listOf(false))
 
         overlay.notifyUserActivity()
-        assertTrue(overlay.isHudVisible)
-        assertFalse(overlay.hasClass(AutoHideController.HIDDEN_CLASS))
-        assertEquals(1.0f, overlay.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(true, overlay.computedStyle?.pointerEventsEnabled)
-        assertTrue(overlay.isCursorVisible)
-        assertFalse(overlay.hasClass("hud-cursor-hidden"))
-        assertEquals(listOf(false, true), cursorEvents)
+        expect(overlay.isHudVisible).toBe(true)
+        expect(overlay.hasClass(AutoHideController.HIDDEN_CLASS)).toBe(false)
+        expect(kotlin.math.abs((overlay.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.computedStyle?.pointerEventsEnabled).toEqual(true)
+        expect(overlay.isCursorVisible).toBe(true)
+        expect(overlay.hasClass("hud-cursor-hidden")).toBe(false)
+        expect(cursorEvents).toEqual(listOf(false, true))
 
         // Popover management pins autoHideController
         val settingsPanel = Container("settings-popover")
         overlay.registerPopoverLayer("settings", settingsPanel)
-        assertFalse(settingsPanel.isVisible)
-        assertFalse(overlay.autoHideController.isPinned)
+        expect(settingsPanel.isVisible).toBe(false)
+        expect(overlay.autoHideController.isPinned).toBe(false)
 
         overlay.setPopoverOpen("settings", true)
-        assertTrue(settingsPanel.isVisible)
-        assertTrue(overlay.isPopoverOpen("settings"))
-        assertTrue(overlay.autoHideController.isPinned)
-        assertEquals("true", overlay.getAttribute("popupOpen"))
+        expect(settingsPanel.isVisible).toBe(true)
+        expect(overlay.isPopoverOpen("settings")).toBe(true)
+        expect(overlay.autoHideController.isPinned).toBe(true)
+        expect(overlay.getAttribute("popupOpen")).toEqual("true")
         overlay.hideHud(instant = true)
-        assertTrue(overlay.isHudVisible, "HUD must remain visible while a popover is open")
+        expect(overlay.isHudVisible).toBe(true)
 
         overlay.closeAllPopovers()
-        assertFalse(settingsPanel.isVisible)
-        assertFalse(overlay.isAnyPopoverOpen)
-        assertFalse(overlay.autoHideController.isPinned)
-        assertEquals("false", overlay.getAttribute("popupOpen"))
+        expect(settingsPanel.isVisible).toBe(false)
+        expect(overlay.isAnyPopoverOpen).toBe(false)
+        expect(overlay.autoHideController.isPinned).toBe(false)
+        expect(overlay.getAttribute("popupOpen")).toEqual("false")
 
         // Hover bubble clamping [2%..98%]
         overlay.showTimelineHover(0.0, "0:00")
-        assertTrue(overlay.seekHoverBubble.isVisible)
-        assertEquals("0:00", overlay.seekHoverLabel.text)
-        assertEquals("hover-bubble", overlay.seekHoverBubble.getAttribute("data-overlay-role"))
-        assertNull(overlay.seekHoverBubble.style.backgroundColor)
-        assertEquals(RgbaColor(15, 18, 26, 171), overlay.seekHoverBubble.computedStyle?.backgroundColor)
-        assertEquals(CssFilter.blur(CssLength.px(10f)), overlay.seekHoverBubble.computedStyle?.backdropFilter)
-        assertEquals(1f, overlay.seekHoverBubble.computedStyle?.borderWidthPx)
-        assertEquals(8f, overlay.seekHoverBubble.computedStyle?.borderRadiusPx)
-        assertEquals(false, overlay.seekHoverBubble.computedStyle?.pointerEventsEnabled)
-        assertEquals("2.0", overlay.seekHoverBubble.getAttribute("layerLeftPercent"))
+        expect(overlay.seekHoverBubble.isVisible).toBe(true)
+        expect(overlay.seekHoverLabel.text).toEqual("0:00")
+        expect(overlay.seekHoverBubble.getAttribute("data-overlay-role")).toEqual("hover-bubble")
+        expect(overlay.seekHoverBubble.style.backgroundColor).toBeNull()
+        expect(overlay.seekHoverBubble.computedStyle?.backgroundColor).toEqual(RgbaColor(15, 18, 26, 171))
+        expect(overlay.seekHoverBubble.computedStyle?.backdropFilter).toEqual(CssFilter.blur(CssLength.px(10f)))
+        expect(overlay.seekHoverBubble.computedStyle?.borderWidth).toEqual(CssEdgeLengths.px(1))
+        expect(overlay.seekHoverBubble.computedStyle?.borderRadius).toEqual(CssCornerRadii.px(8))
+        expect(overlay.seekHoverBubble.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(overlay.seekHoverBubble.getAttribute("layerLeftPercent")).toEqual("2.0")
 
         overlay.showTimelineHover(1.0, "10:00")
-        assertEquals("10:00", overlay.seekHoverLabel.text)
-        assertEquals("98.0", overlay.seekHoverBubble.getAttribute("layerLeftPercent"))
+        expect(overlay.seekHoverLabel.text).toEqual("10:00")
+        expect(overlay.seekHoverBubble.getAttribute("layerLeftPercent")).toEqual("98.0")
 
         overlay.showTimelineHover(0.5, "5:00")
-        assertEquals("50.0", overlay.seekHoverBubble.getAttribute("layerLeftPercent"))
+        expect(overlay.seekHoverBubble.getAttribute("layerLeftPercent")).toEqual("50.0")
 
         overlay.hideTimelineHover()
-        assertFalse(overlay.seekHoverBubble.isVisible)
+        expect(overlay.seekHoverBubble.isVisible).toBe(false)
 
         // Timeline placement ordering
         overlay.setTimelinePlacement(YoutubeTimelinePlacement.ABOVE_CONTROLS)
-        assertTrue(
-            overlay.bottomBar.children.indexOf(overlay.timelineContainer) <
-                overlay.bottomBar.children.indexOf(overlay.controlsRow)
-        )
+        expect(overlay.bottomBar.children.indexOf(overlay.timelineContainer) <
+                overlay.bottomBar.children.indexOf(overlay.controlsRow)).toBe(true)
         overlay.setTimelinePlacement(YoutubeTimelinePlacement.BELOW_CONTROLS)
-        assertTrue(
-            overlay.bottomBar.children.indexOf(overlay.controlsRow) <
-                overlay.bottomBar.children.indexOf(overlay.timelineContainer)
-        )
+        expect(overlay.bottomBar.children.indexOf(overlay.controlsRow) <
+                overlay.bottomBar.children.indexOf(overlay.timelineContainer)).toBe(true)
 
         // State synchronization
         overlay.updateState(
@@ -383,21 +380,23 @@ class YoutubeOverlayAndIconsTest {
                 subtitleCueText = "Updated cue"
             )
         )
-        assertEquals("Episode 1", overlay.titleLabel.text)
-        assertEquals("1080p", overlay.subtitleLabel.text)
-        assertEquals("Buffering...", overlay.statusLabel.text)
-        assertTrue(overlay.loadingSpinner.isVisible)
-        assertFalse(overlay.centerPlayPauseButton.isVisible)
-        assertEquals(R.drawable.ic_pause, overlay.playPauseButton.iconRes)
-        assertEquals(R.drawable.ic_fullscreen_exit, overlay.fullscreenButton.iconRes)
-        assertEquals("1:05 / 10:00", overlay.timeReadoutLabel.text)
-        assertEquals("Updated cue", overlay.subtitleBannerLabel.text)
+        expect(overlay.titleLabel.text).toEqual("Episode 1")
+        expect(overlay.subtitleLabel.text).toEqual("1080p")
+        expect(overlay.statusLabel.text).toEqual("Buffering...")
+        expect(overlay.loadingSpinner.isVisible).toBe(true)
+        expect(overlay.centerPlayPauseButton.isVisible).toBe(false)
+        expect(overlay.playPauseButton.iconRes).toEqual(R.drawable.ic_pause)
+        expect(overlay.fullscreenButton.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(overlay.timeReadoutLabel.text).toEqual("1:05 / 10:00")
+        expect(overlay.subtitleBannerLabel.text).toEqual("Updated cue")
 
         host.dispose()
+
     }
 
-    @Test
-    fun testHybridOverlayDifferenceControllerSmallMobilePortraitVsMediumLarge() {
+
+    it("testHybridOverlayDifferenceControllerSmallMobilePortraitVsMediumLarge") {
+
         val overlay = YoutubePlayerOverlay()
         val sheet = OverlayExtension.defaultStyleSheet()
         overlay.applyStyleSheet(sheet)
@@ -409,13 +408,13 @@ class YoutubeOverlayAndIconsTest {
         )
 
         // Initial MEDIUM_LARGE state
-        assertEquals(HybridOverlayLayoutMode.MEDIUM_LARGE, controller.currentMode)
-        assertFalse(controller.isCompactMode)
-        assertEquals(YoutubeTimelinePlacement.ABOVE_CONTROLS, overlay.timelinePlacement)
-        assertTrue(overlay.playPauseButton.isVisible)
-        assertFalse(overlay.centerTransportRow.isVisible)
-        assertFalse(overlay.centerPlayPauseButton.isFrosted)
-        assertNull(overlay.centerPlayPauseButton.computedStyle?.backdropFilter)
+        expect(controller.currentMode).toEqual(HybridOverlayLayoutMode.MEDIUM_LARGE)
+        expect(controller.isCompactMode).toBe(false)
+        expect(overlay.timelinePlacement).toEqual(YoutubeTimelinePlacement.ABOVE_CONTROLS)
+        expect(overlay.playPauseButton.isVisible).toBe(true)
+        expect(overlay.centerTransportRow.isVisible).toBe(false)
+        expect(overlay.centerPlayPauseButton.isFrosted).toBe(false)
+        expect(overlay.centerPlayPauseButton.computedStyle?.backdropFilter).toBeNull()
 
         // Switch to SMALL_MOBILE_PORTRAIT on mobile portrait
         controller.updateForSize(
@@ -424,16 +423,16 @@ class YoutubeOverlayAndIconsTest {
             densityScale = 1.0f,
             backendTarget = BackendTarget.Android
         )
-        assertEquals(HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT, controller.currentMode)
-        assertTrue(controller.isCompactMode)
-        assertEquals(YoutubeTimelinePlacement.BELOW_CONTROLS, overlay.timelinePlacement)
-        assertTrue(overlay.centerTransportRow.isVisible)
-        assertTrue(overlay.centerRewindButton.isVisible)
-        assertTrue(overlay.centerPlayPauseButton.isVisible)
-        assertTrue(overlay.centerFastForwardButton.isVisible)
-        assertEquals("56px", overlay.centerRewindButton.computedStyle?.width)
-        assertEquals("64px", overlay.centerPlayPauseButton.computedStyle?.width)
-        assertEquals("56px", overlay.centerFastForwardButton.computedStyle?.width)
+        expect(controller.currentMode).toEqual(HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT)
+        expect(controller.isCompactMode).toBe(true)
+        expect(overlay.timelinePlacement).toEqual(YoutubeTimelinePlacement.BELOW_CONTROLS)
+        expect(overlay.centerTransportRow.isVisible).toBe(true)
+        expect(overlay.centerRewindButton.isVisible).toBe(true)
+        expect(overlay.centerPlayPauseButton.isVisible).toBe(true)
+        expect(overlay.centerFastForwardButton.isVisible).toBe(true)
+        expect(overlay.centerRewindButton.computedStyle?.width).toEqual(CssLength.px(56))
+        expect(overlay.centerPlayPauseButton.computedStyle?.width).toEqual(CssLength.px(64))
+        expect(overlay.centerFastForwardButton.computedStyle?.width).toEqual(CssLength.px(56))
 
         val expectedBackdrop = CssFilter(blur = CssLength.px(16f), saturate = 1.2f)
         val expectedFill = RgbaColor(20, 24, 32, 97)
@@ -443,51 +442,50 @@ class YoutubeOverlayAndIconsTest {
             overlay.centerPlayPauseButton,
             overlay.centerFastForwardButton
         )) {
-            assertTrue(centerBtn.isFrosted)
-            assertTrue(centerBtn.hasClass("player-btn-frosted"))
-            assertEquals(expectedBackdrop, centerBtn.computedStyle?.backdropFilter)
-            assertEquals(expectedFill, centerBtn.computedStyle?.backgroundColor)
-            assertEquals(expectedBorder, centerBtn.computedStyle?.borderTopColor)
+            expect(centerBtn.isFrosted).toBe(true)
+            expect(centerBtn.hasClass("player-btn-frosted")).toBe(true)
+            expect(centerBtn.computedStyle?.backdropFilter).toEqual(expectedBackdrop)
+            expect(centerBtn.computedStyle?.backgroundColor).toEqual(expectedFill)
+            expect(centerBtn.computedStyle?.borderTopColor).toEqual(expectedBorder)
         }
-        assertFalse(overlay.playPauseButton.isVisible, "Duplicate bottom play/pause should hide in compact mode")
-        assertFalse(overlay.rewindButton.isVisible)
-        assertFalse(overlay.fastForwardButton.isVisible)
+        expect(overlay.playPauseButton.isVisible).toBe(false)
+        expect(overlay.rewindButton.isVisible).toBe(false)
+        expect(overlay.fastForwardButton.isVisible).toBe(false)
 
         // Resize via overlay.notifyTargetResize back to wide desktop/web
         overlay.notifyTargetResize(1280, 720)
-        assertEquals(HybridOverlayLayoutMode.MEDIUM_LARGE, controller.currentMode)
-        assertEquals(YoutubeTimelinePlacement.ABOVE_CONTROLS, overlay.timelinePlacement)
-        assertTrue(overlay.playPauseButton.isVisible)
-        assertFalse(overlay.centerTransportRow.isVisible)
-        assertFalse(overlay.centerRewindButton.isFrosted)
-        assertFalse(overlay.centerPlayPauseButton.isFrosted)
-        assertFalse(overlay.centerFastForwardButton.isFrosted)
-        assertNull(overlay.centerRewindButton.computedStyle?.backdropFilter)
-        assertNull(overlay.centerPlayPauseButton.computedStyle?.backdropFilter)
-        assertNull(overlay.centerFastForwardButton.computedStyle?.backdropFilter)
-        assertEquals(
-            listOf(
+        expect(controller.currentMode).toEqual(HybridOverlayLayoutMode.MEDIUM_LARGE)
+        expect(overlay.timelinePlacement).toEqual(YoutubeTimelinePlacement.ABOVE_CONTROLS)
+        expect(overlay.playPauseButton.isVisible).toBe(true)
+        expect(overlay.centerTransportRow.isVisible).toBe(false)
+        expect(overlay.centerRewindButton.isFrosted).toBe(false)
+        expect(overlay.centerPlayPauseButton.isFrosted).toBe(false)
+        expect(overlay.centerFastForwardButton.isFrosted).toBe(false)
+        expect(overlay.centerRewindButton.computedStyle?.backdropFilter).toBeNull()
+        expect(overlay.centerPlayPauseButton.computedStyle?.backdropFilter).toBeNull()
+        expect(overlay.centerFastForwardButton.computedStyle?.backdropFilter).toBeNull()
+        expect(modeHistory).toEqual(listOf(
                 HybridOverlayLayoutMode.MEDIUM_LARGE,
                 HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT,
                 HybridOverlayLayoutMode.MEDIUM_LARGE
-            ),
-            modeHistory
-        )
+            ))
 
         // Resize to narrow web/desktop portrait
         overlay.notifyTargetResize(480, 720)
-        assertEquals(HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT, controller.currentMode)
-        assertEquals(YoutubeTimelinePlacement.BELOW_CONTROLS, overlay.timelinePlacement)
+        expect(controller.currentMode).toEqual(HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT)
+        expect(overlay.timelinePlacement).toEqual(YoutubeTimelinePlacement.BELOW_CONTROLS)
 
         overlay.dispose()
+
     }
 
-    @Test
-    fun testOverlayFullscreenButton4ArrowSwitchingDrivenByOverlayStateAndWindowFullscreenCallbacks() {
+
+    it("testOverlayFullscreenButton4ArrowSwitchingDrivenByOverlayStateAndWindowFullscreenCallbacks") {
+
         val enterSvg = Resources.getDrawable(R.drawable.ic_fullscreen_enter)?.svgSource.orEmpty()
         val exitSvg = Resources.getDrawable(R.drawable.ic_fullscreen_exit)?.svgSource.orEmpty()
-        assertTrue(enterSvg.contains("M4 4H9.5"), "ic_fullscreen_enter must depict 4 outward diagonal corner arrows")
-        assertTrue(exitSvg.contains("M3.5 4.9L4.9 3.5"), "ic_fullscreen_exit must depict 4 inward diagonal corner arrows")
+        expect(enterSvg.contains("M4 4H9.5")).toBe(true)
+        expect(exitSvg.contains("M3.5 4.9L4.9 3.5")).toBe(true)
 
         val sheet = OverlayExtension.defaultStyleSheet()
         val customBtnToggles = mutableListOf<Boolean>()
@@ -506,69 +504,70 @@ class YoutubeOverlayAndIconsTest {
         val ytOverlay = YoutubePlayerOverlay()
         val host = OverlayHostBox(
             content = Container("video-stage").apply {
-                widthPx = 1280
-                heightPx = 720
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
             },
             initialOverlay = customOverlay
         )
         host.applyStyleSheet(sheet)
 
-        assertTrue(customFullscreenBtn.hasClass("gui-overlay-control-btn"))
-        assertTrue(customFullscreenBtn.hasClass("app-custom-fullscreen-btn"))
-        assertEquals("40px", customFullscreenBtn.computedStyle?.width)
-        assertEquals("40px", customFullscreenBtn.computedStyle?.height)
-        assertEquals(R.drawable.ic_fullscreen_enter, customFullscreenBtn.iconRes)
-        assertEquals(OverlayIconType.FULLSCREEN_ENTER, customFullscreenBtn.iconType)
-        assertEquals("false", customFullscreenBtn.getAttribute("data-fullscreen"))
-        assertEquals("false", customFullscreenBtn.getAttribute("aria-pressed"))
+        expect(customFullscreenBtn.hasClass("gui-overlay-control-btn")).toBe(true)
+        expect(customFullscreenBtn.hasClass("app-custom-fullscreen-btn")).toBe(true)
+        expect(customFullscreenBtn.computedStyle?.width).toEqual(CssLength.px(40))
+        expect(customFullscreenBtn.computedStyle?.height).toEqual(CssLength.px(40))
+        expect(customFullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(customFullscreenBtn.iconType).toEqual(OverlayIconType.FULLSCREEN_ENTER)
+        expect(customFullscreenBtn.getAttribute("data-fullscreen")).toEqual("false")
+        expect(customFullscreenBtn.getAttribute("aria-pressed")).toEqual("false")
 
         // Overlay state updates switch every descendant OverlayFullscreenButton without invoking onFullscreenToggle
         customOverlay.updateState(OverlayState(isFullscreen = true))
-        assertTrue(customFullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_exit, customFullscreenBtn.iconRes)
-        assertEquals(OverlayIconType.FULLSCREEN_EXIT, customFullscreenBtn.iconType)
-        assertEquals("true", customFullscreenBtn.getAttribute("data-fullscreen"))
-        assertEquals("true", customFullscreenBtn.getAttribute("aria-pressed"))
-        assertTrue(customBtnToggles.isEmpty())
+        expect(customFullscreenBtn.isFullscreen).toBe(true)
+        expect(customFullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(customFullscreenBtn.iconType).toEqual(OverlayIconType.FULLSCREEN_EXIT)
+        expect(customFullscreenBtn.getAttribute("data-fullscreen")).toEqual("true")
+        expect(customFullscreenBtn.getAttribute("aria-pressed")).toEqual("true")
+        expect(customBtnToggles.isEmpty()).toBe(true)
 
         customOverlay.updateState(OverlayState(isFullscreen = false))
-        assertFalse(customFullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_enter, customFullscreenBtn.iconRes)
-        assertEquals(OverlayIconType.FULLSCREEN_ENTER, customFullscreenBtn.iconType)
-        assertTrue(customBtnToggles.isEmpty())
+        expect(customFullscreenBtn.isFullscreen).toBe(false)
+        expect(customFullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(customFullscreenBtn.iconType).toEqual(OverlayIconType.FULLSCREEN_ENTER)
+        expect(customBtnToggles.isEmpty()).toBe(true)
 
         // Attached Window fullscreen transitions drive AbstractOverlay.syncFullscreenButtons via onFullscreenChanged
         val window = Window("Fullscreen Sync Window")
         window.setContent(host)
         window.setFullscreen(true)
-        assertTrue(customOverlay.state.isFullscreen)
-        assertTrue(customFullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_exit, customFullscreenBtn.iconRes)
-        assertTrue(customBtnToggles.isEmpty())
+        expect(customOverlay.state.isFullscreen).toBe(true)
+        expect(customFullscreenBtn.isFullscreen).toBe(true)
+        expect(customFullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(customBtnToggles.isEmpty()).toBe(true)
 
         window.setFullscreen(false)
-        assertFalse(customOverlay.state.isFullscreen)
-        assertFalse(customFullscreenBtn.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_enter, customFullscreenBtn.iconRes)
-        assertTrue(customBtnToggles.isEmpty())
+        expect(customOverlay.state.isFullscreen).toBe(false)
+        expect(customFullscreenBtn.isFullscreen).toBe(false)
+        expect(customFullscreenBtn.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(customBtnToggles.isEmpty()).toBe(true)
 
         // Attaching YoutubePlayerOverlay while window is already fullscreen syncs its fullscreenButton immediately
         val ytToggles = mutableListOf<Boolean>()
         ytOverlay.onFullscreenToggle = { ytToggles.add(it) }
         window.setFullscreen(true)
         host.attachOverlay(ytOverlay)
-        assertTrue(ytOverlay.state.isFullscreen)
-        assertTrue(ytOverlay.fullscreenButton.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_exit, ytOverlay.fullscreenButton.iconRes)
-        assertTrue(ytToggles.isEmpty())
+        expect(ytOverlay.state.isFullscreen).toBe(true)
+        expect(ytOverlay.fullscreenButton.isFullscreen).toBe(true)
+        expect(ytOverlay.fullscreenButton.iconRes).toEqual(R.drawable.ic_fullscreen_exit)
+        expect(ytToggles.isEmpty()).toBe(true)
 
         window.setFullscreen(false)
-        assertFalse(ytOverlay.state.isFullscreen)
-        assertFalse(ytOverlay.fullscreenButton.isFullscreen)
-        assertEquals(R.drawable.ic_fullscreen_enter, ytOverlay.fullscreenButton.iconRes)
-        assertTrue(ytToggles.isEmpty())
+        expect(ytOverlay.state.isFullscreen).toBe(false)
+        expect(ytOverlay.fullscreenButton.isFullscreen).toBe(false)
+        expect(ytOverlay.fullscreenButton.iconRes).toEqual(R.drawable.ic_fullscreen_enter)
+        expect(ytToggles.isEmpty()).toBe(true)
 
         window.dispose()
         host.dispose()
+
     }
 }

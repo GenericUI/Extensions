@@ -1,26 +1,26 @@
 package com.nexustools.genericui.ext.webview
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
+@JestSuite
+val webViewComponentSuite: JestSuiteNode = jestSuite("WebViewComponentTest") {
 
-class WebViewComponentTest {
+    it("testWebViewEngineTypesAndInvariants") {
 
-    @Test
-    fun testWebViewEngineTypesAndInvariants() {
-        assertTrue(WebViewEngineType.ALIEN_NJS.usesNjsJitRuntime)
+        expect(WebViewEngineType.ALIEN_NJS.usesNjsJitRuntime).toBe(true)
 
-        assertFalse(WebViewEngineType.ANDROID_WEBVIEW.usesNjsJitRuntime)
+        expect(WebViewEngineType.ANDROID_WEBVIEW.usesNjsJitRuntime).toBe(false)
 
-        assertFalse(WebViewEngineType.APPLE_WKWEBVIEW.usesNjsJitRuntime)
+        expect(WebViewEngineType.APPLE_WKWEBVIEW.usesNjsJitRuntime).toBe(false)
 
-        assertFalse(WebViewEngineType.WEB_IFRAME.usesNjsJitRuntime)
+        expect(WebViewEngineType.WEB_IFRAME.usesNjsJitRuntime).toBe(false)
+
     }
 
-    @Test
-    fun testWebViewConfigAndCommunicationFunctions() {
+
+    it("testWebViewConfigAndCommunicationFunctions") {
+
         val config = WebViewConfig(
             enableJavaScript = true,
             domStorageEnabled = true,
@@ -29,38 +29,40 @@ class WebViewComponentTest {
             allowFileAccess = true
         )
         val webView = WebView(initialUrl = "https://example.org", config = config)
-        assertEquals("https://example.org", webView.url)
-        assertTrue(webView.config.enableJavaScript)
-        assertTrue(webView.config.domStorageEnabled)
-        assertTrue(webView.config.enableDevTools)
-        assertTrue(webView.config.allowFileAccess)
-        assertEquals("GenericUI-TestAgent/2.0", webView.config.userAgentOverride)
+        expect(webView.url).toEqual("https://example.org")
+        expect(webView.config.enableJavaScript).toBe(true)
+        expect(webView.config.domStorageEnabled).toBe(true)
+        expect(webView.config.enableDevTools).toBe(true)
+        expect(webView.config.allowFileAccess).toBe(true)
+        expect(webView.config.userAgentOverride).toEqual("GenericUI-TestAgent/2.0")
 
         webView.registerCommunicationFunction("sumPair") { payload ->
             val parts = payload.split(",").mapNotNull { it.trim().toIntOrNull() }
             parts.sum().toString()
         }
-        assertTrue(webView.hasCommunicationFunction("sumPair"))
-        assertTrue(webView.getCommunicationFunctionNames().contains("sumPair"))
-        assertEquals("30", webView.invokeCommunicationFunctionFromGuest("sumPair", "12,18"))
+        expect(webView.hasCommunicationFunction("sumPair")).toBe(true)
+        expect(webView.getCommunicationFunctionNames().contains("sumPair")).toBe(true)
+        expect(webView.invokeCommunicationFunctionFromGuest("sumPair", "12,18")).toEqual("30")
 
         webView.unregisterCommunicationFunction("sumPair")
-        assertFalse(webView.hasCommunicationFunction("sumPair"))
-        assertEquals("{}", webView.invokeCommunicationFunctionFromGuest("sumPair", "12,18"))
+        expect(webView.hasCommunicationFunction("sumPair")).toBe(false)
+        expect(webView.invokeCommunicationFunctionFromGuest("sumPair", "12,18")).toEqual("{}")
+
     }
 
-    @Test
-    fun testWebViewLoadingAndDisabledJsBehavior() {
+
+    it("testWebViewLoadingAndDisabledJsBehavior") {
+
         val webView = WebView(config = WebViewConfig(enableJavaScript = false))
 
         webView.loadUrl("https://genericui.dev/docs")
-        assertEquals("https://genericui.dev/docs", webView.url)
-        assertNull(webView.htmlContent)
+        expect(webView.url).toEqual("https://genericui.dev/docs")
+        expect(webView.htmlContent).toBeNull()
 
         webView.loadHtml("<h1>Hello</h1>", "https://genericui.dev/")
-        assertEquals("<h1>Hello</h1>", webView.htmlContent)
-        assertEquals("https://genericui.dev/", webView.htmlBaseUrl)
-        assertNull(webView.url)
+        expect(webView.htmlContent).toEqual("<h1>Hello</h1>")
+        expect(webView.htmlBaseUrl).toEqual("https://genericui.dev/")
+        expect(webView.url).toBeNull()
 
         // When enableJavaScript = false, evaluateJavascript and callCommunicationFunction return null to callback
         var evalCallbackInvoked = false
@@ -69,8 +71,8 @@ class WebViewComponentTest {
             evalCallbackInvoked = true
             evalResult = res
         }
-        assertTrue(evalCallbackInvoked)
-        assertNull(evalResult)
+        expect(evalCallbackInvoked).toBe(true)
+        expect(evalResult).toBeNull()
 
         var commCallbackInvoked = false
         var commResult: String? = "non-null"
@@ -78,7 +80,8 @@ class WebViewComponentTest {
             commCallbackInvoked = true
             commResult = res
         }
-        assertTrue(commCallbackInvoked)
-        assertNull(commResult)
+        expect(commCallbackInvoked).toBe(true)
+        expect(commResult).toBeNull()
+
     }
 }

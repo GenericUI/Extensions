@@ -9,20 +9,15 @@ import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ScrollCanvas3DTest {
+@JestSuite
+val scrollCanvas3DSuite: JestSuiteNode = jestSuite("ScrollCanvas3DTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.OPENGL_ES,
             GpuBackendSupport(
@@ -39,15 +34,18 @@ class ScrollCanvas3DTest {
                 softwareAvailable = true
             )
         )
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testScrollCanvas3DViewportOnlySwapchainAndSystemScrollbars() {
+
+    it("testScrollCanvas3DViewportOnlySwapchainAndSystemScrollbars") {
+
         val scrollGl = ScrollCanvas3D(
             viewportWidth = 640,
             viewportHeight = 480,
@@ -58,22 +56,22 @@ class ScrollCanvas3DTest {
         )
 
         // The physical 3D canvas swapchain is strictly viewport-sized (640x480), NOT 4096x3072!
-        assertEquals(640, scrollGl.viewportWidth)
-        assertEquals(480, scrollGl.viewportHeight)
-        assertEquals(4096, scrollGl.contentWidth)
-        assertEquals(3072, scrollGl.contentHeight)
-        assertEquals(640, scrollGl.viewportCanvas.widthPx)
-        assertEquals(480, scrollGl.viewportCanvas.heightPx)
-        assertEquals(3456, scrollGl.maxScrollX)
-        assertEquals(2592, scrollGl.maxScrollY)
+        expect(scrollGl.viewportWidth).toEqual(640)
+        expect(scrollGl.viewportHeight).toEqual(480)
+        expect(scrollGl.contentWidth).toEqual(4096)
+        expect(scrollGl.contentHeight).toEqual(3072)
+        expect(scrollGl.viewportCanvas.style.width).toEqual(CssLength.px(640))
+        expect(scrollGl.viewportCanvas.style.height).toEqual(CssLength.px(480))
+        expect(scrollGl.maxScrollX).toEqual(3456)
+        expect(scrollGl.maxScrollY).toEqual(2592)
 
         // On System targets, ScrollCanvas3D contains the viewport 3D canvas + right & bottom scrollbar components
-        assertEquals(3, scrollGl.children.size)
-        assertSame(scrollGl.viewportCanvas, scrollGl.children[0])
-        assertSame(scrollGl.rightScrollBar, scrollGl.children[1])
-        assertSame(scrollGl.bottomScrollBar, scrollGl.children[2])
-        assertTrue(scrollGl.rightScrollBar.hasClass("scroll-canvas-scrollbar-right"))
-        assertTrue(scrollGl.bottomScrollBar.hasClass("scroll-canvas-scrollbar-bottom"))
+        expect(scrollGl.children.size).toEqual(3)
+        expect(scrollGl.children[0] === scrollGl.viewportCanvas).toBe(true)
+        expect(scrollGl.children[1] === scrollGl.rightScrollBar).toBe(true)
+        expect(scrollGl.children[2] === scrollGl.bottomScrollBar).toBe(true)
+        expect(scrollGl.rightScrollBar.hasClass("scroll-canvas-scrollbar-right")).toBe(true)
+        expect(scrollGl.bottomScrollBar.hasClass("scroll-canvas-scrollbar-bottom")).toBe(true)
 
         var lastGlScrollX = -1
         var lastGlScrollY = -1
@@ -81,37 +79,37 @@ class ScrollCanvas3DTest {
         scrollGl.onScroll { sx, sy, vw, vh, cw, ch ->
             lastGlScrollX = sx
             lastGlScrollY = sy
-            assertEquals(640, vw)
-            assertEquals(480, vh)
-            assertEquals(4096, cw)
-            assertEquals(3072, ch)
-            val gl = assertNotNull(scrollGl.resolveGLContext())
+            expect(vw).toEqual(640)
+            expect(vh).toEqual(480)
+            expect(cw).toEqual(4096)
+            expect(ch).toEqual(3072)
+            val gl = (scrollGl.resolveGLContext()).also { expect(it).toBeNotNull() }!!
             gl.viewport(0, 0, vw, vh)
             gl.clear(setOf(GLClearBuffer.COLOR))
             glRenderCount++
         }
 
         scrollGl.scrollTo(500, 700)
-        assertEquals(500, scrollGl.scrollX)
-        assertEquals(700, scrollGl.scrollY)
-        assertEquals(500, lastGlScrollX)
-        assertEquals(700, lastGlScrollY)
-        assertEquals(500.0, scrollGl.bottomScrollBar.value)
-        assertEquals(700.0, scrollGl.rightScrollBar.value)
-        assertEquals(1, glRenderCount)
+        expect(scrollGl.scrollX).toEqual(500)
+        expect(scrollGl.scrollY).toEqual(700)
+        expect(lastGlScrollX).toEqual(500)
+        expect(lastGlScrollY).toEqual(700)
+        expect(scrollGl.bottomScrollBar.value).toEqual(500.0)
+        expect(scrollGl.rightScrollBar.value).toEqual(700.0)
+        expect(glRenderCount).toEqual(1)
 
         // Move right & bottom scrollbars
         scrollGl.rightScrollBar.onValueChanged?.invoke(1200.0)
         scrollGl.bottomScrollBar.onValueChanged?.invoke(1600.0)
-        assertEquals(1600, scrollGl.scrollX)
-        assertEquals(1200, scrollGl.scrollY)
-        assertEquals(3, glRenderCount)
+        expect(scrollGl.scrollX).toEqual(1600)
+        expect(scrollGl.scrollY).toEqual(1200)
+        expect(glRenderCount).toEqual(3)
 
         // Wheel event on 3D canvas
         scrollGl.handleWheelEvent(WheelEvent(x = 50f, y = 50f, deltaX = -100f, deltaY = 80f))
-        assertEquals(1500, scrollGl.scrollX)
-        assertEquals(1280, scrollGl.scrollY)
-        assertEquals(4, glRenderCount)
+        expect(scrollGl.scrollX).toEqual(1500)
+        expect(scrollGl.scrollY).toEqual(1280)
+        expect(glRenderCount).toEqual(4)
 
         // Verify Vulkan ScrollCanvas3D as well
         val scrollVk = ScrollCanvas3D(
@@ -122,16 +120,18 @@ class ScrollCanvas3DTest {
             backend = GpuBackendType.VULKAN,
             acceleration = GpuAccelerationPolicy.HARDWARE_PREFERRED
         )
-        assertSame(scrollVk.viewportCanvas, scrollVk.children[0])
-        assertSame(scrollVk.rightScrollBar, scrollVk.children[1])
-        assertSame(scrollVk.bottomScrollBar, scrollVk.children[2])
-        assertNotNull(scrollVk.resolveVKContext())
-        assertTrue(scrollVk.resolveRenderingContext() is VKContext)
-        assertTrue(scrollGl.resolveRenderingContext() is GLContext)
+        expect(scrollVk.children[0] === scrollVk.viewportCanvas).toBe(true)
+        expect(scrollVk.children[1] === scrollVk.rightScrollBar).toBe(true)
+        expect(scrollVk.children[2] === scrollVk.bottomScrollBar).toBe(true)
+        expect(scrollVk.resolveVKContext()).toBeNotNull()
+        expect(scrollVk.resolveRenderingContext() is VKContext).toBe(true)
+        expect(scrollGl.resolveRenderingContext() is GLContext).toBe(true)
+
     }
 
-    @Test
-    fun testCanvas3DAndScrollCanvas3DOverlayHostsExcludeScrollbarsAndHaveNoDefaultOverlay() {
+
+    it("testCanvas3DAndScrollCanvas3DOverlayHostsExcludeScrollbarsAndHaveNoDefaultOverlay") {
+
         val glCanvas = Canvas3D(
             backend = GpuBackendType.OPENGL_ES,
             acceleration = GpuAccelerationPolicy.HARDWARE_PREFERRED,
@@ -139,10 +139,10 @@ class ScrollCanvas3DTest {
             height = 600
         )
         val glHost = glCanvas.withOverlay()
-        assertNull(glHost.activeOverlay)
-        assertSame(glCanvas, glHost.canvas3D)
-        assertEquals(800, glHost.overlayRoot.widthPx)
-        assertEquals(600, glHost.overlayRoot.heightPx)
+        expect(glHost.activeOverlay).toBeNull()
+        expect(glHost.canvas3D === glCanvas).toBe(true)
+        expect(glHost.overlayRoot.style.width).toEqual(CssLength.px(800))
+        expect(glHost.overlayRoot.style.height).toEqual(CssLength.px(600))
 
         val vkCanvas = Canvas3D(
             backend = GpuBackendType.VULKAN,
@@ -152,10 +152,10 @@ class ScrollCanvas3DTest {
         )
         val vkOverlay = object : AbstractOverlay("test-vk-overlay") {}
         val vkHost = vkCanvas.attachOverlay(vkOverlay)
-        assertSame(vkOverlay, vkHost.activeOverlay)
-        assertSame(vkCanvas, vkHost.canvas3D)
-        assertEquals(1024, vkHost.overlayRoot.widthPx)
-        assertEquals(768, vkHost.overlayRoot.heightPx)
+        expect(vkHost.activeOverlay === vkOverlay).toBe(true)
+        expect(vkHost.canvas3D === vkCanvas).toBe(true)
+        expect(vkHost.overlayRoot.style.width).toEqual(CssLength.px(1024))
+        expect(vkHost.overlayRoot.style.height).toEqual(CssLength.px(768))
 
         val scrollGl = ScrollCanvas3D(
             viewportWidth = 640,
@@ -166,22 +166,23 @@ class ScrollCanvas3DTest {
             acceleration = GpuAccelerationPolicy.HARDWARE_PREFERRED
         )
         val scrollHost = scrollGl.withOverlay()
-        assertNull(scrollHost.activeOverlay)
-        assertFalse(scrollHost.overlayCoversScrollbars)
-        assertEquals(640, scrollHost.overlayRoot.widthPx)
-        assertEquals(480, scrollHost.overlayRoot.heightPx)
-        assertEquals("true", scrollHost.overlayRoot.getAttribute("data-excludes-scrollbars"))
+        expect(scrollHost.activeOverlay).toBeNull()
+        expect(scrollHost.overlayCoversScrollbars).toBe(false)
+        expect(scrollHost.overlayRoot.style.width).toEqual(CssLength.px(640))
+        expect(scrollHost.overlayRoot.style.height).toEqual(CssLength.px(480))
+        expect(scrollHost.overlayRoot.getAttribute("data-excludes-scrollbars")).toEqual("true")
 
         val scrollOverlay = object : AbstractOverlay("scroll-3d-overlay") {}
         scrollHost.attachOverlay(scrollOverlay)
-        assertSame(scrollOverlay, scrollHost.activeOverlay)
-        assertEquals(640, scrollOverlay.widthPx)
-        assertEquals(480, scrollOverlay.heightPx)
+        expect(scrollHost.activeOverlay === scrollOverlay).toBe(true)
+        expect(scrollOverlay.style.width).toEqual(CssLength.px(640))
+        expect(scrollOverlay.style.height).toEqual(CssLength.px(480))
 
         scrollGl.setViewportSize(960, 540)
-        assertEquals(960, scrollHost.overlayRoot.widthPx)
-        assertEquals(540, scrollHost.overlayRoot.heightPx)
-        assertEquals(960, scrollOverlay.widthPx)
-        assertEquals(540, scrollOverlay.heightPx)
+        expect(scrollHost.overlayRoot.style.width).toEqual(CssLength.px(960))
+        expect(scrollHost.overlayRoot.style.height).toEqual(CssLength.px(540))
+        expect(scrollOverlay.style.width).toEqual(CssLength.px(960))
+        expect(scrollOverlay.style.height).toEqual(CssLength.px(540))
+
     }
 }

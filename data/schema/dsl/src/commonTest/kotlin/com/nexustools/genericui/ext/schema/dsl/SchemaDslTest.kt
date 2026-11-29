@@ -11,15 +11,15 @@ import com.nexustools.genericui.ext.schema.SchemaGroupSpec
 import com.nexustools.genericui.ext.schema.SchemaIndexedGroupSpec
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
 import com.nexustools.genericui.ext.schema.SchemaOption
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SchemaDslTest {
+@JestSuite
+val schemaDslSuite: JestSuiteNode = jestSuite("SchemaDslTest") {
 
-    @Test
-    fun testObjectSchemaAndUiDslBuilders() {
+    it("testObjectSchemaAndUiDslBuilders") {
+
         val builtSchema = objectSchema(
             id = "render_dsl_config",
             title = "Render DSL Config",
@@ -102,15 +102,15 @@ class SchemaDslTest {
             )
         }
 
-        assertEquals("render_dsl_config", builtSchema.id)
-        assertEquals(2, builtSchema.sections.size)
-        assertEquals(1, builtSchema.presets.size)
-        assertTrue(builtSchema.nodesByKey["size"] is CompoundNumberFieldSpec)
-        assertTrue(builtSchema.nodesByKey["filtersMatrix"] is PolymorphicRowListFieldSpec)
-        assertTrue(builtSchema.nodesByKey["keyframes"] is ObjectListFieldSpec)
-        assertTrue(builtSchema.nodesByKey["sub"] is SchemaGroupSpec)
-        assertTrue(builtSchema.nodesByKey["slots"] is SchemaIndexedGroupSpec)
-        assertEquals(1, builtSchema.reactiveRules.size)
+        expect(builtSchema.id).toEqual("render_dsl_config")
+        expect(builtSchema.sections.size).toEqual(2)
+        expect(builtSchema.presets.size).toEqual(1)
+        expect(builtSchema.nodesByKey["size"] is CompoundNumberFieldSpec).toBe(true)
+        expect(builtSchema.nodesByKey["filtersMatrix"] is PolymorphicRowListFieldSpec).toBe(true)
+        expect(builtSchema.nodesByKey["keyframes"] is ObjectListFieldSpec).toBe(true)
+        expect(builtSchema.nodesByKey["sub"] is SchemaGroupSpec).toBe(true)
+        expect(builtSchema.nodesByKey["slots"] is SchemaIndexedGroupSpec).toBe(true)
+        expect(builtSchema.reactiveRules.size).toEqual(1)
 
         val host = VStack()
         val mountedForm = host.schemaForm(
@@ -121,8 +121,8 @@ class SchemaDslTest {
             stringField("title", "Title", defaultValue = "Clip")
             intField("fps", "FPS", defaultValue = 60)
         }
-        assertEquals(1, host.children.size)
-        assertEquals(60, mountedForm.getData()["fps"])
+        expect(host.children.size).toEqual(1)
+        expect(mountedForm.getData()["fps"]).toEqual(60)
 
         val modal = schemaModal(
             id = "inline_modal",
@@ -130,7 +130,8 @@ class SchemaDslTest {
         ) {
             booleanField("loop", "Loop", defaultValue = true)
         }
-        assertNotNull(modal.form.findField("loop"))
-        assertEquals(true, modal.form.getData()["loop"])
+        expect(modal.form.findField("loop")).toBeNotNull()
+        expect(modal.form.getData()["loop"]).toEqual(true)
+
     }
 }

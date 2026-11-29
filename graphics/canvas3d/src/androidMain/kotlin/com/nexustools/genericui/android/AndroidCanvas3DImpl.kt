@@ -12,8 +12,9 @@ import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.css.ComponentStyle
+import kotlin.math.roundToInt
 
 /**
  * Android `android.view.SurfaceView` / `android.opengl.GLSurfaceView` + `EGL14` / `VK_KHR_android_surface`
@@ -63,10 +64,11 @@ class AndroidCanvas3DImpl(
         if (isMainLooperAvailable()) {
             val ctx = AndroidViewHandle.activeContext
             if (ctx != null && nativeWidget.androidView == null) {
-                runCatching {
+                try {
                     nativeWidget.androidView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.FIT_XY
                     }
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -76,13 +78,15 @@ class AndroidCanvas3DImpl(
 
     override fun getSurfaceHeight(): Int = surfaceH
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
-        if (size != null && size.width > 0 && size.height > 0) {
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<AndroidAbstractCanvasImpl>.applyComponentStyle(style)
+        val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (explicitW != null || explicitH != null) {
             val prevW = surfaceW
             val prevH = surfaceH
-            val nextW = size.width.coerceAtLeast(1)
-            val nextH = size.height.coerceAtLeast(1)
+            val nextW = (explicitW ?: prevW).coerceAtLeast(1)
+            val nextH = (explicitH ?: prevH).coerceAtLeast(1)
             surfaceW = nextW
             surfaceH = nextH
             when (val ctx = renderContext) {
@@ -128,7 +132,7 @@ class AndroidCanvas3DImpl(
         if (rgba.size < pixelCount * 4) return
 
         runOnMainThread {
-            runCatching {
+            try {
                 if (nativeWidget.androidView == null) {
                     val ctx = AndroidViewHandle.activeContext
                     if (ctx != null) {
@@ -137,7 +141,7 @@ class AndroidCanvas3DImpl(
                         }
                     }
                 }
-                val view = nativeWidget.androidView ?: return@runCatching
+                val view = nativeWidget.androidView ?: return@runOnMainThread
                 if (cachedArgbPixels.size != pixelCount) {
                     cachedArgbPixels = IntArray(pixelCount)
                 }
@@ -164,6 +168,7 @@ class AndroidCanvas3DImpl(
                     view.background = BitmapDrawable(view.resources, bmp)
                 }
                 view.invalidate()
+            } catch (_: Throwable) {
             }
         }
     }

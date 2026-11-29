@@ -1,10 +1,10 @@
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.FragmentBundle
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.BackendTarget
-import com.nexustools.genericui.ext.ipc.IpcClient
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.ipc.IpcClient
 
 /**
  * Shared Desktop [ServiceWorkerPlatformRuntime] across Windows, macOS, GTK, KDE, and Swing.
@@ -245,7 +245,7 @@ internal class DesktopServiceWorkerRuntime(
             val authEnv = ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_AUTH,
                 clientId = clientId,
-                payload = PreferenceElement.ofString(descriptor.token)
+                payload = BinaryValue.ofString(descriptor.token)
             )
             if (!conn.sendPacket(DesktopIpcPacketMapper.toIpcPacket(authEnv))) {
                 return null
@@ -259,7 +259,7 @@ internal class DesktopServiceWorkerRuntime(
                 kind = ServiceWorkerEnvelope.KIND_MESSAGE,
                 clientId = clientId,
                 typeId = ServiceWorkerEnvelope.CONTROL_QUERY_SHOULD_OPEN_MAIN_WINDOW,
-                payload = PreferenceElement.Null
+                payload = BinaryValue.Null
             )
             if (!conn.sendPacket(DesktopIpcPacketMapper.toIpcPacket(queryEnv))) {
                 return null
@@ -290,7 +290,7 @@ internal class DesktopServiceWorkerRuntime(
         sendControlFrame(
             appId = appId,
             typeId = ServiceWorkerEnvelope.CONTROL_REQUEST_ACTIVATE_MAIN_WINDOW,
-            payload = PreferenceElement.ofString(route)
+            payload = BinaryValue.ofString(route)
         )
 
     private fun sendLaunchFragmentControl(
@@ -302,7 +302,7 @@ internal class DesktopServiceWorkerRuntime(
         payload = request.toControlPayloadElement()
     )
 
-    private fun sendControlFrame(appId: String, typeId: String, payload: PreferenceElement): Boolean {
+    private fun sendControlFrame(appId: String, typeId: String, payload: BinaryValue): Boolean {
         val endpointPath = resolveEndpointFilePath(appId)
         val descriptor = DesktopEndpointDescriptor.parse(DesktopOsHelpers.readTextFileOrNull(endpointPath))
             ?: return false
@@ -312,7 +312,7 @@ internal class DesktopServiceWorkerRuntime(
             val authEnv = ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_AUTH,
                 clientId = clientId,
-                payload = PreferenceElement.ofString(descriptor.token)
+                payload = BinaryValue.ofString(descriptor.token)
             )
             if (!conn.sendPacket(DesktopIpcPacketMapper.toIpcPacket(authEnv))) {
                 return false
@@ -420,7 +420,7 @@ internal class DesktopServiceWorkerRuntime(
             val authEnv = ServiceWorkerEnvelope(
                 kind = ServiceWorkerEnvelope.KIND_AUTH,
                 clientId = clientId,
-                payload = PreferenceElement.ofString(descriptor.token)
+                payload = BinaryValue.ofString(descriptor.token)
             )
             if (!probe.sendPacket(DesktopIpcPacketMapper.toIpcPacket(authEnv))) {
                 return false

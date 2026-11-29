@@ -343,9 +343,9 @@ inline fun AbstractContainer.flexBox(
     id: String? = null,
     block: (@GenericUiDslMarker FlexBox).() -> Unit = {}
 ): FlexBox = mountDslComponent(this, FlexBox(), classes, id) {
-    setFlexDirection(direction)
-    if (justify != null) setJustifyContent(justify)
-    if (align != null) setAlignItems(align)
+    bootstrap.flexDirection = direction
+    if (justify != null) bootstrap.justifyContent = justify
+    if (align != null) bootstrap.alignItems = align
     block()
 }
 

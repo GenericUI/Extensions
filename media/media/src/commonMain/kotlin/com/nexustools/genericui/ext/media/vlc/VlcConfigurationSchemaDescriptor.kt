@@ -1,6 +1,5 @@
 package com.nexustools.genericui.ext.media.vlc
 
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.component.system.PreferenceStore
 import com.nexustools.genericui.ext.media.MediaPlayerSettingsSchemaFactory
 import com.nexustools.genericui.ext.media.MediaPlayerSettingsTarget
@@ -8,6 +7,7 @@ import com.nexustools.genericui.ext.schema.ObjectSchema
 import com.nexustools.genericui.ext.schema.SchemaDescriptor
 import com.nexustools.genericui.ext.schema.SchemaJsonCodec
 import com.nexustools.genericui.ext.schema.SchemaPreferenceCodec
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * [SchemaDescriptor] binding [VlcConfiguration] to `:extensions:data:schema` persistence and forms.
@@ -24,11 +24,11 @@ object VlcConfigurationSchemaDescriptor : SchemaDescriptor<VlcConfiguration> {
     override fun fromValueMap(values: Map<String, Any?>): VlcConfiguration =
         MediaPlayerSettingsSchemaFactory.fromValueMap(values)
 
-    override fun toPreferenceElement(instance: VlcConfiguration): PreferenceElement =
-        SchemaPreferenceCodec.toPreferenceElement(schema, toValueMap(instance))
+    override fun toBinaryValue(instance: VlcConfiguration): BinaryValue =
+        SchemaPreferenceCodec.toBinaryValue(schema, toValueMap(instance))
 
-    override fun fromPreferenceElement(element: PreferenceElement): VlcConfiguration =
-        fromValueMap(SchemaPreferenceCodec.fromPreferenceElement(schema, element))
+    override fun fromBinaryValue(value: BinaryValue): VlcConfiguration =
+        fromValueMap(SchemaPreferenceCodec.fromBinaryValue(schema, value))
 
     override fun toJson(instance: VlcConfiguration): String =
         SchemaJsonCodec.encodeValues(schema, toValueMap(instance))

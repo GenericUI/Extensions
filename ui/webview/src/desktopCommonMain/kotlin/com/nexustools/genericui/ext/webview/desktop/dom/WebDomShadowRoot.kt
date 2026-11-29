@@ -10,6 +10,7 @@ class WebDomShadowRoot(
     ownerDoc: WebDomDocument? = host.ownerDocument
 ) : WebDomDocumentFragment(ownerDoc) {
     val scopeId: String = "shadow-${host.elementUid}"
+    val adoptedStyleSheets: MutableList<WebCssStyleSheetModel> = ArrayList()
 
     var innerHTML: String
         get() = serializeInnerHtml()
@@ -19,7 +20,7 @@ class WebDomShadowRoot(
                 removeChild(c)
             }
             if (doc != null && value.isNotEmpty()) {
-                val nodes = WebHtml5Parser.parseFragment(value, host, doc)
+                val nodes = WebDomHtmlParser.parseFragment(value, host, doc)
                 for (n in nodes) {
                     appendChild(n)
                 }

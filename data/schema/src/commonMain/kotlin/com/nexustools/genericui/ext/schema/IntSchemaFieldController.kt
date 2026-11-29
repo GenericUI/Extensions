@@ -61,7 +61,7 @@ internal class IntSchemaFieldController(
         val useStepper = intSpec.widgetHint == SchemaWidgetHint.STEPPER
 
         val row = HStack(SpacingScale.S2).apply {
-            alignItems = AlignItems.CENTER
+            bootstrap.alignItems = AlignItems.CENTER
         }
         if (useSlider) {
             val sMin = (currentMin ?: 0).toDouble()
@@ -72,7 +72,7 @@ internal class IntSchemaFieldController(
                 max = sMax,
                 step = currentStep.toDouble()
             ).apply {
-                style.setMinWidth(CssLength.px(120f))
+                style.minWidth = CssLength.px(120f)
                 onValueChanged = { d ->
                     if (!suppressUiSync) {
                         applyNumericValue(kotlin.math.round(d).toLong(), syncTextField = true)
@@ -89,8 +89,8 @@ internal class IntSchemaFieldController(
             row.addChild(minusButton!!)
         }
         if (useSlider || useStepper) {
-            numberField.style.setWidth(CssLength.px(110f))
-            numberField.style.setFlexShrink(0f)
+            numberField.style.width = CssLength.px(110f)
+            numberField.style.flexShrink = 0f
             row.addChild(numberField)
         } else {
             row.addChild(numberField, weight = 1f)
@@ -109,7 +109,7 @@ internal class IntSchemaFieldController(
             val container = VStack(SpacingScale.S1)
             container.addChild(row)
             val chipsRow = HStack(SpacingScale.S1).apply {
-                flexWrap = FlexWrap.WRAP
+                bootstrap.flexWrap = FlexWrap.WRAP
             }
             for (chipVal in intSpec.quickChips) {
                 val btn = Button(chipVal.toString(), type = BootstrapType.SECONDARY, size = BootstrapSize.SM, outline = true).apply {

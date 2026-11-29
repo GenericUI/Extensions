@@ -76,7 +76,7 @@ open class SchemaForm(
             if (!schema.description.isNullOrBlank()) {
                 addChild(Text(schema.description).apply {
                     addClass("form-text")
-                    textColorType = BootstrapType.SECONDARY
+                    bootstrap.textColorType = BootstrapType.SECONDARY
                 })
             }
         }
@@ -96,7 +96,7 @@ open class SchemaForm(
 
     fun setBannerMessage(message: String, type: BootstrapType = BootstrapType.INFO) {
         bannerAlert.messageText.text = message
-        bannerAlert.type = type
+        bannerAlert.bootstrap.type = type
         bannerAlert.isVisible = message.isNotBlank()
     }
 
@@ -491,7 +491,7 @@ open class SchemaForm(
                     if (!section.description.isNullOrBlank()) {
                         secBody.addChild(Text(section.description).apply {
                             addClass("form-text")
-                            textColorType = BootstrapType.SECONDARY
+                            bootstrap.textColorType = BootstrapType.SECONDARY
                         })
                     }
                     mountSectionNodes(secNodes, secBody)
@@ -526,7 +526,7 @@ open class SchemaForm(
                 if (!section.description.isNullOrBlank()) {
                     addChild(Text(section.description).apply {
                         addClass("form-text")
-                        textColorType = BootstrapType.SECONDARY
+                        bootstrap.textColorType = BootstrapType.SECONDARY
                     })
                 }
             }
@@ -567,8 +567,8 @@ open class SchemaForm(
                     val existing = inlineRow
                     if (existing != null) return existing
                     val created = HStack(SpacingScale.S3).apply {
-                        flexWrap = FlexWrap.WRAP
-                        alignItems = AlignItems.CENTER
+                        bootstrap.flexWrap = FlexWrap.WRAP
+                        bootstrap.alignItems = AlignItems.CENTER
                     }
                     inlineRow = created
                     targetContainer.addChild(created)

@@ -6,47 +6,45 @@ import com.nexustools.genericui.enums.css.CssPointerEvents
 import com.nexustools.genericui.ext.overlay.res.R
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.sass.SassCompiler
 import java.io.File
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class OverlayStylesheetCompilationTest {
+@JestSuite
+val overlayStylesheetCompilationSuite: JestSuiteNode = jestSuite("OverlayStylesheetCompilationTest") {
 
-    @Test
-    fun testOverlayStyleScssAndRawThemeScssCompileCleanlyAndIsolateThemeTokens() {
+    it("testOverlayStyleScssAndRawThemeScssCompileCleanlyAndIsolateThemeTokens") {
+
         // 1. Generic style.scss compiles cleanly with zero $theme variables and exposes @keyframes
         val defaultSheet = OverlayExtension.defaultStyleSheet()
-        assertTrue(defaultSheet.rules.isNotEmpty())
-        assertTrue(defaultSheet.keyframes.containsKey("overlayFadeIn"))
-        assertTrue(defaultSheet.keyframes.containsKey("overlayFadeOut"))
+        expect(defaultSheet.rules.isNotEmpty()).toBe(true)
+        expect(defaultSheet.keyframes.containsKey("overlayFadeIn")).toBe(true)
+        expect(defaultSheet.keyframes.containsKey("overlayFadeOut")).toBe(true)
 
         val styleScss = Resources.getRawText(R.style.style)
-        assertNotNull(styleScss)
-        assertFalse(styleScss.contains("\$primary"))
-        assertFalse(styleScss.contains("\$accent"))
+        expect(styleScss).toBeNotNull(); if (styleScss == null) throw AssertionError("Expected styleScss to be non-null")
+        expect(styleScss.contains("\$primary")).toBe(false)
+        expect(styleScss.contains("\$accent")).toBe(false)
         val compiledStyleCss = SassCompiler.compileToCss(styleScss)
-        assertTrue(compiledStyleCss.contains(".gui-overlay-host.gui-overlay-cursor-hidden"))
-        assertTrue(compiledStyleCss.contains(".gui-overlay-host-target-cursor-hidden"))
-        assertTrue(compiledStyleCss.contains(".gui-overlay-titlebar-native-controls"))
-        assertTrue(compiledStyleCss.contains("blur(22px) saturate(1.4)"))
-        assertTrue(compiledStyleCss.contains("cursor: none"))
+        expect(compiledStyleCss.contains(".gui-overlay-host.gui-overlay-cursor-hidden")).toBe(true)
+        expect(compiledStyleCss.contains(".gui-overlay-host-target-cursor-hidden")).toBe(true)
+        expect(compiledStyleCss.contains(".gui-overlay-titlebar-native-controls")).toBe(true)
+        expect(compiledStyleCss.contains("blur(22px) saturate(1.4)")).toBe(true)
+        expect(compiledStyleCss.contains("cursor: none")).toBe(true)
 
         // 2. Raw consumer theme.scss template exists uncompiled and compiles against consumer $primary/$accent
         val themeFile = sequenceOf(
             File("src/commonMain/resources/styles/theme.scss"),
             File("extensions/ui/overlay/src/commonMain/resources/styles/theme.scss")
         ).firstOrNull { it.isFile }
-        assertNotNull(themeFile, "Expected raw overlay theme.scss template to exist")
+        expect(themeFile).toBeNotNull(); if (themeFile == null) throw AssertionError("Expected themeFile to be non-null")
         val rawThemeScss = themeFile.readText(Charsets.UTF_8)
-        assertTrue(rawThemeScss.contains("\$primary"))
-        assertTrue(rawThemeScss.contains("\$accent"))
-        assertTrue(rawThemeScss.contains("!default"))
+        expect(rawThemeScss.contains("\$primary")).toBe(true)
+        expect(rawThemeScss.contains("\$accent")).toBe(true)
+        expect(rawThemeScss.contains("!default")).toBe(true)
 
         val consumerScss = """
             ${'$'}primary: #ff3366;
@@ -54,39 +52,35 @@ class OverlayStylesheetCompilationTest {
             $rawThemeScss
         """.trimIndent()
         val compiledCss = SassCompiler.compileToCss(consumerScss)
-        assertFalse(compiledCss.contains("\$accent"), "Expected \$accent to be substituted during compilation")
-        assertFalse(compiledCss.contains("\$primary"), "Expected \$primary to be substituted during compilation")
+        expect(compiledCss.contains("\$accent")).toBe(false)
+        expect(compiledCss.contains("\$primary")).toBe(false)
 
         val compiledThemeSheet = SassCompiler.compileToStyleSheet(consumerScss)
-        assertTrue(compiledThemeSheet.rules.isNotEmpty())
+        expect(compiledThemeSheet.rules.isNotEmpty()).toBe(true)
 
         val testBtn = OverlayControlButton(variant = OverlayButtonVariant.CIRCLE_PILL)
         testBtn.applyStyleSheet(compiledThemeSheet)
-        assertTrue(compiledCss.contains("rgba(#22d3ee, 0.27)"))
-        assertTrue(compiledCss.contains("rgba(#ff3366, 0.40)"))
-        assertEquals(
-            RgbaColor(34, 211, 238, 255),
-            testBtn.computedStyle?.activeStyle?.borderColor
-        )
-        assertEquals(
-            RgbaColor(255, 255, 255, 255),
-            testBtn.computedStyle?.hoverStyle?.textColor
-        )
+        expect(compiledCss.contains("rgba(#22d3ee, 0.27)")).toBe(true)
+        expect(compiledCss.contains("rgba(#ff3366, 0.40)")).toBe(true)
+        expect(testBtn.computedStyle?.activeStyle?.borderColor).toEqual(RgbaColor(34, 211, 238, 255))
+        expect(testBtn.computedStyle?.hoverStyle?.textColor).toEqual(RgbaColor(255, 255, 255, 255))
 
         val badge = OverlayControlButtons.createOutlinedBadge("4K").apply {
             addClass("active")
             applyStyleSheet(compiledThemeSheet)
         }
-        assertEquals(RgbaColor(34, 211, 238, 255), badge.computedStyle?.borderColor)
-        assertEquals(RgbaColor(34, 211, 238, 255), badge.computedStyle?.textColor)
+        expect(badge.computedStyle?.borderColor).toEqual(RgbaColor(34, 211, 238, 255))
+        expect(badge.computedStyle?.textColor).toEqual(RgbaColor(34, 211, 238, 255))
+
     }
 
-    @Test
-    fun testAtomicHiddenFadeBetweenEmbeddedTitleBarControlsAndPersistentRoot() {
+
+    it("testAtomicHiddenFadeBetweenEmbeddedTitleBarControlsAndPersistentRoot") {
+
         val host = OverlayHostBox(
             content = Container("cinema-stage").apply {
-                widthPx = 1280
-                heightPx = 720
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
             }
         )
         val overlay = YoutubePlayerOverlay().apply {
@@ -97,88 +91,90 @@ class OverlayStylesheetCompilationTest {
         overlay.setLoadingState(true)
         host.applyStyleSheet(OverlayExtension.defaultStyleSheet())
 
-        assertSame(overlay, overlay.autoHideController.targetComponent)
-        assertSame(overlay, overlay.windowTitleBar.parent)
-        assertSame(overlay, overlay.hudControlsContainer.parent)
-        assertSame(host.persistentOverlayRoot, overlay.subtitleBanner.parent)
-        assertSame(host.persistentOverlayRoot, overlay.loadingSpinner.parent)
+        expect(overlay.autoHideController.targetComponent === overlay).toBe(true)
+        expect(overlay.windowTitleBar.parent === overlay).toBe(true)
+        expect(overlay.hudControlsContainer.parent === overlay).toBe(true)
+        expect(overlay.subtitleBanner.parent === host.persistentOverlayRoot).toBe(true)
+        expect(overlay.loadingSpinner.parent === host.persistentOverlayRoot).toBe(true)
 
         overlay.autoHideController.hideOverlay(instant = false)
-        assertTrue(overlay.hasClass("hidden"))
-        assertFalse(overlay.windowTitleBar.hasClass("hidden"))
-        assertFalse(overlay.hudControlsContainer.hasClass("hidden"))
-        assertFalse(host.persistentOverlayRoot.hasClass("hidden"))
-        assertNull(overlay.windowTitleBar.style.opacity)
-        assertNull(overlay.hudControlsContainer.style.opacity)
-        assertEquals(0.0f, overlay.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(false, overlay.computedStyle?.pointerEventsEnabled)
-        assertEquals("none", overlay.computedStyle?.cursor)
-        assertEquals(1.0f, host.persistentOverlayRoot.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(1.0f, overlay.hudControlsContainer.opacity, 0.001f)
-        assertTrue(overlay.subtitleBanner.isVisible)
-        assertTrue(overlay.loadingSpinner.isVisible)
+        expect(overlay.hasClass("hidden")).toBe(true)
+        expect(overlay.windowTitleBar.hasClass("hidden")).toBe(false)
+        expect(overlay.hudControlsContainer.hasClass("hidden")).toBe(false)
+        expect(host.persistentOverlayRoot.hasClass("hidden")).toBe(false)
+        expect(overlay.windowTitleBar.style.opacity).toBeNull()
+        expect(overlay.hudControlsContainer.style.opacity).toBeNull()
+        expect(kotlin.math.abs((overlay.computedStyle?.opacity ?: -1f) - (0.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(overlay.computedStyle?.cursor).toEqual(CssCursor.NONE)
+        expect(kotlin.math.abs((host.persistentOverlayRoot.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(kotlin.math.abs((overlay.hudControlsContainer.computedStyle?.opacity ?: 1.0f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.subtitleBanner.isVisible).toBe(true)
+        expect(overlay.loadingSpinner.isVisible).toBe(true)
 
         overlay.autoHideController.showOverlay(scheduleHide = false)
-        assertFalse(overlay.hasClass("hidden"))
-        assertEquals(1.0f, overlay.computedStyle?.opacity ?: -1f, 0.001f)
-        assertEquals(true, overlay.computedStyle?.pointerEventsEnabled)
-        assertSame(host.persistentOverlayRoot, overlay.subtitleBanner.parent)
+        expect(overlay.hasClass("hidden")).toBe(false)
+        expect(kotlin.math.abs((overlay.computedStyle?.opacity ?: -1f) - (1.0f)) <= (0.001f)).toBe(true)
+        expect(overlay.computedStyle?.pointerEventsEnabled).toEqual(true)
+        expect(overlay.subtitleBanner.parent === host.persistentOverlayRoot).toBe(true)
 
         host.dispose()
+
     }
 
-    @Test
-    fun testOverlayHostPropagatesAndRestoresCursorHiddenClasses() {
+
+    it("testOverlayHostPropagatesAndRestoresCursorHiddenClasses") {
+
         val initialTarget = Container("cinema-stage").apply {
-            widthPx = 1280
-            heightPx = 720
+            style.width = CssLength.px(1280)
+            style.height = CssLength.px(720)
         }
         val host = OverlayHostBox(content = initialTarget)
         val overlay = YoutubePlayerOverlay()
         host.attachOverlay(overlay)
         host.applyStyleSheet(OverlayExtension.defaultStyleSheet())
 
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertNull(initialTarget.computedStyle?.cursor)
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+        expect(initialTarget.computedStyle?.cursor).toBeNull()
 
         // Hiding with hideCursorWhenOverlayHidden = true hides cursor across host, root, and target
         // even though .overlay-fading-root.hidden sets pointer-events: none.
         overlay.autoHideController.hideOverlay(instant = true)
-        assertTrue(host.hasClass("gui-overlay-cursor-hidden"))
-        assertTrue(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertTrue(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertEquals(false, overlay.computedStyle?.pointerEventsEnabled)
-        assertEquals("none", host.computedStyle?.cursor)
-        assertEquals("none", host.overlayRoot.computedStyle?.cursor)
-        assertEquals("none", initialTarget.computedStyle?.cursor)
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(true)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(true)
+        expect(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(true)
+        expect(overlay.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(host.computedStyle?.cursor).toEqual(CssCursor.NONE)
+        expect(host.overlayRoot.computedStyle?.cursor).toEqual(CssCursor.NONE)
+        expect(initialTarget.computedStyle?.cursor).toEqual(CssCursor.NONE)
 
         // Swapping target while hidden clears old target and applies class to new target.
         val swappedTarget = Container("cinema-stage-next").apply {
-            widthPx = 1280
-            heightPx = 720
+            style.width = CssLength.px(1280)
+            style.height = CssLength.px(720)
         }
         host.setContent(swappedTarget)
-        assertFalse(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertTrue(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertEquals("none", swappedTarget.computedStyle?.cursor)
+        expect(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(true)
+        expect(swappedTarget.computedStyle?.cursor).toEqual(CssCursor.NONE)
 
         // Showing overlay removes cursor-hidden classes and restores cursor.
         overlay.autoHideController.showOverlay(scheduleHide = false)
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertNull(swappedTarget.computedStyle?.cursor)
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+        expect(swappedTarget.computedStyle?.cursor).toBeNull()
 
         // When hideCursorWhenOverlayHidden = false, hiding does NOT add cursor-hidden classes.
         overlay.autoHideController.spec = AutoHideSpec(hideCursorWhenOverlayHidden = false)
         overlay.autoHideController.hideOverlay(instant = true)
-        assertTrue(overlay.hasClass(AutoHideController.KEEP_CURSOR_CLASS))
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertNull(swappedTarget.computedStyle?.cursor)
+        expect(overlay.hasClass(AutoHideController.KEEP_CURSOR_CLASS)).toBe(true)
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+        expect(swappedTarget.computedStyle?.cursor).toBeNull()
 
         // When KEEP_CURSOR_CLASS is present on an attached hidden overlay, cursor-hidden classes stay absent.
         val keepCursorOverlay = YoutubePlayerOverlay().apply {
@@ -186,29 +182,30 @@ class OverlayStylesheetCompilationTest {
             addClass(AutoHideController.KEEP_CURSOR_CLASS)
         }
         host.attachOverlay(keepCursorOverlay)
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
-        assertNull(swappedTarget.computedStyle?.cursor)
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+        expect(swappedTarget.computedStyle?.cursor).toBeNull()
 
         // Detaching or entering PiP clears cursor-hidden classes.
         val hideCursorOverlay = YoutubePlayerOverlay()
         host.attachOverlay(hideCursorOverlay)
         hideCursorOverlay.autoHideController.hideOverlay(instant = true)
-        assertTrue(host.hasClass("gui-overlay-cursor-hidden"))
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(true)
         host.setPictureInPictureMode(true)
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
 
         host.setPictureInPictureMode(false)
         hideCursorOverlay.autoHideController.hideOverlay(instant = true)
-        assertTrue(host.hasClass("gui-overlay-cursor-hidden"))
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(true)
         host.detachOverlay()
-        assertFalse(host.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(host.overlayRoot.hasClass("gui-overlay-cursor-hidden"))
-        assertFalse(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden"))
+        expect(host.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(swappedTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
 
         host.dispose()
+
     }
 }

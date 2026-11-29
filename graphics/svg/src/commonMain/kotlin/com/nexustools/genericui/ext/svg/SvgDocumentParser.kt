@@ -1,6 +1,13 @@
 package com.nexustools.genericui.ext.svg
 
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.knode.htmlparser.DomCdata
+import com.nexustools.knode.htmlparser.DomDocument
+import com.nexustools.knode.htmlparser.DomElement
+import com.nexustools.knode.htmlparser.DomHandler
+import com.nexustools.knode.htmlparser.DomNode
+import com.nexustools.knode.htmlparser.DomText
+import com.nexustools.knode.htmlparser.HtmlParserOptions
 
 /**
  * Pure-Kotlin W3C SVG XML document parser converting `<svg ...>...</svg>` markup into a live
@@ -10,8 +17,11 @@ import com.nexustools.genericui.style.color.RgbaColor
 object SvgDocumentParser {
 
     fun parse(svgMarkup: String, target: Svg = Svg()): Svg {
-        val nodes = parseXmlNodes(svgMarkup)
-        val svgRootNode = findSvgRootNode(nodes)
+        val document: DomDocument = DomHandler.parseDocument(
+            svgMarkup,
+            HtmlParserOptions(xmlMode = true, decodeEntities = true)
+        )
+        val svgRootNode = findSvgRootNode(document.children)
             ?: throw IllegalArgumentException("Invalid SVG markup: missing <svg> root element")
 
         target.clearChildren()
@@ -24,7 +34,7 @@ object SvgDocumentParser {
         target.id = null
         target.setClass("")
 
-        val rootAttrs = svgRootNode.attrs
+        val rootAttrs = svgRootNode.attribs
         val rootStyles = parseStyleAttribute(rootAttrs["style"])
         rootAttrs["xmlns"]?.takeIf { it.isNotBlank() }?.let { target.xmlns = it.trim() }
         rootAttrs["id"]?.takeIf { it.isNotBlank() }?.let { target.id = it.trim() }
@@ -53,9 +63,12 @@ object SvgDocumentParser {
         val refHeight = target.viewBox?.height ?: target.svgHeight ?: 150f
 
         for (childNode in svgRootNode.children) {
-            if (childNode.tagName.equals("defs", ignoreCase = true)) {
+            if (childNode !is DomElement) continue
+            if (childNode.name.equals("defs", ignoreCase = true)) {
                 for (defChild in childNode.children) {
-                    buildElement(defChild, refWidth, refHeight)?.let { target.defs.addChild(it) }
+                    if (defChild is DomElement) {
+                        buildElement(defChild, refWidth, refHeight)?.let { target.defs.addChild(it) }
+                    }
                 }
             } else {
                 buildElement(childNode, refWidth, refHeight)?.let { target.addChild(it) }
@@ -64,21 +77,23 @@ object SvgDocumentParser {
         return target
     }
 
-    private fun findSvgRootNode(nodes: List<XmlElementNode>): XmlElementNode? {
+    private fun findSvgRootNode(nodes: List<DomNode>): DomElement? {
         for (node in nodes) {
-            if (node.tagName.equals("svg", ignoreCase = true) ||
-                node.tagName.substringAfter(':').equals("svg", ignoreCase = true)
-            ) {
-                return node
+            if (node is DomElement) {
+                if (node.name.equals("svg", ignoreCase = true) ||
+                    node.name.substringAfter(':').equals("svg", ignoreCase = true)
+                ) {
+                    return node
+                }
+                findSvgRootNode(node.children)?.let { return it }
             }
-            findSvgRootNode(node.children)?.let { return it }
         }
         return null
     }
 
-    private fun buildElement(node: XmlElementNode, refW: Float, refH: Float): SvgElement? {
-        val localTag = node.tagName.substringAfter(':').lowercase()
-        val attrs = node.attrs
+    private fun buildElement(node: DomElement, refW: Float, refH: Float): SvgElement? {
+        val localTag = node.name.substringAfter(':').lowercase()
+        val attrs = node.attribs
         val styles = parseStyleAttribute(attrs["style"])
 
         fun attr(name: String): String? =
@@ -87,9 +102,12 @@ object SvgDocumentParser {
         val element: SvgElement = when (localTag) {
             "g" -> SvgGroup().also { grp ->
                 for (child in node.children) {
-                    if (child.tagName.equals("defs", ignoreCase = true)) {
+                    if (child !is DomElement) continue
+                    if (child.name.equals("defs", ignoreCase = true)) {
                         for (dc in child.children) {
-                            buildElement(dc, refW, refH)?.let { grp.addChild(it) }
+                            if (dc is DomElement) {
+                                buildElement(dc, refW, refH)?.let { grp.addChild(it) }
+                            }
                         }
                     } else {
                         buildElement(child, refW, refH)?.let { grp.addChild(it) }
@@ -98,7 +116,9 @@ object SvgDocumentParser {
             }
             "defs" -> SvgDefs().also { defs ->
                 for (child in node.children) {
-                    buildElement(child, refW, refH)?.let { defs.addChild(it) }
+                    if (child is DomElement) {
+                        buildElement(child, refW, refH)?.let { defs.addChild(it) }
+                    }
                 }
             }
             "rect" -> SvgRect(
@@ -139,12 +159,7 @@ object SvgDocumentParser {
                 d = attr("d").orEmpty()
             )
             "text" -> {
-                val collectedText = buildString {
-                    append(node.textContent)
-                    for (c in node.children) {
-                        append(collectAllText(c))
-                    }
-                }.trim()
+                val collectedText = collectAllText(node).trim()
                 val textEl = SvgText(
                     x = parseSvgLength(attr("x"), refW) ?: 0f,
                     y = parseSvgLength(attr("y"), refH) ?: 0f,
@@ -168,7 +183,9 @@ object SvgDocumentParser {
                 clipPathUnits = SvgGradientUnits.fromXml(attr("clipPathUnits")) ?: SvgGradientUnits.USER_SPACE_ON_USE
             ).also { clip ->
                 for (child in node.children) {
-                    buildElement(child, refW, refH)?.let { clip.addChild(it) }
+                    if (child is DomElement) {
+                        buildElement(child, refW, refH)?.let { clip.addChild(it) }
+                    }
                 }
             }
             "lineargradient" -> {
@@ -188,7 +205,7 @@ object SvgDocumentParser {
                     grad.gradientTransform.addAll(SvgTransform.parseTransformList(it))
                 }
                 for (child in node.children) {
-                    if (child.tagName.equals("stop", ignoreCase = true)) {
+                    if (child is DomElement && child.name.equals("stop", ignoreCase = true)) {
                         grad.addStop(parseGradientStop(child))
                     }
                 }
@@ -217,7 +234,7 @@ object SvgDocumentParser {
                     grad.gradientTransform.addAll(SvgTransform.parseTransformList(it))
                 }
                 for (child in node.children) {
-                    if (child.tagName.equals("stop", ignoreCase = true)) {
+                    if (child is DomElement && child.name.equals("stop", ignoreCase = true)) {
                         grad.addStop(parseGradientStop(child))
                     }
                 }
@@ -230,8 +247,8 @@ object SvgDocumentParser {
         return element
     }
 
-    private fun parseGradientStop(node: XmlElementNode): SvgGradientStop {
-        val attrs = node.attrs
+    private fun parseGradientStop(node: DomElement): SvgGradientStop {
+        val attrs = node.attribs
         val styles = parseStyleAttribute(attrs["style"])
         val offsetRaw = (styles["offset"] ?: attrs["offset"])?.trim()
         val offset = when {
@@ -339,202 +356,13 @@ object SvgDocumentParser {
         }
     }
 
-    private fun collectAllText(node: XmlElementNode): String = buildString {
-        append(node.textContent)
-        for (c in node.children) {
-            append(collectAllText(c))
+    private fun collectAllText(node: DomNode): String = buildString {
+        when (node) {
+            is DomText -> append(node.data)
+            is DomCdata -> for (child in node.children) append(collectAllText(child))
+            is DomElement -> for (child in node.children) append(collectAllText(child))
+            else -> {}
         }
-    }
-
-    private class XmlElementNode(
-        val tagName: String,
-        val attrs: MutableMap<String, String> = LinkedHashMap(),
-        val children: MutableList<XmlElementNode> = ArrayList(),
-        val textContent: StringBuilder = StringBuilder()
-    )
-
-    private fun parseXmlNodes(xml: String): List<XmlElementNode> {
-        val roots = ArrayList<XmlElementNode>()
-        val stack = ArrayList<XmlElementNode>()
-        val len = xml.length
-        var idx = 0
-
-        while (idx < len) {
-            val lt = xml.indexOf('<', idx)
-            if (lt < 0) {
-                if (stack.isNotEmpty()) {
-                    stack.last().textContent.append(decodeXmlEntities(xml.substring(idx)))
-                }
-                break
-            }
-            if (lt > idx && stack.isNotEmpty()) {
-                stack.last().textContent.append(decodeXmlEntities(xml.substring(idx, lt)))
-            }
-            if (lt + 1 >= len) break
-
-            // Comment
-            if (xml.startsWith("<!--", lt)) {
-                val endComment = xml.indexOf("-->", lt + 4)
-                idx = if (endComment < 0) len else endComment + 3
-                continue
-            }
-            // CDATA
-            if (xml.startsWith("<![CDATA[", lt)) {
-                val endCdata = xml.indexOf("]]>", lt + 9)
-                if (endCdata < 0) {
-                    if (stack.isNotEmpty()) stack.last().textContent.append(xml.substring(lt + 9))
-                    break
-                }
-                if (stack.isNotEmpty()) stack.last().textContent.append(xml.substring(lt + 9, endCdata))
-                idx = endCdata + 3
-                continue
-            }
-            // Processing instruction or DOCTYPE
-            if (xml[lt + 1] == '?' || xml[lt + 1] == '!') {
-                val closeBracket = findTagClose(xml, lt + 2)
-                idx = if (closeBracket < 0) len else closeBracket + 1
-                continue
-            }
-            // Closing tag
-            if (xml[lt + 1] == '/') {
-                val closeAngle = xml.indexOf('>', lt + 2)
-                val rawEndTag = if (closeAngle < 0) xml.substring(lt + 2).trim() else xml.substring(lt + 2, closeAngle).trim()
-                val matchIdx = stack.indexOfLast { it.tagName.equals(rawEndTag, ignoreCase = true) }
-                if (matchIdx >= 0) {
-                    while (stack.size > matchIdx) {
-                        stack.removeAt(stack.size - 1)
-                    }
-                }
-                idx = if (closeAngle < 0) len else closeAngle + 1
-                continue
-            }
-
-            // Opening or self-closing tag
-            val closeAngle = findTagClose(xml, lt + 1)
-            if (closeAngle < 0) break
-            var tagBody = xml.substring(lt + 1, closeAngle).trim()
-            val selfClosing = tagBody.endsWith("/")
-            if (selfClosing) {
-                tagBody = tagBody.dropLast(1).trim()
-            }
-            if (tagBody.isNotEmpty()) {
-                val (tagName, attrs) = parseTagHeader(tagBody)
-                if (tagName.isNotEmpty()) {
-                    val node = XmlElementNode(tagName, attrs)
-                    if (stack.isNotEmpty()) {
-                        stack.last().children.add(node)
-                    } else {
-                        roots.add(node)
-                    }
-                    if (!selfClosing) {
-                        stack.add(node)
-                    }
-                }
-            }
-            idx = closeAngle + 1
-        }
-        return roots
-    }
-
-    private fun findTagClose(xml: String, startIdx: Int): Int {
-        var i = startIdx
-        var quote = '\u0000'
-        while (i < xml.length) {
-            val ch = xml[i]
-            if (quote != '\u0000') {
-                if (ch == quote) quote = '\u0000'
-            } else {
-                if (ch == '"' || ch == '\'') {
-                    quote = ch
-                } else if (ch == '>') {
-                    return i
-                }
-            }
-            i++
-        }
-        return -1
-    }
-
-    private fun parseTagHeader(body: String): Pair<String, LinkedHashMap<String, String>> {
-        val len = body.length
-        var i = 0
-        while (i < len && !body[i].isWhitespace()) {
-            i++
-        }
-        val tagName = body.substring(0, i)
-        val attrs = LinkedHashMap<String, String>()
-        while (i < len) {
-            while (i < len && body[i].isWhitespace()) i++
-            if (i >= len) break
-            val keyStart = i
-            while (i < len && !body[i].isWhitespace() && body[i] != '=') i++
-            val key = body.substring(keyStart, i)
-            while (i < len && body[i].isWhitespace()) i++
-            if (i < len && body[i] == '=') {
-                i++
-                while (i < len && body[i].isWhitespace()) i++
-                if (i >= len) break
-                val q = body[i]
-                val valStr: String
-                if (q == '"' || q == '\'') {
-                    i++
-                    val valStart = i
-                    while (i < len && body[i] != q) i++
-                    valStr = decodeXmlEntities(body.substring(valStart, i))
-                    if (i < len && body[i] == q) i++
-                } else {
-                    val valStart = i
-                    while (i < len && !body[i].isWhitespace()) i++
-                    valStr = decodeXmlEntities(body.substring(valStart, i))
-                }
-                if (key.isNotEmpty()) {
-                    attrs[key] = valStr
-                }
-            } else if (key.isNotEmpty()) {
-                attrs[key] = ""
-            }
-        }
-        return tagName to attrs
-    }
-
-    private fun decodeXmlEntities(raw: String): String {
-        if ('&' !in raw) return raw
-        val out = StringBuilder(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            if (raw[i] == '&') {
-                val semi = raw.indexOf(';', i + 1)
-                if (semi > i + 1 && semi - i <= 12) {
-                    val entity = raw.substring(i + 1, semi)
-                    val decoded = when (entity) {
-                        "amp" -> "&"
-                        "lt" -> "<"
-                        "gt" -> ">"
-                        "quot" -> "\""
-                        "apos" -> "'"
-                        else -> if (entity.startsWith("#x", ignoreCase = true)) {
-                            entity.substring(2).toIntOrNull(16)?.let { code ->
-                                Char(code.coerceIn(0, 0xFFFF)).toString()
-                            }
-                        } else if (entity.startsWith("#")) {
-                            entity.substring(1).toIntOrNull()?.let { code ->
-                                Char(code.coerceIn(0, 0xFFFF)).toString()
-                            }
-                        } else {
-                            null
-                        }
-                    }
-                    if (decoded != null) {
-                        out.append(decoded)
-                        i = semi + 1
-                        continue
-                    }
-                }
-            }
-            out.append(raw[i])
-            i++
-        }
-        return out.toString()
     }
 
     private val ROOT_HANDLED_ATTRS = setOf(

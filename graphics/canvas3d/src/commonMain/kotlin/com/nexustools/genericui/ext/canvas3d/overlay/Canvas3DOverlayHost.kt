@@ -6,6 +6,8 @@ import com.nexustools.genericui.core.FramePresentTarget
 import com.nexustools.genericui.ext.canvas3d.Canvas3DExtension
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.ext.overlay.OverlayHostBox
+import com.nexustools.genericui.style.css.CssLength
+import kotlin.math.roundToInt
 
 /**
  * Generic overlay host wrapping a 3D canvas surface ([Canvas3D] or any [AbstractComponent])
@@ -47,18 +49,18 @@ open class Canvas3DOverlayHost(
      * Synchronizes [overlayRoot] and any attached [activeOverlay] dimensions to match [canvas].
      */
     fun syncOverlayBoundsToCanvas() {
-        val w = canvas.widthPx
-        val h = canvas.heightPx
+        val w = canvas.style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val h = canvas.style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         if (w != null && h != null) {
             syncWithTargetResize(w, h)
         } else {
             if (w != null) {
-                overlayRoot.widthPx = w
-                overlay?.widthPx = w
+                overlayRoot.style.width = CssLength.px(w)
+                overlay?.style?.width = CssLength.px(w)
             }
             if (h != null) {
-                overlayRoot.heightPx = h
-                overlay?.heightPx = h
+                overlayRoot.style.height = CssLength.px(h)
+                overlay?.style?.height = CssLength.px(h)
             }
         }
     }
@@ -69,8 +71,8 @@ open class Canvas3DOverlayHost(
     fun resizeCanvas(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        canvas.widthPx = safeW
-        canvas.heightPx = safeH
+        canvas.style.width = CssLength.px(safeW)
+        canvas.style.height = CssLength.px(safeH)
         syncOverlayBoundsToCanvas()
     }
 

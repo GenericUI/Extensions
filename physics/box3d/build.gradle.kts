@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -45,17 +46,30 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":common"))
+            api(project(":extensions:graphics:gpu"))
             api(project(":extensions:graphics:canvas3d"))
             api(project(":extensions:graphics:threejs"))
             api(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
+            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
         }
         jvmTest {
             dependsOn(commonTest.get())
             dependencies {
-                implementation(libs.kotlin.testJunit)
+                val lwjglVersion = libs.versions.lwjgl.get()
+                val lwjglNatives = listOf(
+                    "natives-windows",
+                    "natives-linux",
+                    "natives-linux-arm64",
+                    "natives-macos-arm64"
+                )
+                for (classifier in lwjglNatives) {
+                    runtimeOnly("org.lwjgl:lwjgl:$lwjglVersion:$classifier")
+                    runtimeOnly("org.lwjgl:lwjgl-shaderc:$lwjglVersion:$classifier")
+                    runtimeOnly("org.lwjgl:lwjgl-vma:$lwjglVersion:$classifier")
+                }
+                runtimeOnly("org.lwjgl:lwjgl-vulkan:$lwjglVersion:natives-macos-arm64")
             }
         }
     }

@@ -31,11 +31,13 @@ class SwingAudioPlayerImpl : AudioPlayerNativeImpl {
         )
     )
     private val vlcjAudioComponent: AudioPlayerComponent? = vlcjFactory?.let { factory ->
-        runCatching {
+        try {
             MediaPlayerSpecs.audioPlayerSpec()
                 .withFactory(factory)
                 .audioPlayer()
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private val vlcjPlayer: MediaPlayer?
@@ -143,9 +145,9 @@ class SwingAudioPlayerImpl : AudioPlayerNativeImpl {
         if (attachedAnalyzer == null) return null
         val existing = analyzerTapComponent?.mediaPlayer()
         if (existing != null) return existing
-        val comp = runCatching { AudioPlayerComponent() }.getOrNull() ?: return null
+        val comp = try { AudioPlayerComponent() } catch (_: Throwable) { null } ?: return null
         val mp = comp.mediaPlayer()
-        runCatching {
+        try {
             mp.audio().callback("S16N", 44100, 2, object : AudioCallbackAdapter() {
                 override fun play(mediaPlayer: MediaPlayer, samples: Pointer, sampleCount: Int, pts: Long) {
                     val analyzer = attachedAnalyzer ?: return
@@ -161,6 +163,7 @@ class SwingAudioPlayerImpl : AudioPlayerNativeImpl {
                     }
                 }
             })
+        } catch (_: Throwable) {
         }
         analyzerTapComponent = comp
         return mp
@@ -174,7 +177,7 @@ class SwingAudioPlayerImpl : AudioPlayerNativeImpl {
         } else {
             arrayOf(":no-video")
         }
-        runCatching { tapPlayer.media().prepare(url, *options) }
+        try { tapPlayer.media().prepare(url, *options) } catch (_: Throwable) {}
     }
 
     override fun setSource(url: String, seekOffsetSeconds: Double) {
@@ -300,9 +303,9 @@ class SwingAudioPlayerImpl : AudioPlayerNativeImpl {
         SwingMediaExtensionProvider.unregisterAudioPlayer(this)
         playingFallback = false
         MediaScreenWakeController.releaseToken(screenWakeToken)
-        runCatching { analyzerTapComponent?.release() }
+        try { analyzerTapComponent?.release() } catch (_: Throwable) {}
         analyzerTapComponent = null
-        runCatching { vlcjAudioComponent?.release() }
-        runCatching { vlcjFactory?.release() }
+        try { vlcjAudioComponent?.release() } catch (_: Throwable) {}
+        try { vlcjFactory?.release() } catch (_: Throwable) {}
     }
 }

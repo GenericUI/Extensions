@@ -87,12 +87,14 @@ internal actual object DesktopScreenWakePlatformBridge {
                     systemAssertionId = createAssertion("PreventUserIdleSystemSleep", safeReason)
                 }
                 if (processActivityToken == null) {
-                    processActivityToken = runCatching {
+                    processActivityToken = try {
                         val options = NSActivityIdleDisplaySleepDisabled or
                             NSActivityIdleSystemSleepDisabled or
                             NSActivityUserInitiated
                         NSProcessInfo.processInfo.beginActivityWithOptions(options, reason = safeReason)
-                    }.getOrNull()
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
                 heldState = (displayAssertionId != 0u || systemAssertionId != 0u || processActivityToken != null)
             } else {
@@ -109,8 +111,9 @@ internal actual object DesktopScreenWakePlatformBridge {
                 val token = processActivityToken
                 processActivityToken = null
                 if (token != null) {
-                    runCatching {
+                    try {
                         NSProcessInfo.processInfo.endActivity(token)
+                    } catch (_: Throwable) {
                     }
                 }
                 heldState = false

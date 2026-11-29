@@ -41,7 +41,10 @@ object SystemGpuShaderCache {
             val prefix = "${gpuContext.backendType}:${gpuContext.deviceName}:"
             val toRemove = cachedPrograms.entries.filter { it.key.startsWith(prefix) }
             for ((k, prog) in toRemove) {
-                runCatching { gpuContext.destroyShaderProgram(prog) }
+                try {
+                    gpuContext.destroyShaderProgram(prog)
+                } catch (_: Throwable) {
+                }
                 cachedPrograms.remove(k)
             }
         } else {

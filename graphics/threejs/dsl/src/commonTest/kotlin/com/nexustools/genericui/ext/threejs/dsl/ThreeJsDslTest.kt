@@ -5,15 +5,14 @@ import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class ThreeJsDslTest {
+@JestSuite
+val threeJsDslSuite: JestSuiteNode = jestSuite("ThreeJsDslTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.OPENGL_ES,
             GpuBackendSupport(
@@ -30,15 +29,18 @@ class ThreeJsDslTest {
                 softwareAvailable = true
             )
         )
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testThreeJsDsl() {
+
+    it("testThreeJsDsl") {
+
         val standaloneScene = scene {
             background(0x112233)
             perspectiveCamera(fov = 60f) {
@@ -48,7 +50,7 @@ class ThreeJsDslTest {
             ambientLight(intensity = 0.5f)
             directionalLight(intensity = 1.0f, x = 2f, y = 5f, z = 3f)
         }
-        assertEquals(4, standaloneScene.children.size)
+        expect(standaloneScene.children.size).toEqual(4)
 
         val root = buildDiv {
             threeJsCanvas(
@@ -70,6 +72,7 @@ class ThreeJsDslTest {
                 boxMesh(width = 1f, height = 1f, depth = 1f)
             }
         }
-        assertEquals(2, root.children.size)
+        expect(root.children.size).toEqual(2)
+
     }
 }

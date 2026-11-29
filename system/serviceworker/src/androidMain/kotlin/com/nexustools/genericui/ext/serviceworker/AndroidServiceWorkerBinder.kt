@@ -1,12 +1,12 @@
 package com.nexustools.genericui.ext.serviceworker
 
-import com.nexustools.genericui.ext.ipc.AndroidServiceIpcBinder
-import com.nexustools.genericui.ext.ipc.IpcConfig
-import com.nexustools.genericui.ext.ipc.IpcPacket
+import com.nexustools.knode.ipc.AndroidServiceIpcBinder
+import com.nexustools.knode.ipc.IpcConfig
+import com.nexustools.knode.ipc.IpcPacket
 
 /**
  * Android Binder linking UI Activities/clients to the [AndroidServiceWorkerController] service host
- * on top of `:extensions:system:ipc`'s [AndroidServiceIpcBinder] BinaryJson chunked Binder transport.
+ * on top of KNode's [AndroidServiceIpcBinder] BinaryJson chunked Binder transport.
  */
 class AndroidServiceWorkerBinder internal constructor(
     internal val controller: AndroidServiceWorkerController,

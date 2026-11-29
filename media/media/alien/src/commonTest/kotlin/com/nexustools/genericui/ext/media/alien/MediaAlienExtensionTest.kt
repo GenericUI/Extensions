@@ -32,111 +32,236 @@ import com.nexustools.genericui.res.DataUrlCodec
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MediaAlienExtensionTest {
+private class TestHostNativeFactory : NativeFactory {
+    override val backendTarget: BackendTarget = BackendTarget.Web
+    override val backendName: String = "test-alien-media-host"
 
-    private class TestHostNativeFactory : NativeFactory {
-        override val backendTarget: BackendTarget = BackendTarget.Web
-        override val backendName: String = "test-alien-media-host"
-        override fun supportsTcp(): Boolean = false
-        override fun supportsUdp(): Boolean = false
+    private val delegate = AlienFactory(this)
 
-        private val delegate = AlienFactory(this)
-
-        override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
-        override fun createMenuBar() = delegate.createMenuBar()
-        override fun createMenu() = delegate.createMenu()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
-        override fun createContextMenu() = delegate.createContextMenu()
-        override fun createDockWorkspace() = delegate.createDockWorkspace()
-        override fun createDockArea() = delegate.createDockArea()
-        override fun createDockGroup() = delegate.createDockGroup()
-        override fun createDockPanel() = delegate.createDockPanel()
-        override fun createDockWindow() = delegate.createDockWindow()
-        override fun createToolPalette() = delegate.createToolPalette()
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
-        override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-            ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
-        override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
-            delegate.createStyledContainer(classPrefix, tagName)
-        override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
-            delegate.createStyledComponent(classPrefix, tagName)
-        override fun createBookContainer() = delegate.createBookContainer()
-        override fun createScrollView() = delegate.createScrollView()
-        override fun createDivider() = delegate.createDivider()
-        override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
-        override fun createMarkdownView() = delegate.createMarkdownView()
-        override fun createImage() = delegate.createImage()
-        override fun createTable() = delegate.createTable()
-        override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
-            object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
-                private var txt = ""
-                private var icn: String? = null
-                override fun setText(text: String) { txt = text }
-                override fun getText(): String = txt
-                override fun setIcon(icon: String?) { icn = icon }
-                override fun getIcon(): String? = icn
+    override fun createApplication(): ApplicationNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createWindow(): WindowNativeImpl<*> = throw UnsupportedOperationException()
+    override fun createMenuBar() = delegate.createMenuBar()
+    override fun createMenu() = delegate.createMenu()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean) = delegate.createMenuItem(checkable, radio)
+    override fun createContextMenu() = delegate.createContextMenu()
+    override fun createDockWorkspace() = delegate.createDockWorkspace()
+    override fun createDockArea() = delegate.createDockArea()
+    override fun createDockGroup() = delegate.createDockGroup()
+    override fun createDockPanel() = delegate.createDockPanel()
+    override fun createDockWindow() = delegate.createDockWindow()
+    override fun createToolPalette() = delegate.createToolPalette()
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = "div")
+    override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
+        ContainerAlienImpl(componentClassPrefix = classPrefix, tagName = tagName)
+    override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
+        delegate.createStyledContainer(classPrefix, tagName)
+    override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> =
+        delegate.createStyledComponent(classPrefix, tagName)
+    override fun createBookContainer() = delegate.createBookContainer()
+    override fun createScrollView() = delegate.createScrollView()
+    override fun createDivider() = delegate.createDivider()
+    override fun createText(tagName: String, classPrefix: String) = delegate.createText(tagName, classPrefix)
+    override fun createMarkdownView() = delegate.createMarkdownView()
+    override fun createImage() = delegate.createImage()
+    override fun createTable() = delegate.createTable()
+    override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
+        object : ButtonNativeImpl<Any?>, AlienImpl(classPrefix) {
+            private var txt = ""
+            private var icn: String? = null
+            override fun setText(text: String) { txt = text }
+            override fun getText(): String = txt
+            override fun setIcon(icon: String?) { icn = icon }
+            override fun getIcon(): String? = icn
+        }
+    override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
+        delegate.createStyledButton(classPrefix)
+    override fun createDropdown() = delegate.createDropdown()
+    override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
+        delegate.createStyledTextInput(multiline, classPrefix)
+    override fun createSelect() = delegate.createSelect()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
+        delegate.createCheckbox(switchStyle, radioStyle)
+    override fun createRangeSlider() = delegate.createRangeSlider()
+    override fun createTab(closable: Boolean) = delegate.createTab(closable)
+    override fun createTabContainer() = delegate.createTabContainer()
+    override fun createNavbar() = delegate.createNavbar()
+    override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
+    override fun createProgressBar() = delegate.createProgressBar()
+    override fun createSpinner() = delegate.createSpinner()
+    override fun createPopover() = delegate.createPopover()
+    override fun createDialogWindow() = delegate.createDialogWindow()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
+    override fun createLazyList() = delegate.createLazyList()
+    override fun createLazyGrid() = delegate.createLazyGrid()
+    override fun createTreeView() = delegate.createTreeView()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+}
+private fun hasNonZeroOpaquePixels(buffer: com.nexustools.genericui.image.ImageBuffer, scanW: Int, scanH: Int): Boolean {
+    val maxX = minOf(scanW, buffer.width)
+    val maxY = minOf(scanH, buffer.height)
+    for (y in 4 until maxY step 8) {
+        for (x in 4 until maxX step 8) {
+            val px = buffer.getPixel(x, y)
+            if (px.a == 255 && (px.r > 15 || px.g > 15 || px.b > 15)) {
+                return true
             }
-        override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
-            delegate.createStyledButton(classPrefix)
-        override fun createDropdown() = delegate.createDropdown()
-        override fun createTextInput(multiline: Boolean) = delegate.createTextInput(multiline)
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String) =
-            delegate.createStyledTextInput(multiline, classPrefix)
-        override fun createSelect() = delegate.createSelect()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean) =
-            delegate.createCheckbox(switchStyle, radioStyle)
-        override fun createRangeSlider() = delegate.createRangeSlider()
-        override fun createTab(closable: Boolean) = delegate.createTab(closable)
-        override fun createTabContainer() = delegate.createTabContainer()
-        override fun createNavbar() = delegate.createNavbar()
-        override fun createBottomNavigationBar() = delegate.createBottomNavigationBar()
-        override fun createProgressBar() = delegate.createProgressBar()
-        override fun createSpinner() = delegate.createSpinner()
-        override fun createPopover() = delegate.createPopover()
-        override fun createDialogWindow() = delegate.createDialogWindow()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = throw UnsupportedOperationException()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = throw UnsupportedOperationException()
-        override fun createLazyList() = delegate.createLazyList()
-        override fun createLazyGrid() = delegate.createLazyGrid()
-        override fun createTreeView() = delegate.createTreeView()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createSystemTray(): SystemTrayNativeImpl = throw UnsupportedOperationException()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = throw UnsupportedOperationException()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+        }
     }
+    return false
+}
+private fun buildSineWavPcm16(sampleRate: Int, durationSeconds: Double, freqHz: Double): ByteArray {
+    val sampleCount = (sampleRate * durationSeconds).roundToInt().coerceAtLeast(1)
+    val dataBytes = sampleCount * 2
+    val totalSize = 44 + dataBytes
+    val out = ByteArray(totalSize)
+    writeAscii(out, 0, "RIFF")
+    writeInt32Le(out, 4, totalSize - 8)
+    writeAscii(out, 8, "WAVE")
+    writeAscii(out, 12, "fmt ")
+    writeInt32Le(out, 16, 16)
+    writeInt16Le(out, 20, 1) // PCM
+    writeInt16Le(out, 22, 1) // mono
+    writeInt32Le(out, 24, sampleRate)
+    writeInt32Le(out, 28, sampleRate * 2)
+    writeInt16Le(out, 32, 2)
+    writeInt16Le(out, 34, 16)
+    writeAscii(out, 36, "data")
+    writeInt32Le(out, 40, dataBytes)
+    for (i in 0 until sampleCount) {
+        val angle = 2.0 * PI * freqHz * (i.toDouble() / sampleRate.toDouble())
+        val sample = (sin(angle) * 24000.0).roundToInt().coerceIn(-32767, 32767)
+        writeInt16Le(out, 44 + i * 2, sample)
+    }
+    return out
+}
+private fun buildSyntheticIsoBmffMp4(width: Int, height: Int, durationMs: Int): ByteArray {
+    val ftyp = box("ftyp", ByteArray(16).apply {
+        writeAscii(this, 0, "isom")
+        writeInt32Be(this, 4, 512)
+        writeAscii(this, 8, "isom")
+        writeAscii(this, 12, "avc1")
+    })
+    val mvhd = box("mvhd", ByteArray(100).apply {
+        writeInt32Be(this, 12, 1000) // timescale
+        writeInt32Be(this, 16, durationMs)
+        writeInt32Be(this, 20, 0x00010000) // rate 1.0
+        writeInt16Be(this, 24, 0x0100) // volume 1.0
+        writeInt32Be(this, 36, 0x00010000)
+        writeInt32Be(this, 52, 0x00010000)
+        writeInt32Be(this, 68, 0x40000000)
+        writeInt32Be(this, 96, 2) // next track ID
+    })
+    val tkhd = box("tkhd", ByteArray(84).apply {
+        this[3] = 3
+        writeInt32Be(this, 12, 1) // track ID
+        writeInt32Be(this, 20, durationMs)
+        writeInt32Be(this, 40, 0x00010000)
+        writeInt32Be(this, 56, 0x00010000)
+        writeInt32Be(this, 72, 0x40000000)
+        writeInt32Be(this, 76, width shl 16)
+        writeInt32Be(this, 80, height shl 16)
+    })
+    val mdhd = box("mdhd", ByteArray(24).apply {
+        writeInt32Be(this, 12, 1000)
+        writeInt32Be(this, 16, durationMs)
+        writeInt16Be(this, 20, 0x55C4) // und
+    })
+    val hdlr = box("hdlr", ByteArray(25).apply {
+        writeAscii(this, 8, "vide")
+    })
+    val avc1 = box("avc1", ByteArray(78).apply {
+        writeInt16Be(this, 6, 1)
+        writeInt16Be(this, 24, width)
+        writeInt16Be(this, 26, height)
+        writeInt32Be(this, 28, 0x00480000)
+        writeInt32Be(this, 32, 0x00480000)
+        writeInt16Be(this, 40, 1)
+        writeInt16Be(this, 74, 24)
+        writeInt16Be(this, 76, 0xFFFF)
+    })
+    val stsd = box("stsd", ByteArray(8 + avc1.size).apply {
+        writeInt32Be(this, 4, 1)
+        avc1.copyInto(this, 8)
+    })
+    val stsz = box("stsz", ByteArray(12).apply {
+        writeInt32Be(this, 8, 360)
+    })
+    val stbl = box("stbl", stsd + stsz)
+    val minf = box("minf", stbl)
+    val mdia = box("mdia", mdhd + hdlr + minf)
+    val trak = box("trak", tkhd + mdia)
+    val moov = box("moov", mvhd + trak)
+    val mdat = box("mdat", ByteArray(16))
+    return ftyp + moov + mdat
+}
+private fun box(type: String, payload: ByteArray): ByteArray {
+    val out = ByteArray(8 + payload.size)
+    writeInt32Be(out, 0, out.size)
+    writeAscii(out, 4, type)
+    payload.copyInto(out, 8)
+    return out
+}
+private fun writeAscii(dst: ByteArray, offset: Int, text: String) {
+    for (i in text.indices) {
+        dst[offset + i] = text[i].code.toByte()
+    }
+}
+private fun writeInt16Le(dst: ByteArray, offset: Int, v: Int) {
+    dst[offset] = (v and 0xFF).toByte()
+    dst[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+}
+private fun writeInt32Le(dst: ByteArray, offset: Int, v: Int) {
+    dst[offset] = (v and 0xFF).toByte()
+    dst[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+    dst[offset + 2] = ((v ushr 16) and 0xFF).toByte()
+    dst[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+}
+private fun writeInt16Be(dst: ByteArray, offset: Int, v: Int) {
+    dst[offset] = ((v ushr 8) and 0xFF).toByte()
+    dst[offset + 1] = (v and 0xFF).toByte()
+}
+private fun writeInt32Be(dst: ByteArray, offset: Int, v: Int) {
+    dst[offset] = ((v ushr 24) and 0xFF).toByte()
+    dst[offset + 1] = ((v ushr 16) and 0xFF).toByte()
+    dst[offset + 2] = ((v ushr 8) and 0xFF).toByte()
+    dst[offset + 3] = (v and 0xFF).toByte()
+}
 
-    private lateinit var hostFactory: TestHostNativeFactory
+@JestSuite
+val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest") {
+    lateinit var hostFactory: TestHostNativeFactory
 
-    @BeforeTest
-    fun setUp() {
+    beforeEach {
+
         AlienExtension.clearAlienExtensionImplsForTests()
         hostFactory = TestHostNativeFactory()
         GenericUI.initialize(hostFactory, "MediaAlienExtensionTestApp")
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         MediaAlienExtension.unregister()
         AlienExtension.clearAlienExtensionImplsForTests()
+
     }
 
-    @Test
-    fun testMediaAlienExtensionRegistrationAndFactoryResolution() {
+
+    it("testMediaAlienExtensionRegistrationAndFactoryResolution") {
+
         MediaAlienExtension.register()
         MediaAlienExtension.register()
-        assertTrue(MediaAlienExtension.isRegistered)
+        expect(MediaAlienExtension.isRegistered).toBe(true)
 
         val session = AlienRenderSession(
             hostFactory = hostFactory,
@@ -149,11 +274,11 @@ class MediaAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         player.ensureNativeImpl()
-        val impl = assertIs<VideoPlayerAlienImpl>(player.nativeImpl)
-        assertEquals("video", impl.node.tagName)
-        assertEquals("video-player", impl.node.componentClassPrefix)
-        assertTrue(session.underlaySlots.isEmpty(), "VideoPlayer in Alien must not create an OS underlay slot")
-        assertEquals(Size(300, 150), impl.node.customMeasure!!(1000, 1000, impl.node.resolveVisualStyle()))
+        val impl = (player.nativeImpl).also { expect(it is VideoPlayerAlienImpl).toBe(true) } as VideoPlayerAlienImpl
+        expect(impl.node.tagName).toEqual("video")
+        expect(impl.node.componentClassPrefix).toEqual("video-player")
+        expect(session.underlaySlots.isEmpty()).toBe(true)
+        expect(impl.node.customMeasure!!(1000, 1000, impl.node.resolveVisualStyle())).toEqual(Size(300, 150))
 
         // Nested container propagation also creates VideoPlayerAlienImpl
         val container = object : Container("col") {
@@ -162,24 +287,23 @@ class MediaAlienExtensionTest {
         val nestedPlayer = VideoPlayer()
         container.addChild(nestedPlayer)
         container.ensureNativeImpl()
-        assertIs<VideoPlayerAlienImpl>(nestedPlayer.nativeImpl)
-
-        // Unregister cleanly stops matching VideoPlayer
+        expect(nestedPlayer.nativeImpl is VideoPlayerAlienImpl).toBe(true)// Unregister cleanly stops matching VideoPlayer
         MediaAlienExtension.unregister()
-        assertFalse(MediaAlienExtension.isRegistered)
-        assertNull(session.alienFactory.createExtensionNativeImpl(VideoPlayer()))
+        expect(MediaAlienExtension.isRegistered).toBe(false)
+        expect(session.alienFactory.createExtensionNativeImpl(VideoPlayer())).toBeNull()
 
         // Re-register cleanly works again
         MediaAlienExtension.register()
-        assertTrue(MediaAlienExtension.isRegistered)
-        assertIs<VideoPlayerAlienImpl>(session.alienFactory.createExtensionNativeImpl(VideoPlayer()))
-
+        expect(MediaAlienExtension.isRegistered).toBe(true)
+        expect(session.alienFactory.createExtensionNativeImpl(VideoPlayer()) is VideoPlayerAlienImpl).toBe(true)
         player.dispose()
         container.dispose()
+
     }
 
-    @Test
-    fun testMp4DataUriPlaybackSeekFrameSteppingAndOffscreenRender() {
+
+    it("testMp4DataUriPlaybackSeekFrameSteppingAndOffscreenRender") {
+
         MediaAlienExtension.register()
 
         val session = AlienRenderSession(
@@ -203,24 +327,24 @@ class MediaAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         player.ensureNativeImpl()
-        val impl = assertIs<VideoPlayerAlienImpl>(player.nativeImpl)
+        val impl = (player.nativeImpl).also { expect(it is VideoPlayerAlienImpl).toBe(true) } as VideoPlayerAlienImpl
         session.rootNode.addChild(impl.node)
 
         player.setSource(mp4DataUrl)
         player.addExternalSubtitleTrack("English", "en", vttDataUrl)
 
-        assertTrue(player.durationSeconds in 11.5..12.5, "Expected MP4 duration ~12s, got ${player.durationSeconds}")
-        assertEquals(320, player.naturalWidth)
-        assertEquals(180, player.naturalHeight)
-        assertTrue(player.isMediaReady)
-        assertEquals(320f, impl.node.intrinsicWidth)
-        assertEquals(180f, impl.node.intrinsicHeight)
-        assertEquals("Alien Video Subtitle", player.getActiveSubtitleCueText(2.0))
+        expect(player.durationSeconds in 11.5..12.5).toBe(true)
+        expect(player.naturalWidth).toEqual(320)
+        expect(player.naturalHeight).toEqual(180)
+        expect(player.isMediaReady).toBe(true)
+        expect(impl.node.intrinsicWidth).toEqual(320f)
+        expect(impl.node.intrinsicHeight).toEqual(180f)
+        expect(player.getActiveSubtitleCueText(2.0)).toEqual("Alien Video Subtitle")
 
         val initialBuffer = session.renderFrameToBuffer(16.67f)
-        assertTrue(session.underlaySlots.isEmpty())
-        assertTrue(impl.videoFrameVersion >= 1L)
-        assertTrue(hasNonZeroOpaquePixels(initialBuffer, 320, 180), "Expected non-zero opaque rendered MP4 frame pixels")
+        expect(session.underlaySlots.isEmpty()).toBe(true)
+        expect(impl.videoFrameVersion >= 1L).toBe(true)
+        expect(hasNonZeroOpaquePixels(initialBuffer, 320, 180)).toBe(true)
 
         val initialSnapshot = initialBuffer.bytes.copyOf()
 
@@ -230,39 +354,38 @@ class MediaAlienExtensionTest {
         player.loop = true
         player.resizeMode = VideoResizeMode.STRETCH
         player.play()
-        assertTrue(player.isPlaying)
-        assertTrue(impl.node.hasContinuousAnimation)
+        expect(player.isPlaying).toBe(true)
+        expect(impl.node.hasContinuousAnimation).toBe(true)
 
         var latestBuffer = initialBuffer
         for (step in 0 until 8) {
             latestBuffer = session.renderFrameToBuffer(50f)
         }
-        assertTrue(player.currentTimeSeconds > 0.0, "Expected stepped playback time > 0, got ${player.currentTimeSeconds}")
-        assertTrue(player.videoFrameVersion > 1L)
-        assertFalse(
-            initialSnapshot.contentEquals(latestBuffer.bytes),
-            "Expected offscreen framebuffer pixels to advance as video frames step"
-        )
+        expect(player.currentTimeSeconds > 0.0).toBe(true)
+        expect(player.videoFrameVersion > 1L).toBe(true)
+        expect(initialSnapshot.contentEquals(latestBuffer.bytes)).toBe(false)
 
         player.pause()
-        assertFalse(player.isPlaying)
-        assertFalse(impl.node.hasContinuousAnimation)
+        expect(player.isPlaying).toBe(false)
+        expect(impl.node.hasContinuousAnimation).toBe(false)
 
         player.seekTo(6.0)
-        assertTrue(player.currentTimeSeconds in 5.9..6.1, "Expected seekTo(6.0), got ${player.currentTimeSeconds}")
+        expect(player.currentTimeSeconds in 5.9..6.1).toBe(true)
         val afterSeekBuf = session.renderFrameToBuffer(16.67f)
-        assertTrue(hasNonZeroOpaquePixels(afterSeekBuf, 320, 180))
-        assertEquals(0.65f, player.volume)
-        assertTrue(player.isMuted)
-        assertTrue(player.loop)
+        expect(hasNonZeroOpaquePixels(afterSeekBuf, 320, 180)).toBe(true)
+        expect(player.volume).toEqual(0.65f)
+        expect(player.isMuted).toBe(true)
+        expect(player.loop).toBe(true)
 
         player.isMuted = false
-        assertFalse(player.isMuted)
+        expect(player.isMuted).toBe(false)
         player.dispose()
+
     }
 
-    @Test
-    fun testWavDataUriDrivesAudioAnalyzerInsideAlienSession() {
+
+    it("testWavDataUriDrivesAudioAnalyzerInsideAlienSession") {
+
         MediaAlienExtension.register()
 
         val session = AlienRenderSession(
@@ -281,19 +404,19 @@ class MediaAlienExtensionTest {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
         player.ensureNativeImpl()
-        val impl = assertIs<VideoPlayerAlienImpl>(player.nativeImpl)
+        val impl = (player.nativeImpl).also { expect(it is VideoPlayerAlienImpl).toBe(true) } as VideoPlayerAlienImpl
         session.rootNode.addChild(impl.node)
 
         player.attachAudioAnalyzer(analyzer)
         player.setSource(wavDataUrl)
 
-        assertTrue(player.durationSeconds in 0.58..0.62, "Expected WAV duration ~0.6s, got ${player.durationSeconds}")
-        assertTrue(player.getAudioTracks().isNotEmpty(), "Expected WAV PCM audio track metadata")
+        expect(player.durationSeconds in 0.58..0.62).toBe(true)
+        expect(player.getAudioTracks().isNotEmpty()).toBe(true)
 
         player.volume = 1.0f
         player.isMuted = false
         player.play()
-        assertTrue(player.isPlaying)
+        expect(player.isPlaying).toBe(true)
 
         for (step in 0 until 6) {
             session.renderFrameToBuffer(20f)
@@ -303,8 +426,8 @@ class MediaAlienExtensionTest {
         analyzer.getByteFrequencyData(freqBins)
         val maxBin = freqBins.maxOfOrNull { it.toInt() and 0xFF } ?: 0
         val bands = analyzer.computeEnergyBands()
-        assertTrue(maxBin > 0, "Expected non-zero AudioAnalyzer FFT magnitude from decoded WAV PCM samples")
-        assertTrue(bands.lowMid > 0f || bands.bass > 0f || bands.mid > 0f)
+        expect(maxBin > 0).toBe(true)
+        expect(bands.lowMid > 0f || bands.bass > 0f || bands.mid > 0f).toBe(true)
 
         player.isMuted = true
         for (step in 0 until 8) {
@@ -313,144 +436,6 @@ class MediaAlienExtensionTest {
         player.pause()
         analyzer.dispose()
         player.dispose()
-    }
 
-    private fun hasNonZeroOpaquePixels(buffer: com.nexustools.genericui.image.ImageBuffer, scanW: Int, scanH: Int): Boolean {
-        val maxX = minOf(scanW, buffer.width)
-        val maxY = minOf(scanH, buffer.height)
-        for (y in 4 until maxY step 8) {
-            for (x in 4 until maxX step 8) {
-                val px = buffer.getPixel(x, y)
-                if (px.a == 255 && (px.r > 15 || px.g > 15 || px.b > 15)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun buildSineWavPcm16(sampleRate: Int, durationSeconds: Double, freqHz: Double): ByteArray {
-        val sampleCount = (sampleRate * durationSeconds).roundToInt().coerceAtLeast(1)
-        val dataBytes = sampleCount * 2
-        val totalSize = 44 + dataBytes
-        val out = ByteArray(totalSize)
-        writeAscii(out, 0, "RIFF")
-        writeInt32Le(out, 4, totalSize - 8)
-        writeAscii(out, 8, "WAVE")
-        writeAscii(out, 12, "fmt ")
-        writeInt32Le(out, 16, 16)
-        writeInt16Le(out, 20, 1) // PCM
-        writeInt16Le(out, 22, 1) // mono
-        writeInt32Le(out, 24, sampleRate)
-        writeInt32Le(out, 28, sampleRate * 2)
-        writeInt16Le(out, 32, 2)
-        writeInt16Le(out, 34, 16)
-        writeAscii(out, 36, "data")
-        writeInt32Le(out, 40, dataBytes)
-        for (i in 0 until sampleCount) {
-            val angle = 2.0 * PI * freqHz * (i.toDouble() / sampleRate.toDouble())
-            val sample = (sin(angle) * 24000.0).roundToInt().coerceIn(-32767, 32767)
-            writeInt16Le(out, 44 + i * 2, sample)
-        }
-        return out
-    }
-
-    private fun buildSyntheticIsoBmffMp4(width: Int, height: Int, durationMs: Int): ByteArray {
-        val ftyp = box("ftyp", ByteArray(16).apply {
-            writeAscii(this, 0, "isom")
-            writeInt32Be(this, 4, 512)
-            writeAscii(this, 8, "isom")
-            writeAscii(this, 12, "avc1")
-        })
-        val mvhd = box("mvhd", ByteArray(100).apply {
-            writeInt32Be(this, 12, 1000) // timescale
-            writeInt32Be(this, 16, durationMs)
-            writeInt32Be(this, 20, 0x00010000) // rate 1.0
-            writeInt16Be(this, 24, 0x0100) // volume 1.0
-            writeInt32Be(this, 36, 0x00010000)
-            writeInt32Be(this, 52, 0x00010000)
-            writeInt32Be(this, 68, 0x40000000)
-            writeInt32Be(this, 96, 2) // next track ID
-        })
-        val tkhd = box("tkhd", ByteArray(84).apply {
-            this[3] = 3
-            writeInt32Be(this, 12, 1) // track ID
-            writeInt32Be(this, 20, durationMs)
-            writeInt32Be(this, 40, 0x00010000)
-            writeInt32Be(this, 56, 0x00010000)
-            writeInt32Be(this, 72, 0x40000000)
-            writeInt32Be(this, 76, width shl 16)
-            writeInt32Be(this, 80, height shl 16)
-        })
-        val mdhd = box("mdhd", ByteArray(24).apply {
-            writeInt32Be(this, 12, 1000)
-            writeInt32Be(this, 16, durationMs)
-            writeInt16Be(this, 20, 0x55C4) // und
-        })
-        val hdlr = box("hdlr", ByteArray(25).apply {
-            writeAscii(this, 8, "vide")
-        })
-        val avc1 = box("avc1", ByteArray(78).apply {
-            writeInt16Be(this, 6, 1)
-            writeInt16Be(this, 24, width)
-            writeInt16Be(this, 26, height)
-            writeInt32Be(this, 28, 0x00480000)
-            writeInt32Be(this, 32, 0x00480000)
-            writeInt16Be(this, 40, 1)
-            writeInt16Be(this, 74, 24)
-            writeInt16Be(this, 76, 0xFFFF)
-        })
-        val stsd = box("stsd", ByteArray(8 + avc1.size).apply {
-            writeInt32Be(this, 4, 1)
-            avc1.copyInto(this, 8)
-        })
-        val stsz = box("stsz", ByteArray(12).apply {
-            writeInt32Be(this, 8, 360)
-        })
-        val stbl = box("stbl", stsd + stsz)
-        val minf = box("minf", stbl)
-        val mdia = box("mdia", mdhd + hdlr + minf)
-        val trak = box("trak", tkhd + mdia)
-        val moov = box("moov", mvhd + trak)
-        val mdat = box("mdat", ByteArray(16))
-        return ftyp + moov + mdat
-    }
-
-    private fun box(type: String, payload: ByteArray): ByteArray {
-        val out = ByteArray(8 + payload.size)
-        writeInt32Be(out, 0, out.size)
-        writeAscii(out, 4, type)
-        payload.copyInto(out, 8)
-        return out
-    }
-
-    private fun writeAscii(dst: ByteArray, offset: Int, text: String) {
-        for (i in text.indices) {
-            dst[offset + i] = text[i].code.toByte()
-        }
-    }
-
-    private fun writeInt16Le(dst: ByteArray, offset: Int, v: Int) {
-        dst[offset] = (v and 0xFF).toByte()
-        dst[offset + 1] = ((v ushr 8) and 0xFF).toByte()
-    }
-
-    private fun writeInt32Le(dst: ByteArray, offset: Int, v: Int) {
-        dst[offset] = (v and 0xFF).toByte()
-        dst[offset + 1] = ((v ushr 8) and 0xFF).toByte()
-        dst[offset + 2] = ((v ushr 16) and 0xFF).toByte()
-        dst[offset + 3] = ((v ushr 24) and 0xFF).toByte()
-    }
-
-    private fun writeInt16Be(dst: ByteArray, offset: Int, v: Int) {
-        dst[offset] = ((v ushr 8) and 0xFF).toByte()
-        dst[offset + 1] = (v and 0xFF).toByte()
-    }
-
-    private fun writeInt32Be(dst: ByteArray, offset: Int, v: Int) {
-        dst[offset] = ((v ushr 24) and 0xFF).toByte()
-        dst[offset + 1] = ((v ushr 16) and 0xFF).toByte()
-        dst[offset + 2] = ((v ushr 8) and 0xFF).toByte()
-        dst[offset + 3] = (v and 0xFF).toByte()
     }
 }

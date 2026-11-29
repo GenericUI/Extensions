@@ -7,27 +7,25 @@ import com.nexustools.genericui.ext.svg.web.WebSvgNativeImpl
 import com.nexustools.genericui.ext.svg.web.WebSvgProvider
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.web.WebNativeFactory
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WebSvgNativeImplTest {
+private class TestWebHostRoot(private val factory: NativeFactory) : Div() {
+    override fun resolveActiveFactory(): NativeFactory? = factory
+}
 
-    private class TestWebHostRoot(private val factory: NativeFactory) : Div() {
-        override fun resolveActiveFactory(): NativeFactory? = factory
-    }
+@JestSuite
+val webSvgNativeImplSuite: JestSuiteNode = jestSuite("WebSvgNativeImplTest") {
+    afterEach {
 
-    @AfterTest
-    fun tearDown() {
         SvgExtension.resetProviderForTests()
+
     }
 
-    @Test
-    fun webSvgSyncsDomHierarchyMutationsAndEvents() {
+
+    it("webSvgSyncsDomHierarchyMutationsAndEvents") {
+
         WebSvgProvider.install()
         val svg = Svg(
             viewBox = SvgViewBox(0f, 0f, 120f, 80f),
@@ -69,42 +67,43 @@ class WebSvgNativeImplTest {
         val host = TestWebHostRoot(WebNativeFactory())
         host.addChild(svg)
 
-        val impl = assertIs<WebSvgNativeImpl>(svg.ensureNativeImpl())
-        assertEquals("genericui:svg", impl.nativeWidget.tagName)
-        assertSame(rect, impl.hitTestViewport(30f, 25f))
+        val impl = (svg.ensureNativeImpl()).also { expect(it is WebSvgNativeImpl).toBe(true) } as WebSvgNativeImpl
+        expect(impl.nativeWidget.tagName).toEqual("genericui:svg")
+        expect(impl.hitTestViewport(30f, 25f) === rect).toBe(true)
 
         if (!WebSvgDomBridge.isBrowserEnvironment()) {
-            assertEquals("svg", impl.svgRootElement.tagName)
-            assertEquals("0 0 120 80", impl.svgRootElement.getAttribute("viewBox"))
+            expect(impl.svgRootElement.tagName).toEqual("svg")
+            expect(impl.svgRootElement.getAttribute("viewBox")).toEqual("0 0 120 80")
 
-            val domRect = assertNotNull(impl.findSvgDomById("hero-rect"))
-            assertEquals("url(#sky)", domRect.getAttribute("fill"))
-            assertEquals("OK", impl.findSvgDomById("status-text")?.textContent)
+            val domRect = (impl.findSvgDomById("hero-rect")).also { expect(it).toBeNotNull() }!!
+            expect(domRect.getAttribute("fill")).toEqual("url(#sky)")
+            expect(impl.findSvgDomById("status-text")?.textContent).toEqual("OK")
 
             // Mutate SVG scene graph and verify live sync onto DOM nodes
             rect.width = 90f
             label.text = "LIVE"
-            assertEquals("90", impl.findSvgDomById("hero-rect")?.getAttribute("width"))
-            assertEquals("LIVE", impl.findSvgDomById("status-text")?.textContent)
+            expect(impl.findSvgDomById("hero-rect")?.getAttribute("width")).toEqual("90")
+            expect(impl.findSvgDomById("status-text")?.textContent).toEqual("LIVE")
 
-            val updatedRectDom = assertNotNull(impl.findSvgDomById("hero-rect"))
+            val updatedRectDom = (impl.findSvgDomById("hero-rect")).also { expect(it).toBeNotNull() }!!
             updatedRectDom.dispatchEvent("mouseenter")
             updatedRectDom.click()
             updatedRectDom.dispatchEvent("mouseleave")
 
-            assertEquals(1, entered)
-            assertEquals(1, left)
-            assertEquals(1, rectClicks)
-            assertEquals(1, groupClicks)
+            expect(entered).toEqual(1)
+            expect(left).toEqual(1)
+            expect(rectClicks).toEqual(1)
+            expect(groupClicks).toEqual(1)
 
             val html = impl.nativeWidget.toOuterHtml()
-            assertTrue(html.contains("<svg"))
-            assertTrue(html.contains("linearGradient"))
-            assertTrue(html.contains("LIVE"))
+            expect(html.contains("<svg")).toBe(true)
+            expect(html.contains("linearGradient")).toBe(true)
+            expect(html.contains("LIVE")).toBe(true)
         } else {
-            assertNotNull(impl.nativeWidget.nativeBrowserPeer)
+            expect(impl.nativeWidget.nativeBrowserPeer).toBeNotNull()
             rect.width = 90f
-            assertSame(rect, impl.hitTestViewport(85f, 25f))
+            expect(impl.hitTestViewport(85f, 25f) === rect).toBe(true)
         }
+
     }
 }

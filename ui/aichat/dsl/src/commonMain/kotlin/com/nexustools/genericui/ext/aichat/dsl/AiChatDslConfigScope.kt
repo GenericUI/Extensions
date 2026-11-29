@@ -158,13 +158,13 @@ class AiChatDslConfigScope(
      * Applies inline CSS component styles (`ComponentStyle`) to the [AiChatContainer].
      */
     fun style(block: (@GenericUiDslMarker ComponentStyle).() -> Unit) {
-        container.getStyle().block()
+        container.style.block()
     }
 
     /**
      * Applies Bootstrap 5 design-system utilities (`ComponentBootstrap`) to the [AiChatContainer].
      */
     fun bootstrap(block: (@GenericUiDslMarker ComponentBootstrap).() -> Unit) {
-        container.getBootstrap().block()
+        container.bootstrap.block()
     }
 }

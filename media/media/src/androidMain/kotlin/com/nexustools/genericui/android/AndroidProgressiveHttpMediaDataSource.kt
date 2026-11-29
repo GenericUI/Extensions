@@ -68,7 +68,7 @@ class AndroidProgressiveHttpMediaDataSource(
                 }
                 activeConnection = conn
                 if (closed) {
-                    runCatching { conn.disconnect() }
+                    try { conn.disconnect() } catch (_: Throwable) {}
                     return
                 }
                 val status = conn.responseCode
@@ -88,7 +88,7 @@ class AndroidProgressiveHttpMediaDataSource(
                     stateLock.notifyAll()
                 }
             }
-            runCatching { output.flush() }
+            try { output.flush() } catch (_: Throwable) {}
         } catch (t: Throwable) {
             if (!closed) {
                 synchronized(stateLock) {
@@ -97,12 +97,12 @@ class AndroidProgressiveHttpMediaDataSource(
                 }
             }
         } finally {
-            runCatching { input?.close() }
-            runCatching { output?.close() }
+            try { input?.close() } catch (_: Throwable) {}
+            try { output?.close() } catch (_: Throwable) {}
             val conn = activeConnection
             activeConnection = null
             if (conn != null) {
-                runCatching { conn.disconnect() }
+                try { conn.disconnect() } catch (_: Throwable) {}
             }
             var shouldDelete = false
             synchronized(stateLock) {
@@ -112,7 +112,7 @@ class AndroidProgressiveHttpMediaDataSource(
                 stateLock.notifyAll()
             }
             if (shouldDelete) {
-                runCatching { tempFile.delete() }
+                try { tempFile.delete() } catch (_: Throwable) {}
             }
         }
     }
@@ -170,19 +170,19 @@ class AndroidProgressiveHttpMediaDataSource(
         val conn = activeConnection
         activeConnection = null
         if (conn != null) {
-            Thread { runCatching { conn.disconnect() } }.apply { isDaemon = true }.start()
+            Thread { try { conn.disconnect() } catch (_: Throwable) {} }.apply { isDaemon = true }.start()
         }
     }
 
     override fun close() {
         signalAbort()
         synchronized(readLock) {
-            runCatching { readerRaf?.close() }
+            try { readerRaf?.close() } catch (_: Throwable) {}
             readerRaf = null
         }
         val canDelete = synchronized(stateLock) { writerFinished }
         if (canDelete) {
-            runCatching { tempFile.delete() }
+            try { tempFile.delete() } catch (_: Throwable) {}
         }
     }
 

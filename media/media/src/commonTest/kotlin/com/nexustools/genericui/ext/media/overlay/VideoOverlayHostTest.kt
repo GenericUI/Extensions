@@ -9,32 +9,35 @@ import com.nexustools.genericui.component.media.SeekBar
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.core.UiTimerScheduler
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.overlay.AbstractOverlay
+import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssProperty
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.genericui.style.css.CssTransitionProperty
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class VideoOverlayHostTest {
+private fun resetSchedulers() {
+    Animator.cancelAllAnimations()
+    UiTimerScheduler.clearAllTimers()
+}
 
-    @BeforeTest
-    @AfterTest
-    fun resetSchedulers() {
-        Animator.cancelAllAnimations()
-        UiTimerScheduler.clearAllTimers()
+@JestSuite
+val videoOverlayHostSuite: JestSuiteNode = jestSuite("VideoOverlayHostTest") {
+    beforeEach {
+        resetSchedulers()
     }
 
-    @Test
-    fun testVideoOverlayHostAndBinderSynchronization() {
+    afterEach {
+        resetSchedulers()
+    }
+
+
+    it("testVideoOverlayHostAndBinderSynchronization") {
+
         UiTimerScheduler.clearAllTimers()
         val player = VideoPlayer()
         player.setSource("https://example.com/movie.mp4", seekOffsetSeconds = 10.0, durationOverrideSeconds = 120.0)
@@ -62,266 +65,267 @@ class VideoOverlayHostTest {
         val overlay = object : AbstractOverlay("test-video-overlay") {}
         val host = player.attachVideoOverlay(overlay)
 
-        assertSame(overlay, host.activeOverlay)
-        assertSame(player, host.contentComponent)
-        assertNotNull(host.id)
-        assertSame(host, player.attachedOverlayHost)
+        expect(host.activeOverlay === overlay).toBe(true)
+        expect(host.contentComponent === player).toBe(true)
+        expect(host.id).toBeNotNull()
+        expect(player.attachedOverlayHost === host).toBe(true)
 
         // Initial state synchronized
-        assertEquals(10.0, host.state.positionSec)
-        assertEquals(120.0, host.state.durationSec)
-        assertEquals("Hello from subtitle cue!", host.state.subtitleCueText)
-        assertEquals(2, host.state.audioTracks.size)
-        assertEquals(1, host.state.subtitleTracks.size)
-        assertEquals("en", player.getSelectedAudioTrackId())
+        expect(host.state.positionSec).toEqual(10.0)
+        expect(host.state.durationSec).toEqual(120.0)
+        expect(host.state.subtitleCueText).toEqual("Hello from subtitle cue!")
+        expect(host.state.audioTracks.size).toEqual(2)
+        expect(host.state.subtitleTracks.size).toEqual(1)
+        expect(player.getSelectedAudioTrackId()).toEqual("en")
 
         // Play action via OverlayActions starts 1000ms polling timer
         host.actions.onPlay?.invoke()
-        assertTrue(player.isPlaying)
-        assertTrue(host.state.isPlaying)
-        assertTrue(host.binder.isPollingActive)
+        expect(player.isPlaying).toBe(true)
+        expect(host.state.isPlaying).toBe(true)
+        expect(host.binder.isPollingActive).toBe(true)
 
         // Seek and skip actions
         host.actions.onSeekToSec?.invoke(25.0)
-        assertEquals(25.0, player.currentTimeSeconds)
-        assertEquals(25.0, host.state.positionSec)
-        assertEquals("Second subtitle cue", host.state.subtitleCueText)
+        expect(player.currentTimeSeconds).toEqual(25.0)
+        expect(host.state.positionSec).toEqual(25.0)
+        expect(host.state.subtitleCueText).toEqual("Second subtitle cue")
 
         host.actions.onSkipDeltaSec?.invoke(-20.0)
-        assertEquals(5.0, player.currentTimeSeconds)
-        assertEquals("Hello from subtitle cue!", host.state.subtitleCueText)
+        expect(player.currentTimeSeconds).toEqual(5.0)
+        expect(host.state.subtitleCueText).toEqual("Hello from subtitle cue!")
 
         // Volume, mute, and speed actions
         host.actions.onVolumeChange?.invoke(65)
-        assertEquals(65, host.state.volumePercent)
+        expect(host.state.volumePercent).toEqual(65)
         host.actions.onMuteToggle?.invoke()
-        assertTrue(player.isMuted)
-        assertTrue(host.state.isMuted)
+        expect(player.isMuted).toBe(true)
+        expect(host.state.isMuted).toBe(true)
 
         host.actions.onSpeedChange?.invoke(1.5)
-        assertEquals(1.5, host.state.playbackSpeed)
+        expect(host.state.playbackSpeed).toEqual(1.5)
 
         // Audio and subtitle track selection (by ID and by 0-based index)
-        assertFalse(com.nexustools.genericui.ext.media.MediaExtension.supportsAudioTrackSelection())
-        assertTrue(player.selectAudioTrackByIndex(1))
-        assertEquals("ja", player.getSelectedAudioTrackId())
-        assertTrue(host.state.audioTracks.first { it.id == "ja" }.selected)
+        expect(com.nexustools.genericui.ext.media.MediaExtension.supportsAudioTrackSelection()).toBe(false)
+        expect(player.selectAudioTrackByIndex(1)).toBe(true)
+        expect(player.getSelectedAudioTrackId()).toEqual("ja")
+        expect(host.state.audioTracks.first { it.id == "ja" }.selected).toBe(true)
 
         host.actions.onSelectSubtitleTrack?.invoke(null)
-        assertEquals(null, player.getSelectedSubtitleTrackId())
-        assertEquals("", host.state.subtitleCueText)
+        expect(player.getSelectedSubtitleTrackId()).toEqual(null)
+        expect(host.state.subtitleCueText).toEqual("")
 
-        assertTrue(player.selectSubtitleTrackByIndex(0))
-        assertEquals("sub-0", player.getSelectedSubtitleTrackId())
-        assertEquals("Hello from subtitle cue!", host.state.subtitleCueText)
+        expect(player.selectSubtitleTrackByIndex(0)).toBe(true)
+        expect(player.getSelectedSubtitleTrackId()).toEqual("sub-0")
+        expect(host.state.subtitleCueText).toEqual("Hello from subtitle cue!")
 
         // Buffered ranges and buffering state
         player.setBufferingState(true)
-        assertTrue(host.state.isLoading)
+        expect(host.state.isLoading).toBe(true)
         player.setBufferingState(false)
-        assertFalse(host.state.isLoading)
+        expect(host.state.isLoading).toBe(false)
 
         player.updateBufferedRanges(listOf(0.0 to 45.0))
-        assertEquals(1, host.state.bufferedRanges.size)
-        assertEquals(45.0, host.state.bufferedEndSec)
+        expect(host.state.bufferedRanges.size).toEqual(1)
+        expect(host.state.bufferedEndSec).toEqual(45.0)
 
         // Fullscreen toggle targets host and updates both player and host fullscreen state
         host.actions.onToggleFullscreen?.invoke()
-        assertTrue(player.isFullscreen())
-        assertTrue(host.isFullscreen())
-        assertTrue(host.state.isFullscreen)
+        expect(player.isFullscreen()).toBe(true)
+        expect(host.isFullscreen()).toBe(true)
+        expect(host.state.isFullscreen).toBe(true)
 
         // Picture-in-Picture mode hides/disables overlay
         host.setPictureInPictureMode(true)
-        assertTrue(host.isInPictureInPictureMode)
-        assertTrue(overlay.isInPictureInPictureMode)
-        assertFalse(host.overlayRoot.isVisible)
+        expect(host.isInPictureInPictureMode).toBe(true)
+        expect(overlay.isInPictureInPictureMode).toBe(true)
+        expect(host.overlayRoot.isVisible).toBe(false)
 
         host.setPictureInPictureMode(false)
-        assertFalse(host.isInPictureInPictureMode)
-        assertTrue(host.overlayRoot.isVisible)
+        expect(host.isInPictureInPictureMode).toBe(false)
+        expect(host.overlayRoot.isVisible).toBe(true)
 
         // Pause stops 1000ms polling timer
         host.actions.onPause?.invoke()
-        assertFalse(player.isPlaying)
-        assertFalse(host.state.isPlaying)
-        assertFalse(host.binder.isPollingActive)
+        expect(player.isPlaying).toBe(false)
+        expect(host.state.isPlaying).toBe(false)
+        expect(host.binder.isPollingActive).toBe(false)
 
         host.dispose()
+
     }
 
-    @Test
-    fun testSeekBarAndVideoPlayerPreloadingDefaults() {
+
+    it("testSeekBarAndVideoPlayerPreloadingDefaults") {
+
         val player = VideoPlayer()
-        assertEquals(MediaPreloadMode.AUTO, player.preloadMode)
-        assertTrue(player.adaptivePreloadBufferingEnabled)
+        expect(player.preloadMode).toEqual(MediaPreloadMode.AUTO)
+        expect(player.adaptivePreloadBufferingEnabled).toBe(true)
 
         val seekBar = SeekBar(value = 15.0, min = 0.0, max = 100.0, step = 0.5)
-        assertIs<StyledSlider>(seekBar)
-        assertIs<Composite>(seekBar)
-        assertFalse((seekBar as Any) is AbstractContainer)
-        assertEquals("genericui:seekbar", seekBar.htmlTag)
-        assertTrue(seekBar.hasClass("seek-bar"))
-        assertTrue(seekBar.hasClass("styled-slider"))
-        assertSame(seekBar.internalPreloadSegment(), seekBar.mediaCompositeChildren().last())
-        assertEquals(0.0, seekBar.min)
-        assertEquals(100.0, seekBar.max)
-        assertEquals(0.5, seekBar.step)
-        assertEquals(15.0, seekBar.value)
-        assertEquals(0.15f, seekBar.playedFraction, 0.001f)
-        assertEquals(0.0, seekBar.bufferedValue)
-        assertEquals(0.0f, seekBar.bufferedFraction, 0.001f)
-        assertEquals("0%", seekBar.internalPreloadSegment().style.getWidth()?.toCssString())
+        expect(seekBar is StyledSlider).toBe(true)
+        expect(seekBar is Composite).toBe(true)
+        expect((seekBar as Any) is AbstractContainer).toBe(false)
+        expect(seekBar.htmlTag).toEqual("genericui:seekbar")
+        expect(seekBar.hasClass("seek-bar")).toBe(true)
+        expect(seekBar.hasClass("styled-slider")).toBe(true)
+        expect(seekBar.mediaCompositeChildren().last() === seekBar.internalPreloadSegment()).toBe(true)
+        expect(seekBar.min).toEqual(0.0)
+        expect(seekBar.max).toEqual(100.0)
+        expect(seekBar.step).toEqual(0.5)
+        expect(seekBar.value).toEqual(15.0)
+        expect(kotlin.math.abs((seekBar.playedFraction) - (0.15f)) <= (0.001f)).toBe(true)
+        expect(seekBar.bufferedValue).toEqual(0.0)
+        expect(kotlin.math.abs((seekBar.bufferedFraction) - (0.0f)) <= (0.001f)).toBe(true)
+        expect(seekBar.internalPreloadSegment().style.width).toEqual(CssLength.percent(0f))
 
         seekBar.bufferedValue = 60.0
-        assertEquals(60.0, seekBar.bufferedValue)
-        assertEquals(listOf(0.0 to 60.0), seekBar.bufferedRanges)
-        assertEquals(0.60f, seekBar.bufferedFraction, 0.001f)
-        assertEquals("60%", seekBar.internalPreloadSegment().style.getWidth()?.toCssString())
+        expect(seekBar.bufferedValue).toEqual(60.0)
+        expect(seekBar.bufferedRanges).toEqual(listOf(0.0 to 60.0))
+        expect(kotlin.math.abs((seekBar.bufferedFraction) - (0.60f)) <= (0.001f)).toBe(true)
+        expect(seekBar.internalPreloadSegment().style.width).toEqual(CssLength.percent(60f))
 
         seekBar.bufferedRanges = listOf(0.0 to 30.0, 40.0 to 80.0)
-        assertEquals(80.0, seekBar.bufferedValue)
-        assertEquals(0.80f, seekBar.bufferedFraction, 0.001f)
-        assertEquals("80%", seekBar.internalPreloadSegment().style.getWidth()?.toCssString())
+        expect(seekBar.bufferedValue).toEqual(80.0)
+        expect(kotlin.math.abs((seekBar.bufferedFraction) - (0.80f)) <= (0.001f)).toBe(true)
+        expect(seekBar.internalPreloadSegment().style.width).toEqual(CssLength.percent(80f))
 
         // Zero static/theme inline style overrides on SeekBar
-        assertTrue(seekBar.style.isEmpty())
-        assertTrue(seekBar.mediaTrackButton().style.isEmpty())
-        assertFalse(seekBar.mediaProgressSegment().style.hasProperty(CssProperty.BACKGROUND_COLOR))
-        assertFalse(seekBar.internalPreloadSegment().style.hasProperty(CssProperty.BACKGROUND_COLOR))
-        assertEquals("15%", seekBar.mediaProgressSegment().style.getWidth()?.toCssString())
-        assertEquals("15%", seekBar.mediaKnobButton().style.getLeft()?.toCssString())
+        expect(seekBar.style.isEmpty()).toBe(true)
+        expect(seekBar.mediaTrackButton().style.isEmpty()).toBe(true)
+        expect(seekBar.mediaProgressSegment().style.hasProperty(CssProperty.BACKGROUND_COLOR)).toBe(false)
+        expect(seekBar.internalPreloadSegment().style.hasProperty(CssProperty.BACKGROUND_COLOR)).toBe(false)
+        expect(seekBar.mediaProgressSegment().style.width).toEqual(CssLength.percent(15f))
+        expect(seekBar.mediaKnobButton().style.left).toEqual(CssLength.percent(15f))
 
         // Bidirectional binding with VideoPlayer
         player.setSource("https://example.com/episode.mp4", seekOffsetSeconds = 20.0, durationOverrideSeconds = 200.0)
         player.updateBufferedRanges(listOf(0.0 to 90.0))
-        assertEquals(90.0, player.bufferedEndSeconds)
+        expect(player.bufferedEndSeconds).toEqual(90.0)
 
         val binding = seekBar.bindTo(player)
-        assertEquals(200.0, seekBar.max)
-        assertEquals(20.0, seekBar.value)
-        assertEquals(90.0, seekBar.bufferedValue)
-        assertEquals(0.10f, seekBar.playedFraction, 0.001f)
-        assertEquals(0.45f, seekBar.bufferedFraction, 0.001f)
-        assertEquals("45%", seekBar.internalPreloadSegment().style.getWidth()?.toCssString())
+        expect(seekBar.max).toEqual(200.0)
+        expect(seekBar.value).toEqual(20.0)
+        expect(seekBar.bufferedValue).toEqual(90.0)
+        expect(kotlin.math.abs((seekBar.playedFraction) - (0.10f)) <= (0.001f)).toBe(true)
+        expect(kotlin.math.abs((seekBar.bufferedFraction) - (0.45f)) <= (0.001f)).toBe(true)
+        expect(seekBar.internalPreloadSegment().style.width).toEqual(CssLength.percent(45f))
 
         player.seekTo(50.0)
-        assertEquals(50.0, seekBar.value)
-        assertEquals(0.25f, seekBar.playedFraction, 0.001f)
+        expect(seekBar.value).toEqual(50.0)
+        expect(kotlin.math.abs((seekBar.playedFraction) - (0.25f)) <= (0.001f)).toBe(true)
 
         seekBar.value = 110.0
-        assertEquals(110.0, player.currentTimeSeconds)
+        expect(player.currentTimeSeconds).toEqual(110.0)
 
         // SeekBar applies MediaExtension structural z-index ordering (track=1 < preload=2 < progress=3 < knob=4)
         // and inherits StyledSlider theme colors (no hardcoded background-color overriding StyledSlider's theme).
         val mediaCssForSeek = MediaExtension.defaultStyleSheet()
         seekBar.applyStyleSheet(mediaCssForSeek)
-        assertEquals(1, seekBar.mediaTrackButton().computedStyle?.zIndex)
-        assertEquals(2, seekBar.internalPreloadSegment().computedStyle?.zIndex)
-        assertEquals(3, seekBar.mediaProgressSegment().computedStyle?.zIndex)
-        assertEquals(4, seekBar.mediaKnobButton().computedStyle?.zIndex)
+        expect(seekBar.mediaTrackButton().computedStyle?.zIndex).toEqual(1)
+        expect(seekBar.internalPreloadSegment().computedStyle?.zIndex).toEqual(2)
+        expect(seekBar.mediaProgressSegment().computedStyle?.zIndex).toEqual(3)
+        expect(seekBar.mediaKnobButton().computedStyle?.zIndex).toEqual(4)
 
         binding.dispose()
+
     }
 
-    @Test
-    fun testExpandingVolumeSliderAnimationAndDimensions() {
+
+    it("testExpandingVolumeSliderAnimationAndDimensions") {
+
         val vol = ExpandingVolumeSlider(value = 100.0, muted = false, expandedSliderWidthPx = 92)
-        assertIs<Composite>(vol)
-        assertFalse((vol as Any) is AbstractContainer)
+        expect(vol is Composite).toBe(true)
+        expect((vol as Any) is AbstractContainer).toBe(false)
         val innerSlider = vol.internalVolumeSlider()
-        assertIs<StyledSlider>(innerSlider)
-        assertFalse((innerSlider as Any) is SeekBar)
-        assertTrue(vol.style.isEmpty())
-        assertTrue(vol.internalMuteButton().style.isEmpty())
+        expect(innerSlider is StyledSlider).toBe(true)
+        expect((innerSlider as Any) is SeekBar).toBe(false)
+        expect(vol.style.isEmpty()).toBe(true)
+        expect(vol.internalMuteButton().style.isEmpty()).toBe(true)
 
         val mediaCss = MediaExtension.defaultStyleSheet()
         vol.applyStyleSheet(mediaCss)
 
-        assertFalse(vol.isExpanded)
-        assertEquals(0f, vol.expansionProgress, 0.001f)
-        assertEquals(0, vol.currentSliderWidthPx)
-        assertEquals("0px", innerSlider.computedStyle?.width)
-        assertEquals(0f, innerSlider.computedStyle?.opacity)
-        assertEquals("hidden", innerSlider.computedStyle?.overflow)
-        assertEquals(false, innerSlider.computedStyle?.pointerEventsEnabled)
-        assertTrue(mediaCss.keyframes.containsKey("volumeSliderExpand"))
-        assertFalse(mediaCss.keyframes.containsKey("volumeSliderCollapse"))
-        assertTrue(innerSlider.computedStyle?.transition?.contains("width") == true)
-        assertTrue(innerSlider.computedStyle?.animations.isNullOrEmpty() && innerSlider.computedStyle?.animation.isNullOrBlank())
+        expect(vol.isExpanded).toBe(false)
+        expect(kotlin.math.abs((vol.expansionProgress) - (0f)) <= (0.001f)).toBe(true)
+        expect(vol.currentSliderWidthPx).toEqual(0)
+        expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(0))
+        expect(innerSlider.computedStyle?.opacity).toEqual(0f)
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.HIDDEN)
+        expect(innerSlider.computedStyle?.pointerEventsEnabled).toEqual(false)
+        expect(mediaCss.keyframes.containsKey("volumeSliderExpand")).toBe(true)
+        expect(mediaCss.keyframes.containsKey("volumeSliderCollapse")).toBe(false)
+        expect(innerSlider.computedStyle?.transitions?.any { it.property == CssTransitionProperty.Property(CssProperty.WIDTH) } == true).toBe(true)
+        expect(innerSlider.computedStyle?.animations.isNullOrEmpty()).toBe(true)
 
         // Immediate non-animated expand/collapse check via semantic class + stylesheet cascade
         vol.setExpanded(true, animate = false)
-        assertTrue(vol.isExpanded)
-        assertTrue(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS))
-        assertEquals(1f, vol.expansionProgress, 0.001f)
-        assertEquals(92, vol.currentSliderWidthPx)
-        assertEquals("92px", innerSlider.computedStyle?.width)
-        assertEquals(1f, innerSlider.computedStyle?.opacity)
-        assertEquals("visible", innerSlider.computedStyle?.overflow)
-        assertEquals(true, innerSlider.computedStyle?.pointerEventsEnabled)
-        assertTrue(
-            innerSlider.computedStyle?.animations?.any { it.name == "volumeSliderExpand" } == true ||
-                innerSlider.computedStyle?.animation?.contains("volumeSliderExpand") == true
-        )
-        assertEquals("92", vol.getAttribute("data-animated-slider-width-px"))
+        expect(vol.isExpanded).toBe(true)
+        expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(true)
+        expect(kotlin.math.abs((vol.expansionProgress) - (1f)) <= (0.001f)).toBe(true)
+        expect(vol.currentSliderWidthPx).toEqual(92)
+        expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(92))
+        expect(innerSlider.computedStyle?.opacity).toEqual(1f)
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.VISIBLE)
+        expect(innerSlider.computedStyle?.pointerEventsEnabled).toEqual(true)
+        expect(innerSlider.computedStyle?.animations?.any { it.name == "volumeSliderExpand" } == true).toBe(true)
+        expect(vol.getAttribute("data-animated-slider-width-px")).toEqual("92")
 
         vol.setExpanded(false, animate = false)
-        assertFalse(vol.isExpanded)
-        assertFalse(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS))
-        assertEquals(0f, vol.expansionProgress, 0.001f)
-        assertEquals(0, vol.currentSliderWidthPx)
-        assertEquals("0px", innerSlider.computedStyle?.width)
-        assertEquals(0f, innerSlider.computedStyle?.opacity)
-        assertEquals("hidden", innerSlider.computedStyle?.overflow)
-        assertTrue(innerSlider.computedStyle?.transition?.contains("width") == true)
+        expect(vol.isExpanded).toBe(false)
+        expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
+        expect(kotlin.math.abs((vol.expansionProgress) - (0f)) <= (0.001f)).toBe(true)
+        expect(vol.currentSliderWidthPx).toEqual(0)
+        expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(0))
+        expect(innerSlider.computedStyle?.opacity).toEqual(0f)
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.HIDDEN)
+        expect(innerSlider.computedStyle?.transitions?.any { it.property == CssTransitionProperty.Property(CssProperty.WIDTH) } == true).toBe(true)
 
         // alwaysExpanded clears overflow clipping on inner slider
         vol.alwaysExpanded = true
-        assertEquals("visible", innerSlider.computedStyle?.overflow)
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.VISIBLE)
         vol.alwaysExpanded = false
-        assertEquals("hidden", innerSlider.computedStyle?.overflow)
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.HIDDEN)
 
         // Pure CSS :hover interaction expands without toggling EXPANDED_CLASS and collapses cleanly via transition
         vol.dispatchPointerEnter()
-        assertTrue(vol.isHovered)
-        assertTrue(vol.isExpanded)
-        assertFalse(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS))
-        assertEquals("92px", innerSlider.computedStyle?.width)
-        assertEquals("visible", innerSlider.computedStyle?.overflow)
-        assertTrue(
-            innerSlider.computedStyle?.animations?.any { it.name == "volumeSliderExpand" } == true ||
-                innerSlider.computedStyle?.animation?.contains("volumeSliderExpand") == true
-        )
+        expect(vol.isHovered).toBe(true)
+        expect(vol.isExpanded).toBe(true)
+        expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
+        expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(92))
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.VISIBLE)
+        expect(innerSlider.computedStyle?.animations?.any { it.name == "volumeSliderExpand" } == true).toBe(true)
         vol.dispatchPointerLeave()
-        assertFalse(vol.isHovered)
-        assertFalse(vol.isExpanded)
-        assertFalse(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS))
-        assertEquals("0px", innerSlider.computedStyle?.width)
-        assertEquals("hidden", innerSlider.computedStyle?.overflow)
-        assertTrue(innerSlider.computedStyle?.transition?.contains("width") == true)
+        expect(vol.isHovered).toBe(false)
+        expect(vol.isExpanded).toBe(false)
+        expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
+        expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(0))
+        expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.HIDDEN)
+        expect(innerSlider.computedStyle?.transitions?.any { it.property == CssTransitionProperty.Property(CssProperty.WIDTH) } == true).toBe(true)
 
         vol.beginScrub()
-        assertTrue(vol.isScrubbing)
-        assertTrue(vol.isExpanded)
-        assertTrue(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS))
+        expect(vol.isScrubbing).toBe(true)
+        expect(vol.isExpanded).toBe(true)
+        expect(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS)).toBe(true)
         vol.endScrub()
-        assertFalse(vol.isScrubbing)
-        assertFalse(vol.isExpanded)
-        assertFalse(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS))
+        expect(vol.isScrubbing).toBe(false)
+        expect(vol.isExpanded).toBe(false)
+        expect(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS)).toBe(false)
         vol.dispose()
+
     }
 
-    @Test
-    fun testSeekBarAestheticSkinningOptInAndBaselineAttributes() {
+
+    it("testSeekBarAestheticSkinningOptInAndBaselineAttributes") {
+
         val seekBar = SeekBar(value = 25.0, min = 0.0, max = 100.0)
-        assertTrue(seekBar.acceptsAestheticSkinComponentStyles)
-        assertTrue(seekBar.style.isEmpty())
-        assertNull(seekBar.getAttribute("data-surface-contrast"))
-        assertNull(seekBar.getAttribute("data-track-color"))
-        assertNull(seekBar.getAttribute("data-buffered-color"))
-        assertEquals(25.0, seekBar.getAttribute("data-value")?.toDoubleOrNull() ?: -1.0, 0.001)
-        assertEquals(0.25, seekBar.getAttribute("data-played-fraction")?.toDoubleOrNull() ?: -1.0, 0.001)
-        assertEquals(0.0, seekBar.getAttribute("data-buffered-fraction")?.toDoubleOrNull() ?: -1.0, 0.001)
+        expect(seekBar.acceptsAestheticSkinComponentStyles).toBe(true)
+        expect(seekBar.style.isEmpty()).toBe(true)
+        expect(seekBar.getAttribute("data-surface-contrast")).toBeNull()
+        expect(seekBar.getAttribute("data-track-color")).toBeNull()
+        expect(seekBar.getAttribute("data-buffered-color")).toBeNull()
+        expect(kotlin.math.abs((seekBar.getAttribute("data-value")?.toDoubleOrNull() ?: -1.0) - (25.0)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((seekBar.getAttribute("data-played-fraction")?.toDoubleOrNull() ?: -1.0) - (0.25)) <= (0.001)).toBe(true)
+        expect(kotlin.math.abs((seekBar.getAttribute("data-buffered-fraction")?.toDoubleOrNull() ?: -1.0) - (0.0)) <= (0.001)).toBe(true)
+
     }
 }

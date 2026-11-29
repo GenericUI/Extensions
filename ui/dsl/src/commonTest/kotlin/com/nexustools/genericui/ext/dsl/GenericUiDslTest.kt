@@ -97,53 +97,106 @@ import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssLength
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class GenericUiDslTest {
+private class SampleCharModel(
+    var characterName: String = "Alden",
+    var alignment: String = "LN",
+    var level: Int = 1
+) : MvcModel()
+private class SampleCharView(model: SampleCharModel) : MvcView<SampleCharModel>(model, "sample-mvc-view") {
+    var onLevelUpClicked: (() -> Unit)? = null
 
-    private class SampleCharModel(
-        var characterName: String = "Alden",
-        var alignment: String = "LN",
-        var level: Int = 1
-    ) : MvcModel()
-
-    private class SampleCharView(model: SampleCharModel) : MvcView<SampleCharModel>(model, "sample-mvc-view") {
-        var onLevelUpClicked: (() -> Unit)? = null
-
-        override fun Container.render() {
-            div(classes = "header-section", id = "char-header") {
-                h1("${model.characterName} (Lv. ${model.level})", classes = "title")
-                p("Alignment: ${model.alignment}", classes = "subtitle")
-            }
-            columnLayout(classes = "controls-row") {
-                column(span = 6) {
-                    button("Level Up", type = BootstrapType.SUCCESS, onClick = { onLevelUpClicked?.invoke() })
-                }
+    override fun Container.render() {
+        div(classes = "header-section", id = "char-header") {
+            h1("${model.characterName} (Lv. ${model.level})", classes = "title")
+            p("Alignment: ${model.alignment}", classes = "subtitle")
+        }
+        columnLayout(classes = "controls-row") {
+            column(span = 6) {
+                button("Level Up", type = BootstrapType.SUCCESS, onClick = { onLevelUpClicked?.invoke() })
             }
         }
     }
-
-    private class SampleCharController(
-        model: SampleCharModel,
-        view: SampleCharView
-    ) : MvcController<SampleCharModel, SampleCharView>(model, view) {
-        override fun onAttach() {
-            view.onLevelUpClicked = {
-                updateModel {
-                    level += 1
-                }
+}
+private class SampleCharController(
+    model: SampleCharModel,
+    view: SampleCharView
+) : MvcController<SampleCharModel, SampleCharView>(model, view) {
+    override fun onAttach() {
+        view.onLevelUpClicked = {
+            updateModel {
+                level += 1
             }
         }
     }
+}
+private class DslLabelModeFactory(
+    override val backendTarget: BackendTarget
+) : NativeFactory {
+    override val backendName: String = "dsl-label-mode-${backendTarget.name.lowercase()}"
+    private fun unsupported(): Nothing = throw UnsupportedOperationException("Headless DSL label test factory")
+    override fun createApplication(): ApplicationNativeImpl<*> = unsupported()
+    override fun createWindow(): WindowNativeImpl<*> = unsupported()
+    override fun createMenuBar(): MenuBarNativeImpl<*> = unsupported()
+    override fun createMenu(): MenuNativeImpl<*> = unsupported()
+    override fun createMenuItem(checkable: Boolean, radio: Boolean): MenuItemNativeImpl<*> = unsupported()
+    override fun createContextMenu(): ContextMenuNativeImpl<*> = unsupported()
+    override fun createDockWorkspace(): DockWorkspaceNativeImpl<*> = unsupported()
+    override fun createDockArea(): DockAreaNativeImpl<*> = unsupported()
+    override fun createDockGroup(): DockGroupNativeImpl<*> = unsupported()
+    override fun createDockPanel(): DockPanelNativeImpl<*> = unsupported()
+    override fun createDockWindow(): DockWindowNativeImpl<*> = unsupported()
+    override fun createToolPalette(): ToolPaletteNativeImpl<*> = unsupported()
+    override fun createContainer(classPrefix: String): ContainerNativeImpl<*> = unsupported()
+    override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> = unsupported()
+    override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> = unsupported()
+    override fun createBookContainer(): BookContainerNativeImpl<*> = unsupported()
+    override fun createScrollView(): ScrollViewNativeImpl<*> = unsupported()
+    override fun createDivider(): DividerNativeImpl<*> = unsupported()
+    override fun createText(tagName: String, classPrefix: String): TextNativeImpl<*> = unsupported()
+    override fun createMarkdownView(): MarkdownViewNativeImpl<*> = unsupported()
+    override fun createImage(): ImageNativeImpl<*> = unsupported()
+    override fun createTable(): TableNativeImpl<*> = unsupported()
+    override fun createButton(classPrefix: String): ButtonNativeImpl<*> = unsupported()
+    override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> = unsupported()
+    override fun createDropdown(): DropdownNativeImpl<*> = unsupported()
+    override fun createTextInput(multiline: Boolean): TextInputNativeImpl<*> = unsupported()
+    override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> = unsupported()
+    override fun createSelect(): SelectNativeImpl<*> = unsupported()
+    override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> = unsupported()
+    override fun createRangeSlider(): RangeSliderNativeImpl<*> = unsupported()
+    override fun createTab(closable: Boolean): TabNativeImpl<*> = unsupported()
+    override fun createTabContainer(): TabContainerNativeImpl<*> = unsupported()
+    override fun createNavbar(): NavbarNativeImpl<*> = unsupported()
+    override fun createBottomNavigationBar(): BottomNavigationBarNativeImpl<*> = unsupported()
+    override fun createProgressBar(): ProgressBarNativeImpl<*> = unsupported()
+    override fun createSpinner(): SpinnerNativeImpl<*> = unsupported()
+    override fun createPopover(): PopoverNativeImpl<*> = unsupported()
+    override fun createDialogWindow(): DialogWindowNativeImpl<*> = unsupported()
+    override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = unsupported()
+    override fun createStandardDialogs(): StandardDialogsNativeImpl = unsupported()
+    override fun createLazyList(): LazyListNativeImpl<*> = unsupported()
+    override fun createLazyGrid(): LazyGridNativeImpl<*> = unsupported()
+    override fun createTreeView(): TreeViewNativeImpl<*> = unsupported()
+    override fun createPermissionManager(): PermissionManagerNativeImpl = unsupported()
+    override fun createSystemTray(): SystemTrayNativeImpl = unsupported()
+    override fun createNotificationManager(): NotificationManagerNativeImpl = unsupported()
+    override fun createNetworkMonitor(): NetworkMonitorNativeImpl = object : NetworkMonitorNativeImpl {
+        override var isDisposed: Boolean = false
+        override fun dispose() { isDisposed = true }
+        override fun isOnline(): Boolean = true
+        override fun setOnConnectivityChanged(listener: ((Boolean) -> Unit)?) {}
+    }
+}
 
-    @Test
-    fun testKotlinxHtmlStyleInPlaceBuilderAndMvcFlow() {
+@JestSuite
+val genericUiDslSuite: JestSuiteNode = jestSuite("GenericUiDslTest") {
+
+    it("testKotlinxHtmlStyleInPlaceBuilderAndMvcFlow") {
+
         var clickedCount = 0
         var selectedAlignment = "LN"
 
@@ -188,36 +241,36 @@ class GenericUiDslTest {
             }
         }
 
-        assertIs<Div>(root)
-        assertEquals("div", root.htmlTag)
-        assertEquals("main-page", root.id)
-        assertEquals(4, root.children.size)
+        expect(root is Div).toBe(true)
+        expect(root.htmlTag).toEqual("div")
+        expect(root.id).toEqual("main-page")
+        expect(root.children.size).toEqual(4)
 
         val heading = root.children[0] as Heading
-        assertIs<H1>(heading)
-        assertEquals("h1", heading.htmlTag)
-        assertEquals("Create Your Character", heading.text)
-        assertEquals(1, heading.level)
+        expect(heading is H1).toBe(true)
+        expect(heading.htmlTag).toEqual("h1")
+        expect(heading.text).toEqual("Create Your Character")
+        expect(heading.level).toEqual(1)
 
         val paragraph = root.children[1] as Text
-        assertIs<P>(paragraph)
-        assertEquals("p", paragraph.htmlTag)
-        assertEquals("Select your character's alignment and attributes.", paragraph.text)
+        expect(paragraph is P).toBe(true)
+        expect(paragraph.htmlTag).toEqual("p")
+        expect(paragraph.text).toEqual("Select your character's alignment and attributes.")
 
         val row = root.children[2] as ColumnContainer
-        assertEquals(2, row.children.size)
+        expect(row.children.size).toEqual(2)
         val leftCol = row.children[0] as Column
         val select = leftCol.children[1] as Select
-        assertEquals(3, select.options.size)
-        assertEquals("LN", select.selectedValue)
+        expect(select.options.size).toEqual(3)
+        expect(select.selectedValue).toEqual("LN")
 
         val rightCol = row.children[1] as Column
         val btn = rightCol.children[0] as Button
-        assertEquals("button", btn.htmlTag)
-        assertEquals("Continue", btn.text)
+        expect(btn.htmlTag).toEqual("button")
+        expect(btn.text).toEqual("Continue")
         btn.onClick?.invoke()
-        assertEquals(1, clickedCount)
-        assertTrue(selectedAlignment == "LN")
+        expect(clickedCount).toEqual(1)
+        expect(selectedAlignment == "LN").toBe(true)
 
         // Verify MVC (Model-View-Controller) lifecycle and automatic view re-render
         val model = SampleCharModel()
@@ -227,17 +280,19 @@ class GenericUiDslTest {
 
         val initialHeader = view.children[0] as Container
         val initialTitle = initialHeader.children[0] as Heading
-        assertEquals("Alden (Lv. 1)", initialTitle.text)
+        expect(initialTitle.text).toEqual("Alden (Lv. 1)")
 
         view.onLevelUpClicked?.invoke()
-        assertEquals(2, model.level)
+        expect(model.level).toEqual(2)
         val updatedHeader = view.children[0] as Container
         val updatedTitle = updatedHeader.children[0] as Heading
-        assertEquals("Alden (Lv. 2)", updatedTitle.text)
+        expect(updatedTitle.text).toEqual("Alden (Lv. 2)")
+
     }
 
-    @Test
-    fun testHtmlCompatAndMdiDslBuilders() {
+
+    it("testHtmlCompatAndMdiDslBuilders") {
+
         val root = buildDiv {
             header {
                 h2("Workspace")
@@ -259,29 +314,28 @@ class GenericUiDslTest {
             }
         }
 
-        val header = assertIs<Header>(root.children[0])
-        assertIs<H2>(header.children[0])
-        assertIs<Span>(header.children[1])
-
-        val ul = assertIs<Ul>(root.children[1])
-        assertIs<Li>(ul.children[0])
-
-        val ol = assertIs<Ol>(root.children[2])
-        assertIs<Li>(ol.children[0])
-
+        val header = (root.children[0]).also { expect(it is Header).toBe(true) } as Header
+        expect(header.children[0] is H2).toBe(true)
+        expect(header.children[1] is Span).toBe(true)
+        val ul = (root.children[1]).also { expect(it is Ul).toBe(true) } as Ul
+        expect(ul.children[0] is Li).toBe(true)
+        val ol = (root.children[2]).also { expect(it is Ol).toBe(true) } as Ol
+        expect(ol.children[0] is Li).toBe(true)
         val mdi = root.children[3] as com.nexustools.genericui.component.shell.MdiContainer
-        assertEquals("genericui:mdicontainer", mdi.htmlTag)
-        assertEquals(1, mdi.windows.size)
-        assertEquals("genericui:mdiwindow", mdi.windows[0].htmlTag)
-        assertEquals("Document 1", mdi.windows[0].title)
+        expect(mdi.htmlTag).toEqual("genericui:mdicontainer")
+        expect(mdi.windows.size).toEqual(1)
+        expect(mdi.windows[0].htmlTag).toEqual("genericui:mdiwindow")
+        expect(mdi.windows[0].title).toEqual("Document 1")
 
         val gridTree = root.children[4] as com.nexustools.genericui.component.lazy.LazyGridTree<*>
-        assertEquals("genericui:lazygridtree", gridTree.htmlTag)
-        assertEquals("inspector-tree", gridTree.id)
+        expect(gridTree.htmlTag).toEqual("genericui:lazygridtree")
+        expect(gridTree.id).toEqual("inspector-tree")
+
     }
 
-    @Test
-    fun testDslComponentStyleAndBootstrapIntegration() {
+
+    it("testDslComponentStyleAndBootstrapIntegration") {
+
         val root = buildDiv(classes = "user-root") {
             bootstrap {
                 display = DisplayMode.FLEX
@@ -309,31 +363,33 @@ class GenericUiDslTest {
             }
         }
 
-        assertEquals(setOf("user-root"), root.getClasses())
-        assertFalse(root.hasClass("d-flex"))
-        assertFalse(root.hasClass("p-3"))
-        assertFalse(root.hasClass("w-100"))
-        assertEquals(DisplayMode.FLEX, root.getBootstrap().display)
-        assertEquals(SpacingScale.S3, root.getBootstrap().padding)
-        assertEquals(BootstrapWidth.W_100, root.getBootstrap().width)
-        assertEquals(RgbaColor.fromHex("#0f172a"), root.getStyle().backgroundColor)
-        assertEquals(640f, root.getStyle().width?.value)
+        expect(root.getClasses()).toEqual(setOf("user-root"))
+        expect(root.hasClass("d-flex")).toBe(false)
+        expect(root.hasClass("p-3")).toBe(false)
+        expect(root.hasClass("w-100")).toBe(false)
+        expect(root.bootstrap.display).toEqual(DisplayMode.FLEX)
+        expect(root.bootstrap.padding).toEqual(SpacingScale.S3)
+        expect(root.bootstrap.width).toEqual(BootstrapWidth.W_100)
+        expect(root.style.backgroundColor).toEqual(RgbaColor.fromHex("#0f172a"))
+        expect(root.style.width?.value).toEqual(640f)
 
-        val btn = assertIs<Button>(root.children[0])
-        assertEquals(setOf("apply-action"), btn.getClasses())
-        assertFalse(btn.hasClass("btn-outline-danger"))
-        assertFalse(btn.hasClass("btn-lg"))
-        assertFalse(btn.hasClass("w-50"))
-        assertEquals(BootstrapType.DANGER, btn.getBootstrap().type)
-        assertEquals(BootstrapSize.LG, btn.getBootstrap().size)
-        assertTrue(btn.getBootstrap().outline)
-        assertEquals(BootstrapWidth.W_50, btn.getBootstrap().width)
-        assertEquals(CssCursor.POINTER, btn.getStyle().cursor)
-        assertEquals(RgbaColor.fromHex("#38bdf8"), btn.getStyle().accentColor)
+        val btn = (root.children[0]).also { expect(it is Button).toBe(true) } as Button
+        expect(btn.getClasses()).toEqual(setOf("apply-action"))
+        expect(btn.hasClass("btn-outline-danger")).toBe(false)
+        expect(btn.hasClass("btn-lg")).toBe(false)
+        expect(btn.hasClass("w-50")).toBe(false)
+        expect(btn.bootstrap.type).toEqual(BootstrapType.DANGER)
+        expect(btn.bootstrap.size).toEqual(BootstrapSize.LG)
+        expect(btn.bootstrap.outline).toBe(true)
+        expect(btn.bootstrap.width).toEqual(BootstrapWidth.W_50)
+        expect(btn.style.cursor).toEqual(CssCursor.POINTER)
+        expect(btn.style.accentColor).toEqual(RgbaColor.fromHex("#38bdf8"))
+
     }
 
-    @Test
-    fun testBootstrapTypeParityAcrossNonControlAndControlDslBuilders() {
+
+    it("testBootstrapTypeParityAcrossNonControlAndControlDslBuilders") {
+
         val root = buildDiv {
             dropdownButton("Actions", id = "dd-btn")
             progressBar(progress = 0.65f, label = "Loading 65%", id = "pb")
@@ -353,110 +409,51 @@ class GenericUiDslTest {
             well(type = BootstrapType.LIGHT)
         }
 
-        val dd = assertIs<DropdownButton>(root.children[0])
-        assertEquals("Actions", dd.label)
+        val dd = (root.children[0]).also { expect(it is DropdownButton).toBe(true) } as DropdownButton
+        expect(dd.label).toEqual("Actions")
 
-        val pb = assertIs<ProgressBar>(root.children[1])
-        assertEquals(0.65f, pb.progress)
-        assertEquals("Loading 65%", pb.label)
+        val pb = (root.children[1]).also { expect(it is ProgressBar).toBe(true) } as ProgressBar
+        expect(pb.progress).toEqual(0.65f)
+        expect(pb.label).toEqual("Loading 65%")
 
-        val spin = assertIs<Spinner>(root.children[2])
-        assertTrue(spin.growStyle)
-        assertEquals("Syncing...", spin.label)
+        val spin = (root.children[2]).also { expect(it is Spinner).toBe(true) } as Spinner
+        expect(spin.growStyle).toBe(true)
+        expect(spin.label).toEqual("Syncing...")
 
-        val alertComp = assertIs<Alert>(root.children[3])
-        assertEquals(BootstrapType.SUCCESS, alertComp.type)
+        val alertComp = (root.children[3]).also { expect(it is Alert).toBe(true) } as Alert
+        expect(alertComp.bootstrap.type).toEqual(BootstrapType.SUCCESS)
 
-        val badgeComp = assertIs<Badge>(root.children[4])
-        assertEquals(BootstrapType.INFO, badgeComp.type)
-        assertEquals("New", badgeComp.text)
+        val badgeComp = (root.children[4]).also { expect(it is Badge).toBe(true) } as Badge
+        expect(badgeComp.bootstrap.type).toEqual(BootstrapType.INFO)
+        expect(badgeComp.text).toEqual("New")
 
-        val cardComp = assertIs<Card>(root.children[5])
-        assertEquals(BootstrapType.PRIMARY, cardComp.type)
+        val cardComp = (root.children[5]).also { expect(it is Card).toBe(true) } as Card
+        expect(cardComp.bootstrap.type).toEqual(BootstrapType.PRIMARY)
 
-        val bannerComp = assertIs<Banner>(root.children[6])
-        assertEquals(BootstrapType.WARNING, bannerComp.type)
+        val bannerComp = (root.children[6]).also { expect(it is Banner).toBe(true) } as Banner
+        expect(bannerComp.bootstrap.type).toEqual(BootstrapType.WARNING)
 
-        val toastComp = assertIs<Toast>(root.children[7])
-        assertEquals(BootstrapType.SUCCESS, toastComp.type)
-        assertEquals(2500L, toastComp.autoHideDurationMs)
+        val toastComp = (root.children[7]).also { expect(it is Toast).toBe(true) } as Toast
+        expect(toastComp.bootstrap.type).toEqual(BootstrapType.SUCCESS)
+        expect(toastComp.autoHideDurationMs).toEqual(2500L)
 
-        val listGroupComp = assertIs<ListGroup>(root.children[8])
-        assertEquals(BootstrapType.SECONDARY, listGroupComp.type)
-        val itemComp = assertIs<ListGroupItem>(listGroupComp.children[0])
-        assertEquals(BootstrapType.INFO, itemComp.type)
-        assertTrue(itemComp.isActive)
+        val listGroupComp = (root.children[8]).also { expect(it is ListGroup).toBe(true) } as ListGroup
+        expect(listGroupComp.bootstrap.type).toEqual(BootstrapType.SECONDARY)
+        val itemComp = (listGroupComp.children[0]).also { expect(it is ListGroupItem).toBe(true) } as ListGroupItem
+        expect(itemComp.bootstrap.type).toEqual(BootstrapType.INFO)
+        expect(itemComp.isActive).toBe(true)
 
-        val jumboComp = assertIs<Jumbotron>(root.children[9])
-        assertEquals(BootstrapType.DARK, jumboComp.type)
+        val jumboComp = (root.children[9]).also { expect(it is Jumbotron).toBe(true) } as Jumbotron
+        expect(jumboComp.bootstrap.type).toEqual(BootstrapType.DARK)
 
-        val wellComp = assertIs<Well>(root.children[10])
-        assertEquals(BootstrapType.LIGHT, wellComp.type)
+        val wellComp = (root.children[10]).also { expect(it is Well).toBe(true) } as Well
+        expect(wellComp.bootstrap.type).toEqual(BootstrapType.LIGHT)
+
     }
 
-    private class DslLabelModeFactory(
-        override val backendTarget: BackendTarget
-    ) : NativeFactory {
-        override val backendName: String = "dsl-label-mode-${backendTarget.name.lowercase()}"
-        override fun supportsTcp(): Boolean = true
-        override fun supportsUdp(): Boolean = true
-        private fun unsupported(): Nothing = throw UnsupportedOperationException("Headless DSL label test factory")
-        override fun createApplication(): ApplicationNativeImpl<*> = unsupported()
-        override fun createWindow(): WindowNativeImpl<*> = unsupported()
-        override fun createMenuBar(): MenuBarNativeImpl<*> = unsupported()
-        override fun createMenu(): MenuNativeImpl<*> = unsupported()
-        override fun createMenuItem(checkable: Boolean, radio: Boolean): MenuItemNativeImpl<*> = unsupported()
-        override fun createContextMenu(): ContextMenuNativeImpl<*> = unsupported()
-        override fun createDockWorkspace(): DockWorkspaceNativeImpl<*> = unsupported()
-        override fun createDockArea(): DockAreaNativeImpl<*> = unsupported()
-        override fun createDockGroup(): DockGroupNativeImpl<*> = unsupported()
-        override fun createDockPanel(): DockPanelNativeImpl<*> = unsupported()
-        override fun createDockWindow(): DockWindowNativeImpl<*> = unsupported()
-        override fun createToolPalette(): ToolPaletteNativeImpl<*> = unsupported()
-        override fun createContainer(classPrefix: String): ContainerNativeImpl<*> = unsupported()
-        override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> = unsupported()
-        override fun createStyledComponent(classPrefix: String, tagName: String): StyledComponentNativeImpl<*> = unsupported()
-        override fun createBookContainer(): BookContainerNativeImpl<*> = unsupported()
-        override fun createScrollView(): ScrollViewNativeImpl<*> = unsupported()
-        override fun createDivider(): DividerNativeImpl<*> = unsupported()
-        override fun createText(tagName: String, classPrefix: String): TextNativeImpl<*> = unsupported()
-        override fun createMarkdownView(): MarkdownViewNativeImpl<*> = unsupported()
-        override fun createImage(): ImageNativeImpl<*> = unsupported()
-        override fun createTable(): TableNativeImpl<*> = unsupported()
-        override fun createButton(classPrefix: String): ButtonNativeImpl<*> = unsupported()
-        override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> = unsupported()
-        override fun createDropdown(): DropdownNativeImpl<*> = unsupported()
-        override fun createTextInput(multiline: Boolean): TextInputNativeImpl<*> = unsupported()
-        override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> = unsupported()
-        override fun createSelect(): SelectNativeImpl<*> = unsupported()
-        override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> = unsupported()
-        override fun createRangeSlider(): RangeSliderNativeImpl<*> = unsupported()
-        override fun createTab(closable: Boolean): TabNativeImpl<*> = unsupported()
-        override fun createTabContainer(): TabContainerNativeImpl<*> = unsupported()
-        override fun createNavbar(): NavbarNativeImpl<*> = unsupported()
-        override fun createBottomNavigationBar(): BottomNavigationBarNativeImpl<*> = unsupported()
-        override fun createProgressBar(): ProgressBarNativeImpl<*> = unsupported()
-        override fun createSpinner(): SpinnerNativeImpl<*> = unsupported()
-        override fun createPopover(): PopoverNativeImpl<*> = unsupported()
-        override fun createDialogWindow(): DialogWindowNativeImpl<*> = unsupported()
-        override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl = unsupported()
-        override fun createStandardDialogs(): StandardDialogsNativeImpl = unsupported()
-        override fun createLazyList(): LazyListNativeImpl<*> = unsupported()
-        override fun createLazyGrid(): LazyGridNativeImpl<*> = unsupported()
-        override fun createTreeView(): TreeViewNativeImpl<*> = unsupported()
-        override fun createPermissionManager(): PermissionManagerNativeImpl = unsupported()
-        override fun createSystemTray(): SystemTrayNativeImpl = unsupported()
-        override fun createNotificationManager(): NotificationManagerNativeImpl = unsupported()
-        override fun createNetworkMonitor(): NetworkMonitorNativeImpl = object : NetworkMonitorNativeImpl {
-            override var isDisposed: Boolean = false
-            override fun dispose() { isDisposed = true }
-            override fun isOnline(): Boolean = true
-            override fun setOnConnectivityChanged(listener: ((Boolean) -> Unit)?) {}
-        }
-    }
 
-    @Test
-    fun testStyledFormBuildersAndLabelTargetDslParameter() {
+    it("testStyledFormBuildersAndLabelTargetDslParameter") {
+
         val prevFactory = GenericUI.activeFactory
         try {
             GenericUI.activeFactory = DslLabelModeFactory(BackendTarget.Windows)
@@ -477,14 +474,14 @@ class GenericUiDslTest {
 
             val root = buildDiv {
                 styledBtnRef = styledButton("Run Action", onClick = { styledBtnClicks++ }) {
-                    backgroundColor = RgbaColor(12, 24, 36)
+                    style.backgroundColor = RgbaColor(12, 24, 36)
                 }
                 fieldRef = styledTextField(
                     value = "alpha",
                     placeholder = "Token",
                     onValueChanged = { fieldChangedTo = it }
                 ) {
-                    focusBorderColor = RgbaColor(80, 140, 255)
+                    style.borderColor = RgbaColor(80, 140, 255)
                 }
                 areaRef = styledTextArea(
                     value = "line1",
@@ -492,7 +489,7 @@ class GenericUiDslTest {
                     rows = 5,
                     onValueChanged = { areaChangedTo = it }
                 ) {
-                    borderRadiusPx = 6f
+                    style.borderRadius = CssCornerRadii.px(6f)
                 }
                 sliderRef = slider(value = 25.0, min = 0.0, max = 100.0, step = 5.0, onValueChanged = { sliderChangedTo = it })
                 styledSliderRef = styledSlider(min = 0.0, max = 1.0, value = 0.4, step = 0.1, onValueChanged = { styledSliderChangedTo = it })
@@ -502,50 +499,50 @@ class GenericUiDslTest {
                 styledSliderLabel = label("Intensity", target = styledSliderRef)
             }
 
-            assertEquals(8, root.children.size)
-            assertEquals("Run Action", styledBtnRef.text)
-            assertEquals(RgbaColor(12, 24, 36), styledBtnRef.backgroundColor)
+            expect(root.children.size).toEqual(8)
+            expect(styledBtnRef.text).toEqual("Run Action")
+            expect(styledBtnRef.style.backgroundColor).toEqual(RgbaColor(12, 24, 36))
             styledBtnRef.triggerClick()
-            assertEquals(1, styledBtnClicks)
+            expect(styledBtnClicks).toEqual(1)
 
-            assertEquals("alpha", fieldRef.value)
-            assertEquals("Token", fieldRef.placeholder)
+            expect(fieldRef.value).toEqual("alpha")
+            expect(fieldRef.placeholder).toEqual("Token")
             fieldRef.value = "beta"
             fieldRef.onValueChanged?.invoke("beta")
-            assertEquals("beta", fieldChangedTo)
+            expect(fieldChangedTo).toEqual("beta")
 
-            assertEquals(5, areaRef.rows)
+            expect(areaRef.rows).toEqual(5)
             areaRef.value = "line2"
             areaRef.onValueChanged?.invoke("line2")
-            assertEquals("line2", areaChangedTo)
+            expect(areaChangedTo).toEqual("line2")
 
-            assertEquals(25.0, sliderRef.value)
+            expect(sliderRef.value).toEqual(25.0)
             sliderRef.dispatchUserValueChange(40.0)
-            assertEquals(40.0, sliderChangedTo)
+            expect(sliderChangedTo).toEqual(40.0)
 
-            assertEquals(0.4, styledSliderRef.value, 0.001)
+            expect(kotlin.math.abs((styledSliderRef.value) - (0.4)) <= (0.001)).toBe(true)
             styledSliderRef.value = 0.7
             styledSliderRef.onValueChanged?.invoke(0.7)
-            assertEquals(0.7, styledSliderChangedTo, 0.001)
+            expect(kotlin.math.abs((styledSliderChangedTo) - (0.7)) <= (0.001)).toBe(true)
 
             // Non-Web label(target = ...) focuses targets on click without setting HTML "for"
-            assertSame(fieldRef, fieldLabel.target)
-            assertNull(fieldLabel.getAttribute("for"))
+            expect(fieldLabel.target === fieldRef).toBe(true)
+            expect(fieldLabel.getAttribute("for")).toBeNull()
             fieldRef.isFocused = false
             fieldLabel.triggerClick()
-            assertTrue(fieldRef.isFocused)
+            expect(fieldRef.isFocused).toBe(true)
 
-            assertSame(areaRef, areaLabel.target)
-            assertNull(areaLabel.getAttribute("for"))
+            expect(areaLabel.target === areaRef).toBe(true)
+            expect(areaLabel.getAttribute("for")).toBeNull()
             areaRef.isFocused = false
             areaLabel.triggerClick()
-            assertTrue(areaRef.isFocused)
+            expect(areaRef.isFocused).toBe(true)
 
-            assertSame(styledSliderRef, styledSliderLabel.target)
-            assertNull(styledSliderLabel.getAttribute("for"))
+            expect(styledSliderLabel.target === styledSliderRef).toBe(true)
+            expect(styledSliderLabel.getAttribute("for")).toBeNull()
             styledSliderRef.isFocused = false
             styledSliderLabel.triggerClick()
-            assertTrue(styledSliderRef.isFocused)
+            expect(styledSliderRef.isFocused).toBe(true)
 
             // Web backend: label(target = ...) assigns DOM id & HTML "for"
             GenericUI.activeFactory = DslLabelModeFactory(BackendTarget.Web)
@@ -555,16 +552,17 @@ class GenericUiDslTest {
                 label("Plain", target = plainField)
                 label("Styled", target = styledInput)
             }
-            val plainCtrl = assertIs<TextField>(webRoot.children[0])
-            val styledCtrl = assertIs<StyledTextField>(webRoot.children[1])
-            val webPlainLbl = assertIs<Label>(webRoot.children[2])
-            val webStyledLbl = assertIs<Label>(webRoot.children[3])
-            assertFalse(plainCtrl.id.isNullOrBlank())
-            assertFalse(styledCtrl.id.isNullOrBlank())
-            assertEquals(plainCtrl.id, webPlainLbl.getAttribute("for"))
-            assertEquals(styledCtrl.id, webStyledLbl.getAttribute("for"))
+            val plainCtrl = (webRoot.children[0]).also { expect(it is TextField).toBe(true) } as TextField
+            val styledCtrl = (webRoot.children[1]).also { expect(it is StyledTextField).toBe(true) } as StyledTextField
+            val webPlainLbl = (webRoot.children[2]).also { expect(it is Label).toBe(true) } as Label
+            val webStyledLbl = (webRoot.children[3]).also { expect(it is Label).toBe(true) } as Label
+            expect(plainCtrl.id.isNullOrBlank()).toBe(false)
+            expect(styledCtrl.id.isNullOrBlank()).toBe(false)
+            expect(webPlainLbl.getAttribute("for")).toEqual(plainCtrl.id)
+            expect(webStyledLbl.getAttribute("for")).toEqual(styledCtrl.id)
         } finally {
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

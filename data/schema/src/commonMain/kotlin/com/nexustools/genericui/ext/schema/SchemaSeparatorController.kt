@@ -19,13 +19,13 @@ internal class SchemaSeparatorController(
     override val key: String = spec.key
 
     override val labelComponent: Label? = if (initialLabel.isNotBlank()) {
-        Label(initialLabel).apply { textColorType = BootstrapType.SECONDARY }
+        Label(initialLabel).apply { bootstrap.textColorType = BootstrapType.SECONDARY }
     } else {
         null
     }
 
     override val labelHeaderContainer: HStack = HStack(SpacingScale.S2).apply {
-        alignItems = AlignItems.CENTER
+        bootstrap.alignItems = AlignItems.CENTER
         labelComponent?.let { addChild(it) }
         if (spec.showLine) {
             addChild(Divider(), weight = 1f)
@@ -37,7 +37,7 @@ internal class SchemaSeparatorController(
     override val descriptionLabel: Text? = spec.description?.let { desc ->
         Text(desc).apply {
             addClass("form-text")
-            textColorType = BootstrapType.SECONDARY
+            bootstrap.textColorType = BootstrapType.SECONDARY
         }
     }
 

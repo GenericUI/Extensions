@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidMultiplatformLibrary)
+    id("com.nexustools.knode.jest")
 }
 
 kotlin {
@@ -49,7 +50,7 @@ kotlin {
             api(project(":common"))
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
+            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
         }
     }
 }

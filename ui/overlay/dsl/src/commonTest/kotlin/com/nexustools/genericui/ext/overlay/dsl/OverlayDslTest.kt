@@ -9,17 +9,15 @@ import com.nexustools.genericui.ext.overlay.OverlayHostBox
 import com.nexustools.genericui.ext.overlay.OverlayState
 import com.nexustools.genericui.ext.overlay.OverlayWindowTitleBarConfig
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class OverlayDslTest {
+@JestSuite
+val overlayDslSuite: JestSuiteNode = jestSuite("OverlayDslTest") {
 
-    @Test
-    fun testPureOverlayAndOverlayHostBoxDslBuilders() {
+    it("testPureOverlayAndOverlayHostBoxDslBuilders") {
+
         val target = Container("gui-target")
         val fillChild = Container("gui-fill-layer")
         val floatChild = Container("gui-float-layer")
@@ -39,13 +37,13 @@ class OverlayDslTest {
         }
 
         standaloneOverlay.applyStyleSheet(OverlayExtension.defaultStyleSheet())
-        assertEquals("Overlay Title", standaloneOverlay.state.title)
-        assertEquals("#38bdf8", standaloneOverlay.themeColorHex)
-        assertEquals(RgbaColor.TRANSPARENT, standaloneOverlay.computedStyle?.backgroundColor)
-        assertEquals(2, standaloneOverlay.elements.size)
-        assertEquals(LayerSizingMode.FILL, standaloneOverlay.getLayerConstraint(fillChild)?.sizingMode)
-        assertEquals(LayerSizingMode.FLOAT, standaloneOverlay.getLayerConstraint(floatChild)?.sizingMode)
-        assertEquals(LayerAlignment.TOP_END, standaloneOverlay.getLayerConstraint(floatChild)?.alignment)
+        expect(standaloneOverlay.state.title).toEqual("Overlay Title")
+        expect(standaloneOverlay.themeColorHex).toEqual("#38bdf8")
+        expect(standaloneOverlay.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
+        expect(standaloneOverlay.elements.size).toEqual(2)
+        expect(standaloneOverlay.getLayerConstraint(fillChild)?.sizingMode).toEqual(LayerSizingMode.FILL)
+        expect(standaloneOverlay.getLayerConstraint(floatChild)?.sizingMode).toEqual(LayerSizingMode.FLOAT)
+        expect(standaloneOverlay.getLayerConstraint(floatChild)?.alignment).toEqual(LayerAlignment.TOP_END)
 
         val root = Container("root")
         val emptyHost = root.overlayHostBox(
@@ -61,13 +59,13 @@ class OverlayDslTest {
         val inlineOverlay = root.overlay(id = "inlineOverlay")
         inlineOverlay.applyStyleSheet(OverlayExtension.defaultStyleSheet())
 
-        assertEquals(3, root.children.size)
-        assertNull(emptyHost.overlay)
-        assertSame(target, emptyHost.targetComponent)
-        assertSame(standaloneOverlay, boundHost.overlay)
-        assertEquals("#38bdf8", boundHost.themeColorHex)
-        assertTrue(inlineOverlay.elements.isEmpty())
-        assertEquals(RgbaColor.TRANSPARENT, inlineOverlay.computedStyle?.backgroundColor)
+        expect(root.children.size).toEqual(3)
+        expect(emptyHost.overlay).toBeNull()
+        expect(emptyHost.targetComponent === target).toBe(true)
+        expect(boundHost.overlay === standaloneOverlay).toBe(true)
+        expect(boundHost.themeColorHex).toEqual("#38bdf8")
+        expect(inlineOverlay.elements.isEmpty()).toBe(true)
+        expect(inlineOverlay.computedStyle?.backgroundColor).toEqual(RgbaColor.TRANSPARENT)
 
         boundHost.dispose()
         emptyHost.dispose()
@@ -83,14 +81,15 @@ class OverlayDslTest {
             ),
             id = "titleBarHost"
         )
-        assertTrue(titleBarHost.windowTitleBarEnabled)
-        assertTrue(titleBarHost.windowTitleBar.config.enabled)
-        assertEquals(36, titleBarHost.windowTitleBarConfig.heightPx)
-        assertEquals("DSL Window Title", titleBarHost.windowTitleBarConfig.title)
-        assertTrue(titleBarHost.overlayRoot.children.firstOrNull() != null)
+        expect(titleBarHost.windowTitleBarEnabled).toBe(true)
+        expect(titleBarHost.windowTitleBar.config.enabled).toBe(true)
+        expect(titleBarHost.windowTitleBarConfig.heightPx).toEqual(36)
+        expect(titleBarHost.windowTitleBarConfig.title).toEqual("DSL Window Title")
+        expect(titleBarHost.overlayRoot.children.firstOrNull() != null).toBe(true)
         val titledOverlay = root.overlay(windowTitleBarEnabled = true, id = "titledOverlay")
-        assertTrue(titledOverlay.windowTitleBarEnabled)
+        expect(titledOverlay.windowTitleBarEnabled).toBe(true)
         titleBarHost.dispose()
         titledOverlay.dispose()
+
     }
 }

@@ -4,15 +4,14 @@ import com.nexustools.genericui.ext.canvas3d.Canvas3DRegistry
 import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class Box3DDslTest {
+@JestSuite
+val box3DDslSuite: JestSuiteNode = jestSuite("Box3DDslTest") {
+    beforeEach {
 
-    @BeforeTest
-    fun setUp() {
         Canvas3DRegistry.overrideSupportForTesting(
             GpuBackendType.OPENGL_ES,
             GpuBackendSupport(
@@ -29,15 +28,18 @@ class Box3DDslTest {
                 softwareAvailable = true
             )
         )
+
     }
 
-    @AfterTest
-    fun tearDown() {
+    afterEach {
+
         Canvas3DRegistry.resetForTesting()
+
     }
 
-    @Test
-    fun testBox3DDsl() {
+
+    it("testBox3DDsl") {
+
         val w = world3D {
             staticRigidBody(x = 0f, y = -2f, z = 0f) {
                 boxCollider(hx = 10f, hy = 0.5f, hz = 10f, density = 0f)
@@ -46,11 +48,12 @@ class Box3DDslTest {
                 sphereCollider(radius = 0.5f, density = 1f)
             }
         }
-        assertEquals(2, w.bodies.size)
+        expect(w.bodies.size).toEqual(2)
 
         val root = buildDiv {
             box3dDebugCanvas(world = w, width = 800, height = 600, id = "b3d-canvas")
         }
-        assertEquals(1, root.children.size)
+        expect(root.children.size).toEqual(1)
+
     }
 }

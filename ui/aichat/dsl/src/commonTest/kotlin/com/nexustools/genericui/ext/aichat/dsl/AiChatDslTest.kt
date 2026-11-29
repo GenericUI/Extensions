@@ -13,17 +13,15 @@ import com.nexustools.genericui.ext.dsl.RgbaColor
 import com.nexustools.genericui.ext.dsl.buildDiv
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class AiChatDslTest {
+@JestSuite
+val aiChatDslSuite: JestSuiteNode = jestSuite("AiChatDslTest") {
 
-    @Test
-    fun testAiChatDslBuildersAndConfigScope() {
+    it("testAiChatDslBuildersAndConfigScope") {
+
         var providerSettingsOpened = false
         var toolsInspectorOpened = false
         var conversationCleared = false
@@ -91,76 +89,79 @@ class AiChatDslTest {
             )
         }
 
-        assertEquals(4, root.children.size)
+        expect(root.children.size).toEqual(4)
 
         val chat = root.children[0] as com.nexustools.genericui.ext.aichat.AiChatContainer
-        assertEquals("studio-ai-chat", chat.id)
-        assertTrue(chat.hasClass("custom-chat"))
-        assertEquals(BorderRadiusStyle.LARGE, chat.getBootstrap().getBorderRadius())
-        assertEquals(ShadowElevation.SMALL, chat.getBootstrap().getShadow())
-        assertFalse(chat.hasClass("rounded-3"))
-        assertEquals(RgbaColor(20, 30, 45, 1.0), chat.getStyle().getBackgroundColor())
-        assertEquals(AiBackendType.ANTHROPIC, chat.session.config.backendType)
-        assertEquals("claude-3-7-sonnet-latest", chat.session.config.model)
-        assertEquals("You are an AI Studio assistant.", chat.session.config.systemPrompt)
-        assertEquals(ReasoningEffort.HIGH, chat.session.config.reasoningConfig.effort)
-        assertEquals(1, chat.getQuickPromptChips().size)
-        assertTrue(chat.session.toolExecutor.hasTool("create_vector_shape"))
+        expect(chat.id).toEqual("studio-ai-chat")
+        expect(chat.hasClass("custom-chat")).toBe(true)
+        expect(chat.bootstrap.borderRadius).toEqual(BorderRadiusStyle.LARGE)
+        expect(chat.bootstrap.shadow).toEqual(ShadowElevation.SMALL)
+        expect(chat.hasClass("rounded-3")).toBe(false)
+        expect(chat.style.backgroundColor).toEqual(RgbaColor(20, 30, 45, 1.0))
+        expect(chat.session.config.backendType).toEqual(AiBackendType.ANTHROPIC)
+        expect(chat.session.config.model).toEqual("claude-3-7-sonnet-latest")
+        expect(chat.session.config.systemPrompt).toEqual("You are an AI Studio assistant.")
+        expect(chat.session.config.reasoningConfig.effort).toEqual(ReasoningEffort.HIGH)
+        expect(chat.getQuickPromptChips().size).toEqual(1)
+        expect(chat.session.toolExecutor.hasTool("create_vector_shape")).toBe(true)
 
         chat.providerSettingsButton.onClick?.invoke()
-        assertTrue(providerSettingsOpened)
+        expect(providerSettingsOpened).toBe(true)
 
         chat.toolsCatalogButton.onClick?.invoke()
-        assertTrue(toolsInspectorOpened)
+        expect(toolsInspectorOpened).toBe(true)
 
         chat.clearChatButton.onClick?.invoke()
-        assertTrue(conversationCleared)
+        expect(conversationCleared).toBe(true)
+
     }
 
-    @Test
-    fun testBindHeaderActionsToTitleBarSinglePlacement() {
+
+    it("testBindHeaderActionsToTitleBarSinglePlacement") {
+
         val chat = AiChatContainer()
         val titleBar = TitleBar()
 
         // Initially buttons are in headerToolbar in the body
-        assertEquals(3, chat.headerToolbar.children.size)
-        assertTrue(chat.headerToolbar.isVisible)
-        assertFalse(chat.providerConfigButton.mountedInTitleBar)
-        assertFalse(chat.mcpToolsButton.mountedInTitleBar)
-        assertFalse(chat.clearHistoryButton.mountedInTitleBar)
+        expect(chat.headerToolbar.children.size).toEqual(3)
+        expect(chat.headerToolbar.isVisible).toBe(true)
+        expect(chat.providerConfigButton.mountedInTitleBar).toBe(false)
+        expect(chat.mcpToolsButton.mountedInTitleBar).toBe(false)
+        expect(chat.clearHistoryButton.mountedInTitleBar).toBe(false)
 
         // Bind to TitleBar when capabilities support embedding components
         val bound = chat.bindHeaderActionsToTitleBar(titleBar, TitleCapabilities())
-        assertTrue(bound)
-        assertTrue(chat.areHeaderActionsInTitleBar)
-        assertSame(titleBar, chat.boundHeaderTitleBar)
-        assertEquals(0, chat.headerToolbar.children.size)
-        assertFalse(chat.headerToolbar.isVisible)
-        assertEquals(3, titleBar.trailingComponents.size)
-        assertTrue(chat.providerConfigButton.mountedInTitleBar)
-        assertTrue(chat.mcpToolsButton.mountedInTitleBar)
-        assertTrue(chat.clearHistoryButton.mountedInTitleBar)
+        expect(bound).toBe(true)
+        expect(chat.areHeaderActionsInTitleBar).toBe(true)
+        expect(chat.boundHeaderTitleBar === titleBar).toBe(true)
+        expect(chat.headerToolbar.children.size).toEqual(0)
+        expect(chat.headerToolbar.isVisible).toBe(false)
+        expect(titleBar.trailingComponents.size).toEqual(3)
+        expect(chat.providerConfigButton.mountedInTitleBar).toBe(true)
+        expect(chat.mcpToolsButton.mountedInTitleBar).toBe(true)
+        expect(chat.clearHistoryButton.mountedInTitleBar).toBe(true)
 
         // When capabilities do not support embedding, buttons return to headerToolbar
         val reboundUnsupported = chat.bindHeaderActionsToTitleBar(titleBar, TitleCapabilities.UNSUPPORTED)
-        assertFalse(reboundUnsupported)
-        assertFalse(chat.areHeaderActionsInTitleBar)
-        assertNull(chat.boundHeaderTitleBar)
-        assertEquals(0, titleBar.trailingComponents.size)
-        assertEquals(3, chat.headerToolbar.children.size)
-        assertTrue(chat.headerToolbar.isVisible)
-        assertFalse(chat.providerConfigButton.mountedInTitleBar)
-        assertFalse(chat.mcpToolsButton.mountedInTitleBar)
-        assertFalse(chat.clearHistoryButton.mountedInTitleBar)
+        expect(reboundUnsupported).toBe(false)
+        expect(chat.areHeaderActionsInTitleBar).toBe(false)
+        expect(chat.boundHeaderTitleBar).toBeNull()
+        expect(titleBar.trailingComponents.size).toEqual(0)
+        expect(chat.headerToolbar.children.size).toEqual(3)
+        expect(chat.headerToolbar.isVisible).toBe(true)
+        expect(chat.providerConfigButton.mountedInTitleBar).toBe(false)
+        expect(chat.mcpToolsButton.mountedInTitleBar).toBe(false)
+        expect(chat.clearHistoryButton.mountedInTitleBar).toBe(false)
 
         // Re-bind and then unbind with no-arg unbindHeaderActionsFromTitleBar()
-        assertTrue(chat.bindHeaderActionsToTitleBar(titleBar, TitleCapabilities()))
-        assertTrue(chat.providerConfigButton.mountedInTitleBar)
+        expect(chat.bindHeaderActionsToTitleBar(titleBar, TitleCapabilities())).toBe(true)
+        expect(chat.providerConfigButton.mountedInTitleBar).toBe(true)
         chat.unbindHeaderActionsFromTitleBar()
-        assertFalse(chat.areHeaderActionsInTitleBar)
-        assertEquals(0, titleBar.trailingComponents.size)
-        assertEquals(3, chat.headerToolbar.children.size)
-        assertTrue(chat.headerToolbar.isVisible)
-        assertFalse(chat.providerConfigButton.mountedInTitleBar)
+        expect(chat.areHeaderActionsInTitleBar).toBe(false)
+        expect(titleBar.trailingComponents.size).toEqual(0)
+        expect(chat.headerToolbar.children.size).toEqual(3)
+        expect(chat.headerToolbar.isVisible).toBe(true)
+        expect(chat.providerConfigButton.mountedInTitleBar).toBe(false)
+
     }
 }

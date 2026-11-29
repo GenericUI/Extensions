@@ -223,14 +223,16 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         )
     )
     private val vlcjComponent: CallbackMediaPlayerComponent? = vlcjFactory?.let { factory ->
-        runCatching {
+        try {
             MediaPlayerSpecs.callbackMediaPlayerSpec()
                 .withFactory(factory)
                 .withBufferFormatCallback(bufferFormatCallback)
                 .withRenderCallback(renderCallback)
                 .withVideoSurfaceComponent(swingVideoSurfaceComponent)
                 .callbackMediaPlayer()
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private val vlcjPlayer: MediaPlayer?
@@ -358,9 +360,9 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         lastAppliedAudioOutputModule = nextModule
         lastAppliedAudioDeviceId = nextDeviceId
         val deinterlace = config.deinterlaceMode.vlcMode?.let { mode ->
-            runCatching { DeinterlaceMode.deinterlaceMode(mode) }.getOrNull()
+            try { DeinterlaceMode.deinterlaceMode(mode) } catch (_: Throwable) { null }
         }
-        runCatching { player.video().setDeinterlace(deinterlace) }
+        try { player.video().setDeinterlace(deinterlace) } catch (_: Throwable) {}
     }
 
     private fun ensureHeadlessFallbackPlayer(): MediaHeadlessBufferPlayer {
@@ -410,8 +412,8 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         if (attachedAnalyzer == null || useHeadlessFallbackForCurrentSource) return null
         analyzerTapPlayer?.let { return it }
         val factory = vlcjFactory ?: return null
-        val mp = runCatching { factory.mediaPlayers().newMediaPlayer() }.getOrNull() ?: return null
-        runCatching {
+        val mp = try { factory.mediaPlayers().newMediaPlayer() } catch (_: Throwable) { null } ?: return null
+        try {
             mp.audio().callback("S16N", 44100, 2, object : AudioCallbackAdapter() {
                 override fun play(mediaPlayer: MediaPlayer, samples: Pointer, sampleCount: Int, pts: Long) {
                     val analyzer = attachedAnalyzer ?: return
@@ -428,6 +430,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                     }
                 }
             })
+        } catch (_: Throwable) {
         }
         analyzerTapPlayer = mp
         return mp
@@ -441,7 +444,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         } else {
             arrayOf(":no-video")
         }
-        runCatching { tapPlayer.media().prepare(url, *options) }
+        try { tapPlayer.media().prepare(url, *options) } catch (_: Throwable) {}
         analyzerLoadedUrl = url
     }
 
@@ -457,8 +460,8 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             (vlcjPlayer == null || url.startsWith("data:", ignoreCase = true))
 
         if (useHeadlessFallbackForCurrentSource) {
-            runCatching { vlcjPlayer?.controls()?.stop() }
-            runCatching { analyzerTapPlayer?.controls()?.stop() }
+            try { vlcjPlayer?.controls()?.stop() } catch (_: Throwable) {}
+            try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
             ensureHeadlessFallbackPlayer().setSource(url, seekOffsetSeconds, durationOverrideSeconds)
             updateBufferedHorizon(currentSecFallback)
             return
@@ -500,7 +503,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             if (analyzerLoadedUrl != currentSourceUrl || analyzerTapPlayer == null) {
                 syncAnalyzerTapMedia(currentSourceUrl, currentSecFallback)
             }
-            runCatching { analyzerTapPlayer?.controls()?.play() }
+            try { analyzerTapPlayer?.controls()?.play() } catch (_: Throwable) {}
         }
         syncWakeLockState()
         playingStateChangedListener?.invoke(true)
@@ -514,7 +517,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             return
         }
         vlcjPlayer?.controls()?.setPause(true)
-        runCatching { analyzerTapPlayer?.controls()?.setPause(true) }
+        try { analyzerTapPlayer?.controls()?.setPause(true) } catch (_: Throwable) {}
         syncWakeLockState()
         playingStateChangedListener?.invoke(false)
     }
@@ -528,7 +531,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             return
         }
         vlcjPlayer?.controls()?.stop()
-        runCatching { analyzerTapPlayer?.controls()?.stop() }
+        try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
         syncWakeLockState()
         playingStateChangedListener?.invoke(false)
         timeUpdateListener?.invoke(0.0)
@@ -543,7 +546,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         currentSecFallback = clamped
         val targetMs = (clamped * 1000.0).toLong()
         vlcjPlayer?.controls()?.setTime(targetMs)
-        runCatching { analyzerTapPlayer?.controls()?.setTime(targetMs) }
+        try { analyzerTapPlayer?.controls()?.setTime(targetMs) } catch (_: Throwable) {}
         timeUpdateListener?.invoke(clamped)
         updateBufferedHorizon(clamped)
     }
@@ -579,7 +582,10 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             return
         }
         vlcjPlayer?.controls()?.setRate(speedVal)
-        runCatching { analyzerTapPlayer?.controls()?.setRate(speedVal) }
+        try {
+            analyzerTapPlayer?.controls()?.setRate(speedVal)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun getPlaybackSpeed(): Float =
@@ -733,10 +739,16 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             if (analyzer != null && currentSourceUrl.isNotBlank()) {
                 syncAnalyzerTapMedia(currentSourceUrl, getCurrentTimeSeconds())
                 if (isPlaying()) {
-                    runCatching { analyzerTapPlayer?.controls()?.play() }
+                    try {
+                        analyzerTapPlayer?.controls()?.play()
+                    } catch (_: Throwable) {
+                    }
                 }
             } else if (analyzer == null) {
-                runCatching { analyzerTapPlayer?.controls()?.stop() }
+                try {
+                    analyzerTapPlayer?.controls()?.stop()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -841,7 +853,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             return headlessFallbackPlayer?.getNaturalVideoWidth() ?: 0
         }
         if (naturalVideoWidthCached <= 0) {
-            val dim = runCatching { vlcjPlayer?.video()?.videoDimension() }.getOrNull()
+            val dim = try { vlcjPlayer?.video()?.videoDimension() } catch (_: Throwable) { null }
             if (dim != null && dim.width > 0 && dim.height > 0) {
                 naturalVideoWidthCached = dim.width
                 naturalVideoHeightCached = dim.height
@@ -855,7 +867,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             return headlessFallbackPlayer?.getNaturalVideoHeight() ?: 0
         }
         if (naturalVideoHeightCached <= 0) {
-            val dim = runCatching { vlcjPlayer?.video()?.videoDimension() }.getOrNull()
+            val dim = try { vlcjPlayer?.video()?.videoDimension() } catch (_: Throwable) { null }
             if (dim != null && dim.width > 0 && dim.height > 0) {
                 naturalVideoWidthCached = dim.width
                 naturalVideoHeightCached = dim.height
@@ -886,11 +898,11 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         MediaScreenWakeController.releaseToken(screenWakeToken)
         headlessFallbackPlayer?.dispose()
         headlessFallbackPlayer = null
-        runCatching { analyzerTapPlayer?.controls()?.stop() }
-        runCatching { analyzerTapPlayer?.release() }
+        try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
+        try { analyzerTapPlayer?.release() } catch (_: Throwable) {}
         analyzerTapPlayer = null
-        runCatching { vlcjComponent?.release() }
-        runCatching { vlcjFactory?.release() }
+        try { vlcjComponent?.release() } catch (_: Throwable) {}
+        try { vlcjFactory?.release() } catch (_: Throwable) {}
         super.dispose()
     }
 }
