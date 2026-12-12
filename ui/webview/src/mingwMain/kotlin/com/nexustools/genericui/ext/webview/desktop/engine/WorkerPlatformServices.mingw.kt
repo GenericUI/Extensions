@@ -10,7 +10,6 @@ import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UiTimerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import com.nexustools.genericui.resources.ResourceResolverNativeImpl
-import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
 import com.nexustools.genericui.windows.WindowsAnimationNativeImpl
 import com.nexustools.genericui.windows.WindowsCacheDirectoryImpl
@@ -29,7 +28,7 @@ actual object WorkerPlatformServices {
     actual val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     actual fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
-        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+        WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
     }
 
     actual fun createImageCodec(): ImageCodecNativeImpl? = WindowsWicImageCodecNativeImpl()
@@ -41,8 +40,8 @@ actual object WorkerPlatformServices {
     actual fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         WindowsDatabaseNativeImpl(databaseName = databaseName, filePath = filePath ?: "$databaseName.db", version = version)
     actual fun createResourceResolver(): ResourceResolverNativeImpl = WindowsResourceResolverImpl()
-    actual fun createWebSocket(): KNodeWebSocketNativeAdapter = KNodeWebSocketNativeAdapter()
     actual fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl = WindowsUiThreadDispatcherNativeImpl()
     actual fun createUiTimerScheduler(): UiTimerNativeImpl = WindowsUiTimerNativeImpl()
     actual fun createAnimationScheduler(): AnimationNativeImpl = WindowsAnimationNativeImpl()
+    actual fun startLoadWatchdog(timeoutMs: Long, onTimeout: (stackSummary: String) -> Unit): () -> Unit = {}
 }

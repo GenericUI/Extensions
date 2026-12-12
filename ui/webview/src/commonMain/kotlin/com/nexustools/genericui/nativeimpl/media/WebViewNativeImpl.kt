@@ -1,6 +1,8 @@
 package com.nexustools.genericui.nativeimpl.media
 
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.ext.webview.WebViewCapability
+import kotlin.reflect.KClass
 
 /**
  * Low-level native bridge contract used by the `:extensions:webview` extension ([com.nexustools.genericui.ext.webview.WebView]).
@@ -40,13 +42,13 @@ interface WebViewNativeImpl<out W> : NativeImpl<W> {
     fun resizeViewport(width: Int, height: Int) {}
     fun captureViewportRgba(): ByteArray? = null
     fun captureViewportSize(): Pair<Int, Int>? = null
-    fun getWorkerProcessId(): Long? = null
     fun setViewportRedrawListener(listener: (() -> Unit)?) {}
-    suspend fun sendDevToolsCommand(method: String, paramsJson: String = "{}"): String = "{}"
-    fun setDevToolsAttached(attached: Boolean) {}
-    fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {}
-    fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {}
+    fun <T : WebViewCapability> getCapability(capabilityClass: KClass<T>): T? = null
     fun setOnInspectNodeRequested(listener: ((nodeId: Int, x: Float, y: Float) -> Unit)?) {}
     fun setOnWebViewContextMenuRequested(listener: ((target: com.nexustools.genericui.ext.webview.WebViewContextMenuTarget) -> Unit)?) {}
     fun requestContextMenuHitTest(x: Float, y: Float): com.nexustools.genericui.ext.webview.WebViewContextMenuTarget? = null
+    fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {}
+    fun addUserScript(script: String) {}
+    fun clearUserScripts() {}
+    suspend fun clearHttpCache() {}
 }

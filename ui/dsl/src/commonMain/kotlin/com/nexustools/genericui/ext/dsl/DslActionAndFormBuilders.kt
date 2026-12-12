@@ -43,7 +43,7 @@ fun RgbaColor(r: Int, g: Int, b: Int, a: Int): RgbaColor =
  * In-place `<button>` [Button] builder matching `kotlinx.html`'s `button`.
  * Supports text-only buttons, icon + text buttons, and icon-only buttons (`text = ""` with [icon]).
  */
-inline fun AbstractContainer.button(
+fun AbstractContainer.button(
     text: String = "",
     icon: String? = null,
     tooltipText: String? = null,
@@ -52,7 +52,7 @@ inline fun AbstractContainer.button(
     outline: Boolean = false,
     classes: String? = null,
     id: String? = null,
-    noinline onClick: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     block: (@GenericUiDslMarker Button).() -> Unit = {}
 ): Button = mountDslComponent(
     this,
@@ -72,7 +72,7 @@ inline fun AbstractContainer.button(
 /**
  * In-place [StyledButton] builder supporting full base/hover/focus/active/disabled visuals.
  */
-inline fun AbstractContainer.styledButton(
+fun AbstractContainer.styledButton(
     text: String = "",
     icon: String? = null,
     tooltipText: String? = null,
@@ -81,7 +81,7 @@ inline fun AbstractContainer.styledButton(
     outline: Boolean = false,
     classes: String? = null,
     id: String? = null,
-    noinline onClick: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     block: (@GenericUiDslMarker StyledButton).() -> Unit = {}
 ): StyledButton = mountDslComponent(
     this,
@@ -101,14 +101,14 @@ inline fun AbstractContainer.styledButton(
 /**
  * In-place [IconButton] builder.
  */
-inline fun AbstractContainer.iconButton(
+fun AbstractContainer.iconButton(
     icon: String,
     tooltipText: String? = null,
     type: BootstrapType = BootstrapType.SECONDARY,
     size: BootstrapSize = BootstrapSize.SM,
     classes: String? = null,
     id: String? = null,
-    noinline onClick: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     block: (@GenericUiDslMarker IconButton).() -> Unit = {}
 ): IconButton = mountDslComponent(
     this,
@@ -125,7 +125,7 @@ inline fun AbstractContainer.iconButton(
 /**
  * In-place [ButtonGroup] builder.
  */
-inline fun AbstractContainer.buttonGroup(
+fun AbstractContainer.buttonGroup(
     orientation: Orientation = Orientation.HORIZONTAL,
     classes: String? = null,
     id: String? = null,
@@ -135,7 +135,7 @@ inline fun AbstractContainer.buttonGroup(
 /**
  * In-place [DropdownButton] builder.
  */
-inline fun AbstractContainer.dropdownButton(
+fun AbstractContainer.dropdownButton(
     label: String = "",
     classes: String? = null,
     id: String? = null,
@@ -145,12 +145,12 @@ inline fun AbstractContainer.dropdownButton(
 /**
  * In-place `<input type="text">` [TextField] builder.
  */
-inline fun AbstractContainer.textInput(
+fun AbstractContainer.textInput(
     value: String = "",
     placeholder: String = "",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker TextField).() -> Unit = {}
 ): TextField = mountDslComponent(
     this,
@@ -167,12 +167,12 @@ inline fun AbstractContainer.textInput(
 /**
  * Alias for [textInput] (`textField`).
  */
-inline fun AbstractContainer.textField(
+fun AbstractContainer.textField(
     value: String = "",
     placeholder: String = "",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker TextField).() -> Unit = {}
 ): TextField = textInput(
     value = value,
@@ -186,7 +186,7 @@ inline fun AbstractContainer.textField(
 /**
  * In-place [StyledTextField] builder with full base/hover/focus/active/disabled visual state styling.
  */
-inline fun AbstractContainer.styledTextField(
+fun AbstractContainer.styledTextField(
     value: String = "",
     placeholder: String = "",
     multilineMode: Boolean = false,
@@ -194,7 +194,7 @@ inline fun AbstractContainer.styledTextField(
     label: String? = null,
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker StyledTextField).() -> Unit = {}
 ): StyledTextField = mountDslComponent(
     this,
@@ -217,12 +217,12 @@ inline fun AbstractContainer.styledTextField(
 /**
  * Alias for [textInput] (`input` matching `kotlinx.html`'s `input`).
  */
-inline fun AbstractContainer.input(
+fun AbstractContainer.input(
     value: String = "",
     placeholder: String = "",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker TextField).() -> Unit = {}
 ): TextField = textInput(
     value = value,
@@ -236,12 +236,12 @@ inline fun AbstractContainer.input(
 /**
  * In-place `<input type="password">` [PasswordField] builder.
  */
-inline fun AbstractContainer.passwordInput(
+fun AbstractContainer.passwordInput(
     value: String = "",
     placeholder: String = "Password",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker PasswordField).() -> Unit = {}
 ): PasswordField = mountDslComponent(
     this,
@@ -258,12 +258,12 @@ inline fun AbstractContainer.passwordInput(
 /**
  * Alias for [passwordInput].
  */
-inline fun AbstractContainer.passwordField(
+fun AbstractContainer.passwordField(
     value: String = "",
     placeholder: String = "Password",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker PasswordField).() -> Unit = {}
 ): PasswordField = passwordInput(
     value = value,
@@ -277,7 +277,7 @@ inline fun AbstractContainer.passwordField(
 /**
  * In-place `<input type="number">` [NumberField] builder.
  */
-inline fun AbstractContainer.numberInput(
+fun AbstractContainer.numberInput(
     numericValue: Double = 0.0,
     minValue: Double = -Double.MAX_VALUE,
     maxValue: Double = Double.MAX_VALUE,
@@ -296,7 +296,7 @@ inline fun AbstractContainer.numberInput(
 /**
  * Alias for [numberInput].
  */
-inline fun AbstractContainer.numberField(
+fun AbstractContainer.numberField(
     numericValue: Double = 0.0,
     minValue: Double = -Double.MAX_VALUE,
     maxValue: Double = Double.MAX_VALUE,
@@ -317,13 +317,13 @@ inline fun AbstractContainer.numberField(
 /**
  * In-place `<textarea>` [TextArea] builder matching `kotlinx.html`'s `textArea`.
  */
-inline fun AbstractContainer.textArea(
+fun AbstractContainer.textArea(
     value: String = "",
     placeholder: String = "",
     rows: Int = 4,
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker TextArea).() -> Unit = {}
 ): TextArea = mountDslComponent(
     this,
@@ -340,14 +340,14 @@ inline fun AbstractContainer.textArea(
 /**
  * In-place [StyledTextArea] builder with multi-line [rows] and full visual/state styling.
  */
-inline fun AbstractContainer.styledTextArea(
+fun AbstractContainer.styledTextArea(
     value: String = "",
     placeholder: String = "",
     rows: Int = 4,
     label: String? = null,
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker StyledTextArea).() -> Unit = {}
 ): StyledTextArea = mountDslComponent(
     this,
@@ -369,12 +369,12 @@ inline fun AbstractContainer.styledTextArea(
 /**
  * In-place `<input type="search">` [SearchField] builder.
  */
-inline fun AbstractContainer.searchInput(
+fun AbstractContainer.searchInput(
     query: String = "",
     placeholder: String = "Search...",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker SearchField).() -> Unit = {}
 ): SearchField = mountDslComponent(
     this,
@@ -391,12 +391,12 @@ inline fun AbstractContainer.searchInput(
 /**
  * Alias for [searchInput].
  */
-inline fun AbstractContainer.searchField(
+fun AbstractContainer.searchField(
     query: String = "",
     placeholder: String = "Search...",
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((String) -> Unit)? = null,
+    onValueChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker SearchField).() -> Unit = {}
 ): SearchField = searchInput(
     query = query,
@@ -410,12 +410,12 @@ inline fun AbstractContainer.searchField(
 /**
  * In-place `<select>` [Select] builder matching `kotlinx.html`'s `select`.
  */
-inline fun AbstractContainer.select(
+fun AbstractContainer.select(
     options: List<SelectOption> = emptyList(),
     selectedValue: String? = options.firstOrNull()?.value,
     classes: String? = null,
     id: String? = null,
-    noinline onSelectionChanged: ((String) -> Unit)? = null,
+    onSelectionChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker Select).() -> Unit = {}
 ): Select = mountDslComponent(
     this,
@@ -442,12 +442,12 @@ fun Select.option(value: String, label: String = value, selected: Boolean = fals
 /**
  * In-place `<input type="checkbox">` [CheckBox] builder.
  */
-inline fun AbstractContainer.checkBox(
+fun AbstractContainer.checkBox(
     label: String = "",
     checked: Boolean = false,
     classes: String? = null,
     id: String? = null,
-    noinline onCheckedChanged: ((Boolean) -> Unit)? = null,
+    onCheckedChanged: ((Boolean) -> Unit)? = null,
     block: (@GenericUiDslMarker CheckBox).() -> Unit = {}
 ): CheckBox = mountDslComponent(
     this,
@@ -464,12 +464,12 @@ inline fun AbstractContainer.checkBox(
 /**
  * In-place toggle [Switch] builder.
  */
-inline fun AbstractContainer.switch(
+fun AbstractContainer.switch(
     label: String = "",
     checked: Boolean = false,
     classes: String? = null,
     id: String? = null,
-    noinline onCheckedChanged: ((Boolean) -> Unit)? = null,
+    onCheckedChanged: ((Boolean) -> Unit)? = null,
     block: (@GenericUiDslMarker Switch).() -> Unit = {}
 ): Switch = mountDslComponent(
     this,
@@ -486,7 +486,7 @@ inline fun AbstractContainer.switch(
 /**
  * In-place [RadioButton] builder.
  */
-inline fun AbstractContainer.radioButton(
+fun AbstractContainer.radioButton(
     optionValue: String,
     label: String = optionValue,
     checked: Boolean = false,
@@ -509,11 +509,11 @@ inline fun AbstractContainer.radioButton(
 /**
  * In-place [RadioGroup] builder.
  */
-inline fun AbstractContainer.radioGroup(
+fun AbstractContainer.radioGroup(
     selectedValue: String? = null,
     classes: String? = null,
     id: String? = null,
-    noinline onSelectionChanged: ((String) -> Unit)? = null,
+    onSelectionChanged: ((String) -> Unit)? = null,
     block: (@GenericUiDslMarker RadioGroup).() -> Unit = {}
 ): RadioGroup = mountDslComponent(this, RadioGroup(), classes, id) {
     if (onSelectionChanged != null) {
@@ -528,14 +528,14 @@ inline fun AbstractContainer.radioGroup(
 /**
  * In-place [Slider] builder (`<input type="range">`).
  */
-inline fun AbstractContainer.slider(
+fun AbstractContainer.slider(
     value: Double = 0.0,
     min: Double = 0.0,
     max: Double = 100.0,
     step: Double = 1.0,
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((Double) -> Unit)? = null,
+    onValueChanged: ((Double) -> Unit)? = null,
     block: (@GenericUiDslMarker Slider).() -> Unit = {}
 ): Slider = mountDslComponent(
     this,
@@ -552,14 +552,14 @@ inline fun AbstractContainer.slider(
 /**
  * In-place [StyledSlider] composite slider builder.
  */
-inline fun AbstractContainer.styledSlider(
+fun AbstractContainer.styledSlider(
     min: Double = 0.0,
     max: Double = 100.0,
     value: Double = 0.0,
     step: Double = 0.0,
     classes: String? = null,
     id: String? = null,
-    noinline onValueChanged: ((Double) -> Unit)? = null,
+    onValueChanged: ((Double) -> Unit)? = null,
     block: (@GenericUiDslMarker StyledSlider).() -> Unit = {}
 ): StyledSlider = mountDslComponent(
     this,
@@ -576,7 +576,7 @@ inline fun AbstractContainer.styledSlider(
 /**
  * In-place [RangeSlider] builder.
  */
-inline fun AbstractContainer.rangeSlider(
+fun AbstractContainer.rangeSlider(
     minValue: Double = 0.0,
     maxValue: Double = 100.0,
     min: Double = 0.0,
@@ -596,7 +596,7 @@ inline fun AbstractContainer.rangeSlider(
 /**
  * In-place [CompoundUnitInput] builder (e.g., Feet + Inches or Pounds + Ounces).
  */
-inline fun AbstractContainer.compoundUnitInput(
+fun AbstractContainer.compoundUnitInput(
     primaryUnitSuffix: String = "ft.",
     secondaryUnitSuffix: String = "in.",
     subdivisionsPerPrimary: Double = 12.0,
@@ -622,7 +622,7 @@ inline fun AbstractContainer.compoundUnitInput(
 /**
  * In-place [FormGroup] builder.
  */
-inline fun AbstractContainer.formGroup(
+fun AbstractContainer.formGroup(
     labelText: String = "",
     helpText: String? = null,
     classes: String? = null,
@@ -639,7 +639,7 @@ inline fun AbstractContainer.formGroup(
 /**
  * In-place [InputGroup] builder.
  */
-inline fun AbstractContainer.inputGroup(
+fun AbstractContainer.inputGroup(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker InputGroup).() -> Unit = {}

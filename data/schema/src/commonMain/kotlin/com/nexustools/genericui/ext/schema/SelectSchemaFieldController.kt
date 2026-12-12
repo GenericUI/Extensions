@@ -5,6 +5,11 @@ import com.nexustools.genericui.component.form.Select
 import com.nexustools.genericui.component.form.SelectOption
 import com.nexustools.genericui.component.typography.Badge
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaOption
+import com.nexustools.knode.schema.SchemaOptionResolver
+import com.nexustools.knode.schema.SelectFieldSpec
 
 internal class SelectSchemaFieldController(
     private val selectSpec: SelectFieldSpec,
@@ -132,7 +137,7 @@ internal class SelectSchemaFieldController(
     override fun applySpecificConstraint(target: SchemaConstraintTarget, constraintValue: Any?) {
         when (target) {
             SchemaConstraintTarget.OPTIONS -> {
-                dynamicOptionsOverride = SchemaOptionResolver.coerceOptionsList(constraintValue)
+                dynamicOptionsOverride = SchemaUiRendererRegistry.coerceOptionsList(constraintValue)
                 refreshOptions(lastEvalContext)
             }
             SchemaConstraintTarget.QUERY_FILTER -> {
@@ -183,9 +188,10 @@ internal class SelectSchemaFieldController(
         suppressUiSync = true
         try {
             selectWidget.setOptions(displayOptions)
+            val nullOpt = selectSpec.prependNullOption
             val targetSelection = when {
                 preservedVal != null && displayOptions.any { it.value == preservedVal } -> preservedVal
-                preservedVal == null && selectSpec.prependNullOption != null -> selectSpec.prependNullOption.value
+                preservedVal == null && nullOpt != null -> nullOpt.value
                 else -> displayOptions.firstOrNull()?.value
             }
             if (targetSelection != null) {

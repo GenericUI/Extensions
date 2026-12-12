@@ -1,0 +1,71 @@
+{
+  "id": "extensions.system.serviceworker",
+  "modulePath": ":extensions:system:serviceworker",
+  "dslAlias": "serviceWorker",
+  "dslAliases": [
+    "serviceWorker",
+    "serviceworker"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.ServiceWorkerExtensionContributor",
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:system:serviceworker:webview"
+  },
+  "requiredKNodeExtensions": [
+    "ipc"
+  ],
+  "requiredKNodeBuiltins": [
+    "fs",
+    "path",
+    "os"
+  ],
+  "trayIconOptionKeys": [
+    "serviceWorker.trayIcon"
+  ],
+  "macosTrayIconOptionKeys": [
+    "serviceWorker.macosTrayIcon"
+  ],
+  "macosLocalNetworkDescOptionKeys": [
+    "serviceWorker.macLocalNetworkUsageDescription"
+  ],
+  "macosBonjourServicesOptionKeys": [
+    "serviceWorker.macBonjourServices"
+  ],
+  "secondaryExecutableNames": [
+    "serviceworker"
+  ],
+  "secondaryExecutableSuffixes": [
+    "-sw"
+  ],
+  "simpleAnnotationNames": [
+    "MainServiceWorker",
+    "ServiceWorkerMessage"
+  ],
+  "qualifiedAnnotationNames": [
+    "com.nexustools.genericui.ext.serviceworker.MainServiceWorker",
+    "com.nexustools.genericui.ext.serviceworker.ServiceWorkerMessage"
+  ],
+  "codegenContributions": [
+    {
+      "id": "serviceWorkerCodecs",
+      "taskName": "generateGenericUiServiceWorkerCodecs",
+      "kind": "serviceWorkerCodecs",
+      "outputRelativeDir": "generated/genericui/serviceworker/commonMain/kotlin",
+      "description": "Validates @MainServiceWorker declarations and generates reflection-free @ServiceWorkerMessage codecs and registrar.",
+      "targetSourceSets": [
+        "commonMain"
+      ],
+      "registrarPackageOptionKey": "serviceWorkerRegistrarPackage",
+      "annotationNames": [
+        "MainServiceWorker",
+        "ServiceWorkerMessage"
+      ]
+    }
+  ],
+  "webViewCapability": {
+    "optionKey": "webView.enableServiceWorker",
+    "specProperty": "enableServiceWorker",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:system:serviceworker:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.serviceworker.webview.ServiceWorkerWebViewExtension"
+  }
+}

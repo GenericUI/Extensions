@@ -1,0 +1,16 @@
+{
+  "id": "extensions.media.capture.webview",
+  "modulePath": ":extensions:media:capture:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:media:capture"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.capture.webview.MediaCaptureWebViewExtension.register()"
+    ]
+  }
+}

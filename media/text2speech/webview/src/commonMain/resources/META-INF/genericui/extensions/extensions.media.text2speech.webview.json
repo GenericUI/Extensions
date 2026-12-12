@@ -1,0 +1,16 @@
+{
+  "id": "extensions.media.text2speech.webview",
+  "modulePath": ":extensions:media:text2speech:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:media:text2speech"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.text2speech.webview.Text2SpeechWebViewExtension.register()"
+    ]
+  }
+}

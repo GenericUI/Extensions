@@ -13,9 +13,9 @@ data class WebCompiledCompound(
     val pseudoMask: Long = 0L,
     val nthMatchers: List<WebCompiledNthMatcher> = emptyList(),
     val notSelectors: List<WebCompiledSelector> = emptyList(),
-    val isSelectors: List<WebCompiledSelector> = emptyList(),
-    val whereSelectors: List<WebCompiledSelector> = emptyList(),
-    val hasSelectors: List<WebCompiledSelector> = emptyList(),
+    val isSelectorGroups: List<List<WebCompiledSelector>> = emptyList(),
+    val whereSelectorGroups: List<List<WebCompiledSelector>> = emptyList(),
+    val hasSelectorGroups: List<List<WebCompiledSelector>> = emptyList(),
     val hostSelectors: List<WebCompiledSelector> = emptyList(),
     val slottedSelectors: List<WebCompiledSelector> = emptyList(),
     val pseudoElement: String? = null
@@ -46,6 +46,10 @@ data class WebCompiledCompound(
         const val PSEUDO_ONLY_OF_TYPE: Long = 1L shl 22
         const val PSEUDO_HOST: Long = 1L shl 23
         const val PSEUDO_SLOTTED: Long = 1L shl 24
+        const val PSEUDO_IN_RANGE: Long = 1L shl 25
+        const val PSEUDO_OUT_OF_RANGE: Long = 1L shl 26
+        const val PSEUDO_READ_WRITE: Long = 1L shl 27
+        const val PSEUDO_READ_ONLY: Long = 1L shl 28
         const val PSEUDO_UNKNOWN_NEVER: Long = 1L shl 62
     }
 }

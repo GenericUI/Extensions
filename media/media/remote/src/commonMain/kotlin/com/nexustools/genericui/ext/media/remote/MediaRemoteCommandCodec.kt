@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.media.remote
 
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.ext.remote.protocol.RemoteBinaryCodecHelpers
@@ -12,12 +13,15 @@ import com.nexustools.knode.codecs.WritableByteBuffer
  */
 object MediaRemoteCommandCodec {
 
-    fun encodeSetSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?): ByteArray =
+    fun encodeSetSource(url: String, options: MediaSourceOptions = MediaSourceOptions()): ByteArray =
         encode(MediaRemoteCommandOp.SET_SOURCE) {
             RemoteBinaryCodecHelpers.writeUtf8(it, url)
-            it.writeDouble(seekOffsetSeconds)
-            it.writeBoolean(durationOverrideSeconds != null)
-            if (durationOverrideSeconds != null) it.writeDouble(durationOverrideSeconds)
+            it.writeDouble(options.seekOffsetSeconds)
+            it.writeBoolean(options.durationOverrideSeconds != null)
+            if (options.durationOverrideSeconds != null) it.writeDouble(options.durationOverrideSeconds)
+            it.writeBoolean(options.timelineOriginIsSeekOffset)
+            it.writeBoolean(options.byteRangeSeekable)
+            it.writeBoolean(options.primeInitialFrame)
         }
 
     fun encodeSimple(op: MediaRemoteCommandOp): ByteArray = encode(op) {}
@@ -43,6 +47,12 @@ object MediaRemoteCommandCodec {
             RemoteBinaryCodecHelpers.writeUtf8(it, label)
             RemoteBinaryCodecHelpers.writeUtf8(it, language)
             RemoteBinaryCodecHelpers.writeUtf8(it, vttOrSrtUrl)
+        }
+
+    fun encodeFramePresented(frameIndex: Long, timestampMs: Double): ByteArray =
+        encode(MediaRemoteCommandOp.TELEMETRY_FRAME_PRESENTED) {
+            it.writeLong(frameIndex)
+            it.writeDouble(timestampMs)
         }
 
     private fun encode(op: MediaRemoteCommandOp, body: (WritableByteBuffer) -> Unit): ByteArray {

@@ -50,24 +50,24 @@ kotlin {
                 api(project(":extensions:ui:dsl"))
             }
         }
-        val commonTest by getting {
+        val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
             }
         }
-        val jvmTest by getting {
-            dependsOn(commonTest)
+        val jvmJest = maybeCreate("jvmJest").apply {
+            dependsOn(commonJest)
             dependencies {
             }
         }
-        val webTest = maybeCreate("webTest").apply {
-            dependsOn(commonTest)
+        val webJest = maybeCreate("webJest").apply {
+            dependsOn(commonJest)
         }
-        val jsTest by getting {
-            dependsOn(webTest)
+        val jsJest = maybeCreate("jsJest").apply {
+            dependsOn(webJest)
         }
-        val wasmJsTest by getting {
-            dependsOn(webTest)
+        val wasmJsJest = maybeCreate("wasmJsJest").apply {
+            dependsOn(webJest)
         }
     }
 }

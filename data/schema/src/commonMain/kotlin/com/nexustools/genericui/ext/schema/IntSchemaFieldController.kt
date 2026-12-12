@@ -14,6 +14,12 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.schema.IntFieldSpec
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaValidator
+import com.nexustools.knode.schema.SchemaValueCodec
+import com.nexustools.knode.schema.SchemaWidgetHint
 
 internal class IntSchemaFieldController(
     private val intSpec: IntFieldSpec,
@@ -101,8 +107,9 @@ internal class IntSchemaFieldController(
             }
             row.addChild(plusButton!!)
         }
-        if (!intSpec.unit.isNullOrBlank()) {
-            row.addChild(Label(intSpec.unit, "span", "input-group-text"))
+        val unitText = intSpec.unit
+        if (!unitText.isNullOrBlank()) {
+            row.addChild(Label(unitText, "span", "input-group-text"))
         }
 
         val body: AbstractComponent = if (intSpec.quickChips.isNotEmpty()) {

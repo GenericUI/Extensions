@@ -1,0 +1,17 @@
+{
+  "id": "extensions.graphics.canvas3d.webview",
+  "modulePath": ":extensions:graphics:canvas3d:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:graphics:canvas3d",
+    ":extensions:graphics:canvas3d:alien"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.canvas3d.webview.Canvas3DWebViewExtension.register()"
+    ]
+  }
+}

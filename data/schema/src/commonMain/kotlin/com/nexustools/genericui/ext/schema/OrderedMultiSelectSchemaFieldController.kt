@@ -13,6 +13,13 @@ import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.OrderedMultiSelectFieldSpec
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaJsonCodec
+import com.nexustools.knode.schema.SchemaOption
+import com.nexustools.knode.schema.SchemaOptionResolver
+import com.nexustools.knode.schema.SchemaValueCodec
 
 internal class OrderedMultiSelectSchemaFieldController(
     private val multiSpec: OrderedMultiSelectFieldSpec,
@@ -221,7 +228,7 @@ internal class OrderedMultiSelectSchemaFieldController(
     override fun applySpecificConstraint(target: SchemaConstraintTarget, constraintValue: Any?) {
         when (target) {
             SchemaConstraintTarget.OPTIONS -> {
-                dynamicOptionsOverride = SchemaOptionResolver.coerceOptionsList(constraintValue)
+                dynamicOptionsOverride = SchemaUiRendererRegistry.coerceOptionsList(constraintValue)
                 refreshOptions(lastEvalContext)
             }
             SchemaConstraintTarget.QUERY_FILTER -> {

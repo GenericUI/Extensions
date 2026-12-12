@@ -24,6 +24,11 @@ class WebCssBinaryCache(
     private val enableDiskPersistence: Boolean = true
 ) {
 
+    private companion object {
+        private const val IMMEDIATE_INDEX_THRESHOLD: Int = 128
+        private const val INCREMENTAL_INDEX_BATCH_SIZE: Int = 32
+    }
+
     private class L1Entry(
         val key: String,
         val sheet: WebCompiledStyleSheet,
@@ -33,6 +38,15 @@ class WebCssBinaryCache(
     )
 
     private val l1Cache = LinkedHashMap<String, L1Entry>(32)
+    private val diskSizesByKey = LinkedHashMap<String, Long>()
+    private val diskAccessSeqByKey = LinkedHashMap<String, Long>()
+    private var cachedTotalDiskBytes: Long = 0L
+    private val pendingIndexKeys = ArrayDeque<String>()
+    private var diskDirEnumerated: Boolean = false
+    internal var diskIndexLoaded: Boolean = false
+        private set
+    internal val indexedDiskEntryCount: Int
+        get() = diskSizesByKey.size
     private var accessCounter: Long = 1L
     private var resolvedDirPath: String? = customDiskCacheDir?.takeIf { it.isNotBlank() }
     private var dirPrepared: Boolean = false
@@ -272,19 +286,28 @@ class WebCssBinaryCache(
             if (decoded == null) {
                 corruptRejections++
                 deleteFilesSilently(binFile, metaFile)
+                removeTrackedDiskEntry(key)
                 return null
             }
             if (decoded.sourceSha256Hex != expectedShaHex) {
                 deleteFilesSilently(binFile, metaFile)
+                removeTrackedDiskEntry(key)
                 return null
             }
             if (!areImportsValid(decoded.imports, importHashValidator)) {
                 deleteFilesSilently(binFile, metaFile)
+                removeTrackedDiskEntry(key)
                 return null
             }
             // Refresh LRU sequence in metadata if present
             val existingMeta = readMetadataFromDisk(key)
             val seq = nextAccessSeq()
+            diskAccessSeqByKey[key] = seq
+            if (!diskSizesByKey.containsKey(key)) {
+                val sz = binBytes.size.toLong()
+                diskSizesByKey[key] = sz
+                cachedTotalDiskBytes += sz
+            }
             val updatedMeta = (existingMeta ?: WebCssCacheMetadata(
                 cacheKey = key,
                 sourceUrl = decoded.sourceUrl,
@@ -298,6 +321,7 @@ class WebCssBinaryCache(
         } catch (_: Throwable) {
             corruptRejections++
             deleteFilesSilently(binFile, metaFile)
+            removeTrackedDiskEntry(key)
             null
         }
     }
@@ -314,6 +338,8 @@ class WebCssBinaryCache(
         try {
             val encoded = WebCssBinaryCodec.encode(sheet)
             if (!writeAtomicFile(binFile, encoded)) return
+            val seq = nextAccessSeq()
+            val encodedSize = encoded.size.toLong()
             val meta = WebCssCacheMetadata(
                 cacheKey = key,
                 sourceUrl = sheet.sourceUrl,
@@ -321,11 +347,15 @@ class WebCssBinaryCache(
                 etag = etag,
                 lastModified = lastModified,
                 imports = sheet.imports,
-                binarySizeBytes = encoded.size.toLong(),
-                lastAccessSeq = nextAccessSeq()
+                binarySizeBytes = encodedSize,
+                lastAccessSeq = seq
             )
             writeAtomicFile(metaFile, meta.encode())
             diskWrites++
+            val prev = diskSizesByKey.put(key, encodedSize) ?: 0L
+            cachedTotalDiskBytes = (cachedTotalDiskBytes - prev + encodedSize).coerceAtLeast(0L)
+            diskAccessSeqByKey[key] = seq
+            advanceDiskIndexBatch(dir, INCREMENTAL_INDEX_BATCH_SIZE)
             enforceDiskBudget(dir)
         } catch (_: Throwable) {
             // Best-effort cache write
@@ -347,32 +377,74 @@ class WebCssBinaryCache(
         }
     }
 
-    private fun enforceDiskBudget(dir: String) {
-        if (maxDiskBytes <= 0L) return
+    private fun ensureDiskIndexEnumerated(dir: String) {
+        if (diskDirEnumerated) return
+        pendingIndexKeys.clear()
         try {
             val files = KNode.fs.readdirSync(dir)
-            val entries = ArrayList<Triple<String, Long, Long>>() // key, accessSeq, sizeBytes
-            var totalBytes = 0L
             for (name in files) {
                 if (!name.endsWith(".guic")) continue
                 val key = name.removeSuffix(".guic")
-                val gPath = guicPath(dir, key)
-                val size = try {
-                    KNode.fs.statSync(gPath).size
-                } catch (_: Throwable) {
-                    0L
+                if (!diskSizesByKey.containsKey(key)) {
+                    pendingIndexKeys.addLast(key)
                 }
-                val meta = readMetadataFromDisk(key)
-                val seq = meta?.lastAccessSeq ?: 0L
-                totalBytes += size
-                entries.add(Triple(key, seq, size))
             }
-            if (totalBytes <= maxDiskBytes) return
-            entries.sortBy { it.second }
-            for ((key, _, size) in entries) {
-                if (totalBytes <= maxDiskBytes) break
+        } catch (_: Throwable) {
+        }
+        diskDirEnumerated = true
+    }
+
+    private fun advanceDiskIndexBatch(dir: String, batchLimit: Int) {
+        if (diskIndexLoaded) return
+        ensureDiskIndexEnumerated(dir)
+        val limit = if (pendingIndexKeys.size <= IMMEDIATE_INDEX_THRESHOLD) {
+            pendingIndexKeys.size
+        } else {
+            batchLimit.coerceAtLeast(1)
+        }
+        var processed = 0
+        while (processed < limit && pendingIndexKeys.isNotEmpty()) {
+            val key = pendingIndexKeys.removeFirst()
+            processed++
+            if (!diskSizesByKey.containsKey(key)) {
+                val gPath = guicPath(dir, key)
+                try {
+                    if (KNode.fs.existsSync(gPath)) {
+                        val sz = KNode.fs.statSync(gPath).size
+                        diskSizesByKey[key] = sz
+                        cachedTotalDiskBytes += sz
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        if (pendingIndexKeys.isEmpty()) {
+            diskIndexLoaded = true
+        }
+    }
+
+    private fun removeTrackedDiskEntry(key: String) {
+        diskSizesByKey.remove(key)?.let { prev ->
+            cachedTotalDiskBytes = (cachedTotalDiskBytes - prev).coerceAtLeast(0L)
+        }
+        diskAccessSeqByKey.remove(key)
+    }
+
+    private fun enforceDiskBudget(dir: String) {
+        if (maxDiskBytes <= 0L) return
+        if (cachedTotalDiskBytes <= maxDiskBytes) return
+        try {
+            val sortedKeys = diskSizesByKey.keys.sortedBy { k ->
+                diskAccessSeqByKey[k]
+                    ?: readMetadataFromDisk(k)?.lastAccessSeq?.also { diskAccessSeqByKey[k] = it }
+                    ?: 0L
+            }
+            for (key in sortedKeys) {
+                if (cachedTotalDiskBytes <= maxDiskBytes) break
+                val size = diskSizesByKey.remove(key) ?: 0L
+                diskAccessSeqByKey.remove(key)
                 deleteFilesSilently(guicPath(dir, key), metaPath(dir, key))
-                totalBytes -= size
+                cachedTotalDiskBytes = (cachedTotalDiskBytes - size).coerceAtLeast(0L)
                 evictions++
             }
         } catch (_: Throwable) {

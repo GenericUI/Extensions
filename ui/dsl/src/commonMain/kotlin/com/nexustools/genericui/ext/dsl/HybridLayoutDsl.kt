@@ -20,7 +20,7 @@ import com.nexustools.genericui.enums.bootstrap.SpacingScale
 /**
  * In-place [AdaptiveCardContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.adaptiveCardContainer(
+fun AbstractContainer.adaptiveCardContainer(
     cardTitle: String? = null,
     cardSubtitle: String? = null,
     cardMode: AdaptiveCardMode = AdaptiveCardMode.CARD_ON_LARGE_SCREENS,
@@ -50,7 +50,7 @@ inline fun AbstractContainer.adaptiveCardContainer(
 /**
  * In-place [HybridColumnContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.hybridColumnLayout(
+fun AbstractContainer.hybridColumnLayout(
     foldMode: HybridFoldMode = HybridFoldMode.PIN_FIRST_COLUMN_TOP,
     tabPlacement: HybridTabPlacement = HybridTabPlacement.TOP_TABS,
     fullscreenPolicy: HybridFullscreenPolicy = HybridFullscreenPolicy.DISABLED,
@@ -72,7 +72,7 @@ inline fun AbstractContainer.hybridColumnLayout(
 /**
  * Adds a column [Container] inside this [HybridColumnContainer] using declarative DSL syntax.
  */
-inline fun HybridColumnContainer.column(
+fun HybridColumnContainer.column(
     id: String,
     title: String = id,
     weight: Float = 1.0f,
@@ -116,7 +116,7 @@ inline fun HybridColumnContainer.column(
 /**
  * In-place [HybridSplitNavigationContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.hybridSplitNavigationLayout(
+fun AbstractContainer.hybridSplitNavigationLayout(
     inColumnMode: Boolean = false,
     classes: String? = null,
     id: String? = null,
@@ -132,7 +132,7 @@ inline fun AbstractContainer.hybridSplitNavigationLayout(
 /**
  * Registers a navigable section [Container] inside this [HybridSplitNavigationContainer].
  */
-inline fun HybridSplitNavigationContainer.section(
+fun HybridSplitNavigationContainer.section(
     id: String,
     title: String,
     icon: String? = null,
@@ -152,7 +152,7 @@ inline fun HybridSplitNavigationContainer.section(
 /**
  * In-place [CollapsibleBottomDockContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.collapsibleBottomDockLayout(
+fun AbstractContainer.collapsibleBottomDockLayout(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker CollapsibleBottomDockContainer).() -> Unit = {}
@@ -167,7 +167,7 @@ inline fun AbstractContainer.collapsibleBottomDockLayout(
 /**
  * Configures and mounts the primary content [Container] inside this [CollapsibleBottomDockContainer].
  */
-inline fun CollapsibleBottomDockContainer.mainContent(
+fun CollapsibleBottomDockContainer.mainContent(
     classes: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
 ): Container {
@@ -183,7 +183,7 @@ inline fun CollapsibleBottomDockContainer.mainContent(
 /**
  * Configures and mounts the persistent bottom dock bar [Container] inside this [CollapsibleBottomDockContainer].
  */
-inline fun CollapsibleBottomDockContainer.dockContent(
+fun CollapsibleBottomDockContainer.dockContent(
     classes: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
 ): Container {
@@ -199,7 +199,7 @@ inline fun CollapsibleBottomDockContainer.dockContent(
 /**
  * In-place [ResponsiveMasterDetailContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.responsiveMasterDetailLayout(
+fun AbstractContainer.responsiveMasterDetailLayout(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker ResponsiveMasterDetailContainer).() -> Unit = {}
@@ -214,7 +214,7 @@ inline fun AbstractContainer.responsiveMasterDetailLayout(
 /**
  * Configures and mounts the Master pane [Container] inside this [ResponsiveMasterDetailContainer].
  */
-inline fun ResponsiveMasterDetailContainer.masterPane(
+fun ResponsiveMasterDetailContainer.masterPane(
     widthPx: Int = 320,
     colMd: Int = 4,
     classes: String? = null,
@@ -232,7 +232,7 @@ inline fun ResponsiveMasterDetailContainer.masterPane(
 /**
  * Configures and mounts the Detail pane [Container] inside this [ResponsiveMasterDetailContainer].
  */
-inline fun ResponsiveMasterDetailContainer.detailPane(
+fun ResponsiveMasterDetailContainer.detailPane(
     colMd: Int = 8,
     classes: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -249,7 +249,7 @@ inline fun ResponsiveMasterDetailContainer.detailPane(
 /**
  * Configures and mounts the optional 3rd Inspector pane [Container] inside this [ResponsiveMasterDetailContainer].
  */
-inline fun ResponsiveMasterDetailContainer.inspectorPane(
+fun ResponsiveMasterDetailContainer.inspectorPane(
     widthPx: Int = 300,
     colXl: Int = 3,
     classes: String? = null,
@@ -267,7 +267,7 @@ inline fun ResponsiveMasterDetailContainer.inspectorPane(
 /**
  * In-place [AdaptiveNavigationScaffold] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.adaptiveNavigationScaffold(
+fun AbstractContainer.adaptiveNavigationScaffold(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker AdaptiveNavigationScaffold).() -> Unit = {}
@@ -282,7 +282,7 @@ inline fun AbstractContainer.adaptiveNavigationScaffold(
 /**
  * Registers a destination [Container] inside this [AdaptiveNavigationScaffold].
  */
-inline fun AdaptiveNavigationScaffold.destination(
+fun AdaptiveNavigationScaffold.destination(
     id: String,
     label: String,
     icon: String? = null,
@@ -302,7 +302,7 @@ inline fun AdaptiveNavigationScaffold.destination(
 /**
  * In-place [ResponsiveBentoGridContainer] builder inside any [AbstractContainer].
  */
-inline fun AbstractContainer.responsiveBentoGridLayout(
+fun AbstractContainer.responsiveBentoGridLayout(
     gapPx: Int = 16,
     classes: String? = null,
     id: String? = null,
@@ -318,7 +318,7 @@ inline fun AbstractContainer.responsiveBentoGridLayout(
 /**
  * Adds a card [Container] to this [ResponsiveBentoGridContainer] using [spec].
  */
-inline fun ResponsiveBentoGridContainer.bentoCard(
+fun ResponsiveBentoGridContainer.bentoCard(
     spec: BentoGridItemSpec,
     classes: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -335,7 +335,7 @@ inline fun ResponsiveBentoGridContainer.bentoCard(
 /**
  * Adds a card [Container] to this [ResponsiveBentoGridContainer] with responsive Bootstrap 12-grid column spans.
  */
-inline fun ResponsiveBentoGridContainer.bentoCard(
+fun ResponsiveBentoGridContainer.bentoCard(
     id: String,
     title: String = "",
     colXs: Int = 12,

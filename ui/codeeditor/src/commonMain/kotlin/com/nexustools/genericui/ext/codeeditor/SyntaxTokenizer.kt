@@ -5,8 +5,22 @@ package com.nexustools.genericui.ext.codeeditor
  * multi-line block comment and multi-line triple-quoted string tracking.
  */
 class SyntaxTokenizer(
-    var language: CodeLanguage = CodeLanguage.KOTLIN
+    language: CodeLanguage = CodeLanguage.KOTLIN
 ) {
+
+    var languageDescriptor: CodeLanguageDescriptor = CodeLanguageRegistry.forLanguage(language)
+
+    var language: CodeLanguage
+        get() = CodeLanguage.fromIdOrNull(languageDescriptor.id) ?: CodeLanguage.PLAIN_TEXT
+        set(value) {
+            languageDescriptor = CodeLanguageRegistry.forLanguage(value)
+        }
+
+    constructor(languageDescriptor: CodeLanguageDescriptor) : this(
+        CodeLanguage.fromIdOrNull(languageDescriptor.id) ?: CodeLanguage.PLAIN_TEXT
+    ) {
+        this.languageDescriptor = languageDescriptor
+    }
 
     fun tokenizeDocument(lines: List<String>): List<List<SyntaxToken>> {
         var inBlockComment = false
@@ -40,11 +54,13 @@ class SyntaxTokenizer(
         val len = line.length
         var i = 0
 
-        val blockStart = language.blockCommentStart
-        val blockEnd = language.blockCommentEnd
-        val lineComment = language.lineCommentPrefix
-        val keywords = keywordsFor(language)
-        val isStylesheet = (language == CodeLanguage.SCSS || language == CodeLanguage.CSS)
+        val descriptor = languageDescriptor
+        val blockStart = descriptor.blockCommentStart
+        val blockEnd = descriptor.blockCommentEnd
+        val lineComment = descriptor.lineCommentPrefix
+        val keywords = descriptor.keywords
+        val isStylesheet = descriptor.isStylesheetLanguage
+        val supportsXmlAttributes = descriptor.supportsXmlAttributes
 
         while (i < len) {
             if (inBlockComment && blockEnd != null) {
@@ -210,9 +226,7 @@ class SyntaxTokenizer(
             }
 
             // XML / HTML / SVG tags
-            if ((language == CodeLanguage.XML || language == CodeLanguage.SVG_XML || language == CodeLanguage.HTML) &&
-                ch == '<'
-            ) {
+            if (supportsXmlAttributes && ch == '<') {
                 val start = i
                 i++
                 if (i < len && line[i] == '/') i++
@@ -280,7 +294,7 @@ class SyntaxTokenizer(
                             SyntaxTokenType.FUNCTION_NAME
                         word.first().isUpperCase() ->
                             SyntaxTokenType.TYPE_IDENTIFIER
-                        nextNonSpace == '=' && (language == CodeLanguage.XML || language == CodeLanguage.SVG_XML || language == CodeLanguage.HTML) ->
+                        nextNonSpace == '=' && supportsXmlAttributes ->
                             SyntaxTokenType.ATTRIBUTE_NAME
                         start > 0 && line[start - 1] == '.' ->
                             SyntaxTokenType.PROPERTY
@@ -303,36 +317,6 @@ class SyntaxTokenizer(
     }
 
     companion object {
-        private val COMMON_KEYWORDS = setOf(
-            "fun", "val", "var", "class", "interface", "object", "enum", "data", "sealed", "open",
-            "override", "private", "protected", "public", "internal", "abstract", "final", "static",
-            "const", "suspend", "inline", "reified", "companion", "init", "constructor", "package",
-            "import", "return", "if", "else", "when", "switch", "case", "default", "for", "while",
-            "do", "break", "continue", "try", "catch", "finally", "throw", "new", "this", "super",
-            "is", "in", "as", "by", "where", "typealias", "expect", "actual", "function", "let",
-            "async", "await", "yield", "export", "from", "extends", "implements", "typeof", "void",
-            "def", "lambda", "pass", "with", "elif", "except", "raise", "fn", "mut", "impl", "trait",
-            "struct", "pub", "mod", "use", "match", "loop", "move", "ref", "unsafe", "extern",
-            "func", "chan", "defer", "go", "select", "map", "uniform", "varying", "attribute",
-            "layout", "vec2", "vec3", "vec4", "mat3", "mat4", "sampler2D", "precision", "highp"
-        )
-
-        private val SQL_KEYWORDS = setOf(
-            "select", "from", "where", "insert", "into", "values", "update", "set", "delete",
-            "create", "table", "drop", "alter", "index", "join", "inner", "left", "right", "outer",
-            "on", "group", "by", "order", "asc", "desc", "limit", "offset", "having", "distinct",
-            "and", "or", "not", "null", "primary", "key", "foreign", "references", "as"
-        )
-
-        private val SCSS_KEYWORDS = setOf(
-            "solid", "dashed", "dotted", "double", "none", "auto", "inherit", "initial", "unset",
-            "flex", "grid", "block", "inline", "inline-block", "inline-flex", "hidden", "visible",
-            "scroll", "pointer", "default", "bold", "normal", "lighter", "bolder", "center", "left",
-            "right", "top", "bottom", "relative", "absolute", "fixed", "sticky", "ease", "ease-in",
-            "ease-out", "ease-in-out", "linear", "infinite", "and", "or", "not", "only", "screen",
-            "from", "to", "through", "in"
-        )
-
         private val SCSS_BANG_FLAGS = setOf(
             "!important", "!default", "!global", "!optional"
         )
@@ -350,11 +334,9 @@ class SyntaxTokenizer(
 
         private val SCSS_TAG_SET: Set<String> = ScssLanguageSupport.HTML_COMPAT_TAGS.toSet()
 
-        fun keywordsFor(language: CodeLanguage): Set<String> = when (language) {
-            CodeLanguage.SQL -> SQL_KEYWORDS
-            CodeLanguage.SCSS, CodeLanguage.CSS -> SCSS_KEYWORDS
-            CodeLanguage.JSON, CodeLanguage.PLAIN_TEXT -> emptySet()
-            else -> COMMON_KEYWORDS
-        }
+        fun keywordsFor(language: CodeLanguage): Set<String> =
+            CodeLanguageRegistry.forLanguage(language).keywords
+
+        fun keywordsFor(descriptor: CodeLanguageDescriptor): Set<String> = descriptor.keywords
     }
 }

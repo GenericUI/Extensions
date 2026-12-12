@@ -4,6 +4,7 @@ import com.nexustools.genericui.component.media.Canvas3DConfig
 import com.nexustools.genericui.component.media.GLContext
 import com.nexustools.genericui.component.media.GpuRenderContext
 import com.nexustools.genericui.component.media.VKContext
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.remote.peer.RemoteBaseNativeImpl
@@ -64,8 +65,13 @@ class RemoteCanvas3DNativeImpl(
     override fun getSurfaceWidth(): Int = initialWidth
     override fun getSurfaceHeight(): Int = initialHeight
     override fun getDevicePixelRatio(): Float = session.clientCapabilities.displayDensityScale
-    override fun captureFrameToRgba(): ByteArray = ByteArray(0)
-    override fun captureFrameToJpeg(quality: Int): ByteArray = ByteArray(0)
+    override fun captureFrameToRgba(): ByteArray {
+        throw UnsupportedBackendCapabilityException("canvas3d.captureFrame", "Remote")
+    }
+
+    override fun captureFrameToJpeg(quality: Int): ByteArray {
+        throw UnsupportedBackendCapabilityException("canvas3d.captureFrame", "Remote")
+    }
 
     override fun setOnSurfaceCreated(listener: ((GpuRenderContext, Int, Int) -> Unit)?) {
         onSurfaceCreatedListener = listener

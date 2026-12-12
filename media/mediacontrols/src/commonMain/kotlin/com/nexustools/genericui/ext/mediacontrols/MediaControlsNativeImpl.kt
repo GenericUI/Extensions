@@ -16,9 +16,7 @@ interface MediaControlsNativeImpl : Disposable {
 
     fun isActive(): Boolean
 
-    fun setKeyboardMediaKeysEnabled(enabled: Boolean)
-
-    fun setTaskbarPreviewControlsEnabled(enabled: Boolean)
+    fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>)
 
     fun updateMetadata(metadata: MediaControlMetadata)
 

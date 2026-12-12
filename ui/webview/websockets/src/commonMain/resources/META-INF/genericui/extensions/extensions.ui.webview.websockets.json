@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.websockets",
+  "modulePath": ":extensions:ui:webview:websockets",
+  "dslAlias": "webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "websockets-client"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.websockets.WebSocketsWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableWebSockets",
+    "specProperty": "enableWebSockets",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:websockets",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.websockets.WebSocketsWebViewExtension",
+    "triggerModulePath": "knode:websockets-client",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

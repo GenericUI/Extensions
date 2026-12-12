@@ -19,7 +19,4 @@ object OverlayIcons {
         OverlayIconType.FULLSCREEN_ENTER -> R.drawable.ic_fullscreen_enter
         OverlayIconType.FULLSCREEN_EXIT -> R.drawable.ic_fullscreen_exit
     }
-
-    fun uriFor(type: OverlayIconType): String =
-        resourceFor(type).toResourceUri()
 }

@@ -1,0 +1,8 @@
+{
+  "id": "extensions.system.daemongui.remote",
+  "modulePath": ":extensions:system:daemongui:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:system:daemongui",
+    ":extensions:ui:remote"
+  ]
+}

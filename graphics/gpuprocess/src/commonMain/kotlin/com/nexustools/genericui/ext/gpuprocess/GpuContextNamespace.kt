@@ -27,6 +27,7 @@ class GpuContextNamespace(
     val bufferSizes: MutableMap<Long, Int> = LinkedHashMap()
     val textures: MutableMap<Long, VKTexture> = LinkedHashMap()
     val textureDimensions: MutableMap<Long, Pair<Int, Int>> = LinkedHashMap()
+    val texturePlanes: MutableMap<Pair<Long, Int>, ByteArray> = LinkedHashMap()
     val shaders: MutableMap<Long, VKShaderModule> = LinkedHashMap()
     val pipelines: MutableMap<Long, VKComputePipeline> = LinkedHashMap()
     val pipelineBindings: MutableMap<Long, MutableMap<Int, Long>> = LinkedHashMap()
@@ -102,6 +103,7 @@ class GpuContextNamespace(
         }
         textures.clear()
         textureDimensions.clear()
+        texturePlanes.clear()
         for (buf in buffers.values) {
             try {
                 vkContext.destroyBuffer(buf)

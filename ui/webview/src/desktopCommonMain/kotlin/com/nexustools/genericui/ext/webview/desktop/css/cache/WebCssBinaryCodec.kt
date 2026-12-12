@@ -100,7 +100,7 @@ import com.nexustools.knode.codecs.ReadableByteBuffer
 import com.nexustools.knode.codecs.WritableByteBuffer
 
 /**
- * Binary serializer/deserializer for the `GUIC` v1 compiled stylesheet cache format:
+ * Binary serializer/deserializer for the `GUIC` v3 compiled stylesheet cache format:
  * 72-byte little-endian header, interned UTF-8 string pool, `@import` manifest,
  * bitmask-driven zero-tag `ComponentStyle` sections, `@keyframes` section, and trailing CRC32C.
  */
@@ -110,7 +110,7 @@ object WebCssBinaryCodec {
     const val MAGIC_BYTES_1: Byte = 'U'.code.toByte()
     const val MAGIC_BYTES_2: Byte = 'I'.code.toByte()
     const val MAGIC_BYTES_3: Byte = 'C'.code.toByte()
-    const val FORMAT_VERSION: Int = 1
+    const val FORMAT_VERSION: Int = 4
     const val HEADER_SIZE_BYTES: Int = 72
 
     private class StringPoolBuilder {
@@ -482,9 +482,9 @@ object WebCssBinaryCodec {
             writeSelectorList(buf, pool, nth.filterSelectors)
         }
         writeSelectorList(buf, pool, c.notSelectors)
-        writeSelectorList(buf, pool, c.isSelectors)
-        writeSelectorList(buf, pool, c.whereSelectors)
-        writeSelectorList(buf, pool, c.hasSelectors)
+        writeSelectorGroupList(buf, pool, c.isSelectorGroups)
+        writeSelectorGroupList(buf, pool, c.whereSelectorGroups)
+        writeSelectorGroupList(buf, pool, c.hasSelectorGroups)
         writeSelectorList(buf, pool, c.hostSelectors)
         writeSelectorList(buf, pool, c.slottedSelectors)
         buf.writeInt(pool.intern(c.pseudoElement))
@@ -515,9 +515,9 @@ object WebCssBinaryCodec {
             nthMatchers.add(WebCompiledNthMatcher(a, b, fromEnd, sameType, filters))
         }
         val notSels = readSelectorList(r, pool)
-        val isSels = readSelectorList(r, pool)
-        val whereSels = readSelectorList(r, pool)
-        val hasSels = readSelectorList(r, pool)
+        val isSelGroups = readSelectorGroupList(r, pool)
+        val whereSelGroups = readSelectorGroupList(r, pool)
+        val hasSelGroups = readSelectorGroupList(r, pool)
         val hostSels = readSelectorList(r, pool)
         val slottedSels = readSelectorList(r, pool)
         val pseudoElem = readStringOrNull(r, pool)
@@ -529,13 +529,33 @@ object WebCssBinaryCodec {
             pseudoMask = pseudoMask,
             nthMatchers = nthMatchers,
             notSelectors = notSels,
-            isSelectors = isSels,
-            whereSelectors = whereSels,
-            hasSelectors = hasSels,
+            isSelectorGroups = isSelGroups,
+            whereSelectorGroups = whereSelGroups,
+            hasSelectorGroups = hasSelGroups,
             hostSelectors = hostSels,
             slottedSelectors = slottedSels,
             pseudoElement = pseudoElem
         )
+    }
+
+    private fun writeSelectorGroupList(
+        buf: WritableByteBuffer,
+        pool: StringPoolBuilder,
+        groups: List<List<WebCompiledSelector>>
+    ) {
+        buf.writeInt(groups.size)
+        for (group in groups) writeSelectorList(buf, pool, group)
+    }
+
+    private fun readSelectorGroupList(
+        r: ReadableByteBuffer,
+        pool: List<String>
+    ): List<List<WebCompiledSelector>> {
+        val count = readBoundedCount(r)
+        if (count == 0) return emptyList()
+        val groups = ArrayList<List<WebCompiledSelector>>(count)
+        for (i in 0 until count) groups.add(readSelectorList(r, pool))
+        return groups
     }
 
     private fun writeSelectorList(buf: WritableByteBuffer, pool: StringPoolBuilder, list: List<WebCompiledSelector>) {

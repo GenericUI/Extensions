@@ -2,16 +2,22 @@
 
 package com.nexustools.genericui.ios
 
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewThemeResolver
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import kotlinx.cinterop.ObjCSignatureOverride
+import kotlinx.coroutines.CompletableDeferred
+import platform.Foundation.NSDate
+import platform.Foundation.distantPast
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSDictionary
 import platform.Foundation.NSError
 import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
+import platform.UIKit.UIUserInterfaceStyle
 import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationDelegateProtocol
 import platform.WebKit.WKScriptMessage
@@ -69,6 +75,21 @@ class IosNativeWebViewImpl(
             }
         }
         config.userAgentOverride?.let { wkWebView.customUserAgent = it }
+        setColorScheme(WebViewThemeResolver.resolveTheme(configMode = config.themeMode))
+    }
+
+    override fun setColorScheme(resolvedTheme: ThemeMode) {
+        val style = if (resolvedTheme == ThemeMode.DARK) {
+            UIUserInterfaceStyle.UIUserInterfaceStyleDark
+        } else {
+            UIUserInterfaceStyle.UIUserInterfaceStyleLight
+        }
+        runOnMain {
+            try {
+                wkWebView.overrideUserInterfaceStyle = style
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -285,6 +306,19 @@ class IosNativeWebViewImpl(
 
     override fun setOnJavaScriptError(listener: ((String) -> Unit)?) {
         jsErrorListener = listener
+    }
+
+    override suspend fun clearHttpCache() {
+        val done = CompletableDeferred<Unit>()
+        runOnMain {
+            WKWebsiteDataStore.defaultDataStore().removeDataOfTypes(
+                dataTypes = WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince = NSDate.distantPast()
+            ) {
+                done.complete(Unit)
+            }
+        }
+        done.await()
     }
 
     override fun dispose() {

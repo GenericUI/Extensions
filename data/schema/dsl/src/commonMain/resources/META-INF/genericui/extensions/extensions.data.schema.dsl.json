@@ -1,0 +1,8 @@
+{
+  "id": "extensions.data.schema.dsl",
+  "modulePath": ":extensions:data:schema:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:data:schema"
+  ]
+}

@@ -1,12 +1,18 @@
 package com.nexustools.genericui.component.media
 
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.ext.media.MediaExtension
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.system.ScreenWakeLockManager
+import com.nexustools.genericui.system.WakeLockHandle
+import com.nexustools.genericui.system.WakeLockKind
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -19,10 +25,25 @@ import kotlin.coroutines.resume
 class AudioPlayer(
     sourceUrl: String? = null
 ) : Player {
+    private data class PendingReadableSource(
+        val readable: KNodeReadable,
+        val mimeType: String?,
+        val contentLength: Long?
+    )
+
+    constructor(sourceResId: ResourceID) : this(sourceUrl = null) {
+        setSource(sourceResId)
+    }
+
     private var nativeImpl: AudioPlayerNativeImpl? = null
     private var nativeSourceSynced: Boolean = false
+    private var sourceOptionsState: MediaSourceOptions = MediaSourceOptions()
+    private var pendingReadableSource: PendingReadableSource? = null
 
     override var sourceUrl: String? = sourceUrl
+        private set
+
+    override var sourceResourceId: ResourceID? = null
         private set
 
     override var seekOffsetSeconds: Double = 0.0
@@ -69,7 +90,7 @@ class AudioPlayer(
             notifyStateChangeObservers()
         }
 
-    private val screenWakeToken: Long = MediaScreenWakeController.allocateToken()
+    private var wakeLockHandle: WakeLockHandle? = null
 
     /**
      * Prevents the display from dimming/turning off, inhibits the system screensaver,
@@ -86,7 +107,17 @@ class AudioPlayer(
 
     private fun syncScreenWakeLockState() {
         val active = !isDisposed && keepScreenOn && isPlaying
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
+        if (active) {
+            if (wakeLockHandle == null) {
+                wakeLockHandle = ScreenWakeLockManager.acquire(
+                    reason = "GenericUI Audio Playback",
+                    kind = WakeLockKind.SCREEN_BRIGHT
+                )
+            }
+        } else {
+            wakeLockHandle?.dispose()
+            wakeLockHandle = null
+        }
     }
 
     private var mediaReadyFallbackState: Boolean = false
@@ -182,7 +213,7 @@ class AudioPlayer(
 
     init {
         if (!sourceUrl.isNullOrBlank()) {
-            setSource(sourceUrl, 0.0, null)
+            setSource(sourceUrl)
         }
     }
 
@@ -206,7 +237,6 @@ class AudioPlayer(
         if (existing != null) return existing
         val created = MediaExtension.createAudioPlayerNative() ?: return null
         nativeImpl = created
-        created.bindScreenWakeToken(screenWakeToken)
         created.setPreloadMode(preloadMode)
         created.setAdaptivePreloadBufferingEnabled(adaptivePreloadBufferingEnabled)
         created.setKeepScreenOn(keepScreenOn)
@@ -267,58 +297,165 @@ class AudioPlayer(
             }
         }
         attachedAnalyzer?.let { created.attachAudioAnalyzer(it) }
+        val pendingResId = sourceResourceId
+        val pendingReadable = pendingReadableSource
         val pendingUrl = sourceUrl
-        if (!pendingUrl.isNullOrBlank() && !nativeSourceSynced) {
-            nativeSourceSynced = true
-            created.setSource(pendingUrl, seekOffsetSeconds)
-            if (created.isMediaReady()) {
-                notifyMediaReady()
+        if (!nativeSourceSynced) {
+            if (pendingResId != null) {
+                nativeSourceSynced = true
+                created.setSourceResource(pendingResId, sourceOptionsState)
+                if (created.isMediaReady()) {
+                    notifyMediaReady()
+                }
+            } else if (pendingReadable != null) {
+                nativeSourceSynced = true
+                pendingReadableSource = null
+                created.setSourceReadable(
+                    pendingReadable.readable,
+                    pendingReadable.mimeType,
+                    pendingReadable.contentLength,
+                    sourceOptionsState
+                )
+                if (created.isMediaReady()) {
+                    notifyMediaReady()
+                }
+            } else if (!pendingUrl.isNullOrBlank()) {
+                nativeSourceSynced = true
+                created.setSource(pendingUrl, sourceOptionsState)
+                if (created.isMediaReady()) {
+                    notifyMediaReady()
+                }
             }
         }
         syncScreenWakeLockState()
         return created
     }
 
-    internal fun addStateChangeObserver(observer: () -> Unit) {
+    fun addStateChangeObserver(observer: () -> Unit): Disposable {
         if (observer !in stateChangeObservers) {
             stateChangeObservers.add(observer)
         }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                removeStateChangeObserver(observer)
+            }
+        }
     }
 
-    internal fun removeStateChangeObserver(observer: () -> Unit) {
+    fun removeStateChangeObserver(observer: () -> Unit) {
         stateChangeObservers.remove(observer)
     }
 
-    internal fun notifyStateChangeObservers() {
+    fun notifyStateChangeObservers() {
         for (observer in stateChangeObservers.toList()) {
             observer.invoke()
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
         this.sourceUrl = url
-        this.seekOffsetSeconds = seekOffsetSeconds.coerceAtLeast(0.0)
-        this.durationOverrideSeconds = durationOverrideSeconds
+        this.sourceResourceId = null
+        this.pendingReadableSource = null
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
         this.mediaReadyFallbackState = false
         this.nativeSourceSynced = true
         val impl = ensureImpl()
         if (impl != null) {
-            impl.setSource(url, this.seekOffsetSeconds)
-            if (durationOverrideSeconds != null) {
-                onDurationChanged?.invoke(durationOverrideSeconds)
+            impl.setSource(url, normalizedOptions)
+            if (options.durationOverrideSeconds != null) {
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
             }
             if (impl.isMediaReady()) {
                 notifyMediaReady()
             }
         } else {
             this.nativeSourceSynced = false
-            if (durationOverrideSeconds != null) {
-                nativeReportedDurationSeconds = durationOverrideSeconds
-                onDurationChanged?.invoke(durationOverrideSeconds)
+            if (options.durationOverrideSeconds != null) {
+                nativeReportedDurationSeconds = options.durationOverrideSeconds
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
             }
             if (url.isNotBlank()) {
                 notifyMediaReady()
             }
+        }
+        syncScreenWakeLockState()
+        notifyStateChangeObservers()
+    }
+
+    override fun setSource(resId: ResourceID, options: MediaSourceOptions) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        this.sourceResourceId = resId
+        this.pendingReadableSource = null
+        this.sourceUrl = ResourceResolver.getUrl(resId).ifBlank { resId.canonicalRelativePath }
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
+        this.mediaReadyFallbackState = false
+        this.nativeSourceSynced = true
+        val impl = ensureImpl()
+        if (impl != null) {
+            impl.setSourceResource(resId, normalizedOptions)
+            if (options.durationOverrideSeconds != null) {
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
+            }
+            if (impl.isMediaReady()) {
+                notifyMediaReady()
+            }
+        } else {
+            this.nativeSourceSynced = false
+            if (options.durationOverrideSeconds != null) {
+                nativeReportedDurationSeconds = options.durationOverrideSeconds
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
+            }
+            notifyMediaReady()
+        }
+        syncScreenWakeLockState()
+        notifyStateChangeObservers()
+    }
+
+    override fun setSource(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        this.sourceResourceId = null
+        this.sourceUrl = null
+        this.pendingReadableSource = PendingReadableSource(readable, mimeType, contentLength)
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
+        this.mediaReadyFallbackState = false
+        this.nativeSourceSynced = true
+        val impl = ensureImpl()
+        if (impl != null) {
+            this.pendingReadableSource = null
+            impl.setSourceReadable(readable, mimeType, contentLength, normalizedOptions)
+            if (options.durationOverrideSeconds != null) {
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
+            }
+            if (impl.isMediaReady()) {
+                notifyMediaReady()
+            }
+        } else {
+            this.nativeSourceSynced = false
+            if (options.durationOverrideSeconds != null) {
+                nativeReportedDurationSeconds = options.durationOverrideSeconds
+                onDurationChanged?.invoke(options.durationOverrideSeconds)
+            }
+            notifyMediaReady()
         }
         syncScreenWakeLockState()
         notifyStateChangeObservers()
@@ -408,7 +545,9 @@ class AudioPlayer(
     override fun dispose() {
         isDisposed = true
         stop()
-        MediaScreenWakeController.releaseToken(screenWakeToken)
+        pendingReadableSource = null
+        wakeLockHandle?.dispose()
+        wakeLockHandle = null
         nativeImpl?.dispose()
         nativeImpl = null
         nativeSourceSynced = false

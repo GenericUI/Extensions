@@ -5,21 +5,87 @@
 $primary: #3b82f6 !default;
 $accent: #60a5fa !default;
 $surface: #0f172a !default;
+$surface-elevated: #1e293b !default;
 $text: #f8fafc !default;
+$text-secondary: #94a3b8 !default;
 $border: #334155 !default;
 
+.ai-chat-container {
+    background-color: $surface;
+    color: $text;
+}
+
+.ai-chat-message-view {
+    background-color: $surface-elevated;
+    color: $text;
+    border-color: $border;
+}
+
 .ai-chat-message-view.ai-message-role-user {
+    background-color: rgba($primary, 0.10);
     border-color: $primary;
 }
 
 .ai-chat-message-view.ai-message-role-assistant {
+    background-color: $surface-elevated;
     border-color: $accent;
 }
 
-.ai-reasoning-header:hover {
-    color: $accent;
+.ai-chat-message-view.ai-message-role-tool,
+.ai-chat-message-view.ai-message-role-system {
+    background-color: $surface;
+    border-color: $border;
 }
 
 .ai-tool-call-card {
+    background-color: $surface;
     border-color: $border;
+    color: $text;
+}
+
+.ai-reasoning-accordion {
+    background-color: $surface;
+    border-color: $border;
+    color: $text-secondary;
+}
+
+.ai-reasoning-header {
+    color: $text-secondary;
+
+    &:hover {
+        color: $accent;
+    }
+}
+
+.ai-chat-markdown-prose {
+    color: $text;
+
+    code {
+        background-color: rgba($text, 0.08);
+        color: $accent;
+    }
+}
+
+.ai-chat-code-block {
+    background-color: $surface;
+    border-color: $border;
+    color: $text;
+}
+
+.ai-chat-code-language {
+    color: $text-secondary;
+}
+
+.ai-chat-monospace-code {
+    color: $text;
+}
+
+.ai-provider-setup-panel {
+    background-color: $surface;
+    color: $text;
+}
+
+.ai-tool-arg-pill {
+    background-color: rgba($primary, 0.16);
+    color: $accent;
 }

@@ -661,4 +661,26 @@ class ImageBufferPath2D() {
             }
         }
     }
+
+    /**
+     * Serializes this path into a compact command token string (`M`/`L`/`Q`/`C`/`Z`) for native
+     * browser `<canvas>` 2D replay.
+     */
+    fun toCanvasPathCommandsString(): String {
+        if (commands.isEmpty()) return ""
+        val sb = StringBuilder(commands.size * 16)
+        for (idx in commands.indices) {
+            if (idx > 0) sb.append(' ')
+            val cmd = commands[idx]
+            val c = cmd.coords
+            when (cmd.type) {
+                ImageBufferPathCommandType.MOVE_TO -> sb.append("M ").append(c[0]).append(' ').append(c[1])
+                ImageBufferPathCommandType.LINE_TO -> sb.append("L ").append(c[0]).append(' ').append(c[1])
+                ImageBufferPathCommandType.QUADRATIC_TO -> sb.append("Q ").append(c[0]).append(' ').append(c[1]).append(' ').append(c[2]).append(' ').append(c[3])
+                ImageBufferPathCommandType.BEZIER_TO -> sb.append("C ").append(c[0]).append(' ').append(c[1]).append(' ').append(c[2]).append(' ').append(c[3]).append(' ').append(c[4]).append(' ').append(c[5])
+                ImageBufferPathCommandType.CLOSE -> sb.append('Z')
+            }
+        }
+        return sb.toString()
+    }
 }

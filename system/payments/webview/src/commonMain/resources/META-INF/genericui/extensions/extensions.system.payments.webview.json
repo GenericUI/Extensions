@@ -1,0 +1,16 @@
+{
+  "id": "extensions.system.payments.webview",
+  "modulePath": ":extensions:system:payments:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:system:payments"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.payments.webview.PaymentsWebViewExtension.register()"
+    ]
+  }
+}

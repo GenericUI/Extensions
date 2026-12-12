@@ -1,6 +1,8 @@
 package com.nexustools.genericui.ext.webview
 
+import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.FontWeight
+import com.nexustools.genericui.enums.bootstrap.JustifyContent
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.bootstrap.TextAlignment
 import com.nexustools.genericui.enums.css.CssBorderCollapse
@@ -48,7 +50,7 @@ html {
     font-family: sans-serif;
     font-size: 16px;
     line-height: normal;
-    overflow: auto;
+    overflow: visible;
 }
 
 body {
@@ -172,9 +174,18 @@ hr {
     overflow: hidden;
 }
 
-span, a, em, strong, b, i, u, s, small, sub, sup, label, abbr, cite, q, mark, time {
+span, a, em, strong, b, i, u, s, small, sub, sup, label, abbr, cite, q, mark, time, ruby, rt {
     display: inline;
     overflow: visible;
+}
+
+mark {
+    background-color: yellow;
+    color: black;
+}
+
+rt {
+    font-size: 50%;
 }
 
 strong, b {
@@ -242,7 +253,15 @@ iframe {
     overflow: auto;
 }
 
-button, input, select, textarea {
+button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+input, select, textarea {
     display: inline-block;
     box-sizing: border-box;
 }
@@ -251,7 +270,19 @@ textarea {
     overflow: auto;
 }
 
-head, meta, link, title, style, script, template, source, track, option, datalist, param {
+head, meta, link, title, style, script, template, source, track, option, datalist, param, rp {
+    display: none;
+}
+
+dialog:not([open]) {
+    display: none;
+}
+
+details:not([open]) > :not(summary) {
+    display: none;
+}
+
+[hidden] {
     display: none;
 }
 """
@@ -292,7 +323,7 @@ head, meta, link, title, style, script, template, source, track, option, datalis
             fontFamily = CssFontFamily(genericFamily = CssGenericFontFamily.SANS_SERIF)
             fontSize = CssLength(16f, CssUnit.PX)
             lineHeight = CssLength.NORMAL
-            overflow = OverflowBehavior.AUTO
+            overflow = OverflowBehavior.VISIBLE
         })
 
         rules.add(tagRule("body", order++) {
@@ -385,7 +416,7 @@ head, meta, link, title, style, script, template, source, track, option, datalis
 
         val inlineTags = listOf(
             "span", "a", "em", "strong", "b", "i", "u", "s", "small",
-            "sub", "sup", "label", "abbr", "cite", "q", "mark", "time"
+            "sub", "sup", "label", "abbr", "cite", "q", "mark", "time", "ruby", "rt"
         )
         for (rule in tagRules(inlineTags, order) {
             display = CssDisplay.INLINE
@@ -394,6 +425,15 @@ head, meta, link, title, style, script, template, source, track, option, datalis
             rules.add(rule)
             order++
         }
+
+        rules.add(tagRule("mark", order++) {
+            backgroundColor = RgbaColor(255, 255, 0, 255)
+            color = RgbaColor(0, 0, 0, 255)
+        })
+
+        rules.add(tagRule("rt", order++) {
+            fontSize = CssLength(50f, CssUnit.PERCENT)
+        })
 
         for (tag in listOf("strong", "b")) {
             rules.add(tagRule(tag, order++) {
@@ -458,7 +498,15 @@ head, meta, link, title, style, script, template, source, track, option, datalis
             overflow = OverflowBehavior.AUTO
         })
 
-        for (tag in listOf("button", "input", "select", "textarea")) {
+        rules.add(tagRule("button", order++) {
+            display = CssDisplay.INLINE_FLEX
+            alignItems = AlignItems.CENTER
+            justifyContent = JustifyContent.CENTER
+            textAlign = TextAlignment.CENTER
+            boxSizing = CssBoxSizing.BORDER_BOX
+        })
+
+        for (tag in listOf("input", "select", "textarea")) {
             rules.add(tagRule(tag, order++) {
                 display = CssDisplay.INLINE_BLOCK
                 boxSizing = CssBoxSizing.BORDER_BOX
@@ -471,7 +519,7 @@ head, meta, link, title, style, script, template, source, track, option, datalis
 
         val hiddenTags = listOf(
             "head", "meta", "link", "title", "style", "script",
-            "template", "source", "track", "option", "datalist", "param"
+            "template", "source", "track", "option", "datalist", "param", "rp"
         )
         for (rule in tagRules(hiddenTags, order) {
             display = CssDisplay.NONE

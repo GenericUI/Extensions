@@ -1,0 +1,13 @@
+{
+  "id": "extensions.media.text2speech.remote",
+  "modulePath": ":extensions:media:text2speech:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:media:text2speech",
+    ":extensions:ui:remote"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.text2speech.remote.Text2SpeechRemoteExtension.install()"
+    ]
+  }
+}

@@ -1,11 +1,45 @@
 package com.nexustools.genericui.ext.schema
 
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaColorConverter
+import com.nexustools.knode.schema.SchemaDescriptor
+import com.nexustools.knode.schema.SchemaRegistry
+import com.nexustools.knode.schema.SchemaValueCodec
+import kotlin.concurrent.Volatile
 
 /**
- * Primary programmatic entry point for creating schema-driven forms and modal dialogs.
+ * Primary programmatic entry point and runtime installer for GenericUI's schema-driven forms and modal dialogs.
  */
 object SchemaExtension {
+
+    @Volatile
+    private var installed: Boolean = false
+
+    private object RgbaColorConverter : SchemaColorConverter {
+        override fun canConvert(value: Any): Boolean = value is RgbaColor
+
+        override fun toRgbaComponents(value: Any): IntArray? {
+            val c = value as? RgbaColor ?: return null
+            return intArrayOf(c.r, c.g, c.b, c.a)
+        }
+
+        override fun fromRgbaComponents(r: Int, g: Int, b: Int, a: Int): Any =
+            RgbaColor(r, g, b, a)
+    }
+
+    init {
+        install()
+    }
+
+    fun install() {
+        if (installed && SchemaValueCodec.externalColorConverter() === RgbaColorConverter) {
+            return
+        }
+        SchemaValueCodec.registerExternalColorConverter(RgbaColorConverter)
+        installed = true
+    }
 
     fun createForm(
         schema: ObjectSchema,
@@ -13,14 +47,18 @@ object SchemaExtension {
         initialData: Map<String, Any?>? = null,
         labelTranslator: ((String) -> String)? = null,
         customRenderers: Map<String, SchemaCustomFieldRenderer> = emptyMap(),
-        showHeader: Boolean = false
+        showHeader: Boolean = false,
+        bezierPreviewFactories: Map<String, (values: List<Float>, onUpdate: (List<Float>) -> Unit) -> AbstractComponent> = emptyMap(),
+        groupMountCallbacks: Map<String, (SchemaForm) -> Unit> = emptyMap()
     ): SchemaForm = SchemaForm(
         schema = schema,
         layoutMode = layoutMode,
         initialData = initialData,
         labelTranslator = labelTranslator,
         customRenderers = customRenderers,
-        showHeader = showHeader
+        showHeader = showHeader,
+        bezierPreviewFactories = bezierPreviewFactories,
+        groupMountCallbacks = groupMountCallbacks
     )
 
     fun <T : Any> createForm(
@@ -29,14 +67,18 @@ object SchemaExtension {
         layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED,
         labelTranslator: ((String) -> String)? = null,
         customRenderers: Map<String, SchemaCustomFieldRenderer> = emptyMap(),
-        showHeader: Boolean = false
+        showHeader: Boolean = false,
+        bezierPreviewFactories: Map<String, (values: List<Float>, onUpdate: (List<Float>) -> Unit) -> AbstractComponent> = emptyMap(),
+        groupMountCallbacks: Map<String, (SchemaForm) -> Unit> = emptyMap()
     ): SchemaForm = SchemaForm(
         schema = descriptor.schema,
         layoutMode = layoutMode,
         initialData = descriptor.toValueMap(initialInstance),
         labelTranslator = labelTranslator,
         customRenderers = customRenderers,
-        showHeader = showHeader
+        showHeader = showHeader,
+        bezierPreviewFactories = bezierPreviewFactories,
+        groupMountCallbacks = groupMountCallbacks
     )
 
     inline fun <reified T : Any> createForm(
@@ -44,7 +86,9 @@ object SchemaExtension {
         layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED,
         noinline labelTranslator: ((String) -> String)? = null,
         customRenderers: Map<String, SchemaCustomFieldRenderer> = emptyMap(),
-        showHeader: Boolean = false
+        showHeader: Boolean = false,
+        bezierPreviewFactories: Map<String, (values: List<Float>, onUpdate: (List<Float>) -> Unit) -> AbstractComponent> = emptyMap(),
+        groupMountCallbacks: Map<String, (SchemaForm) -> Unit> = emptyMap()
     ): SchemaForm {
         val descriptor = SchemaRegistry.getForClass<T>()
             ?: throw IllegalStateException("No SchemaDescriptor registered for ${T::class.simpleName}.")
@@ -54,7 +98,9 @@ object SchemaExtension {
             layoutMode = layoutMode,
             labelTranslator = labelTranslator,
             customRenderers = customRenderers,
-            showHeader = showHeader
+            showHeader = showHeader,
+            bezierPreviewFactories = bezierPreviewFactories,
+            groupMountCallbacks = groupMountCallbacks
         )
     }
 

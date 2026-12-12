@@ -46,10 +46,14 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":common"))
+            api("com.nexustools.knode.extensions:gamepad:0.1.0-SNAPSHOT")
             implementation(libs.kotlinx.coroutines.core)
         }
-        commonTest.dependencies {
-            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+        val commonJest = maybeCreate("commonJest").apply {
+            dependencies {
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+
+            }
         }
     }
 }

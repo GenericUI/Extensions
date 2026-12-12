@@ -20,7 +20,12 @@ kotlin {
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
 
-        withHostTest {}
+        withHostTestBuilder {
+            sourceSetTreeName = "jest"
+        }.configure {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+        }
 
         compilerOptions {
             jvmTarget = JvmTarget.JVM_11
@@ -67,8 +72,18 @@ kotlin {
             }
         }
         val capName = target.name.replaceFirstChar { it.uppercaseChar() }
-        tasks.matching { it.name == "${target.name}Test" }.configureEach {
-            dependsOn("linkWebviewProcessDebugExecutable$capName")
+        val jestNativeSuffix = when (target.name) {
+            "mingwX64" -> "WindowsX64"
+            "macosArm64" -> "MacosArm64"
+            "macosX64" -> "MacosX64"
+            "linuxX64" -> "LinuxX64"
+            "linuxArm64" -> "LinuxArm64"
+            else -> capName
+        }
+        tasks.withType(com.nexustools.knode.jest.gradle.KJestExecTask::class.java).configureEach {
+            if (name == "jest$jestNativeSuffix" || name.startsWith("jestElectricRunner") && name.endsWith(capName)) {
+                dependsOn("linkWebviewProcessDebugExecutable$capName")
+            }
         }
     }
 
@@ -98,7 +113,7 @@ kotlin {
             }
         }
 
-        // Desktop-ONLY source sets: Alien + Companion Extensions + IPC + NJS (:common, :jvm, :native)
+        // Desktop-ONLY source sets: Alien + Canvas2D + IPC + NJS (:common, :jvm, :native)
         val desktopCommonMain by creating {
             dependsOn(systemMain)
             dependencies {
@@ -108,19 +123,20 @@ kotlin {
                 api("com.nexustools.knode.extensions:binarycodecs:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:htmlparser:0.1.0-SNAPSHOT")
-                implementation("com.nexustools.knode.extensions.websockets:client:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions:fetchcache:0.1.0-SNAPSHOT")
                 implementation("com.nexustools.knode.modules:fs:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:path:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:url:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:net:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:tls:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:dns:0.1.0-SNAPSHOT")
                 implementation("com.nexustools.knode.modules:http:0.1.0-SNAPSHOT")
                 implementation("com.nexustools.knode.modules:https:0.1.0-SNAPSHOT")
                 implementation("com.nexustools.knode.modules:fetch:0.1.0-SNAPSHOT")
-                api(project(":extensions:graphics:svg"))
-                api(project(":extensions:graphics:svg:alien"))
+                implementation("com.nexustools.knode.modules:crypto:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:zlib:0.1.0-SNAPSHOT")
                 api(project(":extensions:graphics:canvas2d"))
-                api(project(":extensions:graphics:canvas2d:alien"))
-                api(project(":extensions:graphics:canvas3d"))
-                api(project(":extensions:graphics:canvas3d:alien"))
-                api(project(":extensions:media:media"))
-                api(project(":extensions:media:media:alien"))
+                implementation(project(":extensions:graphics:canvas2d:alien"))
                 api("com.nexustools.njs:common:1.0")
             }
         }
@@ -222,86 +238,89 @@ kotlin {
         }
 
         // Test source sets
-        val commonTest by getting {
+        val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
             }
         }
 
-        val systemTest by creating {
-            dependsOn(commonTest)
+        val systemJest = maybeCreate("systemJest").apply {
+            dependsOn(commonJest)
         }
 
-        val desktopCommonTest by creating {
-            dependsOn(systemTest)
+        val desktopCommonJest = maybeCreate("desktopCommonJest").apply {
+            dependsOn(systemJest)
         }
 
-        val jvmTest by getting {
-            dependsOn(desktopCommonTest)
+        val jvmJest = maybeCreate("jvmJest").apply {
+            dependsOn(desktopCommonJest)
         }
 
-        val nativeDesktopTest by creating {
-            dependsOn(desktopCommonTest)
+        val nativeDesktopJest = maybeCreate("nativeDesktopJest").apply {
+            dependsOn(desktopCommonJest)
         }
 
-        val mingwTest = maybeCreate("mingwTest").apply {
-            dependsOn(nativeDesktopTest)
+        val mingwJest = maybeCreate("mingwJest").apply {
+            dependsOn(nativeDesktopJest)
         }
 
-        val mingwX64Test by getting {
-            dependsOn(mingwTest)
+        val mingwX64Jest = maybeCreate("mingwX64Jest").apply {
+            dependsOn(mingwJest)
         }
 
-        val macosTest = maybeCreate("macosTest").apply {
-            dependsOn(nativeDesktopTest)
+        val macosJest = maybeCreate("macosJest").apply {
+            dependsOn(nativeDesktopJest)
         }
 
-        val macosArm64Test by getting {
-            dependsOn(macosTest)
+        val macosArm64Jest = maybeCreate("macosArm64Jest").apply {
+            dependsOn(macosJest)
         }
 
-        val linuxTest = maybeCreate("linuxTest").apply {
-            dependsOn(nativeDesktopTest)
+        val linuxJest = maybeCreate("linuxJest").apply {
+            dependsOn(nativeDesktopJest)
         }
 
-        val linuxX64Test by getting {
-            dependsOn(linuxTest)
+        val linuxX64Jest = maybeCreate("linuxX64Jest").apply {
+            dependsOn(linuxJest)
         }
 
-        val linuxArm64Test by getting {
-            dependsOn(linuxTest)
+        val linuxArm64Jest = maybeCreate("linuxArm64Jest").apply {
+            dependsOn(linuxJest)
         }
 
-        val mobileTest by creating {
-            dependsOn(systemTest)
+        val mobileJest = maybeCreate("mobileJest").apply {
+            dependsOn(systemJest)
         }
 
-        val androidHostTest by getting {
-            dependsOn(mobileTest)
+        val androidJest = maybeCreate("androidJest").apply {
+            dependsOn(mobileJest)
+            dependencies {
+                implementation(project(":tests:android-host-harness"))
+            }
         }
 
-        val iosTest = maybeCreate("iosTest").apply {
-            dependsOn(mobileTest)
+        val iosJest = maybeCreate("iosJest").apply {
+            dependsOn(mobileJest)
         }
 
-        val iosArm64Test by getting {
-            dependsOn(iosTest)
+        val iosArm64Jest = maybeCreate("iosArm64Jest").apply {
+            dependsOn(iosJest)
         }
 
-        val iosSimulatorArm64Test by getting {
-            dependsOn(iosTest)
+        val iosSimulatorArm64Jest = maybeCreate("iosSimulatorArm64Jest").apply {
+            dependsOn(iosJest)
         }
 
-        val webTest by creating {
-            dependsOn(commonTest)
+        val webJest = maybeCreate("webJest").apply {
+            dependsOn(commonJest)
         }
 
-        val jsTest by getting {
-            dependsOn(webTest)
+        val jsJest = maybeCreate("jsJest").apply {
+            dependsOn(webJest)
         }
 
-        val wasmJsTest by getting {
-            dependsOn(webTest)
+        val wasmJsJest = maybeCreate("wasmJsJest").apply {
+            dependsOn(webJest)
         }
     }
 }
@@ -339,10 +358,10 @@ val syncPrecompileWebViewUaScss by tasks.registering {
     }
 }
 
-tasks.matching { it.name.startsWith("compile") || it.name.contains("SourcesJar") }.configureEach {
+tasks.matching { it.name.startsWith("compile") || it.name.contains("SourcesJar") || it.name == "verifyKNodeJestOnlyTests" }.configureEach {
     dependsOn(syncPrecompileWebViewUaScss)
 }
 
-tasks.withType<org.gradle.api.tasks.testing.AbstractTestTask>().configureEach {
-    timeout.set(Duration.ofMinutes(5))
+tasks.withType<com.nexustools.knode.jest.gradle.KJestExecTask>().configureEach {
+    timeout.set(Duration.ofMinutes(10))
 }

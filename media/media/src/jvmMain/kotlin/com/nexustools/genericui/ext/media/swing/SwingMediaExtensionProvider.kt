@@ -8,12 +8,12 @@ import com.nexustools.genericui.ext.media.vlc.VlcBackendConfigHandler
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
 import com.nexustools.genericui.ext.media.vlc.VlcDesktopOsKind
 import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
+import com.nexustools.genericui.ext.media.vlc.VlcMediaPlayerSettingsProvider
 import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
 import com.nexustools.genericui.swing.SwingAudioAnalyzerImpl
 import com.nexustools.genericui.swing.SwingAudioPlayerImpl
 import com.nexustools.genericui.swing.SwingMediaSessionManagerImpl
-import com.nexustools.genericui.swing.SwingScreenWakeLockImpl
 import com.nexustools.genericui.swing.SwingVideoPlayerImpl
 import com.nexustools.genericui.util.WeakReference
 import com.sun.jna.Function
@@ -33,6 +33,13 @@ object SwingMediaExtensionProvider {
 
     private val queryFactoryLock = Any()
     private var queryFactory: MediaPlayerFactory? = null
+    private var queryRuntimeProbedAvailability: Boolean? = null
+
+    @Volatile
+    internal var opusFixDirOverrideForTests: String? = null
+
+    internal val vlcConfigHandlerForTests: VlcBackendConfigHandler
+        get() = vlcConfigHandler
 
     private val vlcConfigHandler = object : VlcBackendConfigHandler {
         override fun onVlcConfigurationChanged(configuration: VlcConfiguration) {
@@ -125,10 +132,19 @@ object SwingMediaExtensionProvider {
         )?.also { queryFactory = it }
     }
 
+    internal fun isLibVlcRuntimeAvailable(): Boolean = synchronized(queryFactoryLock) {
+        if (queryFactory != null) return true
+        queryRuntimeProbedAvailability?.let { return it }
+        val available = obtainQueryFactory() != null
+        queryRuntimeProbedAvailability = available
+        available
+    }
+
     private fun releaseQueryFactory() {
         synchronized(queryFactoryLock) {
             val factory = queryFactory
             queryFactory = null
+            queryRuntimeProbedAvailability = null
             try { factory?.release() } catch (_: Throwable) {}
         }
     }
@@ -155,7 +171,8 @@ object SwingMediaExtensionProvider {
             null
         }
         val userDir = System.getProperty("user.dir")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
-        val envOverride = System.getenv("GENERICUI_VLC_OPUS_FIX_DIR")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
+        val envOverride = (opusFixDirOverrideForTests ?: System.getenv("GENERICUI_VLC_OPUS_FIX_DIR"))
+            ?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
 
         val candidates = buildList {
             if (envOverride != null) add(envOverride)
@@ -342,10 +359,11 @@ object SwingMediaExtensionProvider {
                 SwingAudioAnalyzerImpl().also { it.fftSize = fftSize }
             },
             mediaSessionManager = { SwingMediaSessionManagerImpl() },
-            screenWakeLock = { SwingScreenWakeLockImpl() },
             vlcConfigHandler = vlcConfigHandler,
+            playerSettingsProvider = VlcMediaPlayerSettingsProvider(),
             codecSupportProvider = LibVlcCodecSupportProvider(
-                hardwareAccelerationBackend = "libvlcj (${MediaPlayerFactory::class.java.packageName})"
+                hardwareAccelerationBackend = "libvlcj (${MediaPlayerFactory::class.java.packageName})",
+                runtimeAvailabilityProbe = { isLibVlcRuntimeAvailable() }
             )
         )
     }

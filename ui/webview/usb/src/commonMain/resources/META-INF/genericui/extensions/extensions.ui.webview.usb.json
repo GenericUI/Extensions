@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.usb",
+  "modulePath": ":extensions:ui:webview:usb",
+  "dslAlias": "webView",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "usb"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.usb.UsbWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableUsb",
+    "specProperty": "enableUsb",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:usb",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.usb.UsbWebViewExtension",
+    "triggerModulePath": "knode:usb",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

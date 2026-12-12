@@ -13,7 +13,7 @@ import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
 import com.nexustools.knode.loop.KNodeEventLoop
 
 /**
- * Provides headless platform-native image codecs, WebSocket client adapters, preferences, timers,
+ * Provides headless platform-native image codecs, preferences, timers,
  * and KNode runtime configuration inside an isolated desktop WebView worker process without
  * initializing any host GUI toolkit window.
  */
@@ -28,8 +28,8 @@ expect object WorkerPlatformServices {
     fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl
     fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl
     fun createResourceResolver(): ResourceResolverNativeImpl
-    fun createWebSocket(): KNodeWebSocketNativeAdapter
     fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl
     fun createUiTimerScheduler(): UiTimerNativeImpl
     fun createAnimationScheduler(): AnimationNativeImpl
+    fun startLoadWatchdog(timeoutMs: Long, onTimeout: (stackSummary: String) -> Unit): () -> Unit
 }

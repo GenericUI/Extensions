@@ -11,6 +11,9 @@ import com.nexustools.genericui.component.media.GLCompareFunction
 import com.nexustools.genericui.component.media.GLContext
 import com.nexustools.genericui.component.media.GLDataType
 import com.nexustools.genericui.component.media.GLFaceSide
+import com.nexustools.genericui.component.media.GLFramebuffer
+import com.nexustools.genericui.component.media.GLFramebufferAttachment
+import com.nexustools.genericui.component.media.GLFramebufferTarget
 import com.nexustools.genericui.component.media.GLIndexType
 import com.nexustools.genericui.component.media.GLPrimitive
 import com.nexustools.genericui.component.media.GLProgram
@@ -61,10 +64,38 @@ class Canvas3DRemoteCommandEncoder {
         val programs = linkedMapOf<Int, GLProgram>()
         val buffers = linkedMapOf<Int, GLBuffer>()
         val textures = linkedMapOf<Int, GLTexture>()
+        val framebuffers = linkedMapOf<Int, GLFramebuffer>()
         val uniforms = linkedMapOf<Int, GLUniformLocation?>()
+        val attribsByProgram = linkedMapOf<Int, MutableMap<Int, Int>>()
+        val fallbackAttribLocations = linkedMapOf<Int, Int>()
+        var activeProgramServerId: Int? = null
+
+        fun resolveAttribLocation(serverLocation: Int): Int {
+            val activeId = activeProgramServerId
+            if (activeId != null) {
+                attribsByProgram[activeId]?.get(serverLocation)?.let { return it }
+            }
+            return fallbackAttribLocations[serverLocation] ?: serverLocation
+        }
     }
 
     companion object {
+        private fun <T : Enum<T>> readEnum(
+            reader: ReadableByteBuffer,
+            entries: Iterable<T>
+        ): T {
+            val name = RemoteBinaryCodecHelpers.readUtf8(reader)
+            return entries.first { it.name == name }
+        }
+
+        private fun <T : Enum<T>> readEnumOrNull(
+            reader: ReadableByteBuffer,
+            entries: Iterable<T>
+        ): T? {
+            val name = RemoteBinaryCodecHelpers.readUtf8(reader)
+            return entries.firstOrNull { it.name == name }
+        }
+
         fun replayBatch(
             payload: ByteArray,
             gl: GLContext,
@@ -92,45 +123,43 @@ class Canvas3DRemoteCommandEncoder {
                         gl.clear(set)
                     }
                     Canvas3DRemoteCommandOp.ENABLE -> {
-                        val name = RemoteBinaryCodecHelpers.readUtf8(reader)
-                        GLCapability.entries.firstOrNull { it.name == name }?.let { gl.enable(it) }
+                        readEnumOrNull(reader, GLCapability.entries)?.let { gl.enable(it) }
                     }
                     Canvas3DRemoteCommandOp.DISABLE -> {
-                        val name = RemoteBinaryCodecHelpers.readUtf8(reader)
-                        GLCapability.entries.firstOrNull { it.name == name }?.let { gl.disable(it) }
+                        readEnumOrNull(reader, GLCapability.entries)?.let { gl.disable(it) }
                     }
                     Canvas3DRemoteCommandOp.BLEND_FUNC -> {
-                        val s = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val d = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val s = readEnum(reader, GLBlendFactor.entries)
+                        val d = readEnum(reader, GLBlendFactor.entries)
                         gl.blendFunc(s, d)
                     }
                     Canvas3DRemoteCommandOp.BLEND_FUNC_SEPARATE -> {
-                        val sr = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val dr = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val sa = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val da = GLBlendFactor.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val sr = readEnum(reader, GLBlendFactor.entries)
+                        val dr = readEnum(reader, GLBlendFactor.entries)
+                        val sa = readEnum(reader, GLBlendFactor.entries)
+                        val da = readEnum(reader, GLBlendFactor.entries)
                         gl.blendFuncSeparate(sr, dr, sa, da)
                     }
                     Canvas3DRemoteCommandOp.BLEND_EQUATION -> {
-                        val eq = GLBlendEquation.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val eq = readEnum(reader, GLBlendEquation.entries)
                         gl.blendEquation(eq)
                     }
                     Canvas3DRemoteCommandOp.DEPTH_FUNC -> {
-                        val f = GLCompareFunction.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val f = readEnum(reader, GLCompareFunction.entries)
                         gl.depthFunc(f)
                     }
                     Canvas3DRemoteCommandOp.DEPTH_MASK -> gl.depthMask(reader.nextBoolean())
                     Canvas3DRemoteCommandOp.CULL_FACE -> {
-                        val side = GLFaceSide.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val side = readEnum(reader, GLFaceSide.entries)
                         gl.cullFace(side)
                     }
                     Canvas3DRemoteCommandOp.FRONT_FACE -> {
-                        val w = GLWinding.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val w = readEnum(reader, GLWinding.entries)
                         gl.frontFace(w)
                     }
                     Canvas3DRemoteCommandOp.CREATE_SHADER -> {
                         val id = reader.nextInt()
-                        val type = ShaderType.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val type = readEnum(reader, ShaderType.entries)
                         val src = RemoteBinaryCodecHelpers.readUtf8(reader)
                         handles.shaders[id] = gl.createShader(type, src)
                     }
@@ -150,11 +179,25 @@ class Canvas3DRemoteCommandEncoder {
                     }
                     Canvas3DRemoteCommandOp.USE_PROGRAM -> {
                         val id = reader.nextInt()
+                        handles.activeProgramServerId = if (id < 0) null else id
                         gl.useProgram(if (id < 0) null else handles.programs[id])
                     }
                     Canvas3DRemoteCommandOp.DELETE_PROGRAM -> {
                         val id = reader.nextInt()
                         handles.programs.remove(id)?.let { gl.deleteProgram(it) }
+                        handles.attribsByProgram.remove(id)
+                        if (handles.activeProgramServerId == id) {
+                            handles.activeProgramServerId = null
+                        }
+                    }
+                    Canvas3DRemoteCommandOp.REGISTER_ATTRIB -> {
+                        val serverLoc = reader.nextInt()
+                        val progId = reader.nextInt()
+                        val name = RemoteBinaryCodecHelpers.readUtf8(reader)
+                        val prog = handles.programs[progId]
+                        val clientLoc = prog?.let { gl.getAttribLocation(it, name) }?.takeIf { it >= 0 } ?: serverLoc
+                        handles.attribsByProgram.getOrPut(progId) { linkedMapOf() }[serverLoc] = clientLoc
+                        handles.fallbackAttribLocations[serverLoc] = clientLoc
                     }
                     Canvas3DRemoteCommandOp.REGISTER_UNIFORM -> {
                         val uniId = reader.nextInt()
@@ -213,34 +256,34 @@ class Canvas3DRemoteCommandEncoder {
                         handles.buffers[id] = gl.createBuffer()
                     }
                     Canvas3DRemoteCommandOp.BIND_BUFFER -> {
-                        val t = GLBufferTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLBufferTarget.entries)
                         val id = reader.nextInt()
                         gl.bindBuffer(t, if (id < 0) null else handles.buffers[id])
                     }
                     Canvas3DRemoteCommandOp.BUFFER_DATA_FLOAT -> {
-                        val t = GLBufferTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val u = GLBufferUsage.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLBufferTarget.entries)
+                        val u = readEnum(reader, GLBufferUsage.entries)
                         val len = reader.nextInt()
                         val arr = FloatArray(len) { reader.nextFloat() }
                         gl.bufferData(t, arr, u)
                     }
                     Canvas3DRemoteCommandOp.BUFFER_DATA_INT -> {
-                        val t = GLBufferTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val u = GLBufferUsage.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLBufferTarget.entries)
+                        val u = readEnum(reader, GLBufferUsage.entries)
                         val len = reader.nextInt()
                         val arr = IntArray(len) { reader.nextInt() }
                         gl.bufferData(t, arr, u)
                     }
                     Canvas3DRemoteCommandOp.BUFFER_DATA_SHORT -> {
-                        val t = GLBufferTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val u = GLBufferUsage.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLBufferTarget.entries)
+                        val u = readEnum(reader, GLBufferUsage.entries)
                         val len = reader.nextInt()
                         val arr = ShortArray(len) { reader.nextShort() }
                         gl.bufferData(t, arr, u)
                     }
                     Canvas3DRemoteCommandOp.BUFFER_DATA_BYTE -> {
-                        val t = GLBufferTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val u = GLBufferUsage.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLBufferTarget.entries)
+                        val u = readEnum(reader, GLBufferUsage.entries)
                         val arr = RemoteBinaryCodecHelpers.readByteArray(reader)
                         gl.bufferData(t, arr, u)
                     }
@@ -248,12 +291,14 @@ class Canvas3DRemoteCommandEncoder {
                         val id = reader.nextInt()
                         handles.buffers.remove(id)?.let { gl.deleteBuffer(it) }
                     }
-                    Canvas3DRemoteCommandOp.ENABLE_VERTEX_ATTRIB -> gl.enableVertexAttribArray(reader.nextInt())
-                    Canvas3DRemoteCommandOp.DISABLE_VERTEX_ATTRIB -> gl.disableVertexAttribArray(reader.nextInt())
+                    Canvas3DRemoteCommandOp.ENABLE_VERTEX_ATTRIB ->
+                        gl.enableVertexAttribArray(handles.resolveAttribLocation(reader.nextInt()))
+                    Canvas3DRemoteCommandOp.DISABLE_VERTEX_ATTRIB ->
+                        gl.disableVertexAttribArray(handles.resolveAttribLocation(reader.nextInt()))
                     Canvas3DRemoteCommandOp.VERTEX_ATTRIB_POINTER -> {
-                        val idx = reader.nextInt()
+                        val idx = handles.resolveAttribLocation(reader.nextInt())
                         val size = reader.nextInt()
-                        val dt = GLDataType.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val dt = readEnum(reader, GLDataType.entries)
                         val norm = reader.nextBoolean()
                         val stride = reader.nextInt()
                         val offset = reader.nextInt()
@@ -264,15 +309,15 @@ class Canvas3DRemoteCommandEncoder {
                         handles.textures[id] = gl.createTexture()
                     }
                     Canvas3DRemoteCommandOp.BIND_TEXTURE -> {
-                        val t = GLTextureTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLTextureTarget.entries)
                         val id = reader.nextInt()
                         gl.bindTexture(t, if (id < 0) null else handles.textures[id])
                     }
                     Canvas3DRemoteCommandOp.ACTIVE_TEXTURE -> gl.activeTexture(reader.nextInt())
                     Canvas3DRemoteCommandOp.TEX_IMAGE_2D -> {
-                        val t = GLTextureTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLTextureTarget.entries)
                         val level = reader.nextInt()
-                        val fmt = GLTextureFormat.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val fmt = readEnum(reader, GLTextureFormat.entries)
                         val w = reader.nextInt()
                         val h = reader.nextInt()
                         val hasBytes = reader.nextBoolean()
@@ -280,40 +325,63 @@ class Canvas3DRemoteCommandEncoder {
                         gl.texImage2D(t, level, fmt, w, h, bytes)
                     }
                     Canvas3DRemoteCommandOp.TEX_PARAMETERS -> {
-                        val t = GLTextureTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val minF = GLTextureFilter.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val magF = GLTextureFilter.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val wrapS = GLTextureWrap.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
-                        val wrapT = GLTextureWrap.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLTextureTarget.entries)
+                        val minF = readEnum(reader, GLTextureFilter.entries)
+                        val magF = readEnum(reader, GLTextureFilter.entries)
+                        val wrapS = readEnum(reader, GLTextureWrap.entries)
+                        val wrapT = readEnum(reader, GLTextureWrap.entries)
                         gl.texParameters(t, GLTextureParameters(minF, magF, wrapS, wrapT))
                     }
                     Canvas3DRemoteCommandOp.GENERATE_MIPMAP -> {
-                        val t = GLTextureTarget.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val t = readEnum(reader, GLTextureTarget.entries)
                         gl.generateMipmap(t)
                     }
                     Canvas3DRemoteCommandOp.DELETE_TEXTURE -> {
                         val id = reader.nextInt()
                         handles.textures.remove(id)?.let { gl.deleteTexture(it) }
                     }
+                    Canvas3DRemoteCommandOp.CREATE_FRAMEBUFFER -> {
+                        val id = reader.nextInt()
+                        handles.framebuffers[id] = gl.createFramebuffer()
+                    }
+                    Canvas3DRemoteCommandOp.BIND_FRAMEBUFFER -> {
+                        val t = readEnum(reader, GLFramebufferTarget.entries)
+                        val id = reader.nextInt()
+                        gl.bindFramebuffer(t, if (id < 0) null else handles.framebuffers[id])
+                    }
+                    Canvas3DRemoteCommandOp.FRAMEBUFFER_TEXTURE_2D -> {
+                        val t = readEnum(reader, GLFramebufferTarget.entries)
+                        val att = readEnum(reader, GLFramebufferAttachment.entries)
+                        val texTarget = readEnum(reader, GLTextureTarget.entries)
+                        val texId = reader.nextInt()
+                        val level = reader.nextInt()
+                        handles.textures[texId]?.let { tex ->
+                            gl.framebufferTexture2D(t, att, texTarget, tex, level)
+                        }
+                    }
+                    Canvas3DRemoteCommandOp.DELETE_FRAMEBUFFER -> {
+                        val id = reader.nextInt()
+                        handles.framebuffers.remove(id)?.let { gl.deleteFramebuffer(it) }
+                    }
                     Canvas3DRemoteCommandOp.DRAW_ARRAYS -> {
-                        val mode = GLPrimitive.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val mode = readEnum(reader, GLPrimitive.entries)
                         gl.drawArrays(mode, reader.nextInt(), reader.nextInt())
                     }
                     Canvas3DRemoteCommandOp.DRAW_ELEMENTS -> {
-                        val mode = GLPrimitive.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val mode = readEnum(reader, GLPrimitive.entries)
                         val cnt = reader.nextInt()
-                        val it = GLIndexType.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val it = readEnum(reader, GLIndexType.entries)
                         val off = reader.nextInt()
                         gl.drawElements(mode, cnt, it, off)
                     }
                     Canvas3DRemoteCommandOp.DRAW_ARRAYS_INSTANCED -> {
-                        val mode = GLPrimitive.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val mode = readEnum(reader, GLPrimitive.entries)
                         gl.drawArraysInstanced(mode, reader.nextInt(), reader.nextInt(), reader.nextInt())
                     }
                     Canvas3DRemoteCommandOp.DRAW_ELEMENTS_INSTANCED -> {
-                        val mode = GLPrimitive.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val mode = readEnum(reader, GLPrimitive.entries)
                         val cnt = reader.nextInt()
-                        val it = GLIndexType.entries.first { it.name == RemoteBinaryCodecHelpers.readUtf8(reader) }
+                        val it = readEnum(reader, GLIndexType.entries)
                         val off = reader.nextInt()
                         val inst = reader.nextInt()
                         gl.drawElementsInstanced(mode, cnt, it, off, inst)

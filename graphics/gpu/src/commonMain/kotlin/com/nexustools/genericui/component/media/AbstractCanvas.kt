@@ -3,6 +3,7 @@ package com.nexustools.genericui.component.media
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.ext.gpu.VBlankWatcher
 import com.nexustools.genericui.nativeimpl.media.AbstractCanvasNativeImpl
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.math.roundToInt
 
 /**
@@ -17,6 +18,8 @@ import kotlin.math.roundToInt
  */
 abstract class AbstractCanvas<C> : AbstractComponent() {
     val vblankTimer: VBlankTimer = VBlankTimer()
+
+    protected val canvasRenderLock: KNodePlatformLock = KNodePlatformLock()
 
     private val vblankCallbacks = mutableListOf<RegisteredCallback<C>>()
     private var vblankLoopRunning = false
@@ -57,25 +60,33 @@ abstract class AbstractCanvas<C> : AbstractComponent() {
      */
     fun registerVBlankRender(callback: VBlankRenderCallback<C>): VBlankSubscription {
         val entry = RegisteredCallback(callback)
-        vblankCallbacks.add(entry)
-        updateNativeVBlankLoopState()
+        canvasRenderLock.withLock {
+            vblankCallbacks.add(entry)
+            updateNativeVBlankLoopState()
+        }
         return object : VBlankSubscription {
             override val isActive: Boolean get() = entry.active && !entry.disposed
             override fun pause() {
-                entry.active = false
-                updateNativeVBlankLoopState()
-            }
-            override fun resume() {
-                if (!entry.disposed) {
-                    entry.active = true
+                canvasRenderLock.withLock {
+                    entry.active = false
                     updateNativeVBlankLoopState()
                 }
             }
+            override fun resume() {
+                canvasRenderLock.withLock {
+                    if (!entry.disposed) {
+                        entry.active = true
+                        updateNativeVBlankLoopState()
+                    }
+                }
+            }
             override fun dispose() {
-                entry.disposed = true
-                entry.active = false
-                vblankCallbacks.remove(entry)
-                updateNativeVBlankLoopState()
+                canvasRenderLock.withLock {
+                    entry.disposed = true
+                    entry.active = false
+                    vblankCallbacks.remove(entry)
+                    updateNativeVBlankLoopState()
+                }
             }
         }
     }
@@ -95,14 +106,16 @@ abstract class AbstractCanvas<C> : AbstractComponent() {
     /**
      * Captures the current canvas framebuffer as tightly-packed 32-bit RGBA pixels.
      */
-    fun captureRgbaBytes(): ByteArray =
+    fun captureRgbaBytes(): ByteArray = canvasRenderLock.withLock {
         typedCanvasNative()?.captureFrameToRgba() ?: ByteArray(0)
+    }
 
     /**
      * Captures the current canvas framebuffer as a compressed JPEG byte array.
      */
-    fun captureJpegBytes(quality: Int = 80): ByteArray =
+    fun captureJpegBytes(quality: Int = 80): ByteArray = canvasRenderLock.withLock {
         typedCanvasNative()?.captureFrameToJpeg(quality) ?: ByteArray(0)
+    }
 
     /**
      * Invoked by platform backends (or tests) on each VBlank tick.
@@ -112,24 +125,26 @@ abstract class AbstractCanvas<C> : AbstractComponent() {
      * after each callback completes.
      */
     fun dispatchVBlankFrame(explicitTimestampMs: Double? = null) {
-        val activeEntries = vblankCallbacks.filter { it.active && !it.disposed }
-        if (activeEntries.isEmpty()) return
-        val context = resolveRenderingContext() ?: return
-        val (deltaMs, totalElapsedMs) = vblankTimer.stepFrame(explicitTimestampMs)
-        val frameNum = vblankTimer.frameNumber
+        canvasRenderLock.withLock {
+            val activeEntries = vblankCallbacks.filter { it.active && !it.disposed }
+            if (activeEntries.isEmpty()) return@withLock
+            val context = resolveRenderingContext() ?: return@withLock
+            val (deltaMs, totalElapsedMs) = vblankTimer.stepFrame(explicitTimestampMs)
+            val frameNum = vblankTimer.frameNumber
 
-        val previousInVBlank = VBlankWatcher.isInVBlankCallback
-        VBlankWatcher.isInVBlankCallback = true
-        try {
-            for (entry in activeEntries) {
-                if (entry.active && !entry.disposed) {
-                    entry.callback.onRender(context, deltaMs, totalElapsedMs, frameNum)
-                    VBlankWatcher.flushEndOfCallbackActions()
+            val previousInVBlank = VBlankWatcher.isInVBlankCallback
+            VBlankWatcher.isInVBlankCallback = true
+            try {
+                for (entry in activeEntries) {
+                    if (entry.active && !entry.disposed) {
+                        entry.callback.onRender(context, deltaMs, totalElapsedMs, frameNum)
+                        VBlankWatcher.flushEndOfCallbackActions()
+                    }
                 }
+                VBlankWatcher.flushEndOfCallbackActions()
+            } finally {
+                VBlankWatcher.isInVBlankCallback = previousInVBlank
             }
-            VBlankWatcher.flushEndOfCallbackActions()
-        } finally {
-            VBlankWatcher.isInVBlankCallback = previousInVBlank
         }
     }
 
@@ -173,11 +188,13 @@ abstract class AbstractCanvas<C> : AbstractComponent() {
     }
 
     override fun dispose() {
-        vblankCallbacks.clear()
-        VBlankWatcher.unregisterCanvas(this)
-        if (vblankLoopRunning) {
-            vblankLoopRunning = false
-            typedCanvasNative()?.setVBlankLoopActive(false) {}
+        canvasRenderLock.withLock {
+            vblankCallbacks.clear()
+            VBlankWatcher.unregisterCanvas(this)
+            if (vblankLoopRunning) {
+                vblankLoopRunning = false
+                typedCanvasNative()?.setVBlankLoopActive(false) {}
+            }
         }
         super.dispose()
     }

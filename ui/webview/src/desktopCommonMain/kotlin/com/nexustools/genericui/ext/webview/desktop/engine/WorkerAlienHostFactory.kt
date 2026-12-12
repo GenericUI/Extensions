@@ -7,10 +7,8 @@ import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.alien.AlienFactory
 import com.nexustools.genericui.ext.alien.system.SystemAlienBootstrap
-import com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienExtension
-import com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienExtension
-import com.nexustools.genericui.ext.media.alien.MediaAlienExtension
-import com.nexustools.genericui.ext.svg.alien.SvgAlienExtension
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
@@ -54,7 +52,6 @@ import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
 import com.nexustools.genericui.nativeimpl.system.AnimationNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
@@ -71,8 +68,8 @@ import com.nexustools.knode.loop.KNodeEventLoop
 /**
  * Headless [NativeFactory] installed inside each isolated WebView worker OS process.
  *
- * Delegates all visual widget creation to [AlienFactory], installs Alien + companion extensions
- * (`svg`, `canvas2d`, `canvas3d`, `media`), configures KNode runtime services, and routes
+ * Delegates all visual widget creation to [AlienFactory], installs Alien + `canvas2d` + registered
+ * [WebViewFeaturePluginRegistry] Alien extensions, configures KNode runtime services, and routes
  * codecs/UI dispatchers through [WorkerPlatformServices] without creating any GUI toolkit window.
  */
 class WorkerAlienHostFactory : NativeFactory {
@@ -90,10 +87,8 @@ class WorkerAlienHostFactory : NativeFactory {
         configureKNodeRuntime()
         SystemAlienBootstrap.install()
         AlienExtension.useSystemCanvasRenderer()
-        SvgAlienExtension.register()
-        Canvas2DAlienExtension.register()
-        Canvas3DAlienExtension.register()
-        MediaAlienExtension.register()
+        WebViewCoreFeaturePlugins.ensureRegistered()
+        WebViewFeaturePluginRegistry.all().forEach { it.registerAlienExtensions() }
         WorkerPlatformServices.createImageCodec()?.let {
             ImageLoader.activeNativeCodec = it
         }
@@ -166,8 +161,6 @@ class WorkerAlienHostFactory : NativeFactory {
         throw UnsupportedOperationException("Headless WebView worker does not instantiate PermissionManager")
     override fun createSystemTray(): SystemTrayNativeImpl =
         throw UnsupportedOperationException("Headless WebView worker does not instantiate SystemTray")
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate NotificationManager")
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl =
         throw UnsupportedOperationException("Headless WebView worker does not instantiate NetworkMonitor")
 

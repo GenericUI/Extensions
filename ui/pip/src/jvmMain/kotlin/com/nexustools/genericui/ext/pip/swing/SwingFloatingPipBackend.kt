@@ -2,21 +2,22 @@ package com.nexustools.genericui.ext.pip.swing
 
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.layout.ContainerStackingMode
+import com.nexustools.genericui.component.layout.LayerConstraint
+import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
-import com.nexustools.genericui.ext.overlay.OverlayHost
-import com.nexustools.genericui.ext.overlay.OverlayHostBox
-import com.nexustools.genericui.ext.overlay.OverlayStageProvider
 import com.nexustools.genericui.ext.pip.ComponentReparentSlot
 import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.PiPCompatible
 import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
 import com.nexustools.genericui.ext.pip.PipComponentClassifier
-import com.nexustools.genericui.ext.pip.PipContentType
+import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.ext.pip.PipControlOverlay
 import com.nexustools.genericui.ext.pip.PipExtension
 import com.nexustools.genericui.ext.pip.PipSessionConfig
@@ -26,6 +27,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.swing.SwingWindowImpl
 import com.nexustools.genericui.window.IWindow
 import java.awt.GraphicsEnvironment
+import java.awt.IllegalComponentStateException
 import kotlin.math.roundToInt
 
 /**
@@ -39,10 +41,10 @@ class SwingFloatingPipBackend : PipBackend {
 
     override val capabilities: PipCapabilities = PipCapabilities(
         isSupported = true,
-        supportedContentTypes = setOf(
-            PipContentType.VIDEO,
-            PipContentType.CANVAS,
-            PipContentType.ANY_COMPONENT
+        supportedContentKinds = setOf(
+            PipContentKind.VIDEO,
+            PipContentKind.CANVAS,
+            PipContentKind.GENERIC
         ),
         supportsCustomControlOverlay = true,
         supportsInPlaceWindowPip = false,
@@ -68,7 +70,7 @@ class SwingFloatingPipBackend : PipBackend {
     private var pipWindow: Window? = null
     private var pendingClosingWindow: Window? = null
     private var controlOverlay: PipControlOverlay? = null
-    private var overlayHost: OverlayHostBox? = null
+    private var floatingRoot: LayeredContainer? = null
     private var pipContentHost: Container? = null
     private var activeTargetRef: AbstractComponent? = null
     private var autoEnteredOnMinimize: Boolean = false
@@ -79,8 +81,8 @@ class SwingFloatingPipBackend : PipBackend {
     val activeControlOverlay: PipControlOverlay?
         get() = controlOverlay
 
-    val activeOverlayHost: OverlayHostBox?
-        get() = overlayHost
+    val activeFloatingRoot: LayeredContainer?
+        get() = floatingRoot
 
     override fun supportsComponent(component: AbstractComponent): Boolean =
         hasPipCompatibleAnnotation(component) ||
@@ -133,8 +135,8 @@ class SwingFloatingPipBackend : PipBackend {
         controlOverlay?.apply {
             setOverlayTitle(config.title)
             updateActions(helper.resolveEffectiveActions())
+            syncWindowChrome(pipWindow)
         }
-        overlayHost?.windowTitleBar?.syncFromWindow(pipWindow)
     }
 
     override fun enterPip(): Boolean {
@@ -178,29 +180,29 @@ class SwingFloatingPipBackend : PipBackend {
                 }
             },
             actions = helper.resolveEffectiveActions(),
-            onPlayPauseRequested = { helper.resolveEffectivePlayPauseAction()?.invoke() },
+            onPrimaryActionRequested = { helper.resolveEffectivePrimaryAction()?.invoke() },
             onDoubleClickRequested = {
                 helper.resolveEffectiveDoubleClickAction()?.invoke() ?: restoreOwnerAndExitPip()
             }
         ).apply {
+            customTitleBarEnabled = true
             setOverlayTitle(config.title)
         }
-        val hostBox = OverlayHostBox(
-            content = contentHost,
-            initialOverlay = overlay
+        val rootContainer = LayeredContainer(
+            tagName = "genericui:pip-floating-root",
+            classPrefix = "pip-overlay-host"
         ).apply {
-            id = "pip-overlay-host"
             addClass("pip-overlay-host")
+            stackingMode = ContainerStackingMode.LAYERED
+            surfaceThemeOverride = ThemeMode.DARK
             setAttribute("borderRadiusPx", "0")
-            windowTitleBarConfig = overlay.windowTitleBarConfig.copy(
-                enabled = true,
-                title = config.title.ifBlank { null }
-            )
+            addLayer(contentHost, LayerConstraint.fill(zIndex = 0))
+            addLayer(overlay, LayerConstraint.fill(zIndex = 1))
             applyStyleSheet(PipExtension.composeEffectiveStyleSheet())
         }
 
-        createdWindow.setContent(hostBox)
-        hostBox.windowTitleBar.syncFromWindow(createdWindow)
+        createdWindow.setContent(rootContainer)
+        overlay.syncWindowChrome(createdWindow)
         createdWindow.setOnWindowCloseRequested {
             handleCloseRequested()
             false
@@ -210,8 +212,6 @@ class SwingFloatingPipBackend : PipBackend {
             createdWindow.close()
             return false
         }
-        val stageHost = (target as? OverlayHost) ?: (hostFragment as? OverlayStageProvider)?.stageOverlayHost
-        stageHost?.setPictureInPictureMode(true)
 
         val factory = resolveHostFactory()
         createdWindow.show(factory)
@@ -224,14 +224,17 @@ class SwingFloatingPipBackend : PipBackend {
                         frame.type = java.awt.Window.Type.UTILITY
                     }
                     frame.isAlwaysOnTop = true
-                } catch (_: Throwable) {
+                } catch (ex: IllegalComponentStateException) {
+                    System.err.println("Swing PiP utility/always-on-top hint deferred: ${ex.message}")
+                } catch (ex: SecurityException) {
+                    System.err.println("Swing PiP always-on-top denied by security policy: ${ex.message}")
                 }
             }
         }
 
         pipWindow = createdWindow
         controlOverlay = overlay
-        overlayHost = hostBox
+        floatingRoot = rootContainer
         pipContentHost = contentHost
         activeTargetRef = target
         inPipModeState = true
@@ -269,23 +272,20 @@ class SwingFloatingPipBackend : PipBackend {
         val closingWindow = pipWindow
         val currentBounds = closingWindow?.windowBounds
         val closingOverlay = controlOverlay
-        val closingHost = overlayHost
-        val target = activeTargetRef
+        val closingRoot = floatingRoot
 
         reparentSlot.restore()
-        val stageHost = (target as? OverlayHost) ?: (hostFragment as? OverlayStageProvider)?.stageOverlayHost
-        stageHost?.setPictureInPictureMode(false)
 
         pipWindow = null
         controlOverlay = null
-        overlayHost = null
+        floatingRoot = null
         pipContentHost = null
         activeTargetRef = null
         inPipModeState = false
         autoEnteredOnMinimize = false
 
         closingOverlay?.dispose()
-        closingHost?.dispose()
+        closingRoot?.dispose()
 
         val config = hostHelper?.resolveEffectiveConfig() ?: PipSessionConfig()
         hostHelper?.dispatchPipModeChangedFromBackend(false)
@@ -344,7 +344,7 @@ class SwingFloatingPipBackend : PipBackend {
                 if (!inPipModeState &&
                     config.autoEnterOnMinimize &&
                     helper.isEffectivelyEnabled() &&
-                    helper.isEffectivelyPlaying()
+                    helper.shouldAutoEnter()
                 ) {
                     autoEnteredOnMinimize = true
                     if (!helper.enterPip()) {

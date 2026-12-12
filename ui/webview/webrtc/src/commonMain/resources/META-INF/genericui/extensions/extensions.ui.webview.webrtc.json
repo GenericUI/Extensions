@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.webrtc",
+  "modulePath": ":extensions:ui:webview:webrtc",
+  "dslAlias": "webView",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "webrtc"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.webrtc.WebRtcWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableWebRtc",
+    "specProperty": "enableWebRtc",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:webrtc",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.webrtc.WebRtcWebViewExtension",
+    "triggerModulePath": "knode:webrtc",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

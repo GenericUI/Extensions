@@ -7,6 +7,9 @@ import com.nexustools.genericui.component.form.Switch
 import com.nexustools.genericui.component.typography.ILabelTarget
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.AlignSelf
+import com.nexustools.knode.schema.BooleanFieldSpec
+import com.nexustools.knode.schema.SchemaValueCodec
+import com.nexustools.knode.schema.SchemaWidgetHint
 
 internal class BooleanSchemaFieldController(
     private val booleanSpec: BooleanFieldSpec,

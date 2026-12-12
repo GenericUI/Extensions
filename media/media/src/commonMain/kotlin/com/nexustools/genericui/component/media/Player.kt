@@ -2,6 +2,8 @@ package com.nexustools.genericui.component.media
 
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.media.MediaPreloadMode
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.knode.io.KNodeReadable
 
 /**
  * Shared media playback contract implemented by both [VideoPlayer] (visual component)
@@ -9,6 +11,8 @@ import com.nexustools.genericui.enums.media.MediaPreloadMode
  */
 interface Player : Disposable {
     val sourceUrl: String?
+    val sourceResourceId: ResourceID?
+        get() = null
     val seekOffsetSeconds: Double
     val durationOverrideSeconds: Double?
     var volume: Float
@@ -37,7 +41,14 @@ interface Player : Disposable {
 
     suspend fun awaitMediaReady(timeoutMs: Long = 8_000L): Boolean
     fun getRequiredSafeBufferSeconds(): Double
-    fun setSource(url: String, seekOffsetSeconds: Double = 0.0, durationOverrideSeconds: Double? = null)
+    fun setSource(url: String, options: MediaSourceOptions = MediaSourceOptions())
+    fun setSource(resId: ResourceID, options: MediaSourceOptions = MediaSourceOptions()) {}
+    fun setSource(
+        readable: KNodeReadable,
+        mimeType: String? = null,
+        contentLength: Long? = null,
+        options: MediaSourceOptions = MediaSourceOptions()
+    ) {}
     fun play()
     fun pause()
     fun togglePlayPause()

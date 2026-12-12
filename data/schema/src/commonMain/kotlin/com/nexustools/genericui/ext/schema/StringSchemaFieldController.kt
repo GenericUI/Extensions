@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.schema
 
 import com.nexustools.genericui.component.action.Button
 import com.nexustools.genericui.component.dialog.Dialogs
+import com.nexustools.genericui.component.dialog.FileTypeFilter
 import com.nexustools.genericui.component.form.ComboBox
 import com.nexustools.genericui.component.form.InputGroup
 import com.nexustools.genericui.component.form.PasswordField
@@ -12,6 +13,12 @@ import com.nexustools.genericui.component.typography.ILabelTarget
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaOption
+import com.nexustools.knode.schema.SchemaValidator
+import com.nexustools.knode.schema.SchemaWidgetHint
+import com.nexustools.knode.schema.StringFieldSpec
 
 internal class StringSchemaFieldController(
     private val stringSpec: StringFieldSpec,
@@ -105,7 +112,12 @@ internal class StringSchemaFieldController(
                         } else {
                             Dialogs.openFile(
                                 initialDirectory = currentVal.ifBlank { null },
-                                filters = stringSpec.fileFilters,
+                                filters = stringSpec.fileFilters.map { f ->
+                                    FileTypeFilter(
+                                        description = f.description,
+                                        extensions = f.extensions
+                                    )
+                                },
                                 onSelected = { chosen ->
                                     value = chosen.pathOrUri
                                 }

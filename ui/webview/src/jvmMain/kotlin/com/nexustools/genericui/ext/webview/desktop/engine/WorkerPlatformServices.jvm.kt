@@ -18,9 +18,9 @@ import com.nexustools.genericui.swing.SwingResourceResolverImpl
 import com.nexustools.genericui.swing.SwingUiThreadDispatcherNativeImpl
 import com.nexustools.genericui.swing.SwingUiTimerImpl
 import com.nexustools.genericui.swing.SwingUserDirectoryNativeImpl
-import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
 import com.nexustools.knode.loop.KNodeEventLoop
+import java.util.concurrent.atomic.AtomicBoolean
 
 actual object WorkerPlatformServices {
     actual val backendTarget: BackendTarget = BackendTarget.Swing
@@ -28,7 +28,7 @@ actual object WorkerPlatformServices {
     actual val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     actual fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
-        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+        WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
     }
 
     actual fun createImageCodec(): ImageCodecNativeImpl? = SwingImageIoCodecImpl()
@@ -40,8 +40,40 @@ actual object WorkerPlatformServices {
     actual fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         SwingDatabaseNativeImpl(databaseName = databaseName, filePath = filePath ?: "$databaseName.db", version = version)
     actual fun createResourceResolver(): ResourceResolverNativeImpl = SwingResourceResolverImpl()
-    actual fun createWebSocket(): KNodeWebSocketNativeAdapter = KNodeWebSocketNativeAdapter()
     actual fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl = SwingUiThreadDispatcherNativeImpl()
     actual fun createUiTimerScheduler(): UiTimerNativeImpl = SwingUiTimerImpl()
     actual fun createAnimationScheduler(): AnimationNativeImpl = SwingAnimationNativeImpl()
+
+    actual fun startLoadWatchdog(timeoutMs: Long, onTimeout: (stackSummary: String) -> Unit): () -> Unit {
+        val targetThread = Thread.currentThread()
+        val cancelled = AtomicBoolean(false)
+        val deadlineNanos = System.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000L
+        val thread = Thread({
+            try {
+                while (!cancelled.get()) {
+                    val remainingNanos = deadlineNanos - System.nanoTime()
+                    if (remainingNanos <= 0L) break
+                    val sleepMs = (remainingNanos / 1_000_000L).coerceIn(1L, 250L)
+                    Thread.sleep(sleepMs)
+                }
+                if (!cancelled.get()) {
+                    val summary = targetThread.stackTrace
+                        .take(30)
+                        .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                    if (!cancelled.get()) {
+                        onTimeout(summary)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Cancelled cleanly
+            }
+        }, "webview-load-watchdog").apply {
+            isDaemon = true
+            start()
+        }
+        return {
+            cancelled.set(true)
+            thread.interrupt()
+        }
+    }
 }

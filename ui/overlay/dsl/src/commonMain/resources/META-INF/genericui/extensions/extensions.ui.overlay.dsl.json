@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.overlay.dsl",
+  "modulePath": ":extensions:ui:overlay:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:overlay"
+  ]
+}

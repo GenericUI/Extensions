@@ -1,0 +1,14 @@
+{
+  "id": "extensions.graphics.svg.remote",
+  "modulePath": ":extensions:graphics:svg:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:svg",
+    ":extensions:ui:remote",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.svg.remote.SvgRemoteExtension.install()"
+    ]
+  }
+}

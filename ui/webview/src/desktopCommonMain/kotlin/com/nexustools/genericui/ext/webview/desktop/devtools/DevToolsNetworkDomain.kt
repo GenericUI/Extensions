@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.webview.desktop.devtools
 
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.genericui.ext.webview.desktop.njs.NjsCompileSync
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.njs.runtime.AbstractFunction
@@ -208,7 +209,10 @@ internal class DevToolsNetworkDomain(
         """.trimIndent()
         try {
             val s = Scope(jsGlobal)
-            jsGlobal.compiler?.compile(installWrapper, "devtools-network-hook", false)?.exec(jsGlobal, s)
+            val compiled = NjsCompileSync.withLock {
+                jsGlobal.compiler?.compile(installWrapper, "devtools-network-hook", false)
+            }
+            compiled?.exec(jsGlobal, s)
         } catch (_: Throwable) {
             // Best-effort hook; main navigation & subresources remain tracked directly in Kotlin.
         }

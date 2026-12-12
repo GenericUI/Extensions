@@ -95,6 +95,20 @@ object RemoteComponentRegistry {
         )
     }
 
+    fun applyClientProps(
+        componentId: String,
+        component: AbstractComponent,
+        props: List<RemotePropEntry>,
+        session: RemoteClientSessionBridge
+    ): Boolean {
+        for (handler in handlersRef.load()) {
+            if (handler.applyClientProps(componentId, component, props, session)) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun dispatchServerCommand(
         extensionKey: String,
         componentId: String,
@@ -106,6 +120,43 @@ object RemoteComponentRegistry {
             payload = payload,
             session = session
         )
+    }
+
+    fun dispatchClientServiceCommand(
+        extensionKey: String,
+        serviceId: String,
+        payload: ByteArray,
+        session: RemoteClientSessionBridge
+    ) {
+        findByKey(extensionKey)?.handleClientServiceCommand(
+            serviceId = serviceId,
+            payload = payload,
+            session = session
+        )
+    }
+
+    fun notifyClientConnected(session: RemoteClientSessionBridge) {
+        for (handler in handlersRef.load()) {
+            handler.onClientConnected(session)
+        }
+    }
+
+    fun notifyClientDisconnected(session: RemoteClientSessionBridge) {
+        for (handler in handlersRef.load()) {
+            handler.onClientDisconnected(session)
+        }
+    }
+
+    fun notifyServerSessionStarted(session: RemoteServerSessionBridge) {
+        for (handler in handlersRef.load()) {
+            handler.onServerSessionStarted(session)
+        }
+    }
+
+    fun notifyServerSessionClosed(session: RemoteServerSessionBridge) {
+        for (handler in handlersRef.load()) {
+            handler.onServerSessionClosed(session)
+        }
     }
 
     fun clearForTests() {

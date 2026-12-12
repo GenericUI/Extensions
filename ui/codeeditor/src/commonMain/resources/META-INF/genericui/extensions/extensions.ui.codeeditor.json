@@ -1,0 +1,13 @@
+{
+  "id": "extensions.ui.codeeditor",
+  "modulePath": ":extensions:ui:codeeditor",
+  "dslAlias": "codeEditor",
+  "dslAliases": [
+    "codeEditor",
+    "codeeditor"
+  ],
+  "dslModulePath": ":extensions:ui:codeeditor:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:wysiwyg"
+  ]
+}

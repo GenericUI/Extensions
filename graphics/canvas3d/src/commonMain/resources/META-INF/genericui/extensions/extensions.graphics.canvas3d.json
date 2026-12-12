@@ -1,0 +1,37 @@
+{
+  "id": "extensions.graphics.canvas3d",
+  "modulePath": ":extensions:graphics:canvas3d",
+  "dslAlias": "canvas3d",
+  "dslModulePath": ":extensions:graphics:canvas3d:dsl",
+  "alienModulePath": ":extensions:graphics:canvas3d:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu"
+  ],
+  "companionModules": {
+    ":extensions:ui:alien": ":extensions:graphics:canvas3d:alien",
+    ":extensions:ui:remote": ":extensions:graphics:canvas3d:remote",
+    ":extensions:ui:webview": ":extensions:graphics:canvas3d:webview"
+  },
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.canvas3d.desktop.DesktopCanvas3DProvider.install()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.canvas3d.swing.SwingCanvas3DProvider.install()"
+    ],
+    "mobileCommon": [
+      "com.nexustools.genericui.ext.canvas3d.mobile.MobileCanvas3DProvider.install()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.canvas3d.web.WebCanvas3DProvider.install()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableWebGL",
+    "specProperty": "enableWebGL",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:graphics:canvas3d:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.canvas3d.webview.Canvas3DWebViewExtension",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

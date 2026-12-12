@@ -8,7 +8,7 @@ import kotlin.time.TimeSource
 /**
  * Shared internal state and event-dispatch helper used by platform [MediaControlsNativeImpl]
  * implementations so common lifecycle, metadata, button configuration, cross-source deduplication,
- * and toggle-flag semantics are never duplicated across backends.
+ * and enabled-surface gating semantics are never duplicated across backends.
  */
 internal class MediaControlsStateSupport(
     val capabilities: MediaControlsCapabilities,
@@ -22,10 +22,7 @@ internal class MediaControlsStateSupport(
     var active: Boolean = false
         private set
 
-    var keyboardMediaKeysEnabled: Boolean = true
-        private set
-
-    var taskbarPreviewControlsEnabled: Boolean = true
+    var enabledSurfaces: Set<MediaControlSurface> = MediaControlSurface.entries.toSet()
         private set
 
     var currentMetadata: MediaControlMetadata = MediaControlMetadata()
@@ -66,15 +63,12 @@ internal class MediaControlsStateSupport(
 
     fun isActive(): Boolean = !isDisposed && active
 
-    fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
+    fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
         if (isDisposed) return
-        keyboardMediaKeysEnabled = enabled
+        enabledSurfaces = surfaces.toSet()
     }
 
-    fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        if (isDisposed) return
-        taskbarPreviewControlsEnabled = enabled
-    }
+    fun isSurfaceEnabled(surface: MediaControlSurface): Boolean = surface in enabledSurfaces
 
     fun updateMetadata(metadata: MediaControlMetadata) {
         if (isDisposed) return
@@ -116,9 +110,7 @@ internal class MediaControlsStateSupport(
         source: MediaControlEventSource,
         seekPositionMs: Long? = null
     ): Boolean {
-        if (!isActive()) return false
-        if (source == MediaControlEventSource.KEYBOARD_MEDIA_KEY && !keyboardMediaKeysEnabled) return false
-        if (source == MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR && !taskbarPreviewControlsEnabled) return false
+        if (!isActive() || !isSurfaceEnabled(surfaceFor(source))) return false
         if (source == MediaControlEventSource.KEYBOARD_MEDIA_KEY || source == MediaControlEventSource.SYSTEM_TRANSPORT) {
             val group = canonicalDedupeAction(action)
             val now = clockMs()
@@ -145,9 +137,7 @@ internal class MediaControlsStateSupport(
         source: MediaControlEventSource,
         seekPositionMs: Long? = null
     ): Boolean {
-        if (!isActive()) return false
-        if (source == MediaControlEventSource.KEYBOARD_MEDIA_KEY && !keyboardMediaKeysEnabled) return false
-        if (source == MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR && !taskbarPreviewControlsEnabled) return false
+        if (!isActive() || !isSurfaceEnabled(surfaceFor(source))) return false
         listener?.onMediaControlEvent(
             MediaControlEvent(
                 action = action,
@@ -171,6 +161,12 @@ internal class MediaControlsStateSupport(
 
     companion object {
         const val CROSS_SOURCE_DEDUPE_WINDOW_MS: Double = 150.0
+
+        internal fun surfaceFor(source: MediaControlEventSource): MediaControlSurface = when (source) {
+            MediaControlEventSource.SYSTEM_TRANSPORT -> MediaControlSurface.SYSTEM_TRANSPORT
+            MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR -> MediaControlSurface.WINDOW_PREVIEW
+            MediaControlEventSource.KEYBOARD_MEDIA_KEY -> MediaControlSurface.HARDWARE_KEYS
+        }
 
         private fun canonicalDedupeAction(action: MediaControlAction): MediaControlAction = when (action) {
             MediaControlAction.PLAY,

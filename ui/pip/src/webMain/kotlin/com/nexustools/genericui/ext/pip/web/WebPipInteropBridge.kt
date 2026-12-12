@@ -14,10 +14,12 @@ internal expect object WebPipInteropBridge {
         heightPx: Int,
         title: String,
         rootPeer: Any?,
+        onBeforeAttach: () -> Unit = {},
         onEntered: () -> Unit,
         onClosed: () -> Unit,
         onFailed: () -> Unit
     ): Boolean
+    fun runWithVideoPlaybackPreserved(rootPeer: Any?, block: () -> Unit)
     fun closeDocumentPipWindow()
     fun attachInPlaceRoot(rootPeer: Any?): Boolean
     fun detachInPlaceRoot(rootPeer: Any?)

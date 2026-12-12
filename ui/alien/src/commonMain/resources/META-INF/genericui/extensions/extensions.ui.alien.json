@@ -1,0 +1,19 @@
+{
+  "id": "extensions.ui.alien",
+  "modulePath": ":extensions:ui:alien",
+  "dslAlias": "alien",
+  "dslModulePath": ":extensions:ui:alien:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:canvas2d",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.alien.system.SystemAlienBootstrap.install()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.alien.web.WebAlienBootstrap.install()"
+    ]
+  }
+}

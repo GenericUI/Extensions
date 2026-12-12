@@ -5,57 +5,92 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.SurfaceTexture
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.media.MediaPlayer
-import android.media.PlaybackParams
+import android.media.MediaFormat
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
-import kotlin.math.roundToInt
-import kotlin.math.roundToLong
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import com.nexustools.genericui.component.media.AudioAnalyzer
-import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.core.GenericUI
-import com.nexustools.genericui.enums.media.AudioCodec
-import com.nexustools.genericui.enums.media.CodecSupportLevel
-import com.nexustools.genericui.enums.media.MediaContainer
-import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
+import com.nexustools.genericui.ext.media.MediaExtension
+import com.nexustools.genericui.ext.media.VideoFrameStallAction
+import com.nexustools.genericui.ext.media.VideoFrameStallDetector
 import com.nexustools.genericui.ext.media.system.SystemMediaFrameRingBuffer
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
-import java.util.concurrent.ConcurrentHashMap
+import com.nexustools.knode.io.KNodeReadable
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
- * Android `android.view.TextureView` + `android.media.MediaPlayer` + `Visualizer`
- * implementation of [VideoPlayerNativeImpl].
+ * Android `android.view.TextureView` + AndroidX Media3 [ExoPlayer] + `Visualizer`
+ * implementation of [VideoPlayerNativeImpl], guarded by [VideoFrameStallDetector].
  */
+@OptIn(UnstableApi::class)
 class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView", "video-player"), VideoPlayerNativeImpl<AndroidViewHandle> {
+
     private var sourceUrl: String = ""
+    @Volatile
+    private var transportSourceUrl: String = ""
+    @Volatile
+    private var timelineOriginIsSeekOffset: Boolean = false
+    @Volatile
+    private var timelineBaseOffsetSec: Double = 0.0
+    @Volatile
     private var currentPositionSeconds: Double = 0.0
+    @Volatile
     private var durationSeconds: Double = 0.0
+    @Volatile
     private var playing: Boolean = false
+    @Volatile
+    private var isBufferingFlag: Boolean = false
+    @Volatile
     private var volume: Float = 1f
+    @Volatile
     private var muted: Boolean = false
+    @Volatile
     private var playbackSpeed: Float = 1f
     private var resizeMode: VideoResizeMode = VideoResizeMode.FIT
     private var loopEnabled: Boolean = false
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
+    private var internalSubtitlesEnabledFlag: Boolean = false
 
     private val frameRingLock = Any()
     @Volatile
@@ -67,6 +102,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     private var captureArgbPixels: IntArray = IntArray(0)
     private var onBeforeFramePresentListener: ((Long, Double) -> Unit)? = null
 
+    private val stallDetectorLock = Any()
+    private val stallDetector = VideoFrameStallDetector()
+    private val capturePostScheduled = AtomicBoolean(false)
+
     @Volatile
     private var nativePlayerDisposed: Boolean = false
     private var mediaReadyFlag: Boolean = false
@@ -74,29 +113,82 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     private var isPreparingFlag: Boolean = false
     private var hasDurationOverride: Boolean = false
     private var sourceGeneration: Long = 0L
+    @Volatile
+    private var renderedFrameGeneration: Long = -1L
+
     private val positionPollHandler: Handler? by lazy {
         try { Looper.getMainLooper()?.let { Handler(it) } } catch (_: Throwable) { null }
     }
+
     private val positionPollRunnable = object : Runnable {
         override fun run() {
             if (nativePlayerDisposed || !playing) return
-            val mp = activeMediaPlayer ?: return
-            if (isPreparedFlag) {
-                val durMs = try { mp.duration } catch (_: Throwable) { 0 }
-                if (durMs > 0) {
-                    val newDur = durMs / 1000.0
-                    if (durationSeconds <= 0.0 || kotlin.math.abs(newDur - durationSeconds) >= 0.5) {
-                        durationSeconds = newDur
-                        dispatchPlayerCallback { onDurationChanged?.invoke(newDur) }
-                    }
-                }
-                val posMs = try { mp.currentPosition } catch (_: Throwable) { -1 }
-                if (posMs >= 0) {
-                    val posSec = posMs / 1000.0
-                    currentPositionSeconds = posSec
-                    dispatchPlayerCallback { onTimeUpdate?.invoke(posSec) }
+            val player = activeExoPlayer ?: return
+            val durMs = try { player.duration } catch (_: Throwable) { C.TIME_UNSET }
+            if (durMs != C.TIME_UNSET && durMs > 0L && !hasDurationOverride) {
+                val newDur = durMs / 1000.0
+                if (durationSeconds <= 0.0 || abs(newDur - durationSeconds) >= 0.5) {
+                    durationSeconds = newDur
+                    dispatchPlayerCallback { onDurationChanged?.invoke(newDur) }
                 }
             }
+            val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+            if (posMs >= 0L) {
+                val posSec = timelineBaseOffsetSec + (posMs / 1000.0)
+                currentPositionSeconds = posSec
+                dispatchPlayerCallback { onTimeUpdate?.invoke(posSec) }
+            }
+            val bufMs = try { player.bufferedPosition } catch (_: Throwable) { C.TIME_UNSET }
+            if (bufMs != C.TIME_UNSET && bufMs > 0L) {
+                val bufSec = timelineBaseOffsetSec + (bufMs / 1000.0)
+                val prevEnd = bufferedRangesState.firstOrNull()?.second ?: -1.0
+                if (abs(bufSec - prevEnd) >= 0.25) {
+                    bufferedRangesState = listOf(0.0 to bufSec)
+                    val ranges = bufferedRangesState
+                    dispatchPlayerCallback { onBufferedRangesChanged?.invoke(ranges) }
+                }
+            }
+
+            val stallAction = synchronized(stallDetectorLock) {
+                stallDetector.evaluate(
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    currentPositionSec = currentPositionSeconds,
+                    isPlaying = playing && (try { player.isPlaying } catch (_: Throwable) { false }),
+                    isBuffering = isBufferingFlag,
+                    hasVideoTrack = videoWidthPx > 0 && videoHeightPx > 0
+                )
+            }
+            when (stallAction) {
+                VideoFrameStallAction.STAGE_1_FLUSH -> {
+                    val flushMs = ((currentPositionSeconds - timelineBaseOffsetSec).coerceAtLeast(0.0) * 1000.0)
+                        .roundToLong()
+                        .coerceAtLeast(0L)
+                    try {
+                        player.seekTo(flushMs)
+                    } catch (_: Throwable) {
+                    }
+                }
+                VideoFrameStallAction.STAGE_2_RECREATE -> {
+                    val ctx = textureView?.context ?: AndroidViewHandle.activeContext
+                    if (ctx != null && transportSourceUrl.isNotBlank() && !nativePlayerDisposed) {
+                        openExoPlayerOnMainThread(ctx, transportSourceUrl, sourceGeneration)
+                        return
+                    }
+                }
+                VideoFrameStallAction.EXHAUSTED -> {
+                    playing = false
+                    try { player.playWhenReady = false } catch (_: Throwable) {}
+                    stopPositionPolling()
+                    syncWakeLockState()
+                    dispatchPlayerCallback {
+                        onPlayingStateChanged?.invoke(false)
+                        onError?.invoke("Android ExoPlayer video frames stalled while audio continued")
+                    }
+                    return
+                }
+                VideoFrameStallAction.NONE -> {}
+            }
+
             if (!nativePlayerDisposed && playing) {
                 positionPollHandler?.postDelayed(this, 250L)
             }
@@ -107,6 +199,9 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         val h = positionPollHandler ?: return
         h.removeCallbacks(positionPollRunnable)
         if (!nativePlayerDisposed && playing) {
+            synchronized(stallDetectorLock) {
+                stallDetector.onPlaybackResumed(SystemClock.elapsedRealtime(), currentPositionSeconds)
+            }
             h.postDelayed(positionPollRunnable, 250L)
         }
     }
@@ -120,22 +215,32 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             GenericUiThreading.isSplitThreadingEnabled &&
             !GenericUiThreading.isOnLogicThread()
         ) {
-            GenericUiThreading.runOnLogic(block)
+            GenericUiThreading.postToLogic(block)
         } else {
             block()
         }
     }
+
+    @Volatile
     private var bufferedRangesState: List<Pair<Double, Double>> = emptyList()
     private val audioTracks = mutableListOf<MediaTrackInfo>()
+    private val exoAudioTrackMappings = mutableListOf<Pair<TrackGroup, Int>>()
     private val subtitles = mutableListOf<SubtitleTrackInfo>()
+    private val exoSubtitleTrackMappings = mutableListOf<Pair<TrackGroup, Int>>()
+    private var selectedAudioTrackId: String? = null
     private var activeSubtitleTrackId: String? = null
     private var attachedAnalyzer: AudioAnalyzer? = null
-    private var activeMediaPlayer: MediaPlayer? = null
-    private var activeProgressiveDataSource: AndroidProgressiveHttpMediaDataSource? = null
+    private var activeExoPlayer: ExoPlayer? = null
+    private var activeReadableDataSource: KNodeReadableDataSource? = null
+    private var activePlayerListener: Player.Listener? = null
     private var visualizer: Visualizer? = null
     private var textureView: TextureView? = null
+    private var staleFrameCoverView: View? = null
     private var retainedSurfaceTexture: SurfaceTexture? = null
-    private var videoSurface: Surface? = null
+    private var managedVideoSurface: Surface? = null
+    private var activePlayerAttachedToRealSurface: Boolean = false
+    private var surfaceWaitFallbackRunnable: Runnable? = null
+    var deferOpenUntilSurfaceAvailableOverride: Boolean? = null
     private var pendingSourceUrl: String = ""
     private var videoWidthPx: Int = 0
     private var videoHeightPx: Int = 0
@@ -144,10 +249,70 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         retainedSurfaceTexture != null &&
             !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && retainedSurfaceTexture?.isReleased == true)
 
+    fun hasPendingSourceWaitingForSurface(): Boolean =
+        pendingSourceUrl.isNotBlank() && activeExoPlayer == null
+
+    fun isActivePlayerAttachedToRealSurface(): Boolean = activePlayerAttachedToRealSurface
+
+    private fun isRobolectricRuntime(): Boolean =
+        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+
+    private fun shouldDeferOpenUntilSurfaceAvailable(): Boolean =
+        deferOpenUntilSurfaceAvailableOverride ?: !isRobolectricRuntime()
+
+    private fun cancelSurfaceWaitFallback() {
+        val pending = surfaceWaitFallbackRunnable ?: return
+        surfaceWaitFallbackRunnable = null
+        positionPollHandler?.removeCallbacks(pending)
+    }
+
     fun getTextureView(): TextureView? = textureView
+
+    fun getStaleFrameCoverView(): View? = staleFrameCoverView
+
+    fun markFirstFrameRenderedForCurrentGeneration() {
+        onFirstFrameForGeneration(sourceGeneration)
+    }
+
+    private fun setStaleFrameCoveredOnMainThread(covered: Boolean) {
+        staleFrameCoverView?.visibility = if (covered) View.VISIBLE else View.GONE
+        textureView?.let { tv ->
+            if (covered) {
+                AndroidTextureBackdropSnapshotCache.setCaptureSuppressed(tv, true)
+                AndroidTextureBackdropSnapshotCache.invalidate(tv)
+            } else {
+                AndroidTextureBackdropSnapshotCache.setCaptureSuppressed(tv, false)
+            }
+        }
+    }
 
     private fun isSurfaceTextureUsable(st: SurfaceTexture?): Boolean =
         st != null && !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && st.isReleased)
+
+    private fun ensureManagedSurfaceFor(st: SurfaceTexture): Surface? {
+        if (!isSurfaceTextureUsable(st)) return null
+        val existing = managedVideoSurface
+        if (retainedSurfaceTexture === st && existing != null && existing.isValid) {
+            return existing
+        }
+        releaseManagedSurfaceOnly()
+        retainedSurfaceTexture = st
+        val created = try {
+            Surface(st)
+        } catch (_: Throwable) {
+            null
+        }
+        managedVideoSurface = created
+        return created
+    }
+
+    private fun releaseManagedSurfaceOnly() {
+        val old = managedVideoSurface
+        managedVideoSurface = null
+        if (old != null) {
+            try { old.release() } catch (_: Throwable) {}
+        }
+    }
 
     private var onTimeUpdate: ((Double) -> Unit)? = null
     private var onDurationChanged: ((Double) -> Unit)? = null
@@ -186,9 +351,16 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun createDefaultAndroidView(context: Context): View? {
         val tv = TextureView(context).apply {
-            isOpaque = false
-            visibility = if (sourceUrl.isBlank()) View.INVISIBLE else View.VISIBLE
+            isOpaque = true
+            visibility = View.VISIBLE
         }
+        val cover = View(context).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = false
+            isFocusable = false
+            visibility = if (renderedFrameGeneration == sourceGeneration && sourceUrl.isNotBlank()) View.GONE else View.VISIBLE
+        }
+        staleFrameCoverView = cover
         val saved = retainedSurfaceTexture
         if (isSurfaceTextureUsable(saved) && saved != null) {
             try {
@@ -200,48 +372,34 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         }
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                val prev = retainedSurfaceTexture
-                if (isSurfaceTextureUsable(prev) && prev != null && prev !== st) {
-                    val restored = try {
-                        tv.setSurfaceTexture(prev)
-                        true
+                cancelSurfaceWaitFallback()
+                val surface = ensureManagedSurfaceFor(st)
+                val player = activeExoPlayer
+                val urlToOpen = pendingSourceUrl.ifBlank { transportSourceUrl }
+                if (player != null && surface != null) {
+                    if (!activePlayerAttachedToRealSurface &&
+                        !nativePlayerDisposed &&
+                        urlToOpen.isNotBlank()
+                    ) {
+                        val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+                        if (posMs >= 0L) {
+                            currentPositionSeconds = timelineBaseOffsetSec + (posMs / 1000.0)
+                        }
+                        openExoPlayerOnMainThread(tv.context, urlToOpen, sourceGeneration)
+                        return
+                    }
+                    try {
+                        player.setVideoSurface(surface)
+                        activePlayerAttachedToRealSurface = true
                     } catch (_: Throwable) {
-                        false
-                    }
-                    if (restored) {
-                        if (videoSurface == null || videoSurface?.isValid != true) {
-                            try { videoSurface?.release() } catch (_: Throwable) {}
-                            videoSurface = Surface(prev)
-                        }
-                        activeMediaPlayer?.let { mp ->
-                            try { mp.setSurface(videoSurface) } catch (_: Throwable) {}
-                        }
-                    } else {
-                        retainedSurfaceTexture = st
-                        try { videoSurface?.release() } catch (_: Throwable) {}
-                        videoSurface = Surface(st)
-                        activeMediaPlayer?.let { mp ->
-                            try { mp.setSurface(videoSurface) } catch (_: Throwable) {}
-                        }
-                    }
-                } else {
-                    retainedSurfaceTexture = st
-                    if (videoSurface == null || videoSurface?.isValid != true) {
-                        try { videoSurface?.release() } catch (_: Throwable) {}
-                        videoSurface = Surface(st)
-                    }
-                    activeMediaPlayer?.let { mp ->
-                        try { mp.setSurface(videoSurface) } catch (_: Throwable) {}
                     }
                 }
-                val urlToOpen = pendingSourceUrl.ifBlank { sourceUrl }
                 if (!nativePlayerDisposed &&
                     urlToOpen.isNotBlank() &&
-                    !urlToOpen.startsWith("synth://") &&
-                    activeMediaPlayer == null &&
+                    activeExoPlayer == null &&
                     !isPreparingFlag
                 ) {
-                    openMediaPlayerOnMainThread(tv.context, urlToOpen, sourceGeneration)
+                    openExoPlayerOnMainThread(tv.context, urlToOpen, sourceGeneration)
                 }
             }
 
@@ -249,9 +407,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 if (nativePlayerDisposed || sourceUrl.isBlank()) {
-                    releaseMediaPlayerOnly()
-                    try { videoSurface?.release() } catch (_: Throwable) {}
-                    videoSurface = null
+                    releaseExoPlayerOnly()
+                    releaseManagedSurfaceOnly()
                     retainedSurfaceTexture = null
                     return true
                 }
@@ -260,7 +417,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             }
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                textureView?.let { captureTextureViewFrame(it) }
+                onNativeVideoFramePresented()
             }
         }
         textureView = tv
@@ -296,6 +453,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(targetH, MeasureSpec.EXACTLY)
                 )
+                cover.measure(
+                    MeasureSpec.makeMeasureSpec(resolvedW, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(resolvedH, MeasureSpec.EXACTLY)
+                )
                 setMeasuredDimension(
                     resolveSize(resolvedW, widthMeasureSpec),
                     resolveSize(resolvedH, heightMeasureSpec)
@@ -309,6 +470,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 val childLeft = paddingLeft + ((innerW - targetW) / 2)
                 val childTop = paddingTop + ((innerH - targetH) / 2)
                 tv.layout(childLeft, childTop, childLeft + targetW, childTop + targetH)
+                cover.layout(0, 0, right - left, bottom - top)
             }
         }.apply {
             setBackgroundColor(Color.BLACK)
@@ -324,6 +486,13 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 Gravity.CENTER
             )
         )
+        container.addView(
+            cover,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         return container
     }
 
@@ -332,37 +501,88 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         nativeWidget.attributes["keepScreenOn"] = "true"
     }
 
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && playing
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
-        AndroidViewHandle.runOnMainThread {
-            try {
-                nativeWidget.androidView?.keepScreenOn = active
-                textureView?.keepScreenOn = active
-                activeMediaPlayer?.setScreenOnWhilePlaying(active)
-            } catch (_: Throwable) {
-            }
+    private fun onNativeVideoFramePresented() {
+        val frameIdx = presentedFrameCounter.incrementAndGet()
+        synchronized(stallDetectorLock) {
+            stallDetector.onVideoFramePresented(SystemClock.elapsedRealtime(), currentPositionSeconds)
         }
-    }
-
-    private fun applyVolumeAndSpeedToMediaPlayer(mp: MediaPlayer?) {
-        val player = mp ?: return
-        val effectiveVol = if (muted) 0f else volume
-        try { player.setVolume(effectiveVol, effectiveVol) } catch (_: Throwable) {}
-        if (playing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val isAlreadyPlaying = try { player.isPlaying } catch (_: Throwable) { false }
-            if (isAlreadyPlaying || playbackSpeed != 1f) {
-                try {
-                    val params = player.playbackParams
-                    params.speed = playbackSpeed
-                    player.playbackParams = params
-                } catch (_: Throwable) {
+        if (offscreenFrameCaptureEnabled) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                textureView?.let { captureTextureViewFrame(it, frameIdx) }
+            } else if (capturePostScheduled.compareAndSet(false, true)) {
+                positionPollHandler?.post {
+                    capturePostScheduled.set(false)
+                    if (!nativePlayerDisposed && offscreenFrameCaptureEnabled) {
+                        textureView?.let { captureTextureViewFrame(it, frameIdx) }
+                    }
                 }
             }
         }
     }
 
-    private fun attachVisualizerIfPossible() {
+    private fun syncWakeLockState() {
+        val active = !nativePlayerDisposed && keepScreenOnState && playing
+        AndroidViewHandle.runOnMainThread {
+            try {
+                nativeWidget.androidView?.keepScreenOn = active
+                textureView?.keepScreenOn = active
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun applyVolumeAndSpeedToPlayer(player: ExoPlayer?) {
+        val exo = player ?: return
+        val effectiveVol = if (muted) 0f else volume
+        try { exo.volume = effectiveVol } catch (_: Throwable) {}
+        try { exo.playbackParameters = PlaybackParameters(playbackSpeed) } catch (_: Throwable) {}
+    }
+
+    private fun applyTrackSelectionParametersToPlayer(player: ExoPlayer?) {
+        val exo = player ?: return
+        try {
+            val builder = exo.trackSelectionParameters.buildUpon()
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !internalSubtitlesEnabledFlag)
+            val audioTarget = selectedAudioTrackId
+            if (audioTarget != null) {
+                val idx = resolveAudioMappingIndex(audioTarget)
+                val mapping = idx?.let { exoAudioTrackMappings.getOrNull(it) }
+                if (mapping != null) {
+                    builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    builder.addOverride(TrackSelectionOverride(mapping.first, mapping.second))
+                }
+            }
+            val subTarget = activeSubtitleTrackId
+            if (internalSubtitlesEnabledFlag && subTarget != null) {
+                val idx = resolveSubtitleMappingIndex(subTarget)
+                val mapping = idx?.let { exoSubtitleTrackMappings.getOrNull(it) }
+                if (mapping != null) {
+                    builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    builder.addOverride(TrackSelectionOverride(mapping.first, mapping.second))
+                }
+            }
+            exo.trackSelectionParameters = builder.build()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun resolveAudioMappingIndex(trackId: String): Int? {
+        if (trackId.startsWith("index:")) {
+            return trackId.removePrefix("index:").toIntOrNull()
+        }
+        val ord = audioTracks.indexOfFirst { it.id == trackId }
+        return if (ord >= 0) ord else trackId.toIntOrNull()
+    }
+
+    private fun resolveSubtitleMappingIndex(trackId: String): Int? {
+        if (trackId.startsWith("index:")) {
+            return trackId.removePrefix("index:").toIntOrNull()
+        }
+        val ord = subtitles.indexOfFirst { it.id == trackId }
+        return if (ord >= 0) ord else trackId.toIntOrNull()
+    }
+
+    private fun attachVisualizerIfPossible(explicitSessionId: Int = C.AUDIO_SESSION_ID_UNSET) {
         val activeAnalyzer = attachedAnalyzer ?: run {
             releaseVisualizer()
             return
@@ -375,10 +595,13 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             releaseVisualizer()
             return
         }
-        val mp = activeMediaPlayer ?: return
+        val sessionId = if (explicitSessionId != C.AUDIO_SESSION_ID_UNSET && explicitSessionId > 0) {
+            explicitSessionId
+        } else {
+            try { activeExoPlayer?.audioSessionId ?: 0 } catch (_: Throwable) { 0 }
+        }
+        if (sessionId <= 0) return
         try {
-            val sessionId = mp.audioSessionId
-            if (sessionId <= 0) return
             releaseVisualizer()
             val viz = Visualizer(sessionId)
             val range = Visualizer.getCaptureSizeRange()
@@ -424,238 +647,351 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         visualizer = null
     }
 
-    private fun releaseMediaPlayerOnly() {
+    private fun releaseExoPlayerOnly() {
+        cancelSurfaceWaitFallback()
+        activePlayerAttachedToRealSurface = false
         stopPositionPolling()
         releaseVisualizer()
-        val oldDs = activeProgressiveDataSource
-        activeProgressiveDataSource = null
-        oldDs?.signalAbort()
-        val old = activeMediaPlayer
-        activeMediaPlayer = null
+        val old = activeExoPlayer
+        activeExoPlayer = null
+        val oldListener = activePlayerListener
+        activePlayerListener = null
         isPreparedFlag = false
         isPreparingFlag = false
+        isBufferingFlag = false
+        exoAudioTrackMappings.clear()
+        exoSubtitleTrackMappings.clear()
         if (old != null) {
-            try { old.setOnPreparedListener(null) } catch (_: Throwable) {}
-            try { old.setOnCompletionListener(null) } catch (_: Throwable) {}
-            try { old.setOnErrorListener(null) } catch (_: Throwable) {}
-            try { old.setOnInfoListener(null) } catch (_: Throwable) {}
-            try { old.setOnVideoSizeChangedListener(null) } catch (_: Throwable) {}
-            try { old.reset() } catch (_: Throwable) {}
+            if (oldListener != null) {
+                try { old.removeListener(oldListener) } catch (_: Throwable) {}
+            }
+            try { old.clearVideoSurface() } catch (_: Throwable) {}
+            try { old.stop() } catch (_: Throwable) {}
             try { old.release() } catch (_: Throwable) {}
         }
-        if (oldDs != null) {
-            Thread { try { oldDs.close() } catch (_: Throwable) {} }.apply {
-                isDaemon = true
-                start()
-            }
-        }
     }
 
-    private fun seekMediaPlayerMs(mp: MediaPlayer, targetMs: Long) {
-        val clampedMs = targetMs.coerceAtLeast(0L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                mp.seekTo(clampedMs, MediaPlayer.SEEK_CLOSEST_SYNC)
-            } catch (_: Throwable) {
-                try { mp.seekTo(clampedMs.toInt()) } catch (_: Throwable) {}
-            }
-        } else {
-            try { mp.seekTo(clampedMs.toInt()) } catch (_: Throwable) {}
-        }
-    }
-
-    private fun openMediaPlayerOnMainThread(
+    private fun openExoPlayerOnMainThread(
         context: Context,
         url: String,
         generation: Long,
-        forceProgressiveHttp: Boolean = false
+        allowWithoutSurface: Boolean = false
     ) {
-        if (nativePlayerDisposed || url.isBlank() || url.startsWith("synth://") || generation != sourceGeneration) {
+        if (nativePlayerDisposed || url.isBlank() || generation != sourceGeneration) {
             return
         }
         val tv = textureView
-        if (videoSurface == null || videoSurface?.isValid != true) {
-            val st = retainedSurfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
-                ?: tv?.surfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
-            if (st == null) {
-                pendingSourceUrl = url
-                return
-            }
-            retainedSurfaceTexture = st
-            try { videoSurface?.release() } catch (_: Throwable) {}
-            videoSurface = Surface(st)
+        if (tv == null) {
+            pendingSourceUrl = url
+            return
         }
+        val currentSt = tv.surfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
+            ?: retainedSurfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
+        if (currentSt == null && !allowWithoutSurface && shouldDeferOpenUntilSurfaceAvailable()) {
+            pendingSourceUrl = url
+            isPreparingFlag = false
+            try {
+                tv.visibility = View.VISIBLE
+                tv.invalidate()
+            } catch (_: Throwable) {
+            }
+            cancelSurfaceWaitFallback()
+            val fallback = Runnable {
+                surfaceWaitFallbackRunnable = null
+                if (nativePlayerDisposed || generation != sourceGeneration || activeExoPlayer != null) return@Runnable
+                val latestTv = textureView ?: return@Runnable
+                val latestSt = latestTv.surfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
+                    ?: retainedSurfaceTexture?.takeIf { isSurfaceTextureUsable(it) }
+                if (latestSt != null) {
+                    openExoPlayerOnMainThread(latestTv.context, url, generation, allowWithoutSurface = false)
+                } else if (latestTv.windowVisibility != View.VISIBLE) {
+                    // Headless / screen-off cold start: allow audio-only startup;
+                    // onSurfaceTextureAvailable will cleanly recreate ExoPlayer on the real surface when visible.
+                    openExoPlayerOnMainThread(latestTv.context, url, generation, allowWithoutSurface = true)
+                }
+            }
+            surfaceWaitFallbackRunnable = fallback
+            positionPollHandler?.postDelayed(fallback, 2_000L)
+            return
+        }
+        cancelSurfaceWaitFallback()
 
-        releaseMediaPlayerOnly()
-        val mp = MediaPlayer()
-        activeMediaPlayer = mp
+        releaseExoPlayerOnly()
         isPreparingFlag = true
         pendingSourceUrl = ""
         try {
-            val isHttp = url.startsWith("http://", ignoreCase = true) ||
-                url.startsWith("https://", ignoreCase = true)
-            if (isHttp && (forceProgressiveHttp || AndroidProgressiveHttpMediaDataSource.isLiveOrTranscodeHttpUrl(url))) {
-                val ds = AndroidProgressiveHttpMediaDataSource(context.cacheDir, url)
-                activeProgressiveDataSource = ds
-                mp.setDataSource(ds)
-            } else if (isHttp ||
-                url.startsWith("rtsp://", ignoreCase = true) ||
-                url.startsWith("/")
-            ) {
-                mp.setDataSource(url)
-            } else {
-                mp.setDataSource(context, Uri.parse(url))
-            }
-            mp.setSurface(videoSurface)
-            mp.isLooping = loopEnabled
-            mp.setScreenOnWhilePlaying(keepScreenOnState && playing)
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                if (w > 0 && h > 0 && (w != videoWidthPx || h != videoHeightPx)) {
-                    videoWidthPx = w
-                    videoHeightPx = h
-                    AndroidViewHandle.runOnMainThread {
-                        nativeWidget.androidView?.requestLayout()
-                    }
+            val renderersFactory = DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    15_000,
+                    50_000,
+                    1_500,
+                    3_000
+                )
+                .build()
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(30_000)
+            val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+            val player = ExoPlayer.Builder(context, renderersFactory)
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .build()
+
+            activeExoPlayer = player
+            player.repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            applyVolumeAndSpeedToPlayer(player)
+            applyTrackSelectionParametersToPlayer(player)
+            var attachedRealSurface = false
+            if (currentSt != null) {
+                ensureManagedSurfaceFor(currentSt)?.let { surface ->
+                    player.setVideoSurface(surface)
+                    attachedRealSurface = true
                 }
             }
-            mp.setOnPreparedListener { preparedMp ->
-                if (nativePlayerDisposed || generation != sourceGeneration || activeMediaPlayer !== preparedMp) {
-                    return@setOnPreparedListener
-                }
-                isPreparingFlag = false
-                isPreparedFlag = true
-                videoWidthPx = try { preparedMp.videoWidth } catch (_: Throwable) { 0 }
-                videoHeightPx = try { preparedMp.videoHeight } catch (_: Throwable) { 0 }
-                nativeWidget.androidView?.requestLayout()
-                val durMs = try { preparedMp.duration } catch (_: Throwable) { 0 }
-                if (durMs > 0 && !hasDurationOverride) {
-                    durationSeconds = durMs / 1000.0
-                    val reportedDur = durationSeconds
-                    dispatchPlayerCallback { onDurationChanged?.invoke(reportedDur) }
-                }
-                val targetMs = (currentPositionSeconds * 1000.0).roundToLong().coerceAtLeast(0L)
-                if (targetMs > 0L && activeProgressiveDataSource == null) {
-                    seekMediaPlayerMs(preparedMp, targetMs)
-                }
-                extractTrackInfo(preparedMp)
-                attachVisualizerIfPossible()
-                mediaReadyFlag = true
-                dispatchPlayerCallback { onMediaReadyListener?.invoke() }
-                if (playing) {
-                    try { preparedMp.start() } catch (_: Throwable) {}
-                    applyVolumeAndSpeedToMediaPlayer(preparedMp)
-                    startPositionPolling()
-                } else {
-                    applyVolumeAndSpeedToMediaPlayer(preparedMp)
-                    val mpPlaying = try { preparedMp.isPlaying } catch (_: Throwable) { false }
-                    if (mpPlaying) {
-                        try { preparedMp.pause() } catch (_: Throwable) {}
-                    }
-                    stopPositionPolling()
-                }
-            }
-            mp.setOnCompletionListener { completedMp ->
-                if (activeMediaPlayer !== completedMp) return@setOnCompletionListener
-                if (loopEnabled) return@setOnCompletionListener
-                playing = false
-                stopPositionPolling()
-                syncWakeLockState()
-                dispatchPlayerCallback {
-                    onPlayingStateChanged?.invoke(false)
-                    onEnded?.invoke()
-                }
-            }
-            mp.setOnErrorListener { erroredMp, what, extra ->
-                if (activeMediaPlayer !== erroredMp) return@setOnErrorListener true
-                if (!forceProgressiveHttp &&
-                    activeProgressiveDataSource == null &&
-                    isHttp &&
-                    !nativePlayerDisposed &&
-                    generation == sourceGeneration
+            activePlayerAttachedToRealSurface = attachedRealSurface
+            player.setVideoFrameMetadataListener(object : VideoFrameMetadataListener {
+                override fun onVideoFrameAboutToBeRendered(
+                    presentationTimeUs: Long,
+                    releaseTimeNs: Long,
+                    format: Format,
+                    mediaFormat: MediaFormat?
                 ) {
-                    openMediaPlayerOnMainThread(context, url, generation, forceProgressiveHttp = true)
-                    return@setOnErrorListener true
-                }
-                playing = false
-                isPreparedFlag = false
-                isPreparingFlag = false
-                stopPositionPolling()
-                syncWakeLockState()
-                dispatchPlayerCallback {
-                    onPlayingStateChanged?.invoke(false)
-                    onError?.invoke("Android TextureView MediaPlayer error ($what, $extra)")
-                }
-                true
-            }
-            mp.setOnInfoListener { _, what, _ ->
-                when (what) {
-                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
-                        dispatchPlayerCallback {
-                            onBufferingChanged?.invoke(true)
-                            onBufferingStateChanged?.invoke(true)
-                        }
+                    if (!nativePlayerDisposed &&
+                        generation == sourceGeneration &&
+                        activeExoPlayer === player &&
+                        (activePlayerAttachedToRealSurface || isRobolectricRuntime())
+                    ) {
+                        onFirstFrameForGeneration(generation)
+                        onNativeVideoFramePresented()
                     }
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
-                        dispatchPlayerCallback {
-                            onBufferingChanged?.invoke(false)
-                            onBufferingStateChanged?.invoke(false)
+                }
+            })
+
+            val listener = object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (nativePlayerDisposed || generation != sourceGeneration || activeExoPlayer !== player) return
+                    val w = videoSize.width
+                    val h = videoSize.height
+                    if (w > 0 && h > 0 && (w != videoWidthPx || h != videoHeightPx)) {
+                        videoWidthPx = w
+                        videoHeightPx = h
+                        AndroidViewHandle.runOnMainThread {
+                            nativeWidget.androidView?.requestLayout()
                         }
                     }
                 }
-                false
+
+                override fun onRenderedFirstFrame() {
+                    if (!nativePlayerDisposed &&
+                        generation == sourceGeneration &&
+                        activeExoPlayer === player &&
+                        (activePlayerAttachedToRealSurface || isRobolectricRuntime())
+                    ) {
+                        onFirstFrameForGeneration(generation)
+                        onNativeVideoFramePresented()
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (nativePlayerDisposed || generation != sourceGeneration || activeExoPlayer !== player) return
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            isBufferingFlag = true
+                            dispatchPlayerCallback {
+                                onBufferingChanged?.invoke(true)
+                                onBufferingStateChanged?.invoke(true)
+                            }
+                        }
+                        Player.STATE_READY -> {
+                            isBufferingFlag = false
+                            isPreparingFlag = false
+                            val firstPrepared = !isPreparedFlag
+                            isPreparedFlag = true
+                            dispatchPlayerCallback {
+                                onBufferingChanged?.invoke(false)
+                                onBufferingStateChanged?.invoke(false)
+                            }
+                            val durMs = try { player.duration } catch (_: Throwable) { C.TIME_UNSET }
+                            if (durMs != C.TIME_UNSET && durMs > 0L && !hasDurationOverride) {
+                                durationSeconds = durMs / 1000.0
+                                val reportedDur = durationSeconds
+                                dispatchPlayerCallback { onDurationChanged?.invoke(reportedDur) }
+                            }
+                            if (firstPrepared) {
+                                attachVisualizerIfPossible()
+                                mediaReadyFlag = true
+                                dispatchPlayerCallback { onMediaReadyListener?.invoke() }
+                            }
+                            if (playing) {
+                                startPositionPolling()
+                            } else {
+                                stopPositionPolling()
+                            }
+                        }
+                        Player.STATE_ENDED -> {
+                            isBufferingFlag = false
+                            if (!loopEnabled) {
+                                playing = false
+                                stopPositionPolling()
+                                syncWakeLockState()
+                                dispatchPlayerCallback {
+                                    onBufferingChanged?.invoke(false)
+                                    onBufferingStateChanged?.invoke(false)
+                                    onPlayingStateChanged?.invoke(false)
+                                    onEnded?.invoke()
+                                }
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (nativePlayerDisposed || activeExoPlayer !== player) return
+                    attachVisualizerIfPossible(audioSessionId)
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (nativePlayerDisposed || generation != sourceGeneration || activeExoPlayer !== player) return
+                    extractTrackInfoFromExoTracks(tracks)
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (nativePlayerDisposed || generation != sourceGeneration || activeExoPlayer !== player) return
+                    playing = false
+                    isBufferingFlag = false
+                    isPreparedFlag = false
+                    isPreparingFlag = false
+                    stopPositionPolling()
+                    syncWakeLockState()
+                    if (renderedFrameGeneration != generation) {
+                        AndroidViewHandle.runOnMainThread {
+                            setStaleFrameCoveredOnMainThread(true)
+                        }
+                    }
+                    dispatchPlayerCallback {
+                        onBufferingChanged?.invoke(false)
+                        onBufferingStateChanged?.invoke(false)
+                        onPlayingStateChanged?.invoke(false)
+                        onError?.invoke("Android ExoPlayer error (${error.errorCodeName}): ${error.message ?: "playback failed"}")
+                    }
+                }
             }
-            mp.prepareAsync()
+            activePlayerListener = listener
+            player.addListener(listener)
+
+            val activeDs = activeReadableDataSource?.takeIf { it.sourceUri.toString() == url }
+            val initialSeekMs = if (timelineOriginIsSeekOffset) {
+                0L
+            } else {
+                (currentPositionSeconds * 1000.0).roundToLong().coerceAtLeast(0L)
+            }
+            if (activeDs != null) {
+                val progressiveSource = activeDs.createProgressiveMediaSource()
+                if (initialSeekMs > 0L) {
+                    player.setMediaSource(progressiveSource, initialSeekMs)
+                } else {
+                    player.setMediaSource(progressiveSource)
+                }
+            } else {
+                val uri = if (url.startsWith("/")) Uri.fromFile(java.io.File(url)) else Uri.parse(url)
+                val mediaItem = MediaItem.fromUri(uri)
+                if (initialSeekMs > 0L) {
+                    player.setMediaItem(mediaItem, initialSeekMs)
+                } else {
+                    player.setMediaItem(mediaItem)
+                }
+            }
+            player.playWhenReady = playing
+            player.prepare()
+            if (playing) {
+                startPositionPolling()
+            }
         } catch (t: Throwable) {
             isPreparingFlag = false
             isPreparedFlag = false
+            isBufferingFlag = false
+            releaseExoPlayerOnly()
             playing = false
-            activeProgressiveDataSource?.let { ds ->
-                activeProgressiveDataSource = null
-                ds.signalAbort()
-                Thread { try { ds.close() } catch (_: Throwable) {} }.apply { isDaemon = true }.start()
-            }
-            if (activeMediaPlayer === mp) {
-                activeMediaPlayer = null
-            }
-            try { mp.release() } catch (_: Throwable) {}
             syncWakeLockState()
             dispatchPlayerCallback {
                 onPlayingStateChanged?.invoke(false)
-                onError?.invoke("Android MediaPlayer failed to open source: ${t.message ?: t::class.simpleName}")
+                onError?.invoke("Android ExoPlayer failed to open source: ${t.message ?: t::class.simpleName}")
             }
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    internal fun onFirstFrameForGeneration(generation: Long) {
+        if (nativePlayerDisposed || generation != sourceGeneration) return
+        if (renderedFrameGeneration != generation) {
+            renderedFrameGeneration = generation
+            AndroidViewHandle.runOnMainThread {
+                if (!nativePlayerDisposed && renderedFrameGeneration == sourceGeneration) {
+                    setStaleFrameCoveredOnMainThread(false)
+                }
+            }
+        }
+    }
+
+    private fun releaseActiveReadableDataSource() {
+        val prev = activeReadableDataSource
+        activeReadableDataSource = null
+        prev?.releaseStream()
+    }
+
+    private fun prepareSourceCommon(
+        logicalSource: String,
+        transportUrl: String,
+        effectiveOptions: MediaSourceOptions
+    ) {
         val gen = ++sourceGeneration
-        sourceUrl = url
-        pendingSourceUrl = url
-        mediaReadyFlag = url.isNotBlank()
+        renderedFrameGeneration = -1L
+        sourceUrl = logicalSource
+        transportSourceUrl = transportUrl
+        pendingSourceUrl = transportUrl
+        mediaReadyFlag = logicalSource.isNotBlank() || transportUrl.isNotBlank()
         isPreparedFlag = false
         isPreparingFlag = false
+        isBufferingFlag = false
+        selectedAudioTrackId = null
+        activeSubtitleTrackId = null
         stopPositionPolling()
-        currentPositionSeconds = seekOffsetSeconds.coerceAtLeast(0.0)
-        nativeWidget.attributes["src"] = url
+        synchronized(stallDetectorLock) {
+            stallDetector.reset()
+        }
+        val targetSeek = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
+        val originIsSeek = effectiveOptions.timelineOriginIsSeekOffset
+        timelineOriginIsSeekOffset = originIsSeek
+        timelineBaseOffsetSec = if (originIsSeek) targetSeek else 0.0
+        currentPositionSeconds = targetSeek
+        nativeWidget.attributes["src"] = logicalSource
         videoWidthPx = 0
         videoHeightPx = 0
-        hasDurationOverride = durationOverrideSeconds != null
+        val durOverride = effectiveOptions.durationOverrideSeconds
+        hasDurationOverride = durOverride != null
 
-        if (durationOverrideSeconds != null) {
-            durationSeconds = durationOverrideSeconds
+        if (durOverride != null) {
+            durationSeconds = durOverride
             dispatchPlayerCallback { onDurationChanged?.invoke(durationSeconds) }
         }
 
         AndroidViewHandle.runOnMainThread {
             ensureAndroidView()
-            releaseMediaPlayerOnly()
+            setStaleFrameCoveredOnMainThread(true)
+            releaseExoPlayerOnly()
             val tv = textureView ?: return@runOnMainThread
             try {
-                tv.visibility = if (url.isBlank()) View.INVISIBLE else View.VISIBLE
+                tv.visibility = View.VISIBLE
                 nativeWidget.androidView?.requestLayout()
             } catch (_: Throwable) {
             }
-            if (url.isNotBlank() && !url.startsWith("synth://")) {
-                openMediaPlayerOnMainThread(tv.context, url, gen)
+            if (transportUrl.isNotBlank()) {
+                openExoPlayerOnMainThread(tv.context, transportUrl, gen)
             } else {
                 pendingSourceUrl = ""
             }
@@ -667,42 +1003,107 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         updateBufferedHorizon(currentPositionSeconds)
     }
 
-    private fun extractTrackInfo(mp: MediaPlayer) {
-        try {
-            val infos = mp.trackInfo ?: return
-            audioTracks.clear()
-            subtitles.clear()
-            var audioIdx = 0
-            var subIdx = 0
-            infos.forEachIndexed { index, track ->
-                when (track.trackType) {
-                    MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO -> {
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        releaseActiveReadableDataSource()
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        prepareSourceCommon(url, effectiveUrl, resolved.options)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        if (resolvedUrl.isNotBlank()) {
+            setSource(resolvedUrl, options)
+            return
+        }
+        val gen = ++sourceGeneration
+        GenericUiThreading.runOnLogicAsync {
+            if (nativePlayerDisposed || gen != sourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (nativePlayerDisposed || gen != sourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else {
+                dispatchPlayerCallback {
+                    onError?.invoke("Resource media unavailable: ${resId.canonicalRelativePath}")
+                }
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        releaseActiveReadableDataSource()
+        val ds = KNodeReadableDataSource(
+            readable = readable,
+            mimeType = mimeType,
+            contentLength = contentLength
+        )
+        activeReadableDataSource = ds
+        val streamUrl = ds.sourceUri.toString()
+        prepareSourceCommon(streamUrl, streamUrl, options)
+    }
+
+    private fun extractTrackInfoFromExoTracks(tracks: Tracks) {
+        audioTracks.clear()
+        exoAudioTrackMappings.clear()
+        subtitles.clear()
+        exoSubtitleTrackMappings.clear()
+
+        var audioIdx = 0
+        var subIdx = 0
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        val lang = format.language?.takeIf { it.isNotBlank() } ?: "und"
+                        val label = format.label?.takeIf { it.isNotBlank() }
+                            ?: "Audio ${audioIdx + 1}"
+                        val id = "index:$audioIdx"
+                        exoAudioTrackMappings.add(group.mediaTrackGroup to i)
                         audioTracks.add(
                             MediaTrackInfo(
-                                id = "index:$index",
-                                label = "Audio ${++audioIdx}",
-                                language = track.language ?: "und",
-                                isDefault = audioIdx == 1,
-                                isSelected = audioIdx == 1
+                                id = id,
+                                label = label,
+                                language = lang,
+                                isDefault = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 || audioIdx == 0,
+                                isSelected = group.isTrackSelected(i)
                             )
                         )
+                        audioIdx += 1
                     }
-                    MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
-                    MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE -> {
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        val lang = format.language?.takeIf { it.isNotBlank() } ?: "en"
+                        val label = format.label?.takeIf { it.isNotBlank() }
+                            ?: "Subtitle ${subIdx + 1}"
+                        val id = "index:$subIdx"
+                        exoSubtitleTrackMappings.add(group.mediaTrackGroup to i)
                         subtitles.add(
                             SubtitleTrackInfo(
-                                id = "index:$index",
-                                label = "Subtitle ${++subIdx}",
-                                language = track.language ?: "en"
+                                id = id,
+                                label = label,
+                                language = lang,
+                                isSelected = group.isTrackSelected(i)
                             )
                         )
+                        subIdx += 1
                     }
                 }
             }
-            if (audioTracks.isNotEmpty() || subtitles.isNotEmpty()) {
-                dispatchPlayerCallback { onTracksChanged?.invoke() }
-            }
-        } catch (_: Throwable) {
+        }
+        if (audioTracks.isNotEmpty() || subtitles.isNotEmpty()) {
+            dispatchPlayerCallback { onTracksChanged?.invoke() }
         }
     }
 
@@ -712,14 +1113,15 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             try {
                 val tv = textureView
                 tv?.visibility = View.VISIBLE
-                val mp = activeMediaPlayer
-                if (isPreparedFlag && mp != null) {
-                    mp.start()
-                    applyVolumeAndSpeedToMediaPlayer(mp)
+                val player = activeExoPlayer
+                if (player != null && player.playbackState != Player.STATE_IDLE && player.playerError == null) {
+                    applyVolumeAndSpeedToPlayer(player)
+                    player.playWhenReady = true
+                    player.play()
                     attachVisualizerIfPossible()
                     startPositionPolling()
-                } else if (sourceUrl.isNotBlank() && !sourceUrl.startsWith("synth://") && mp == null && !isPreparingFlag && tv != null) {
-                    openMediaPlayerOnMainThread(tv.context, sourceUrl, sourceGeneration)
+                } else if (transportSourceUrl.isNotBlank() && !isPreparingFlag && tv != null) {
+                    openExoPlayerOnMainThread(tv.context, transportSourceUrl, sourceGeneration)
                 }
             } catch (_: Throwable) {
             }
@@ -731,19 +1133,20 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun pause() {
         playing = false
+        synchronized(stallDetectorLock) {
+            stallDetector.onPlaybackPaused()
+        }
         AndroidViewHandle.runOnMainThread {
             try {
                 stopPositionPolling()
-                val mp = activeMediaPlayer
-                if (mp != null && isPreparedFlag) {
-                    val posMs = try { mp.currentPosition } catch (_: Throwable) { -1 }
-                    if (posMs >= 0) {
-                        currentPositionSeconds = posMs / 1000.0
+                val player = activeExoPlayer
+                if (player != null) {
+                    val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+                    if (posMs >= 0L) {
+                        currentPositionSeconds = timelineBaseOffsetSec + (posMs / 1000.0)
                     }
-                    val mpPlaying = try { mp.isPlaying } catch (_: Throwable) { false }
-                    if (mpPlaying) {
-                        mp.pause()
-                    }
+                    player.playWhenReady = false
+                    player.pause()
                 }
             } catch (_: Throwable) {
             }
@@ -755,16 +1158,19 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     override fun stop() {
         playing = false
         currentPositionSeconds = 0.0
+        timelineOriginIsSeekOffset = false
+        timelineBaseOffsetSec = 0.0
+        synchronized(stallDetectorLock) {
+            stallDetector.reset()
+        }
         AndroidViewHandle.runOnMainThread {
             try {
                 stopPositionPolling()
-                val mp = activeMediaPlayer
-                if (mp != null && isPreparedFlag) {
-                    val mpPlaying = try { mp.isPlaying } catch (_: Throwable) { false }
-                    if (mpPlaying) {
-                        mp.pause()
-                    }
-                    seekMediaPlayerMs(mp, 0L)
+                val player = activeExoPlayer
+                if (player != null) {
+                    player.playWhenReady = false
+                    player.pause()
+                    player.seekTo(0L)
                 }
             } catch (_: Throwable) {
             }
@@ -778,11 +1184,18 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun seekTo(seconds: Double) {
         currentPositionSeconds = seconds.coerceAtLeast(0.0)
+        val mediaTargetMs = ((currentPositionSeconds - timelineBaseOffsetSec).coerceAtLeast(0.0) * 1000.0).roundToLong()
+        synchronized(stallDetectorLock) {
+            stallDetector.reset()
+            if (playing) {
+                stallDetector.onPlaybackResumed(SystemClock.elapsedRealtime(), currentPositionSeconds)
+            }
+        }
         AndroidViewHandle.runOnMainThread {
             try {
-                val mp = activeMediaPlayer
-                if (mp != null && isPreparedFlag) {
-                    seekMediaPlayerMs(mp, (currentPositionSeconds * 1000.0).roundToLong())
+                val player = activeExoPlayer
+                if (player != null) {
+                    player.seekTo(mediaTargetMs)
                 }
             } catch (_: Throwable) {
             }
@@ -792,19 +1205,19 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     }
 
     override fun getCurrentTimeSeconds(): Double {
-        if (isPreparedFlag) {
-            val nativePosMs = try { activeMediaPlayer?.currentPosition } catch (_: Throwable) { null }
-            if (nativePosMs != null && nativePosMs >= 0) {
-                currentPositionSeconds = nativePosMs / 1000.0
+        if (AndroidViewHandle.isOnMainThread()) {
+            val nativePosMs = try { activeExoPlayer?.currentPosition } catch (_: Throwable) { null }
+            if (nativePosMs != null && nativePosMs >= 0L) {
+                currentPositionSeconds = timelineBaseOffsetSec + (nativePosMs / 1000.0)
             }
         }
         return currentPositionSeconds
     }
 
     override fun getDurationSeconds(): Double {
-        if (isPreparedFlag) {
-            val nativeDurMs = try { activeMediaPlayer?.duration } catch (_: Throwable) { null }
-            if (nativeDurMs != null && nativeDurMs > 0) {
+        if (!hasDurationOverride && AndroidViewHandle.isOnMainThread()) {
+            val nativeDurMs = try { activeExoPlayer?.duration } catch (_: Throwable) { null }
+            if (nativeDurMs != null && nativeDurMs != C.TIME_UNSET && nativeDurMs > 0L) {
                 durationSeconds = nativeDurMs / 1000.0
             }
         }
@@ -815,21 +1228,27 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun setPlaybackSpeed(speed: Float) {
         this.playbackSpeed = speed.coerceIn(0.25f, 4f)
-        applyVolumeAndSpeedToMediaPlayer(activeMediaPlayer)
+        AndroidViewHandle.runOnMainThread {
+            applyVolumeAndSpeedToPlayer(activeExoPlayer)
+        }
     }
 
     override fun getPlaybackSpeed(): Float = playbackSpeed
 
     override fun setVolume(volume: Float) {
         this.volume = volume.coerceIn(0f, 1f)
-        applyVolumeAndSpeedToMediaPlayer(activeMediaPlayer)
+        AndroidViewHandle.runOnMainThread {
+            applyVolumeAndSpeedToPlayer(activeExoPlayer)
+        }
     }
 
     override fun getVolume(): Float = volume
 
     override fun setMuted(muted: Boolean) {
         this.muted = muted
-        applyVolumeAndSpeedToMediaPlayer(activeMediaPlayer)
+        AndroidViewHandle.runOnMainThread {
+            applyVolumeAndSpeedToPlayer(activeExoPlayer)
+        }
     }
 
     override fun isMuted(): Boolean = muted
@@ -850,14 +1269,15 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     override fun getAudioTracks(): List<MediaTrackInfo> = audioTracks.toList()
 
     override fun selectAudioTrack(trackId: String): Boolean {
+        selectedAudioTrackId = trackId
         val indexPrefix = if (trackId.startsWith("index:")) trackId.removePrefix("index:").toIntOrNull() else null
         for (i in audioTracks.indices) {
             val item = audioTracks[i]
             val selected = if (indexPrefix != null) (i == indexPrefix) else (item.id == trackId)
             audioTracks[i] = item.copy(isSelected = selected)
         }
-        if (indexPrefix != null) {
-            try { activeMediaPlayer?.selectTrack(indexPrefix) } catch (_: Throwable) {}
+        AndroidViewHandle.runOnMainThread {
+            applyTrackSelectionParametersToPlayer(activeExoPlayer)
         }
         onTracksChanged?.invoke()
         return true
@@ -874,21 +1294,33 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     override fun selectSubtitleTrack(trackId: String?): Boolean {
         val indexPrefix = if (trackId != null && trackId.startsWith("index:")) trackId.removePrefix("index:").toIntOrNull() else null
         activeSubtitleTrackId = if (indexPrefix != null) subtitles.getOrNull(indexPrefix)?.id else trackId
+        internalSubtitlesEnabledFlag = trackId != null
         for (i in subtitles.indices) {
             val item = subtitles[i]
             val selected = if (trackId == null) false else if (indexPrefix != null) (i == indexPrefix) else (item.id == trackId)
             subtitles[i] = item.copy(isSelected = selected)
         }
-        if (indexPrefix != null) {
-            try { activeMediaPlayer?.selectTrack(indexPrefix) } catch (_: Throwable) {}
+        AndroidViewHandle.runOnMainThread {
+            applyTrackSelectionParametersToPlayer(activeExoPlayer)
         }
         onTracksChanged?.invoke()
         return true
     }
 
+    override fun setInternalSubtitlesEnabled(enabled: Boolean) {
+        internalSubtitlesEnabledFlag = enabled
+        AndroidViewHandle.runOnMainThread {
+            applyTrackSelectionParametersToPlayer(activeExoPlayer)
+        }
+    }
+
+    override fun isInternalSubtitlesEnabled(): Boolean = internalSubtitlesEnabledFlag
+
     override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {
         attachedAnalyzer = analyzer
-        attachVisualizerIfPossible()
+        AndroidViewHandle.runOnMainThread {
+            attachVisualizerIfPossible()
+        }
     }
 
     override fun setOnTimeUpdate(listener: ((Double) -> Unit)?) { onTimeUpdate = listener }
@@ -919,15 +1351,6 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
 
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
-
     override fun dispose() {
         if (nativePlayerDisposed) return
         nativePlayerDisposed = true
@@ -936,16 +1359,21 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         pendingSourceUrl = ""
         isPreparedFlag = false
         isPreparingFlag = false
+        isBufferingFlag = false
+        cancelSurfaceWaitFallback()
         stopPositionPolling()
         releaseVisualizer()
+        synchronized(stallDetectorLock) {
+            stallDetector.reset()
+        }
         AndroidViewHandle.runOnMainThread {
-            releaseMediaPlayerOnly()
+            releaseExoPlayerOnly()
+            releaseActiveReadableDataSource()
+            releaseManagedSurfaceOnly()
             val tv = textureView
             val savedSt = retainedSurfaceTexture
             textureView = null
             try { tv?.surfaceTextureListener = null } catch (_: Throwable) {}
-            try { videoSurface?.release() } catch (_: Throwable) {}
-            videoSurface = null
             if (savedSt != null && tv?.surfaceTexture !== savedSt) {
                 try { savedSt.release() } catch (_: Throwable) {}
             }
@@ -956,14 +1384,15 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             captureBitmap = null
         }
         syncWakeLockState()
-        MediaScreenWakeController.releaseToken(screenWakeToken)
         super.dispose()
     }
 
     override fun setLoop(loop: Boolean) {
         loopEnabled = loop
-        activeMediaPlayer?.let { mp ->
-            try { mp.isLooping = loop } catch (_: Throwable) {}
+        AndroidViewHandle.runOnMainThread {
+            activeExoPlayer?.let { exo ->
+                try { exo.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -973,7 +1402,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         offscreenFrameCaptureEnabled = enabled
         if (enabled) {
             AndroidViewHandle.runOnMainThread {
-                textureView?.let { captureTextureViewFrame(it) }
+                val frameIdx = presentedFrameCounter.get().coerceAtLeast(1L)
+                textureView?.let { captureTextureViewFrame(it, frameIdx) }
             }
         }
     }
@@ -996,16 +1426,14 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         get() = frameVersionCounter.get()
 
     override fun getNaturalVideoWidth(): Int = videoWidthPx
-
     override fun getNaturalVideoHeight(): Int = videoHeightPx
-
     override fun getPresentedFrameCount(): Long = presentedFrameCounter.get()
 
     override fun setOnBeforeFramePresent(listener: ((frameIndex: Long, timestampMs: Double) -> Unit)?) {
         onBeforeFramePresentListener = listener
     }
 
-    private fun captureTextureViewFrame(tv: TextureView) {
+    private fun captureTextureViewFrame(tv: TextureView, frameIdx: Long = presentedFrameCounter.incrementAndGet()) {
         if (!offscreenFrameCaptureEnabled || nativePlayerDisposed || !tv.isAvailable) return
         val w = (if (videoWidthPx > 0) videoWidthPx else tv.width).coerceAtLeast(1)
         val h = (if (videoHeightPx > 0) videoHeightPx else tv.height).coerceAtLeast(1)
@@ -1037,7 +1465,6 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 dstBytes[base + 3] = ((argb ushr 24) and 0xFF).toByte()
             }
         }
-        val frameIdx = presentedFrameCounter.incrementAndGet()
         frameVersionCounter.incrementAndGet()
         onBeforeFramePresentListener?.invoke(frameIdx, (currentPositionSeconds * 1000.0).coerceAtLeast(0.0))
     }

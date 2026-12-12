@@ -3,9 +3,14 @@
 package com.nexustools.genericui.ios
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.enums.media.AudioCodec
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
@@ -38,12 +43,13 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
 
     private var timeObserverToken: Any? = null
     private var endedNotificationObserver: Any? = null
+    private var activeResourceLoaderDelegate: IosKNodeReadableResourceLoaderDelegate? = null
+    private var sourceGeneration: Long = 0L
     private var currentTimeSec: Double = 0.0
     private var durationSec: Double = 0.0
     private var playing: Boolean = false
     private var volumeLevel: Float = 1.0f
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
 
     @kotlin.concurrent.Volatile
     private var nativePlayerDisposed: Boolean = false
@@ -79,11 +85,6 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
         }
     }
 
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && playing
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
-    }
-
     private fun configurePlaybackAudioSession() {
         try {
             val session = AVAudioSession.sharedInstance()
@@ -104,18 +105,24 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double) {
-        currentTimeSec = seekOffsetSeconds.coerceAtLeast(0.0)
+    private fun releaseActiveResourceLoaderDelegate() {
+        val prev = activeResourceLoaderDelegate
+        activeResourceLoaderDelegate = null
+        prev?.dispose()
+    }
+
+    private fun attachPlayerItem(item: AVPlayerItem?, effectiveOptions: MediaSourceOptions) {
+        currentTimeSec = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
         endedNotificationObserver?.let { obs ->
             try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
-
-        val nsUrl = resolveNsUrl(url)
-        mediaReady = nsUrl != null
-        if (nsUrl != null) {
+        effectiveOptions.durationOverrideSeconds?.let { dur ->
+            durationSec = dur
+            onDurationChangedListener?.invoke(dur)
+        }
+        if (item != null) {
             try {
-                val item = AVPlayerItem.playerItemWithURL(nsUrl)
                 avPlayer.replaceCurrentItemWithPlayerItem(item)
                 if (currentTimeSec > 0.0) {
                     avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600))
@@ -126,7 +133,6 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
                     queue = NSOperationQueue.mainQueue
                 ) { _ ->
                     playing = false
-                    syncWakeLockState()
                     onPlayingStateChangedListener?.invoke(false)
                     onEndedListener?.invoke()
                 }
@@ -135,21 +141,89 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
             onMediaReadyListener?.invoke()
         } else {
             try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+            if (mediaReady) {
+                onMediaReadyListener?.invoke()
+            }
         }
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        sourceGeneration += 1L
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        val effectiveOptions = resolved.options
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        releaseActiveResourceLoaderDelegate()
+
+        val nsUrl = resolveNsUrl(effectiveUrl)
+        mediaReady = nsUrl != null || (url.isNotBlank() && resolved.resolvedUrl == null)
+        val item = if (nsUrl != null) {
+            try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+        } else {
+            null
+        }
+        attachPlayerItem(item, effectiveOptions)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        val nsUrl = resolveNsUrl(resolvedUrl)
+        if (nsUrl != null) {
+            sourceGeneration += 1L
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+            releaseActiveResourceLoaderDelegate()
+            mediaReady = true
+            val item = try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+            attachPlayerItem(item, options)
+            return
+        }
+        val gen = ++sourceGeneration
+        GenericUiThreading.runOnLogicAsync {
+            if (nativePlayerDisposed || gen != sourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (nativePlayerDisposed || gen != sourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else {
+                onErrorListener?.invoke("iOS resource audio unavailable: ${resId.canonicalRelativePath}")
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        sourceGeneration += 1L
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        releaseActiveResourceLoaderDelegate()
+
+        val delegate = IosKNodeReadableResourceLoaderDelegate(
+            readable = readable,
+            mimeType = mimeType,
+            contentLength = contentLength
+        )
+        activeResourceLoaderDelegate = delegate
+        mediaReady = true
+        val item = try { delegate.createPlayerItem() } catch (_: Throwable) { null }
+        attachPlayerItem(item, options)
     }
 
     override fun play() {
         configurePlaybackAudioSession()
         playing = true
         try { avPlayer.play() } catch (_: Throwable) {}
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(true)
     }
 
     override fun pause() {
         playing = false
         try { avPlayer.pause() } catch (_: Throwable) {}
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
     }
 
@@ -161,7 +235,6 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
             avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
         } catch (_: Throwable) {
         }
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
     }
 
@@ -204,19 +277,9 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
 
     override fun setKeepScreenOn(keepScreenOn: Boolean) {
         keepScreenOnState = keepScreenOn
-        syncWakeLockState()
     }
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
-
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
 
     override fun setOnMediaReady(listener: (() -> Unit)?) {
         onMediaReadyListener = listener
@@ -242,7 +305,7 @@ class IosAudioPlayerImpl : AudioPlayerNativeImpl {
             avPlayer.replaceCurrentItemWithPlayerItem(null)
         } catch (_: Throwable) {
         }
-        MediaScreenWakeController.releaseToken(screenWakeToken)
+        releaseActiveResourceLoaderDelegate()
         attachedAnalyzer = null
     }
 }

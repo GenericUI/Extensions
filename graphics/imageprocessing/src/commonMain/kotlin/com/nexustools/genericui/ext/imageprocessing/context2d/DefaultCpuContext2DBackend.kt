@@ -231,12 +231,17 @@ class DefaultCpuContext2DBackend(
     override fun getLineDash(): FloatArray = lineDashSegments.copyOf()
 
     override fun clearRect(x: Float, y: Float, width: Float, height: Float) {
+        val cMinX = max(0, clipBoundsMinX)
+        val cMinY = max(0, clipBoundsMinY)
+        val cMaxX = min(this.width, clipBoundsMaxX)
+        val cMaxY = min(this.height, clipBoundsMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
         val (tx0, ty0) = currentMatrix.transformPoint(x, y)
         val (tx1, ty1) = currentMatrix.transformPoint(x + width, y + height)
-        val sx = floor(min(tx0, tx1)).toInt().coerceIn(max(0, clipBoundsMinX), min(this.width, clipBoundsMaxX))
-        val sy = floor(min(ty0, ty1)).toInt().coerceIn(max(0, clipBoundsMinY), min(this.height, clipBoundsMaxY))
-        val ex = ceil(max(tx0, tx1)).toInt().coerceIn(max(0, clipBoundsMinX), min(this.width, clipBoundsMaxX))
-        val ey = ceil(max(ty0, ty1)).toInt().coerceIn(max(0, clipBoundsMinY), min(this.height, clipBoundsMaxY))
+        val sx = floor(min(tx0, tx1)).toInt().coerceIn(cMinX, cMaxX)
+        val sy = floor(min(ty0, ty1)).toInt().coerceIn(cMinY, cMaxY)
+        val ex = ceil(max(tx0, tx1)).toInt().coerceIn(cMinX, cMaxX)
+        val ey = ceil(max(ty0, ty1)).toInt().coerceIn(cMinY, cMaxY)
         if (ex <= sx || ey <= sy) return
         for (py in sy until ey) {
             for (px in sx until ex) {
@@ -399,11 +404,16 @@ class DefaultCpuContext2DBackend(
             }
         }
         if (totalEdges == 0) return
+        val cMinX = max(0, clipBoundsMinX)
+        val cMinY = max(0, clipBoundsMinY)
+        val cMaxX = min(width, clipBoundsMaxX)
+        val cMaxY = min(height, clipBoundsMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
 
-        val sx = floor(minX).toInt().coerceIn(max(0, clipBoundsMinX), min(width, clipBoundsMaxX))
-        val sy = floor(minY).toInt().coerceIn(max(0, clipBoundsMinY), min(height, clipBoundsMaxY))
-        val ex = ceil(maxX).toInt().coerceIn(max(0, clipBoundsMinX), min(width, clipBoundsMaxX))
-        val ey = ceil(maxY).toInt().coerceIn(max(0, clipBoundsMinY), min(height, clipBoundsMaxY))
+        val sx = floor(minX).toInt().coerceIn(cMinX, cMaxX)
+        val sy = floor(minY).toInt().coerceIn(cMinY, cMaxY)
+        val ex = ceil(maxX).toInt().coerceIn(cMinX, cMaxX)
+        val ey = ceil(maxY).toInt().coerceIn(cMinY, cMaxY)
         if (ex <= sx || ey <= sy) return
 
         val isSolid = fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
@@ -721,11 +731,16 @@ class DefaultCpuContext2DBackend(
         dHeight: Float
     ) {
         if (dWidth <= 0f || dHeight <= 0f || sWidth <= 0f || sHeight <= 0f) return
+        val cMinX = max(0, clipBoundsMinX)
+        val cMinY = max(0, clipBoundsMinY)
+        val cMaxX = min(width, clipBoundsMaxX)
+        val cMaxY = min(height, clipBoundsMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
         val rgba = image.asRgba8888()
-        val startX = floor(dx).toInt().coerceIn(max(0, clipBoundsMinX), min(width, clipBoundsMaxX))
-        val startY = floor(dy).toInt().coerceIn(max(0, clipBoundsMinY), min(height, clipBoundsMaxY))
-        val endX = ceil(dx + dWidth).toInt().coerceIn(max(0, clipBoundsMinX), min(width, clipBoundsMaxX))
-        val endY = ceil(dy + dHeight).toInt().coerceIn(max(0, clipBoundsMinY), min(height, clipBoundsMaxY))
+        val startX = floor(dx).toInt().coerceIn(cMinX, cMaxX)
+        val startY = floor(dy).toInt().coerceIn(cMinY, cMaxY)
+        val endX = ceil(dx + dWidth).toInt().coerceIn(cMinX, cMaxX)
+        val endY = ceil(dy + dHeight).toInt().coerceIn(cMinY, cMaxY)
         if (endX <= startX || endY <= startY) return
 
         for (py in startY until endY) {

@@ -7,7 +7,7 @@ import com.nexustools.genericui.core.UiTimerScheduler
 /**
  * Lifecycle-bound controller managing auto-hide timers, `.hidden` CSS class toggling on
  * [targetComponent] (driving `@keyframes overlayFadeIn` / `overlayFadeOut` in `overlay/style.scss`),
- * generic pinning reasons (`setPinned(reason, pinned)`), and Picture-in-Picture suppression.
+ * generic pinning reasons (`setPinned(reason, pinned)`), and unified [forcedVisibility] overrides.
  */
 class AutoHideController(
     var spec: AutoHideSpec = AutoHideSpec(),
@@ -17,7 +17,11 @@ class AutoHideController(
 
     private val pinnedReasons = linkedSetOf<String>()
     internal val visibilityObservers = mutableListOf<(visible: Boolean, opacity: Float) -> Unit>()
+    internal val forcedVisibilityObservers = mutableListOf<(Boolean?) -> Unit>()
     private var activeTimerId: Int = -1
+
+    internal var extraHiddenClass: String? = null
+    internal var suppressExtraHiddenClassOnce: Boolean = false
 
     override var isDisposed: Boolean = false
         private set
@@ -37,8 +41,82 @@ class AutoHideController(
     var currentOpacity: Float = 1.0f
         private set
 
-    var isInPictureInPictureMode: Boolean = false
-        private set
+    private fun syncClass(target: AbstractComponent, className: String, present: Boolean) {
+        if (present) {
+            if (!target.hasClass(className)) target.addClass(className)
+        } else {
+            if (target.hasClass(className)) target.removeClass(className)
+        }
+    }
+
+    private fun syncVisibleAndOpacityAttr(target: AbstractComponent, visible: Boolean, opacityAttr: String) {
+        if (target.isVisible != visible) target.isVisible = visible
+        if (target.getAttribute("data-hud-opacity") != opacityAttr) {
+            target.setAttribute("data-hud-opacity", opacityAttr)
+        }
+    }
+
+    /**
+     * Unified visibility override:
+     * - `true`: locks overlay visible (disables auto-hide timer, tap-hide, and pointer-leave hide).
+     * - `false`: locks overlay hidden and suppresses input/wakes while keeping persistent layers visible.
+     * - `null`: auto-hide mode (default).
+     */
+    var forcedVisibility: Boolean? = null
+        set(value) {
+            if (isDisposed || field == value) return
+            val previous = field
+            field = value
+            when (value) {
+                true -> {
+                    cancelAutoHideTimer()
+                    val changed = !isOverlayVisible ||
+                        currentOpacity < 1.0f ||
+                        targetComponent?.isVisible == false ||
+                        targetComponent?.hasClass(HIDDEN_CLASS) == true
+                    val fadeInDuration = spec.fadeInMs.coerceAtLeast(0)
+                    lastTransitionDurationMs = fadeInDuration
+                    isOverlayVisible = true
+                    currentOpacity = 1.0f
+                    targetComponent?.let { target ->
+                        syncVisibleAndOpacityAttr(target, true, "1.0")
+                        syncClass(target, INSTANT_FADE_CLASS, fadeInDuration <= 0)
+                        syncClass(target, KEEP_CURSOR_CLASS, !spec.hideCursorWhenOverlayHidden)
+                        syncClass(target, HIDDEN_CLASS, false)
+                    }
+                    if (changed) {
+                        notifyVisibilityUpdate(visible = true, opacity = 1.0f)
+                    }
+                }
+                false -> {
+                    cancelAutoHideTimer()
+                    lastTransitionDurationMs = 0
+                    val changed = isOverlayVisible ||
+                        currentOpacity > 0.0f ||
+                        targetComponent?.isVisible != false ||
+                        targetComponent?.hasClass(HIDDEN_CLASS) != true
+                    isOverlayVisible = false
+                    currentOpacity = 0.0f
+                    targetComponent?.let { target ->
+                        syncClass(target, INSTANT_FADE_CLASS, true)
+                        syncClass(target, HIDDEN_CLASS, true)
+                        syncVisibleAndOpacityAttr(target, false, "0.0")
+                    }
+                    if (changed) {
+                        notifyVisibilityUpdate(visible = false, opacity = 0.0f)
+                    }
+                }
+                null -> {
+                    if (previous == false) {
+                        targetComponent?.isVisible = true
+                        showOverlay(scheduleHide = !isPinned)
+                    } else if (previous == true && isOverlayVisible && !isPinned && spec.delayMs > 0) {
+                        scheduleAutoHideTimer()
+                    }
+                }
+            }
+            notifyForcedVisibilityObservers(value)
+        }
 
     internal var lastTransitionDurationMs: Int = 0
         private set
@@ -52,7 +130,7 @@ class AutoHideController(
     /**
      * Pins or unpins the overlay for a generic [reason] (such as `"popover-open"`, `"scrubbing"`, `"curtain"`).
      * While any pin reason is active, the auto-hide timer is paused and the overlay remains visible
-     * (unless [isInPictureInPictureMode] is `true`).
+     * (unless [forcedVisibility] is `false`).
      */
     fun setPinned(reason: String, pinned: Boolean) {
         if (isDisposed) return
@@ -61,12 +139,12 @@ class AutoHideController(
         if (pinned) {
             pinnedReasons.add(normalized)
             cancelAutoHideTimer()
-            if (!isInPictureInPictureMode && !isOverlayVisible) {
+            if (forcedVisibility != false && !isOverlayVisible) {
                 showOverlay(scheduleHide = false)
             }
         } else {
             val removed = pinnedReasons.remove(normalized)
-            if (removed && !isInPictureInPictureMode && !isPinned && isOverlayVisible) {
+            if (removed && forcedVisibility == null && !isPinned && isOverlayVisible) {
                 scheduleAutoHideTimer()
             }
         }
@@ -76,33 +154,8 @@ class AutoHideController(
         if (isDisposed) return
         val hadPins = pinnedReasons.isNotEmpty()
         pinnedReasons.clear()
-        if (hadPins && !isInPictureInPictureMode && isOverlayVisible) {
+        if (hadPins && forcedVisibility == null && isOverlayVisible) {
             scheduleAutoHideTimer()
-        }
-    }
-
-    /**
-     * Enables or disables Picture-in-Picture mode.
-     * While in PiP mode (`inPip == true`), the overlay is immediately hidden and disabled.
-     */
-    fun setPictureInPictureMode(inPip: Boolean) {
-        if (isDisposed) return
-        isInPictureInPictureMode = inPip
-        if (inPip) {
-            cancelAutoHideTimer()
-            lastTransitionDurationMs = 0
-            isOverlayVisible = false
-            currentOpacity = 0.0f
-            targetComponent?.let { target ->
-                target.addClass(INSTANT_FADE_CLASS)
-                target.addClass(HIDDEN_CLASS)
-                target.setAttribute("data-hud-opacity", "0.0")
-                target.isVisible = false
-            }
-            notifyVisibilityUpdate(visible = false, opacity = 0.0f)
-        } else {
-            targetComponent?.isVisible = true
-            showOverlay(scheduleHide = !isPinned)
         }
     }
 
@@ -111,7 +164,7 @@ class AutoHideController(
      * auto-hide countdown.
      */
     fun showOverlay(scheduleHide: Boolean = true) {
-        if (isDisposed || isInPictureInPictureMode) return
+        if (isDisposed || forcedVisibility == false) return
         cancelAutoHideTimer()
         val changed = !isOverlayVisible || currentOpacity < 1.0f || targetComponent?.hasClass(HIDDEN_CLASS) == true
         val fadeInDuration = spec.fadeInMs.coerceAtLeast(0)
@@ -119,24 +172,23 @@ class AutoHideController(
         isOverlayVisible = true
         currentOpacity = 1.0f
         targetComponent?.let { target ->
-            target.isVisible = true
-            if (fadeInDuration <= 0) {
-                target.addClass(INSTANT_FADE_CLASS)
+            syncVisibleAndOpacityAttr(target, true, "1.0")
+            syncClass(target, INSTANT_FADE_CLASS, fadeInDuration <= 0)
+            syncClass(target, KEEP_CURSOR_CLASS, !spec.hideCursorWhenOverlayHidden)
+            val extra = extraHiddenClass
+            val hasHidden = target.hasClass(HIDDEN_CLASS)
+            val hasExtra = extra != null && target.hasClass(extra)
+            if (hasHidden && hasExtra && extra != null) {
+                target.removeClass("$HIDDEN_CLASS $extra")
             } else {
-                target.removeClass(INSTANT_FADE_CLASS)
+                if (hasHidden) target.removeClass(HIDDEN_CLASS)
+                if (hasExtra && extra != null) target.removeClass(extra)
             }
-            if (!spec.hideCursorWhenOverlayHidden) {
-                target.addClass(KEEP_CURSOR_CLASS)
-            } else {
-                target.removeClass(KEEP_CURSOR_CLASS)
-            }
-            target.removeClass(HIDDEN_CLASS)
-            target.setAttribute("data-hud-opacity", "1.0")
         }
         if (changed) {
             notifyVisibilityUpdate(visible = true, opacity = 1.0f)
         }
-        if (scheduleHide && !isPinned && spec.delayMs > 0) {
+        if (scheduleHide && forcedVisibility == null && !isPinned && spec.delayMs > 0) {
             scheduleAutoHideTimer()
         }
     }
@@ -147,28 +199,31 @@ class AutoHideController(
      * pointer-events, and cursor hiding declaratively.
      */
     fun hideOverlay(instant: Boolean = false) {
-        if (isDisposed) return
+        if (isDisposed || forcedVisibility == true) return
         cancelAutoHideTimer()
-        if (isPinned && !isInPictureInPictureMode) return
+        if (isPinned && forcedVisibility != false) return
         val changed = isOverlayVisible || currentOpacity > 0.0f || targetComponent?.hasClass(HIDDEN_CLASS) != true
         val fadeOutDuration = if (instant) 0 else spec.fadeOutMs.coerceAtLeast(0)
         lastTransitionDurationMs = fadeOutDuration
         isOverlayVisible = false
         currentOpacity = 0.0f
         targetComponent?.let { target ->
-            target.isVisible = true
-            if (fadeOutDuration <= 0) {
-                target.addClass(INSTANT_FADE_CLASS)
+            syncVisibleAndOpacityAttr(target, forcedVisibility != false, "0.0")
+            syncClass(target, INSTANT_FADE_CLASS, fadeOutDuration <= 0)
+            syncClass(target, KEEP_CURSOR_CLASS, !spec.hideCursorWhenOverlayHidden)
+            val extra = extraHiddenClass
+            val includeExtra = extra != null &&
+                !suppressExtraHiddenClassOnce &&
+                forcedVisibility == null &&
+                spec.hideCursorWhenOverlayHidden
+            val needHidden = !target.hasClass(HIDDEN_CLASS)
+            val needExtra = includeExtra && extra != null && !target.hasClass(extra)
+            if (needHidden && needExtra && extra != null) {
+                target.addClass("$HIDDEN_CLASS $extra")
             } else {
-                target.removeClass(INSTANT_FADE_CLASS)
+                if (needHidden) target.addClass(HIDDEN_CLASS)
+                if (needExtra && extra != null) target.addClass(extra)
             }
-            if (!spec.hideCursorWhenOverlayHidden) {
-                target.addClass(KEEP_CURSOR_CLASS)
-            } else {
-                target.removeClass(KEEP_CURSOR_CLASS)
-            }
-            target.addClass(HIDDEN_CLASS)
-            target.setAttribute("data-hud-opacity", "0.0")
         }
         if (changed) {
             notifyVisibilityUpdate(visible = false, opacity = 0.0f)
@@ -177,18 +232,18 @@ class AutoHideController(
 
     /**
      * Notifies the controller of user pointer/keyboard activity, showing the overlay and resetting
-     * the [delayMs] auto-hide countdown.
+     * the [delayMs] auto-hide countdown (unless locked by [forcedVisibility]).
      */
     fun notifyUserActivity() {
-        if (isDisposed || isInPictureInPictureMode) return
-        showOverlay(scheduleHide = !isPinned)
+        if (isDisposed || forcedVisibility == false) return
+        showOverlay(scheduleHide = (forcedVisibility == null && !isPinned))
     }
 
     /**
      * Notifies the controller that the pointer left the overlay host bounds.
      */
     fun notifyPointerLeave() {
-        if (isDisposed || isInPictureInPictureMode) return
+        if (isDisposed || forcedVisibility != null) return
         if (!isPinned && spec.hideImmediatelyOnPointerLeave) {
             hideOverlay(instant = false)
         }
@@ -198,7 +253,7 @@ class AutoHideController(
      * Toggles overlay visibility in response to a touch tap (respecting [AutoHideSpec.instantHideOnTap]).
      */
     fun toggleVisibilityByTap() {
-        if (isDisposed || isInPictureInPictureMode) return
+        if (isDisposed || forcedVisibility != null) return
         if (isOverlayVisible) {
             if (!isPinned) {
                 hideOverlay(instant = spec.instantHideOnTap)
@@ -215,10 +270,10 @@ class AutoHideController(
 
     private fun scheduleAutoHideTimer() {
         cancelAutoHideTimer()
-        if (isDisposed || isInPictureInPictureMode || isPinned || spec.delayMs <= 0) return
+        if (isDisposed || forcedVisibility != null || isPinned || spec.delayMs <= 0) return
         val timerCallback = {
             activeTimerId = -1
-            if (!isDisposed && !isPinned) {
+            if (!isDisposed && forcedVisibility == null && !isPinned) {
                 hideOverlay(instant = false)
             }
         }
@@ -241,12 +296,19 @@ class AutoHideController(
         }
     }
 
+    private fun notifyForcedVisibilityObservers(forced: Boolean?) {
+        for (observer in forcedVisibilityObservers.toList()) {
+            observer(forced)
+        }
+    }
+
     override fun dispose() {
         if (isDisposed) return
         isDisposed = true
         cancelAutoHideTimer()
         targetComponent?.cancelAnimations()
         visibilityObservers.clear()
+        forcedVisibilityObservers.clear()
         pinnedReasons.clear()
     }
 

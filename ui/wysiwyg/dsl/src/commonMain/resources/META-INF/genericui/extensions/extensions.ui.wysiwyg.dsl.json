@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.wysiwyg.dsl",
+  "modulePath": ":extensions:ui:wysiwyg:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:wysiwyg"
+  ]
+}

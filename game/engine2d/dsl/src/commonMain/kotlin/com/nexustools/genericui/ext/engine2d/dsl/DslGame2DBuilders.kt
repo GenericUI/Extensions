@@ -4,6 +4,8 @@ import com.nexustools.genericui.component.media.Canvas2D
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.ext.box2d.BodyType2D
 import com.nexustools.genericui.ext.box2d.Vec2
+import com.nexustools.genericui.ext.box2d.World2D
+import com.nexustools.genericui.ext.box2d.dsl.Box2DWorldDslScope
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 import com.nexustools.genericui.ext.engine.dsl.EntityDslScope
 import com.nexustools.genericui.ext.engine.dsl.GameSceneDslScope
@@ -11,6 +13,7 @@ import com.nexustools.genericui.ext.engine.scene.GameScene
 import com.nexustools.genericui.ext.engine.svg.HumanoidSkeleton2DFactory
 import com.nexustools.genericui.ext.engine.svg.Skeleton2D
 import com.nexustools.genericui.ext.engine2d.Camera2DModule
+import com.nexustools.genericui.ext.engine2d.Canvas2DPhysicsDebugDrawer
 import com.nexustools.genericui.ext.engine2d.Collider2DModule
 import com.nexustools.genericui.ext.engine2d.Game2DCanvasHost
 import com.nexustools.genericui.ext.engine2d.ParticleEmitter2DModule
@@ -54,6 +57,39 @@ fun AbstractContainer.game2DCanvas(
         host.start()
     }
     return host
+}
+
+/**
+ * In-place 2D physics debug canvas builder backed by [Canvas2D], [World2D], and [Canvas2DPhysicsDebugDrawer].
+ */
+fun AbstractContainer.box2dDebugCanvas(
+    world: World2D = World2D(),
+    width: Int = 800,
+    height: Int = 600,
+    pixelsPerMeter: Float = 50f,
+    id: String? = null,
+    classes: String? = null,
+    block: (@GenericUiDslMarker Box2DWorldDslScope.() -> Unit)? = null
+): Canvas2D {
+    val surface = Canvas2D(width = width, height = height)
+    if (!classes.isNullOrBlank()) {
+        surface.addClass(classes)
+    }
+    if (!id.isNullOrBlank()) {
+        surface.id = id
+    }
+    val drawer = Canvas2DPhysicsDebugDrawer(
+        pixelsPerMeter = pixelsPerMeter,
+        offsetX = width * 0.5f,
+        offsetY = height * 0.5f
+    )
+    val scope = Box2DWorldDslScope(world = world, debugDrawer = drawer)
+    if (block != null) {
+        scope.block()
+    }
+    drawer.bindToCanvas2D(world = world, canvas = surface)
+    addChild(surface)
+    return surface
 }
 
 fun GameSceneDslScope.physics2D(

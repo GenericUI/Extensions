@@ -1,5 +1,7 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.enums.css.CssDisplay
+import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomMutationRecord
@@ -10,6 +12,7 @@ import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngin
 import com.nexustools.njs.compiler.RuntimeCompiler
 import com.nexustools.njs.runtime.AbstractArray
 import com.nexustools.njs.runtime.AbstractFunction
+import com.nexustools.njs.runtime.ArrayBuffer
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.Float32Array
@@ -104,7 +107,8 @@ class NjsBomApisBridge(
 
     private data class HistoryEntry(
         val url: String,
-        val state: BaseObject
+        val state: BaseObject,
+        val docId: Long = 0L
     )
 
     private data class MutationObservation(
@@ -132,32 +136,81 @@ class NjsBomApisBridge(
         val callback: BaseFunction
     ) {
         val lastSizes = LinkedHashMap<WebDomElement, Pair<Double, Double>>()
-        var needsInitialDelivery = false
+        val pendingInitialTargets = LinkedHashSet<WebDomElement>()
     }
+
+    private data class RootMarginValue(
+        val value: Double,
+        val isPercent: Boolean
+    ) {
+        fun resolveAgainst(dimensionPx: Double): Double =
+            if (isPercent) (dimensionPx * value) / 100.0 else value
+
+        fun format(): String {
+            val clean = if (value == value.toLong().toDouble()) {
+                value.toLong().toString()
+            } else {
+                value.toString()
+            }
+            return if (isPercent) "${clean}%" else "${clean}px"
+        }
+    }
+
+    private data class ParsedRootMargin(
+        val top: RootMarginValue,
+        val right: RootMarginValue,
+        val bottom: RootMarginValue,
+        val left: RootMarginValue,
+        val normalizedString: String
+    )
 
     private inner class IntersectionObserverBinding(
         val jsObserver: GenericObject,
         val callback: BaseFunction,
-        val rootElement: WebDomElement?
+        val rootElement: WebDomElement?,
+        val rootMargin: ParsedRootMargin,
+        val thresholds: List<Double>
     ) {
-        val lastStates = LinkedHashMap<WebDomElement, Boolean>()
-        var needsInitialDelivery = false
+        val observedTargets = LinkedHashMap<WebDomElement, Pair<Boolean, Int>>()
+        val pendingInitialTargets = LinkedHashSet<WebDomElement>()
+        val pendingEntries = ArrayList<GenericObject>()
     }
 
     private val localStorageMap = LinkedHashMap<String, String>()
     private val sessionStorageMap = LinkedHashMap<String, String>()
-    private val historyStack = ArrayList<HistoryEntry>().apply { add(HistoryEntry("about:blank", Null)) }
+    private var lastLocalStorageOrigin: String = "null"
+    var originStoragePersistence: NjsOriginStoragePersistence? = null
+    private val historyStack = ArrayList<HistoryEntry>().apply { add(HistoryEntry("about:blank", Null, 0L)) }
     private var historyIndex = 0
+    private var nextDocumentId: Long = 1L
+    private var currentDocumentId: Long = 0L
     private var suppressingNavReload = false
 
     private val mutationObservers = ArrayList<MutationObserverBinding>()
     private val resizeObservers = ArrayList<ResizeObserverBinding>()
     private val intersectionObservers = ArrayList<IntersectionObserverBinding>()
+    private val resizeBindingsByObj = LinkedHashMap<GenericObject, ResizeObserverBinding>()
+    private val intersectionBindingsByObj = LinkedHashMap<GenericObject, IntersectionObserverBinding>()
+    private data class ObserverLayoutKey(
+        val layoutSyncRevision: Long,
+        val viewportWidth: Int,
+        val viewportHeight: Int,
+        val scrollLeft: Double,
+        val scrollTop: Double
+    )
+
+    private var resizeEvalScheduled: Boolean = false
+    private var intersectionEvalScheduled: Boolean = false
+    private var lastResizeEvalKey: ObserverLayoutKey? = null
+    private var lastIntersectionEvalKey: ObserverLayoutKey? = null
+    private val broadcastChannelsByName = HashMap<String, MutableList<GenericObject>>()
 
     private lateinit var locationObj: GenericObject
     private lateinit var historyObj: GenericObject
     private lateinit var urlCtor: AbstractFunction
     private lateinit var urlSearchParamsCtor: AbstractFunction
+    private lateinit var roEntryCtor: AbstractFunction
+    private lateinit var ioEntryCtor: AbstractFunction
 
     fun install() {
         installTimers()
@@ -170,29 +223,184 @@ class NjsBomApisBridge(
         installDomParser()
         installAbortController()
         installObservers()
+        installMessageChannels()
+        installPerformanceObserver()
+        installIntl()
         installWorkerConstructor()
+        registry.anchorBindHook = { el, js -> attachAnchorApis(el, js) }
     }
 
-    fun syncForNewDocument(url: String, resetHistory: Boolean = false) {
+    private fun resolveAnchorParts(el: WebDomElement): ParsedUriParts? {
+        val raw = el.getAttribute("href") ?: return null
+        val baseUrl = engine.resolveDocumentBaseUrl(el.ownerDocument?.url ?: engine.document.url)
+        val resolved = engine.resourceLoader.resolveUrl(raw, baseUrl)
+        return parseUriParts(resolved)
+    }
+
+    private fun attachAnchorApis(el: WebDomElement, js: GenericObject) {
+        fun updateParts(mutator: (ParsedUriParts) -> Unit) {
+            val parts = resolveAnchorParts(el) ?: ParsedUriParts(pathname = "/")
+            mutator(parts)
+            el.setAttribute("href", parts.href)
+        }
+        js.defineProperty("href", fn("get_href") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.href.orEmpty())
+        }, fn("set_href") { _, p ->
+            val v = p.getOrNull(0)
+            if (v == null || v === Null || v === Undefined) el.removeAttribute("href")
+            else el.setAttribute("href", v.toString())
+            Undefined
+        })
+        js.defineProperty("origin", fn("get_origin") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.origin.orEmpty())
+        }, jsGlobal.NOOP)
+        js.defineProperty("protocol", fn("get_protocol") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.protocol ?: ":")
+        }, fn("set_protocol") { _, p ->
+            val proto = p.getOrNull(0)?.toString().orEmpty().trimEnd(':')
+            if (proto.isNotEmpty()) updateParts { it.protocol = "${proto.lowercase()}:" }
+            Undefined
+        })
+        js.defineProperty("host", fn("get_host") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.host.orEmpty())
+        }, fn("set_host") { _, p ->
+            val raw = p.getOrNull(0)?.toString().orEmpty()
+            updateParts { parts ->
+                val colon = raw.lastIndexOf(':')
+                if (colon > 0 && !raw.endsWith(']')) {
+                    parts.hostname = raw.substring(0, colon)
+                    parts.port = raw.substring(colon + 1)
+                } else {
+                    parts.hostname = raw
+                    parts.port = ""
+                }
+            }
+            Undefined
+        })
+        js.defineProperty("hostname", fn("get_hostname") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.hostname.orEmpty())
+        }, fn("set_hostname") { _, p ->
+            updateParts { it.hostname = p.getOrNull(0)?.toString().orEmpty() }
+            Undefined
+        })
+        js.defineProperty("port", fn("get_port") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.port.orEmpty())
+        }, fn("set_port") { _, p ->
+            updateParts { it.port = p.getOrNull(0)?.toString().orEmpty() }
+            Undefined
+        })
+        js.defineProperty("pathname", fn("get_pathname") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.pathname.orEmpty())
+        }, fn("set_pathname") { _, p ->
+            val raw = p.getOrNull(0)?.toString().orEmpty()
+            updateParts { it.pathname = if (raw.startsWith("/")) raw else "/$raw" }
+            Undefined
+        })
+        js.defineProperty("search", fn("get_search") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.search.orEmpty())
+        }, fn("set_search") { _, p ->
+            val s = p.getOrNull(0)?.toString().orEmpty()
+            updateParts { it.search = if (s.isEmpty() || s == "?") "" else if (s.startsWith("?")) s else "?$s" }
+            Undefined
+        })
+        js.defineProperty("hash", fn("get_hash") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.hash.orEmpty())
+        }, fn("set_hash") { _, p ->
+            val h = p.getOrNull(0)?.toString().orEmpty()
+            updateParts { it.hash = if (h.isEmpty() || h == "#") "" else if (h.startsWith("#")) h else "#$h" }
+            Undefined
+        })
+        js.defineProperty("username", fn("get_username") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.username.orEmpty())
+        }, jsGlobal.NOOP)
+        js.defineProperty("password", fn("get_password") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.password.orEmpty())
+        }, jsGlobal.NOOP)
+        for (attr in listOf("target", "rel", "download", "hreflang", "type", "referrerPolicy")) {
+            val lower = attr.lowercase()
+            js.defineProperty(attr, fn("get_$attr") { _, _ ->
+                jsGlobal.wrap(el.getAttribute(lower).orEmpty())
+            }, fn("set_$attr") { _, p ->
+                val v = p.getOrNull(0)
+                if (v == null || v === Null || v === Undefined) el.removeAttribute(lower)
+                else el.setAttribute(lower, v.toString())
+                Undefined
+            })
+        }
+        js.setHidden("toString", fn("toString") { _, _ ->
+            jsGlobal.wrap(resolveAnchorParts(el)?.href.orEmpty())
+        })
+    }
+
+    fun syncForNewDocument(url: String, resetHistory: Boolean = false, pushHistory: Boolean = false) {
         engine.document.onMutation = { record -> onDomMutation(record) }
+        val nextOrigin = currentStorageOrigin(url)
+        if (nextOrigin != lastLocalStorageOrigin) {
+            localStorageMap.clear()
+            if (engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true) && nextOrigin != "null") {
+                originStoragePersistence?.loadLocalStorageInto(nextOrigin, localStorageMap)
+            }
+            lastLocalStorageOrigin = nextOrigin
+        } else if (engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true) && nextOrigin != "null") {
+            val persistence = originStoragePersistence
+            if (persistence != null) {
+                localStorageMap.clear()
+                persistence.loadLocalStorageInto(nextOrigin, localStorageMap)
+            }
+        }
         if (resetHistory) {
+            currentDocumentId = nextDocumentId++
             historyStack.clear()
-            historyStack.add(HistoryEntry(url, Null))
+            historyStack.add(HistoryEntry(url, Null, currentDocumentId))
             historyIndex = 0
+        } else if (pushHistory) {
+            currentDocumentId = nextDocumentId++
+            if (historyStack.isEmpty()) {
+                historyStack.add(HistoryEntry(url, Null, currentDocumentId))
+                historyIndex = 0
+            } else if (historyStack.size == 1 && historyIndex == 0 && historyStack[0].url == "about:blank" && historyStack[0].state === Null) {
+                historyStack[0] = HistoryEntry(url, Null, currentDocumentId)
+            } else {
+                while (historyStack.size > historyIndex + 1) {
+                    historyStack.removeAt(historyStack.lastIndex)
+                }
+                historyStack.add(HistoryEntry(url, Null, currentDocumentId))
+                historyIndex = historyStack.lastIndex
+            }
         } else if (historyIndex in historyStack.indices) {
-            historyStack[historyIndex] = historyStack[historyIndex].copy(url = url)
+            currentDocumentId = nextDocumentId++
+            historyStack[historyIndex] = historyStack[historyIndex].copy(url = url, docId = currentDocumentId)
         }
         syncLocationFieldsFromUrl(url)
+        resizeEvalScheduled = false
+        intersectionEvalScheduled = false
         mutationObservers.forEach { it.pendingRecords.clear(); it.observations.clear() }
-        resizeObservers.forEach { it.lastSizes.clear() }
-        intersectionObservers.forEach { it.lastStates.clear() }
+        resizeObservers.forEach {
+            it.lastSizes.clear()
+            it.pendingInitialTargets.clear()
+        }
+        intersectionObservers.forEach {
+            it.observedTargets.clear()
+            it.pendingInitialTargets.clear()
+            it.pendingEntries.clear()
+        }
     }
 
     fun clearTransientState() {
+        resizeEvalScheduled = false
+        intersectionEvalScheduled = false
+        lastResizeEvalKey = null
+        lastIntersectionEvalKey = null
         mutationObservers.clear()
         resizeObservers.clear()
         intersectionObservers.clear()
+        resizeBindingsByObj.clear()
+        intersectionBindingsByObj.clear()
+        broadcastChannelsByName.clear()
     }
+
+    fun hasLayoutObservers(): Boolean =
+        resizeObservers.isNotEmpty() || intersectionObservers.isNotEmpty()
 
     fun evaluateObservers() {
         if (resizeObservers.isEmpty() && intersectionObservers.isEmpty()) return
@@ -203,14 +411,27 @@ class NjsBomApisBridge(
     fun canGoBack(): Boolean = historyIndex > 0
     fun canGoForward(): Boolean = historyIndex < historyStack.size - 1
 
-    fun historyGo(delta: Int): String? {
+    fun historyGoWithSameDocument(delta: Int): Pair<String, Boolean>? {
+        val prevEntry = historyStack.getOrNull(historyIndex)
         val nextIdx = historyIndex + delta
         if (nextIdx !in historyStack.indices) return null
         historyIndex = nextIdx
         val target = historyStack[historyIndex]
+        val sameDoc = prevEntry != null && prevEntry.docId == target.docId
         syncLocationFieldsFromUrl(target.url)
-        return target.url
+        if (sameDoc) {
+            events.dispatchSimpleEvent(
+                windowObj,
+                "popstate",
+                bubbles = false,
+                cancelable = false,
+                extraProps = { evt -> evt.set("state", target.state) }
+            )
+        }
+        return target.url to sameDoc
     }
+
+    fun historyGo(delta: Int): String? = historyGoWithSameDocument(delta)?.first
 
     private fun installTimers() {
         fun wrapTimerFn(name: String, fnImpl: (BaseObject, Array<out BaseObject>) -> BaseObject) {
@@ -219,12 +440,26 @@ class NjsBomApisBridge(
             jsGlobal.setHidden(name, f)
         }
 
+        fun describeTimerCallback(cb: BaseFunction): String {
+            val fnName = try {
+                cb.name().trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (fnName.isNotEmpty() && fnName != "anonymous") return fnName
+            return try {
+                cb.toString().replace('\n', ' ').replace('\r', ' ').take(120)
+            } catch (_: Throwable) {
+                "fn"
+            }
+        }
+
         wrapTimerFn("setTimeout") { _, params ->
             val cb = params.getOrNull(0) as? BaseFunction
                 ?: return@wrapTimerFn jsGlobal.wrap(0.0)
             val delay = params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
             val extraArgs = if (params.size > 2) params.copyOfRange(2, params.size) else emptyArray()
-            val id = scheduler.setTimeout(delay) {
+            val id = scheduler.setTimeout(delay, describeTimerCallback(cb)) {
                 cb.call(windowObj, *extraArgs)
             }
             jsGlobal.wrap(id.toDouble())
@@ -241,7 +476,7 @@ class NjsBomApisBridge(
                 ?: return@wrapTimerFn jsGlobal.wrap(0.0)
             val interval = params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
             val extraArgs = if (params.size > 2) params.copyOfRange(2, params.size) else emptyArray()
-            val id = scheduler.setInterval(interval) {
+            val id = scheduler.setInterval(interval, describeTimerCallback(cb)) {
                 cb.call(windowObj, *extraArgs)
             }
             jsGlobal.wrap(id.toDouble())
@@ -256,7 +491,7 @@ class NjsBomApisBridge(
         wrapTimerFn("requestAnimationFrame") { _, params ->
             val cb = params.getOrNull(0) as? BaseFunction
                 ?: return@wrapTimerFn jsGlobal.wrap(0.0)
-            val id = scheduler.requestAnimationFrame { ts ->
+            val id = scheduler.requestAnimationFrame(describeTimerCallback(cb)) { ts ->
                 cb.call(windowObj, jsGlobal.wrap(ts))
             }
             jsGlobal.wrap(id.toDouble())
@@ -265,6 +500,33 @@ class NjsBomApisBridge(
         wrapTimerFn("cancelAnimationFrame") { _, params ->
             val id = params.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: return@wrapTimerFn Undefined
             scheduler.cancelAnimationFrame(id)
+            Undefined
+        }
+
+        wrapTimerFn("requestIdleCallback") { _, params ->
+            val cb = params.getOrNull(0) as? BaseFunction
+                ?: return@wrapTimerFn jsGlobal.wrap(0.0)
+            val opts = params.getOrNull(1)
+            val timeoutMs = opts?.takeIf { it !== Undefined && it !== Null }
+                ?.get("timeout", Scopable.OR_NULL)
+                ?.takeIf { it !== Undefined && it !== Null }
+                ?.toDouble()
+            val id = scheduler.setTimeout(0.0, "idle:${describeTimerCallback(cb)}") {
+                val sliceStartMs = scheduler.nowMs()
+                val deadline = GenericObject(jsGlobal).apply {
+                    set("didTimeout", jsGlobal.wrap(timeoutMs != null && timeoutMs <= 0.0))
+                    setHidden("timeRemaining", fn("timeRemaining") { _, _ ->
+                        jsGlobal.wrap((50.0 - (scheduler.nowMs() - sliceStartMs)).coerceAtLeast(0.0))
+                    })
+                }
+                cb.call(windowObj, deadline)
+            }
+            jsGlobal.wrap(id.toDouble())
+        }
+
+        wrapTimerFn("cancelIdleCallback") { _, params ->
+            val id = params.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: return@wrapTimerFn Undefined
+            scheduler.clearTimer(id)
             Undefined
         }
     }
@@ -302,17 +564,7 @@ class NjsBomApisBridge(
                 inst.setHidden("encode", fn("encode") { _, p ->
                     val s = p.getOrNull(0)?.takeIf { it !== Undefined }?.toString().orEmpty()
                     val utf8 = s.encodeToByteArray()
-                    val u8Ctor = jsGlobal.get("Uint8Array", Scopable.OR_NULL) as? BaseFunction
-                    val u8 = u8Ctor?.construct(jsGlobal.wrap(utf8.size.toDouble()))
-                        ?: Uint8Array.Instance(jsGlobal, jsGlobal.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array, utf8)
-                    if (u8 is Uint8Array.Instance && u8.arrayStorage != null && u8.arrayStorage !== utf8) {
-                        utf8.copyInto(u8.arrayStorage!!)
-                    } else if (u8 !is Uint8Array.Instance) {
-                        for (i in utf8.indices) {
-                            u8.set(i, jsGlobal.wrap((utf8[i].toInt() and 0xFF).toDouble()))
-                        }
-                    }
-                    u8
+                    NjsEs6Polyfills.createUint8ArrayFromBytes(jsGlobal, utf8)
                 })
                 inst.setHidden("encodeInto", fn("encodeInto") { _, p ->
                     val s = p.getOrNull(0)?.takeIf { it !== Undefined }?.toString().orEmpty()
@@ -388,25 +640,10 @@ class NjsBomApisBridge(
                 }
                 val parts = parseUriParts(resolved)
                 val inst = GenericObject(this, jsGlobal)
-
-                fun refreshUrlStrings() {
-                    inst.setProperty("href", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.href)))
-                    inst.setProperty("origin", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.origin)))
-                    inst.setProperty("protocol", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.protocol)))
-                    inst.setProperty("host", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.host)))
-                    inst.setProperty("hostname", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.hostname)))
-                    inst.setProperty("port", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.port)))
-                    inst.setProperty("pathname", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.pathname)))
-                    inst.setProperty("search", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.search)))
-                    inst.setProperty("hash", com.nexustools.njs.runtime.BaseObject.BasicProperty(jsGlobal.wrap(parts.hash)))
-                }
-
-                val liveParams = buildSearchParams(jsGlobal.wrap(parts.search)) { serialized ->
+                val (liveParams, syncSearchParams) = buildSearchParamsWithSync(jsGlobal.wrap(parts.search)) { serialized ->
                     parts.search = if (serialized.isEmpty()) "" else "?$serialized"
-                    refreshUrlStrings()
                 }
                 inst.setHidden("searchParams", liveParams)
-                refreshUrlStrings()
 
                 inst.defineProperty("href", fn("get_href") { _, _ -> jsGlobal.wrap(parts.href) }, fn("set_href") { _, a ->
                     val next = parseUriParts(a.getOrNull(0)?.toString().orEmpty())
@@ -418,25 +655,57 @@ class NjsBomApisBridge(
                     parts.pathname = next.pathname
                     parts.search = next.search
                     parts.hash = next.hash
-                    refreshUrlStrings()
+                    syncSearchParams(parts.search)
+                    Undefined
+                })
+                inst.defineProperty("origin", fn("get_origin") { _, _ -> jsGlobal.wrap(parts.origin) }, jsGlobal.NOOP)
+                inst.defineProperty("protocol", fn("get_protocol") { _, _ -> jsGlobal.wrap(parts.protocol) }, fn("set_protocol") { _, a ->
+                    val proto = a.getOrNull(0)?.toString().orEmpty().trimEnd(':')
+                    if (proto.isNotEmpty()) parts.protocol = "${proto.lowercase()}:"
+                    Undefined
+                })
+                inst.defineProperty("host", fn("get_host") { _, _ -> jsGlobal.wrap(parts.host) }, fn("set_host") { _, a ->
+                    val raw = a.getOrNull(0)?.toString().orEmpty()
+                    val colon = raw.lastIndexOf(':')
+                    if (colon > 0 && !raw.endsWith(']')) {
+                        parts.hostname = raw.substring(0, colon)
+                        parts.port = raw.substring(colon + 1)
+                    } else {
+                        parts.hostname = raw
+                        parts.port = ""
+                    }
+                    Undefined
+                })
+                inst.defineProperty("hostname", fn("get_hostname") { _, _ -> jsGlobal.wrap(parts.hostname) }, fn("set_hostname") { _, a ->
+                    parts.hostname = a.getOrNull(0)?.toString().orEmpty()
+                    Undefined
+                })
+                inst.defineProperty("port", fn("get_port") { _, _ -> jsGlobal.wrap(parts.port) }, fn("set_port") { _, a ->
+                    parts.port = a.getOrNull(0)?.toString().orEmpty()
+                    Undefined
+                })
+                inst.defineProperty("username", fn("get_username") { _, _ -> jsGlobal.wrap(parts.username) }, fn("set_username") { _, a ->
+                    parts.username = a.getOrNull(0)?.toString().orEmpty()
+                    Undefined
+                })
+                inst.defineProperty("password", fn("get_password") { _, _ -> jsGlobal.wrap(parts.password) }, fn("set_password") { _, a ->
+                    parts.password = a.getOrNull(0)?.toString().orEmpty()
                     Undefined
                 })
                 inst.defineProperty("pathname", fn("get_pathname") { _, _ -> jsGlobal.wrap(parts.pathname) }, fn("set_pathname") { _, a ->
                     val p = a.getOrNull(0)?.toString().orEmpty()
                     parts.pathname = if (p.startsWith("/")) p else "/$p"
-                    refreshUrlStrings()
                     Undefined
                 })
                 inst.defineProperty("search", fn("get_search") { _, _ -> jsGlobal.wrap(parts.search) }, fn("set_search") { _, a ->
                     val s = a.getOrNull(0)?.toString().orEmpty()
                     parts.search = if (s.isEmpty() || s == "?") "" else if (s.startsWith("?")) s else "?$s"
-                    refreshUrlStrings()
+                    syncSearchParams(parts.search)
                     Undefined
                 })
                 inst.defineProperty("hash", fn("get_hash") { _, _ -> jsGlobal.wrap(parts.hash) }, fn("set_hash") { _, a ->
                     val h = a.getOrNull(0)?.toString().orEmpty()
                     parts.hash = if (h.isEmpty() || h == "#") "" else if (h.startsWith("#")) h else "#$h"
-                    refreshUrlStrings()
                     Undefined
                 })
                 inst.setHidden("toString", fn("toString") { _, _ -> jsGlobal.wrap(parts.href) })
@@ -467,7 +736,12 @@ class NjsBomApisBridge(
     private fun buildSearchParams(
         initArg: BaseObject?,
         onMutate: ((String) -> Unit)?
-    ): GenericObject {
+    ): GenericObject = buildSearchParamsWithSync(initArg, onMutate).first
+
+    private fun buildSearchParamsWithSync(
+        initArg: BaseObject?,
+        onMutate: ((String) -> Unit)?
+    ): Pair<GenericObject, (String) -> Unit> {
         val pairs = ArrayList<Pair<String, String>>()
 
         fun parseQueryString(raw: String) {
@@ -493,8 +767,15 @@ class NjsBomApisBridge(
                 }
             }
             initArg is GenericObject && initArg !is com.nexustools.njs.runtime.JSString.Instance -> {
-                for (k in initArg.keys()) {
-                    pairs.add(k to initArg.get(k).toString())
+                val iterated = NjsEs6Polyfills.consumeIterable(jsGlobal, initArg)
+                if (iterated != null) {
+                    for (item in iterated) {
+                        pairs.add(item.get(0).toString() to item.get(1).toString())
+                    }
+                } else {
+                    for (k in initArg.keys()) {
+                        pairs.add(k to initArg.get(k).toString())
+                    }
                 }
             }
             else -> parseQueryString(initArg.toString())
@@ -548,19 +829,24 @@ class NjsBomApisBridge(
             Undefined
         })
         inst.setHidden("keys", fn("keys") { _, _ ->
-            GenericArray(jsGlobal, jsGlobal.Array, pairs.map { jsGlobal.wrap(it.first) as BaseObject? }.toTypedArray())
+            NjsEs6Polyfills.createJsIterator(jsGlobal, pairs.map { jsGlobal.wrap(it.first) })
         })
         inst.setHidden("values", fn("values") { _, _ ->
-            GenericArray(jsGlobal, jsGlobal.Array, pairs.map { jsGlobal.wrap(it.second) as BaseObject? }.toTypedArray())
+            NjsEs6Polyfills.createJsIterator(jsGlobal, pairs.map { jsGlobal.wrap(it.second) })
         })
-        inst.setHidden("entries", fn("entries") { _, _ ->
-            GenericArray(jsGlobal, jsGlobal.Array, pairs.map {
-                GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.first), jsGlobal.wrap(it.second))) as BaseObject?
-            }.toTypedArray())
-        })
+        val entriesFn = fn("entries") { _, _ ->
+            NjsEs6Polyfills.createJsIterator(jsGlobal, pairs.map {
+                GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.first), jsGlobal.wrap(it.second)))
+            })
+        }
+        inst.setHidden("entries", entriesFn)
+        inst.set(jsGlobal.Symbol.iteratorSymbol, entriesFn)
         inst.defineProperty("size", fn("get_size") { _, _ -> jsGlobal.wrap(pairs.size.toDouble()) }, jsGlobal.NOOP)
         inst.setHidden("toString", fn("toString") { _, _ -> jsGlobal.wrap(serialize()) })
-        return inst
+        return inst to { rawSearch: String ->
+            pairs.clear()
+            parseQueryString(rawSearch)
+        }
     }
 
     private fun installLocationAndHistory() {
@@ -629,7 +915,7 @@ class NjsBomApisBridge(
             while (historyStack.size > historyIndex + 1) {
                 historyStack.removeAt(historyStack.size - 1)
             }
-            historyStack.add(HistoryEntry(newUrl, state))
+            historyStack.add(HistoryEntry(newUrl, state, currentDocumentId))
             historyIndex = historyStack.size - 1
             syncLocationFieldsFromUrl(newUrl)
             Undefined
@@ -639,9 +925,9 @@ class NjsBomApisBridge(
             val urlArg = params.getOrNull(2)?.takeIf { it !== Undefined && it !== Null }?.toString()
             val newUrl = if (urlArg != null) resolveNavigationTarget(urlArg) else engine.document.url
             if (historyIndex in historyStack.indices) {
-                historyStack[historyIndex] = HistoryEntry(newUrl, state)
+                historyStack[historyIndex] = HistoryEntry(newUrl, state, currentDocumentId)
             } else {
-                historyStack.add(HistoryEntry(newUrl, state))
+                historyStack.add(HistoryEntry(newUrl, state, currentDocumentId))
                 historyIndex = historyStack.size - 1
             }
             syncLocationFieldsFromUrl(newUrl)
@@ -673,8 +959,23 @@ class NjsBomApisBridge(
             (historyObj.get("go") as BaseFunction).call(historyObj, jsGlobal.wrap(1.0))
         })
 
+        for (bomCtorName in listOf("History", "Location", "Navigator", "Screen", "Storage", "Performance", "FontFace", "FontFaceSet")) {
+            val c = object : AbstractFunction(jsGlobal) {
+                override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = Undefined
+                override fun name(): String = bomCtorName
+            }
+            windowObj.setHidden(bomCtorName, c)
+            jsGlobal.setHidden(bomCtorName, c)
+        }
+        (jsGlobal.get("History", Scopable.OR_NULL) as? BaseFunction)?.let {
+            historyObj.setPrototypeOf(it.prototype())
+        }
+        (jsGlobal.get("Location", Scopable.OR_NULL) as? BaseFunction)?.let {
+            locationObj.setPrototypeOf(it.prototype())
+        }
         windowObj.setHidden("location", locationObj)
         jsGlobal.setHidden("location", locationObj)
+        registry.locationObject = locationObj
         windowObj.setHidden("history", historyObj)
         jsGlobal.setHidden("history", historyObj)
     }
@@ -778,17 +1079,25 @@ class NjsBomApisBridge(
             ?: com.nexustools.genericui.ext.webview.desktop.engine.WebResourceLoader.DEFAULT_CHROME_USER_AGENT
         val navObj = GenericObject(jsGlobal).apply {
             setHidden("userAgent", jsGlobal.wrap(ua))
+            setHidden("appVersion", jsGlobal.wrap(ua.removePrefix("Mozilla/")))
+            setHidden("appName", jsGlobal.wrap("Netscape"))
+            setHidden("appCodeName", jsGlobal.wrap("Mozilla"))
+            setHidden("product", jsGlobal.wrap("Gecko"))
+            setHidden("productSub", jsGlobal.wrap("20030107"))
+            setHidden("vendorSub", jsGlobal.wrap(""))
             setHidden("language", jsGlobal.wrap("en-US"))
             setHidden("languages", GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap("en-US"), jsGlobal.wrap("en"))))
             setHidden("platform", jsGlobal.wrap("Win32"))
             setHidden("vendor", jsGlobal.wrap("Google Inc."))
             setHidden("onLine", jsGlobal.wrap(true))
-            setHidden("cookieEnabled", jsGlobal.wrap(engine.capabilities.storage))
+            setHidden("cookieEnabled", jsGlobal.wrap(engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)))
             setHidden("hardwareConcurrency", jsGlobal.wrap(8.0))
         }
         windowObj.setHidden("navigator", navObj)
         jsGlobal.setHidden("navigator", navObj)
-        installTrustedTypesApi()
+        windowObj.defineProperty("origin", fn("get_origin") { _, _ ->
+            jsGlobal.wrap(parseUriParts(engine.document.url).origin)
+        }, jsGlobal.NOOP)
         installTrustedTypesApi()
 
         val screenObj = GenericObject(jsGlobal).apply {
@@ -838,8 +1147,33 @@ class NjsBomApisBridge(
         })
 
         val marks = LinkedHashMap<String, Double>()
+        val navStartEpoch = 1700000000000.0
+        val timingObj = GenericObject(jsGlobal).apply {
+            setHidden("navigationStart", jsGlobal.wrap(navStartEpoch))
+            setHidden("unloadEventStart", jsGlobal.wrap(0.0))
+            setHidden("unloadEventEnd", jsGlobal.wrap(0.0))
+            setHidden("redirectStart", jsGlobal.wrap(0.0))
+            setHidden("redirectEnd", jsGlobal.wrap(0.0))
+            setHidden("fetchStart", jsGlobal.wrap(navStartEpoch + 1.0))
+            setHidden("domainLookupStart", jsGlobal.wrap(navStartEpoch + 2.0))
+            setHidden("domainLookupEnd", jsGlobal.wrap(navStartEpoch + 5.0))
+            setHidden("connectStart", jsGlobal.wrap(navStartEpoch + 5.0))
+            setHidden("connectEnd", jsGlobal.wrap(navStartEpoch + 15.0))
+            setHidden("secureConnectionStart", jsGlobal.wrap(navStartEpoch + 8.0))
+            setHidden("requestStart", jsGlobal.wrap(navStartEpoch + 16.0))
+            setHidden("responseStart", jsGlobal.wrap(navStartEpoch + 25.0))
+            setHidden("responseEnd", jsGlobal.wrap(navStartEpoch + 35.0))
+            setHidden("domLoading", jsGlobal.wrap(navStartEpoch + 36.0))
+            setHidden("domInteractive", jsGlobal.wrap(navStartEpoch + 50.0))
+            setHidden("domContentLoadedEventStart", jsGlobal.wrap(navStartEpoch + 52.0))
+            setHidden("domContentLoadedEventEnd", jsGlobal.wrap(navStartEpoch + 54.0))
+            setHidden("domComplete", jsGlobal.wrap(navStartEpoch + 80.0))
+            setHidden("loadEventStart", jsGlobal.wrap(navStartEpoch + 81.0))
+            setHidden("loadEventEnd", jsGlobal.wrap(navStartEpoch + 82.0))
+        }
         val perfObj = GenericObject(jsGlobal).apply {
-            setHidden("timeOrigin", jsGlobal.wrap(1700000000000.0))
+            setHidden("timeOrigin", jsGlobal.wrap(navStartEpoch))
+            setHidden("timing", timingObj)
             setHidden("now", fn("now") { _, _ -> jsGlobal.wrap(scheduler.nowMs()) })
             setHidden("mark", fn("mark") { _, p ->
                 val n = p.getOrNull(0)?.toString().orEmpty()
@@ -862,10 +1196,21 @@ class NjsBomApisBridge(
         jsGlobal.setHidden("performance", perfObj)
     }
 
+    private fun currentStorageOrigin(url: String = engine.document.url): String {
+        originStoragePersistence?.let { return it.normalizeOriginKey(url) }
+        val trimmed = url.trim()
+        val scheme = trimmed.substringBefore("://", "").lowercase()
+        if (scheme == "http" || scheme == "https") {
+            val authority = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+            if (authority.isNotEmpty()) return "$scheme://$authority"
+        }
+        return if (trimmed.startsWith("file://", ignoreCase = true)) "file://" else "null"
+    }
+
     private fun installStorageApis() {
-        fun makeStorageObject(backing: MutableMap<String, String>): GenericObject {
+        fun makeStorageObject(backing: MutableMap<String, String>, persistLocal: Boolean): GenericObject {
             fun ensureAllowed() {
-                if (!engine.capabilities.storage) {
+                if (!engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)) {
                     throwDomException("Access to WebStorage is disabled by WebView capabilities", "SecurityError")
                 }
             }
@@ -885,16 +1230,35 @@ class NjsBomApisBridge(
                 val k = p.getOrNull(0)?.toString().orEmpty()
                 val v = p.getOrNull(1)?.toString().orEmpty()
                 backing[k] = v
+                if (persistLocal) {
+                    val origin = currentStorageOrigin()
+                    if (origin != "null") {
+                        originStoragePersistence?.setLocalStorageItem(origin, k, v)
+                    }
+                }
                 Undefined
             })
             storage.setHidden("removeItem", fn("removeItem") { _, p ->
                 ensureAllowed()
-                backing.remove(p.getOrNull(0)?.toString().orEmpty())
+                val k = p.getOrNull(0)?.toString().orEmpty()
+                backing.remove(k)
+                if (persistLocal) {
+                    val origin = currentStorageOrigin()
+                    if (origin != "null") {
+                        originStoragePersistence?.removeLocalStorageItem(origin, k)
+                    }
+                }
                 Undefined
             })
             storage.setHidden("clear", fn("clear") { _, _ ->
                 ensureAllowed()
                 backing.clear()
+                if (persistLocal) {
+                    val origin = currentStorageOrigin()
+                    if (origin != "null") {
+                        originStoragePersistence?.clearLocalStorage(origin)
+                    }
+                }
                 Undefined
             })
             storage.setHidden("key", fn("key") { _, p ->
@@ -906,8 +1270,8 @@ class NjsBomApisBridge(
             return storage
         }
 
-        val local = makeStorageObject(localStorageMap)
-        val session = makeStorageObject(sessionStorageMap)
+        val local = makeStorageObject(localStorageMap, persistLocal = true)
+        val session = makeStorageObject(sessionStorageMap, persistLocal = false)
         windowObj.setHidden("localStorage", local)
         windowObj.setHidden("sessionStorage", session)
         jsGlobal.setHidden("localStorage", local)
@@ -982,7 +1346,7 @@ class NjsBomApisBridge(
                     val subDoc = WebDomHtmlParser.toWebDomDocument(
                         parsedDom,
                         url = engine.document.url,
-                        allowStorage = engine.capabilities.storage,
+                        allowStorage = engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true),
                         xmlMode = xmlMode
                     )
                     registry.wrapNode(subDoc)
@@ -1100,6 +1464,36 @@ class NjsBomApisBridge(
             override fun name(): String = "MutationObserver"
         }
 
+        roEntryCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = Undefined
+            override fun construct(vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Illegal constructor")
+            override fun name(): String = "ResizeObserverEntry"
+        }
+        (roEntryCtor.prototype() as? GenericObject)?.apply {
+            setHidden("target", Null)
+            setHidden("contentRect", Null)
+            setHidden("borderBoxSize", Null)
+            setHidden("contentBoxSize", Null)
+            setHidden("devicePixelContentBoxSize", Null)
+        }
+
+        ioEntryCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = Undefined
+            override fun construct(vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Illegal constructor")
+            override fun name(): String = "IntersectionObserverEntry"
+        }
+        (ioEntryCtor.prototype() as? GenericObject)?.apply {
+            setHidden("time", jsGlobal.wrap(0.0))
+            setHidden("rootBounds", Null)
+            setHidden("boundingClientRect", Null)
+            setHidden("intersectionRect", Null)
+            setHidden("isIntersecting", jsGlobal.wrap(false))
+            setHidden("intersectionRatio", jsGlobal.wrap(0.0))
+            setHidden("target", Null)
+        }
+
         val roCtor = object : AbstractFunction(jsGlobal) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
@@ -1108,28 +1502,41 @@ class NjsBomApisBridge(
                 val inst = GenericObject(this, jsGlobal)
                 val binding = ResizeObserverBinding(inst, cb)
                 resizeObservers.add(binding)
-
-                inst.setHidden("observe", fn("observe") { _, args ->
-                    val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
-                    if (!binding.lastSizes.containsKey(el)) {
-                        binding.lastSizes[el] = -1.0 to -1.0
-                        binding.needsInitialDelivery = true
-                    }
-                    scheduler.queueMicrotask { evaluateResizeObservers() }
-                    Undefined
-                })
-                inst.setHidden("unobserve", fn("unobserve") { _, args ->
-                    val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
-                    binding.lastSizes.remove(el)
-                    Undefined
-                })
-                inst.setHidden("disconnect", fn("disconnect") { _, _ ->
-                    binding.lastSizes.clear()
-                    Undefined
-                })
+                resizeBindingsByObj[inst] = binding
                 return inst
             }
             override fun name(): String = "ResizeObserver"
+        }
+        (roCtor.prototype() as? GenericObject)?.apply {
+            setHidden("observe", fn("observe") { thiz, args ->
+                val binding = resizeBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
+                if (!binding.lastSizes.containsKey(el)) {
+                    binding.lastSizes[el] = -1.0 to -1.0
+                    binding.pendingInitialTargets.add(el)
+                }
+                if (!resizeEvalScheduled) {
+                    resizeEvalScheduled = true
+                    scheduler.queueMicrotask {
+                        resizeEvalScheduled = false
+                        evaluateResizeObservers()
+                    }
+                }
+                Undefined
+            })
+            setHidden("unobserve", fn("unobserve") { thiz, args ->
+                val binding = resizeBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
+                binding.lastSizes.remove(el)
+                binding.pendingInitialTargets.remove(el)
+                Undefined
+            })
+            setHidden("disconnect", fn("disconnect") { thiz, _ ->
+                val binding = resizeBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                binding.lastSizes.clear()
+                binding.pendingInitialTargets.clear()
+                Undefined
+            })
         }
 
         val ioCtor = object : AbstractFunction(jsGlobal) {
@@ -1139,42 +1546,78 @@ class NjsBomApisBridge(
                     ?: throw JSError.JavaException("TypeError", "IntersectionObserver callback must be a function")
                 val opts = params.getOrNull(1)
                 val rootEl = opts?.get("root", Scopable.OR_NULL)?.let { registry.unwrapElement(it) }
+                val rawMarginObj = opts?.get("rootMargin", Scopable.OR_NULL)
+                val rawMarginStr = if (rawMarginObj != null && rawMarginObj !== Undefined && rawMarginObj !== Null) {
+                    rawMarginObj.toString()
+                } else {
+                    null
+                }
+                val parsedMargin = parseRootMargin(rawMarginStr)
+                val parsedThresholds = parseThresholds(opts?.get("threshold", Scopable.OR_NULL))
                 val inst = GenericObject(this, jsGlobal)
-                val binding = IntersectionObserverBinding(inst, cb, rootEl)
+                val binding = IntersectionObserverBinding(inst, cb, rootEl, parsedMargin, parsedThresholds)
                 intersectionObservers.add(binding)
+                intersectionBindingsByObj[inst] = binding
 
                 inst.setHidden("root", if (rootEl != null) registry.wrapNode(rootEl) else Null)
-                inst.setHidden("rootMargin", opts?.get("rootMargin", Scopable.OR_NULL)?.takeIf { it !== Undefined } ?: jsGlobal.wrap("0px"))
-                inst.setHidden("observe", fn("observe") { _, args ->
-                    val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
-                    if (!binding.lastStates.containsKey(el)) {
-                        binding.lastStates[el] = false
-                        binding.needsInitialDelivery = true
-                    }
-                    scheduler.queueMicrotask { evaluateIntersectionObservers() }
-                    Undefined
-                })
-                inst.setHidden("unobserve", fn("unobserve") { _, args ->
-                    val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
-                    binding.lastStates.remove(el)
-                    Undefined
-                })
-                inst.setHidden("disconnect", fn("disconnect") { _, _ ->
-                    binding.lastStates.clear()
-                    Undefined
-                })
-                inst.setHidden("takeRecords", fn("takeRecords") { _, _ -> GenericArray(jsGlobal) })
+                inst.setHidden("rootMargin", jsGlobal.wrap(parsedMargin.normalizedString))
+                inst.setHidden(
+                    "thresholds",
+                    GenericArray(jsGlobal, jsGlobal.Array, parsedThresholds.map { jsGlobal.wrap(it) as BaseObject? }.toTypedArray())
+                )
                 return inst
             }
             override fun name(): String = "IntersectionObserver"
         }
+        (ioCtor.prototype() as? GenericObject)?.apply {
+            setHidden("observe", fn("observe") { thiz, args ->
+                val binding = intersectionBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
+                if (!binding.observedTargets.containsKey(el)) {
+                    binding.observedTargets[el] = false to -1
+                    binding.pendingInitialTargets.add(el)
+                }
+                if (!intersectionEvalScheduled) {
+                    intersectionEvalScheduled = true
+                    scheduler.queueMicrotask {
+                        intersectionEvalScheduled = false
+                        evaluateIntersectionObservers()
+                    }
+                }
+                Undefined
+            })
+            setHidden("unobserve", fn("unobserve") { thiz, args ->
+                val binding = intersectionBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                val el = registry.unwrapElement(args.getOrNull(0)) ?: return@fn Undefined
+                binding.observedTargets.remove(el)
+                binding.pendingInitialTargets.remove(el)
+                Undefined
+            })
+            setHidden("disconnect", fn("disconnect") { thiz, _ ->
+                val binding = intersectionBindingsByObj[thiz as? GenericObject] ?: return@fn Undefined
+                binding.observedTargets.clear()
+                binding.pendingInitialTargets.clear()
+                binding.pendingEntries.clear()
+                Undefined
+            })
+            setHidden("takeRecords", fn("takeRecords") { thiz, _ ->
+                val binding = intersectionBindingsByObj[thiz as? GenericObject] ?: return@fn GenericArray(jsGlobal)
+                val arr = GenericArray(jsGlobal, jsGlobal.Array, binding.pendingEntries.toTypedArray<BaseObject?>())
+                binding.pendingEntries.clear()
+                arr
+            })
+        }
 
         windowObj.setHidden("MutationObserver", moCtor)
         windowObj.setHidden("ResizeObserver", roCtor)
+        windowObj.setHidden("ResizeObserverEntry", roEntryCtor)
         windowObj.setHidden("IntersectionObserver", ioCtor)
+        windowObj.setHidden("IntersectionObserverEntry", ioEntryCtor)
         jsGlobal.setHidden("MutationObserver", moCtor)
         jsGlobal.setHidden("ResizeObserver", roCtor)
+        jsGlobal.setHidden("ResizeObserverEntry", roEntryCtor)
         jsGlobal.setHidden("IntersectionObserver", ioCtor)
+        jsGlobal.setHidden("IntersectionObserverEntry", ioEntryCtor)
     }
 
     private fun onDomMutation(record: WebDomMutationRecord) {
@@ -1235,14 +1678,125 @@ class NjsBomApisBridge(
         }
     }
 
+    private fun parseRootMarginToken(token: String): RootMarginValue {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return RootMarginValue(0.0, false)
+        return when {
+            trimmed.endsWith("%") -> {
+                val num = trimmed.dropLast(1).toDoubleOrNull()
+                if (num != null && num.isFinite()) RootMarginValue(num, true) else RootMarginValue(0.0, false)
+            }
+            trimmed.endsWith("px", ignoreCase = true) -> {
+                val num = trimmed.dropLast(2).toDoubleOrNull()
+                if (num != null && num.isFinite()) RootMarginValue(num, false) else RootMarginValue(0.0, false)
+            }
+            else -> RootMarginValue(0.0, false)
+        }
+    }
+
+    private fun parseRootMargin(raw: String?): ParsedRootMargin {
+        val tokens = raw?.trim()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() }.orEmpty()
+        val parsed = when (tokens.size) {
+            1 -> {
+                val a = parseRootMarginToken(tokens[0])
+                listOf(a, a, a, a)
+            }
+            2 -> {
+                val a = parseRootMarginToken(tokens[0])
+                val b = parseRootMarginToken(tokens[1])
+                listOf(a, b, a, b)
+            }
+            3 -> {
+                val a = parseRootMarginToken(tokens[0])
+                val b = parseRootMarginToken(tokens[1])
+                val c = parseRootMarginToken(tokens[2])
+                listOf(a, b, c, b)
+            }
+            4 -> tokens.map(::parseRootMarginToken)
+            else -> {
+                val zero = RootMarginValue(0.0, false)
+                listOf(zero, zero, zero, zero)
+            }
+        }
+        val (t, r, b, l) = parsed
+        val norm = "${t.format()} ${r.format()} ${b.format()} ${l.format()}"
+        return ParsedRootMargin(t, r, b, l, norm)
+    }
+
+    private fun parseThresholdElements(raw: BaseObject, len: Int): List<Double> {
+        val out = ArrayList<Double>(len.coerceAtLeast(0))
+        for (i in 0 until len) {
+            val item: BaseObject? = if (raw is AbstractArray<*>) {
+                raw.get(i) as? BaseObject
+            } else {
+                raw.get(i.toString(), Scopable.OR_NULL)
+            }
+            val n = item?.toNumber()?.toDouble()
+            if (n != null && n.isFinite() && n in 0.0..1.0) {
+                out.add(n)
+            }
+        }
+        return if (out.isEmpty()) listOf(0.0) else out.sorted().distinct()
+    }
+
+    private fun parseThresholds(raw: BaseObject?): List<Double> {
+        if (raw == null || raw === Undefined || raw === Null) return listOf(0.0)
+        if (raw is AbstractArray<*>) {
+            return parseThresholdElements(raw, raw.length())
+        }
+        if (raw !is JSNumber && raw !is JSBoolean && raw !is JSString) {
+            val lenObj = raw.get("length", Scopable.OR_NULL)
+            val len = if (lenObj != null && lenObj !== Undefined && lenObj !== Null) {
+                lenObj.toNumber()?.toInt() ?: -1
+            } else {
+                -1
+            }
+            if (len >= 0) {
+                return parseThresholdElements(raw, len)
+            }
+        }
+        val single = raw.toNumber()?.toDouble()
+        return if (single != null && single.isFinite() && single in 0.0..1.0) listOf(single) else listOf(0.0)
+    }
+
+    private fun isElementEffectivelyDisplayNone(el: WebDomElement): Boolean {
+        var cur: WebDomElement? = el
+        while (cur != null) {
+            val resolved = cur.cachedResolvedElementStyle
+            if (resolved?.mergedStyle?.display == CssDisplay.NONE ||
+                resolved?.resolvedExtraProperties?.get("display") == "none"
+            ) {
+                return true
+            }
+            cur = cur.parentElement
+        }
+        return false
+    }
+
+    private fun currentObserverLayoutKey(): ObserverLayoutKey = ObserverLayoutKey(
+        layoutSyncRevision = engine.layoutSyncRevision,
+        viewportWidth = engine.session.viewportWidth,
+        viewportHeight = engine.session.viewportHeight,
+        scrollLeft = engine.document.documentElement?.scrollLeftPx ?: 0.0,
+        scrollTop = engine.document.documentElement?.scrollTopPx ?: 0.0
+    )
+
     private fun evaluateResizeObservers() {
+        if (resizeObservers.none { it.lastSizes.isNotEmpty() }) return
+        engine.ensureLayoutSynced()
+        val key = currentObserverLayoutKey()
+        val hasPending = resizeObservers.any { it.pendingInitialTargets.isNotEmpty() }
+        if (!hasPending && key == lastResizeEvalKey) return
+        lastResizeEvalKey = key
+        val toNotify = ArrayList<Pair<ResizeObserverBinding, ArrayList<GenericObject>>>()
         for (binding in resizeObservers.toList()) {
             if (binding.lastSizes.isEmpty()) continue
             val changed = ArrayList<GenericObject>()
             for (el in binding.lastSizes.keys.toList()) {
+                val isInitial = binding.pendingInitialTargets.remove(el)
                 val rect = engine.computeDomRect(el)
                 val prev = binding.lastSizes[el]
-                if (prev == null || prev.first != rect.width || prev.second != rect.height || binding.needsInitialDelivery) {
+                if (isInitial || prev == null || prev.first != rect.width || prev.second != rect.height) {
                     binding.lastSizes[el] = rect.width to rect.height
                     val contentRect = GenericObject(jsGlobal).apply {
                         set("x", jsGlobal.wrap(0.0))
@@ -1258,62 +1812,135 @@ class NjsBomApisBridge(
                         set("inlineSize", jsGlobal.wrap(rect.width))
                         set("blockSize", jsGlobal.wrap(rect.height))
                     }
-                    changed.add(GenericObject(jsGlobal).apply {
+                    val boxArr = GenericArray(jsGlobal, jsGlobal.Array, arrayOf(boxSize as BaseObject?))
+                    changed.add(GenericObject(roEntryCtor, jsGlobal).apply {
                         set("target", registry.wrapNode(el))
                         set("contentRect", contentRect)
-                        set("contentBoxSize", GenericArray(jsGlobal, jsGlobal.Array, arrayOf(boxSize as BaseObject?)))
-                        set("borderBoxSize", GenericArray(jsGlobal, jsGlobal.Array, arrayOf(boxSize as BaseObject?)))
+                        set("contentBoxSize", boxArr)
+                        set("borderBoxSize", boxArr)
+                        set("devicePixelContentBoxSize", boxArr)
                     })
                 }
             }
-            binding.needsInitialDelivery = false
             if (changed.isNotEmpty()) {
-                val arr = GenericArray(jsGlobal, jsGlobal.Array, changed.toTypedArray<BaseObject?>())
-                scheduler.invokeJsCallbackSafely(binding.callback, binding.jsObserver, arr, binding.jsObserver)
+                toNotify.add(binding to changed)
             }
+        }
+        for ((binding, changed) in toNotify) {
+            val arr = GenericArray(jsGlobal, jsGlobal.Array, changed.toTypedArray<BaseObject?>())
+            scheduler.invokeJsCallbackSafely(binding.callback, binding.jsObserver, arr, binding.jsObserver)
         }
     }
 
     private fun evaluateIntersectionObservers() {
+        if (intersectionObservers.none { it.observedTargets.isNotEmpty() }) return
+        engine.ensureLayoutSynced()
+        val key = currentObserverLayoutKey()
+        val hasPending = intersectionObservers.any { it.pendingInitialTargets.isNotEmpty() }
+        if (!hasPending && key == lastIntersectionEvalKey) return
+        lastIntersectionEvalKey = key
+        val toNotify = ArrayList<Pair<IntersectionObserverBinding, ArrayList<GenericObject>>>()
         for (binding in intersectionObservers.toList()) {
-            if (binding.lastStates.isEmpty()) continue
-            val rootRect = if (binding.rootElement != null) {
+            if (binding.observedTargets.isEmpty()) continue
+            val rawRootRect = if (binding.rootElement != null) {
                 engine.computeDomRect(binding.rootElement)
             } else {
                 WebAlienDocumentEngine.DomRect(0.0, 0.0, engine.session.viewportWidth.toDouble(), engine.session.viewportHeight.toDouble())
             }
+            val mt = binding.rootMargin.top.resolveAgainst(rawRootRect.height)
+            val mr = binding.rootMargin.right.resolveAgainst(rawRootRect.width)
+            val mb = binding.rootMargin.bottom.resolveAgainst(rawRootRect.height)
+            val ml = binding.rootMargin.left.resolveAgainst(rawRootRect.width)
+            val expLeft = rawRootRect.left - ml
+            val expTop = rawRootRect.top - mt
+            val expRight = rawRootRect.right + mr
+            val expBottom = rawRootRect.bottom + mb
+            val expandedRootRect = WebAlienDocumentEngine.DomRect(
+                expLeft,
+                expTop,
+                (expRight - expLeft).coerceAtLeast(0.0),
+                (expBottom - expTop).coerceAtLeast(0.0)
+            )
             val entries = ArrayList<GenericObject>()
-            for (el in binding.lastStates.keys.toList()) {
+            for (el in binding.observedTargets.keys.toList()) {
+                val isInitial = binding.pendingInitialTargets.remove(el)
                 val rect = engine.computeDomRect(el)
-                val ix1 = maxOf(rect.left, rootRect.left)
-                val iy1 = maxOf(rect.top, rootRect.top)
-                val ix2 = minOf(rect.right, rootRect.right)
-                val iy2 = minOf(rect.bottom, rootRect.bottom)
-                val iw = (ix2 - ix1).coerceAtLeast(0.0)
-                val ih = (iy2 - iy1).coerceAtLeast(0.0)
-                val connected = el.isConnected && rect.width > 0.0 && rect.height > 0.0
-                val isIntersecting = connected && iw > 0.0 && ih > 0.0
-                val area = rect.width * rect.height
-                val ratio = if (!isIntersecting || area <= 0.0) 0.0 else ((iw * ih) / area).coerceIn(0.0, 1.0)
-                val prevState = binding.lastStates[el]
-                if (binding.needsInitialDelivery || prevState != isIntersecting) {
-                    binding.lastStates[el] = isIntersecting
-                    entries.add(GenericObject(jsGlobal).apply {
+                val hiddenOrDetached = !el.isConnected ||
+                    isElementEffectivelyDisplayNone(el) ||
+                    (binding.rootElement != null && !isSelfOrDescendant(binding.rootElement, el))
+                val isIntersecting: Boolean
+                val ratio: Double
+                val ix1: Double
+                val iy1: Double
+                val iw: Double
+                val ih: Double
+                if (hiddenOrDetached) {
+                    isIntersecting = false
+                    ratio = 0.0
+                    ix1 = 0.0
+                    iy1 = 0.0
+                    iw = 0.0
+                    ih = 0.0
+                } else {
+                    val cx1 = maxOf(rect.left, expLeft)
+                    val cy1 = maxOf(rect.top, expTop)
+                    val cx2 = minOf(rect.right, expRight)
+                    val cy2 = minOf(rect.bottom, expBottom)
+                    val cw = (cx2 - cx1).coerceAtLeast(0.0)
+                    val ch = (cy2 - cy1).coerceAtLeast(0.0)
+                    val area = rect.width * rect.height
+                    if (area > 0.0) {
+                        isIntersecting = cw > 0.0 && ch > 0.0
+                        ratio = if (!isIntersecting) 0.0 else ((cw * ch) / area).coerceIn(0.0, 1.0)
+                        ix1 = if (isIntersecting) cx1 else 0.0
+                        iy1 = if (isIntersecting) cy1 else 0.0
+                        iw = if (isIntersecting) cw else 0.0
+                        ih = if (isIntersecting) ch else 0.0
+                    } else {
+                        isIntersecting = rect.left <= expRight &&
+                            rect.right >= expLeft &&
+                            rect.top <= expBottom &&
+                            rect.bottom >= expTop
+                        ratio = if (!isIntersecting) {
+                            0.0
+                        } else if (rect.left >= expLeft && rect.right <= expRight && rect.top >= expTop && rect.bottom <= expBottom) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                        ix1 = if (isIntersecting) maxOf(rect.left, expLeft).coerceAtMost(expRight) else 0.0
+                        iy1 = if (isIntersecting) maxOf(rect.top, expTop).coerceAtMost(expBottom) else 0.0
+                        iw = 0.0
+                        ih = 0.0
+                    }
+                }
+                val thresholdIndex = if (!isIntersecting) {
+                    -1
+                } else {
+                    binding.thresholds.count { t -> if (t == 0.0) true else ratio >= t }
+                }
+                val prev = binding.observedTargets[el]
+                if (isInitial || prev == null || prev.first != isIntersecting || prev.second != thresholdIndex) {
+                    binding.observedTargets[el] = isIntersecting to thresholdIndex
+                    entries.add(GenericObject(ioEntryCtor, jsGlobal).apply {
                         set("target", registry.wrapNode(el))
                         set("time", jsGlobal.wrap(scheduler.nowMs()))
                         set("isIntersecting", jsGlobal.wrap(isIntersecting))
                         set("intersectionRatio", jsGlobal.wrap(ratio))
                         set("boundingClientRect", rectToJs(rect))
-                        set("rootBounds", rectToJs(rootRect))
+                        set("rootBounds", rectToJs(expandedRootRect))
                         set("intersectionRect", rectToJs(WebAlienDocumentEngine.DomRect(ix1, iy1, iw, ih)))
                     })
                 }
             }
-            binding.needsInitialDelivery = false
             if (entries.isNotEmpty()) {
-                val arr = GenericArray(jsGlobal, jsGlobal.Array, entries.toTypedArray<BaseObject?>())
-                scheduler.invokeJsCallbackSafely(binding.callback, binding.jsObserver, arr, binding.jsObserver)
+                binding.pendingEntries.clear()
+                toNotify.add(binding to entries)
             }
+        }
+        for ((binding, entries) in toNotify) {
+            val arr = GenericArray(jsGlobal, jsGlobal.Array, entries.toTypedArray<BaseObject?>())
+            scheduler.invokeJsCallbackSafely(binding.callback, binding.jsObserver, arr, binding.jsObserver)
         }
     }
 
@@ -1342,7 +1969,7 @@ class NjsBomApisBridge(
         val workerCtor = object : AbstractFunction(jsGlobal) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                if (!engine.capabilities.workers) {
+                if (!engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_WORKERS, true)) {
                     throwDomException("Web Workers are disabled by WebView capabilities", "SecurityError")
                 }
                 val rawUrl = params.getOrNull(0)?.toString().orEmpty()
@@ -1360,6 +1987,7 @@ class NjsBomApisBridge(
                 }
 
                 val subGlobal = Global(RuntimeCompiler()).apply { initStandards() }
+                subGlobal.executionDeadlineCheck = jsGlobal.executionDeadlineCheck
                 val subScheduler = NjsEventScheduler().also { subSched ->
                     subSched.onError = { t -> onConsoleLog("error", "Worker error: ${t.message}") }
                 }
@@ -1409,11 +2037,18 @@ class NjsBomApisBridge(
                 workerScopeObj.toString()
 
                 try {
-                    val code = NjsEs6Preprocessor.preprocess(res.decodeUtf8Text())
+                    val code = NjsEs6Preprocessor.preprocess(
+                        res.decodeUtf8Text(),
+                        deadlineCheck = jsGlobal.executionDeadlineCheck
+                    )
                     val s = Scope(subGlobal)
-                    subGlobal.compiler?.compile(code, res.url, false)?.exec(subGlobal, s)
+                    val compiled = NjsCompileSync.withLock {
+                        subGlobal.compiler?.compile(code, res.url, false)
+                    }
+                    compiled?.exec(subGlobal, s)
                     subScheduler.flushReadyTimersAndPump()
                 } catch (t: Throwable) {
+                    if (NjsEventScheduler.isBudgetExceeded(t)) throw t
                     onConsoleLog("error", "Worker execution failed: ${t.message}")
                     scheduler.queueMicrotask {
                         events.dispatchSimpleEvent(workerInst, "error", bubbles = false, cancelable = false)
@@ -1440,8 +2075,8 @@ class NjsBomApisBridge(
                 Array(value.length()) { idx -> marshalBetweenGlobals(value.get(idx), dstGlobal) }
             )
             is Uint8Array.Instance -> {
-                val copy = value.arrayStorage?.copyOf() ?: ByteArray(0)
-                Uint8Array.Instance(dstGlobal, dstGlobal.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array, copy)
+                val copy = extractByteArrayFromJs(value).copyOf()
+                NjsEs6Polyfills.createUint8ArrayFromBytes(dstGlobal, copy)
             }
             is GenericObject -> GenericObject(dstGlobal).apply {
                 for (k in value.keys()) set(k, marshalBetweenGlobals(value.get(k), dstGlobal))
@@ -1451,20 +2086,26 @@ class NjsBomApisBridge(
     }
 
     internal fun extractByteArrayFromJs(input: BaseObject): ByteArray {
-        val rawBytes = input.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance
-        if (rawBytes?.arrayStorage != null) return rawBytes.arrayStorage!!
-        if (input is Uint8Array.Instance && input.arrayStorage != null) return input.arrayStorage!!
-        if (input is Uint8ClampedArray.Instance && input.arrayStorage != null) return input.arrayStorage!!
-        val backedBuffer = input.get("buffer", Scopable.OR_NULL)
+        val backedBuffer = input.get("__sourceBuffer", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+            ?: input.get("buffer", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
         val backedBytes = (backedBuffer?.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance)?.arrayStorage
+            ?: (backedBuffer as? ArrayBuffer.Instance)?.bytes
         if (backedBytes != null) {
             val offset = (input.get("byteOffset", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 0)
                 .coerceIn(0, backedBytes.size)
             val byteLen = (input.get("byteLength", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()
                 ?: (backedBytes.size - offset))
                 .coerceIn(0, backedBytes.size - offset)
-            return backedBytes.copyOfRange(offset, offset + byteLen)
+            return if (offset == 0 && byteLen == backedBytes.size) backedBytes else backedBytes.copyOfRange(offset, offset + byteLen)
         }
+        val rawBytes = input.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance
+        if (rawBytes?.arrayStorage != null) return rawBytes.arrayStorage!!
+        if (input is ArrayBuffer.Instance) return input.bytes
+        if (input is Uint8Array.Instance) {
+            if (input.arrayStorage != null) return input.arrayStorage!!
+            return input.asForeignBytes() ?: ByteArray(0)
+        }
+        if (input is Uint8ClampedArray.Instance && input.arrayStorage != null) return input.arrayStorage!!
         val len = input.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0)
             ?: input.get("size", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0)
             ?: return input.toString().encodeToByteArray()
@@ -1567,7 +2208,7 @@ class NjsBomApisBridge(
         return bytes.toByteArray().decodeToString()
     }
 
-    private fun base64Encode(data: ByteArray): String {
+    internal fun base64Encode(data: ByteArray): String {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         val sb = StringBuilder(((data.size + 2) / 3) * 4)
         var i = 0
@@ -1617,6 +2258,388 @@ class NjsBomApisBridge(
             i += 4
         }
         return out.toByteArray()
+    }
+
+    private fun installMessageChannels() {
+        fun createMsgEvent(data: BaseObject, origin: String, ports: List<BaseObject> = emptyList()): GenericObject {
+            val portsArr = GenericArray(jsGlobal, jsGlobal.Array, ports.map { it as BaseObject? }.toTypedArray())
+            val msgCtor = jsGlobal.get("MessageEvent", Scopable.OR_NULL) as? BaseFunction
+            val initDict = GenericObject(jsGlobal).apply {
+                set("data", data)
+                set("origin", jsGlobal.wrap(origin))
+                set("lastEventId", jsGlobal.wrap(""))
+            }
+            val evt = (msgCtor?.construct(jsGlobal.wrap("message"), initDict) as? GenericObject)
+                ?: GenericObject(jsGlobal).apply {
+                    set("type", jsGlobal.wrap("message"))
+                    set("data", data)
+                    set("origin", jsGlobal.wrap(origin))
+                    set("lastEventId", jsGlobal.wrap(""))
+                }
+            evt.set("ports", portsArr)
+            return evt
+        }
+
+        val messagePortCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = Undefined
+            override fun construct(vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Illegal constructor")
+            override fun name(): String = "MessagePort"
+        }
+
+        fun createPortPair(): Pair<GenericObject, GenericObject> {
+            class PortState {
+                var started = false
+                var closed = false
+                var onmessageFn: BaseObject = Null
+                val queue = ArrayList<Pair<BaseObject, List<BaseObject>>>()
+                lateinit var self: GenericObject
+                lateinit var peer: PortState
+
+                fun flush() {
+                    if (closed || !started || queue.isEmpty()) return
+                    val items = queue.toList()
+                    queue.clear()
+                    val origin = parseUriParts(engine.document.url).origin
+                    scheduler.setTimeout(0.0) {
+                        if (closed) return@setTimeout
+                        for ((payload, xferPorts) in items) {
+                            events.dispatchEventObject(self, createMsgEvent(payload, origin, xferPorts))
+                        }
+                    }
+                }
+            }
+
+            fun wirePort(state: PortState): GenericObject {
+                val port = GenericObject(messagePortCtor, jsGlobal)
+                state.self = port
+                events.attachEventTargetMethods(port, port)
+                port.defineProperty(
+                    "onmessage",
+                    fn("get_onmessage") { _, _ -> state.onmessageFn },
+                    fn("set_onmessage") { _, p ->
+                        val v = p.getOrNull(0) ?: Null
+                        state.onmessageFn = v
+                        if (v is BaseFunction && !state.started) {
+                            state.started = true
+                            state.flush()
+                        }
+                        Undefined
+                    }
+                )
+                port.set("onmessageerror", Null)
+                port.setHidden("start", fn("start") { _, _ ->
+                    if (!state.started) {
+                        state.started = true
+                        state.flush()
+                    }
+                    Undefined
+                })
+                port.setHidden("close", fn("close") { _, _ ->
+                    state.closed = true
+                    state.queue.clear()
+                    Undefined
+                })
+                port.setHidden("postMessage", fn("postMessage") { _, p ->
+                    val data = p.getOrNull(0) ?: Undefined
+                    val xferArg = p.getOrNull(1)
+                    val xferPorts = ArrayList<BaseObject>()
+                    if (xferArg != null && xferArg !== Undefined && xferArg !== Null) {
+                        val len = xferArg.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                        for (i in 0 until len) {
+                            xferPorts.add(xferArg.get(i))
+                        }
+                    }
+                    if (!state.closed && !state.peer.closed) {
+                        state.peer.queue.add(data to xferPorts)
+                        if (state.peer.started) {
+                            state.peer.flush()
+                        }
+                    }
+                    Undefined
+                })
+                return port
+            }
+
+            val s1 = PortState()
+            val s2 = PortState()
+            s1.peer = s2
+            s2.peer = s1
+            return wirePort(s1) to wirePort(s2)
+        }
+
+        val messageChannelCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val (p1, p2) = createPortPair()
+                return GenericObject(this, jsGlobal).apply {
+                    setHidden("port1", p1)
+                    setHidden("port2", p2)
+                }
+            }
+            override fun name(): String = "MessageChannel"
+        }
+
+        val broadcastChannelCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val name = params.getOrNull(0)?.toString().orEmpty()
+                val channel = GenericObject(this, jsGlobal)
+                var closed = false
+                events.attachEventTargetMethods(channel, channel)
+                channel.setHidden("name", jsGlobal.wrap(name))
+                channel.set("onmessage", Null)
+                channel.set("onmessageerror", Null)
+                val group = broadcastChannelsByName.getOrPut(name) { ArrayList() }
+                group.add(channel)
+                channel.setHidden("postMessage", fn("postMessage") { _, p ->
+                    if (closed) throwDomException("Channel is closed", "InvalidStateError")
+                    val data = p.getOrNull(0) ?: Undefined
+                    val origin = parseUriParts(engine.document.url).origin
+                    val targets = broadcastChannelsByName[name]?.filter { it !== channel }.orEmpty()
+                    if (targets.isNotEmpty()) {
+                        scheduler.setTimeout(0.0) {
+                            for (t in targets) {
+                                events.dispatchEventObject(t, createMsgEvent(data, origin))
+                            }
+                        }
+                    }
+                    Undefined
+                })
+                channel.setHidden("close", fn("close") { _, _ ->
+                    closed = true
+                    broadcastChannelsByName[name]?.remove(channel)
+                    Undefined
+                })
+                return channel
+            }
+            override fun name(): String = "BroadcastChannel"
+        }
+
+        windowObj.setHidden("MessagePort", messagePortCtor)
+        jsGlobal.setHidden("MessagePort", messagePortCtor)
+        windowObj.setHidden("MessageChannel", messageChannelCtor)
+        jsGlobal.setHidden("MessageChannel", messageChannelCtor)
+        windowObj.setHidden("BroadcastChannel", broadcastChannelCtor)
+        jsGlobal.setHidden("BroadcastChannel", broadcastChannelCtor)
+    }
+
+    private fun installPerformanceObserver() {
+        val supportedTypes = GenericArray(
+            jsGlobal,
+            jsGlobal.Array,
+            listOf(
+                "mark", "measure", "navigation", "resource", "paint",
+                "longtask", "element", "layout-shift", "largest-contentful-paint",
+                "first-input", "event"
+            ).map { jsGlobal.wrap(it) as BaseObject? }.toTypedArray()
+        )
+        val perfObsCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                return GenericObject(this, jsGlobal).apply {
+                    setHidden("observe", fn("observe") { _, _ -> Undefined })
+                    setHidden("disconnect", fn("disconnect") { _, _ -> Undefined })
+                    setHidden("takeRecords", fn("takeRecords") { _, _ -> GenericArray(jsGlobal) })
+                }
+            }
+            override fun name(): String = "PerformanceObserver"
+        }
+        perfObsCtor.setHidden("supportedEntryTypes", supportedTypes)
+        windowObj.setHidden("PerformanceObserver", perfObsCtor)
+        jsGlobal.setHidden("PerformanceObserver", perfObsCtor)
+    }
+
+    private fun installIntl() {
+        fun extractLocaleList(arg: BaseObject?): List<String> {
+            if (arg == null || arg === Undefined || arg === Null) return listOf("en-US")
+            if (arg is GenericArray || arg is AbstractArray<*>) {
+                val len = arg.get("length").toInt().coerceAtLeast(0)
+                val out = (0 until len).mapNotNull { i -> arg.get(i).takeIf { it !== Undefined && it !== Null }?.toString() }
+                return out.ifEmpty { listOf("en-US") }
+            }
+            return listOf(arg.toString().ifEmpty { "en-US" })
+        }
+
+        fun resolvePrimaryLocale(arg: BaseObject?): String = extractLocaleList(arg).firstOrNull() ?: "en-US"
+
+        fun supportedLocalesFn(name: String): AbstractFunction = fn("supportedLocalesOf") { _, p ->
+            val list = extractLocaleList(p.getOrNull(0))
+            GenericArray(jsGlobal, jsGlobal.Array, list.map { jsGlobal.wrap(it) as BaseObject? }.toTypedArray())
+        }
+
+        fun makeFormatterCtor(
+            name: String,
+            buildInstance: (locale: String, options: BaseObject?, protoOwner: AbstractFunction) -> GenericObject
+        ): AbstractFunction = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject =
+                buildInstance(resolvePrimaryLocale(params.getOrNull(0)), params.getOrNull(1), this)
+            override fun name(): String = name
+        }.apply {
+            setHidden("supportedLocalesOf", supportedLocalesFn(name))
+        }
+
+        val intlObj = GenericObject(jsGlobal)
+
+        intlObj.setHidden("getCanonicalLocales", fn("getCanonicalLocales") { _, p ->
+            val arg = p.getOrNull(0)
+            if (arg == null || arg === Undefined) return@fn GenericArray(jsGlobal)
+            val list = extractLocaleList(arg)
+            GenericArray(jsGlobal, jsGlobal.Array, list.map { jsGlobal.wrap(it) as BaseObject? }.toTypedArray())
+        })
+
+        intlObj.setHidden("DateTimeFormat", makeFormatterCtor("DateTimeFormat") { locale, opts, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("format", fn("format") { _, p ->
+                    val ts = p.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toDouble()
+                    val ms = ts ?: scheduler.nowMs()
+                    jsGlobal.wrap(ms.toString())
+                })
+                setHidden("formatToParts", fn("formatToParts") { _, p ->
+                    val s = (get("format", Scopable.OR_NULL) as? BaseFunction)?.call(this, *p)?.toString().orEmpty()
+                    val part = GenericObject(jsGlobal).apply {
+                        set("type", jsGlobal.wrap("literal"))
+                        set("value", jsGlobal.wrap(s))
+                    }
+                    GenericArray(jsGlobal, jsGlobal.Array, arrayOf(part as BaseObject?))
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply {
+                        set("locale", jsGlobal.wrap(locale))
+                        set("calendar", jsGlobal.wrap("gregory"))
+                        set("numberingSystem", jsGlobal.wrap("latn"))
+                        set("timeZone", jsGlobal.wrap(opts?.get("timeZone", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString() ?: "UTC"))
+                    }
+                })
+            }
+        })
+
+        intlObj.setHidden("NumberFormat", makeFormatterCtor("NumberFormat") { locale, opts, ctor ->
+            val style = opts?.get("style", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString() ?: "decimal"
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("format", fn("format") { _, p ->
+                    val num = p.getOrNull(0)?.toDouble() ?: 0.0
+                    val text = if (num == num.toLong().toDouble()) num.toLong().toString() else num.toString()
+                    jsGlobal.wrap(if (style == "percent") "${(num * 100.0).toInt()}%" else text)
+                })
+                setHidden("formatToParts", fn("formatToParts") { _, p ->
+                    val s = (get("format", Scopable.OR_NULL) as? BaseFunction)?.call(this, *p)?.toString().orEmpty()
+                    val part = GenericObject(jsGlobal).apply {
+                        set("type", jsGlobal.wrap("integer"))
+                        set("value", jsGlobal.wrap(s))
+                    }
+                    GenericArray(jsGlobal, jsGlobal.Array, arrayOf(part as BaseObject?))
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply {
+                        set("locale", jsGlobal.wrap(locale))
+                        set("numberingSystem", jsGlobal.wrap("latn"))
+                        set("style", jsGlobal.wrap(style))
+                    }
+                })
+            }
+        })
+
+        intlObj.setHidden("Collator", makeFormatterCtor("Collator") { locale, _, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("compare", fn("compare") { _, p ->
+                    val a = p.getOrNull(0)?.toString().orEmpty()
+                    val b = p.getOrNull(1)?.toString().orEmpty()
+                    jsGlobal.wrap(a.compareTo(b).coerceIn(-1, 1).toDouble())
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply { set("locale", jsGlobal.wrap(locale)) }
+                })
+            }
+        })
+
+        intlObj.setHidden("PluralRules", makeFormatterCtor("PluralRules") { locale, _, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("select", fn("select") { _, p ->
+                    val n = p.getOrNull(0)?.toDouble() ?: 0.0
+                    jsGlobal.wrap(if (n == 1.0) "one" else "other")
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply {
+                        set("locale", jsGlobal.wrap(locale))
+                        set("pluralCategories", GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap("one"), jsGlobal.wrap("other"))))
+                    }
+                })
+            }
+        })
+
+        intlObj.setHidden("RelativeTimeFormat", makeFormatterCtor("RelativeTimeFormat") { locale, _, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("format", fn("format") { _, p ->
+                    val v = p.getOrNull(0)?.toDouble() ?: 0.0
+                    val unit = p.getOrNull(1)?.toString().orEmpty()
+                    val n = if (v == v.toLong().toDouble()) kotlin.math.abs(v.toLong()).toString() else kotlin.math.abs(v).toString()
+                    jsGlobal.wrap(if (v < 0) "$n $unit ago" else "in $n $unit")
+                })
+                setHidden("formatToParts", fn("formatToParts") { _, p ->
+                    val s = (get("format", Scopable.OR_NULL) as? BaseFunction)?.call(this, *p)?.toString().orEmpty()
+                    val part = GenericObject(jsGlobal).apply {
+                        set("type", jsGlobal.wrap("literal"))
+                        set("value", jsGlobal.wrap(s))
+                    }
+                    GenericArray(jsGlobal, jsGlobal.Array, arrayOf(part as BaseObject?))
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply { set("locale", jsGlobal.wrap(locale)) }
+                })
+            }
+        })
+
+        intlObj.setHidden("ListFormat", makeFormatterCtor("ListFormat") { locale, _, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("format", fn("format") { _, p ->
+                    val listArg = p.getOrNull(0)
+                    val items = listArg?.let { NjsEs6Polyfills.consumeIterable(jsGlobal, it) } ?: emptyList()
+                    jsGlobal.wrap(items.joinToString(", ") { it.toString() })
+                })
+                setHidden("formatToParts", fn("formatToParts") { _, p ->
+                    val s = (get("format", Scopable.OR_NULL) as? BaseFunction)?.call(this, *p)?.toString().orEmpty()
+                    val part = GenericObject(jsGlobal).apply {
+                        set("type", jsGlobal.wrap("literal"))
+                        set("value", jsGlobal.wrap(s))
+                    }
+                    GenericArray(jsGlobal, jsGlobal.Array, arrayOf(part as BaseObject?))
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply { set("locale", jsGlobal.wrap(locale)) }
+                })
+            }
+        })
+
+        intlObj.setHidden("Segmenter", makeFormatterCtor("Segmenter") { locale, _, ctor ->
+            GenericObject(ctor, jsGlobal).apply {
+                setHidden("segment", fn("segment") { _, p ->
+                    val input = p.getOrNull(0)?.toString().orEmpty()
+                    val segs = ArrayList<BaseObject>(input.length)
+                    for (idx in input.indices) {
+                        val ch = input[idx].toString()
+                        segs.add(GenericObject(jsGlobal).apply {
+                            set("segment", jsGlobal.wrap(ch))
+                            set("index", jsGlobal.wrap(idx.toDouble()))
+                            set("input", jsGlobal.wrap(input))
+                            set("isWordLike", jsGlobal.wrap(input[idx].isLetterOrDigit()))
+                        })
+                    }
+                    GenericObject(jsGlobal).apply {
+                        set(jsGlobal.Symbol.iteratorSymbol, fn("iterator") { _, _ ->
+                            NjsEs6Polyfills.createJsIterator(jsGlobal, segs)
+                        })
+                    }
+                })
+                setHidden("resolvedOptions", fn("resolvedOptions") { _, _ ->
+                    GenericObject(jsGlobal).apply { set("locale", jsGlobal.wrap(locale)) }
+                })
+            }
+        })
+
+        windowObj.setHidden("Intl", intlObj)
+        jsGlobal.setHidden("Intl", intlObj)
     }
 
     private fun throwDomException(message: String, name: String): Nothing {

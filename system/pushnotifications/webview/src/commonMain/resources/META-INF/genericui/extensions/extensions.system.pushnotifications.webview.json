@@ -1,0 +1,16 @@
+{
+  "id": "extensions.system.pushnotifications.webview",
+  "modulePath": ":extensions:system:pushnotifications:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:system:pushnotifications"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.pushnotifications.webview.PushNotificationsWebViewExtension.register()"
+    ]
+  }
+}

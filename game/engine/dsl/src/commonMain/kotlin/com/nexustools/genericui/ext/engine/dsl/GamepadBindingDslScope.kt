@@ -1,8 +1,8 @@
 package com.nexustools.genericui.ext.engine.dsl
 
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
-import com.nexustools.genericui.ext.gamepad.GamepadAxis
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadAxis
+import com.nexustools.knode.gamepad.GamepadButton
 import com.nexustools.genericui.ext.engine.scene.InputActionMap
 
 /**

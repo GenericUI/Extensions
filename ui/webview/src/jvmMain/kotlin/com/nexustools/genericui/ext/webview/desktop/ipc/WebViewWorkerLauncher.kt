@@ -39,6 +39,7 @@ actual object WebViewWorkerLauncher {
 
         val command = ArrayList<String>().apply {
             add(javaExecutable)
+            add("-Xss4m")
             add("-Djava.awt.headless=true")
             add("-Dapple.awt.UIElement=true")
             System.getProperty("webview.desktop.workerBinaryBaseName")?.takeIf { it.isNotBlank() }?.let {

@@ -188,6 +188,65 @@ object SvgDocumentParser {
                     }
                 }
             }
+            "foreignobject" -> SvgForeignObject(
+                x = parseSvgLength(attr("x"), refW) ?: 0f,
+                y = parseSvgLength(attr("y"), refH) ?: 0f,
+                width = parseSvgLength(attr("width"), refW) ?: 0f,
+                height = parseSvgLength(attr("height"), refH) ?: 0f,
+                contentHtml = serializeDomChildrenAsHtml(node.children)
+            )
+            "filter" -> SvgFilter(
+                id = attrs["id"],
+                x = parseSvgLength(attr("x"), refW) ?: -0.1f,
+                y = parseSvgLength(attr("y"), refH) ?: -0.1f,
+                width = parseSvgLength(attr("width"), refW) ?: 1.2f,
+                height = parseSvgLength(attr("height"), refH) ?: 1.2f,
+                filterUnits = SvgGradientUnits.fromXml(attr("filterUnits")) ?: SvgGradientUnits.OBJECT_BOUNDING_BOX,
+                primitiveUnits = SvgGradientUnits.fromXml(attr("primitiveUnits")) ?: SvgGradientUnits.USER_SPACE_ON_USE
+            ).also { filter ->
+                for (child in node.children) {
+                    if (child is DomElement) {
+                        buildElement(child, refW, refH)?.let { filter.addChild(it) }
+                    }
+                }
+            }
+            "fegaussianblur" -> {
+                val (sdx, sdy) = parseStdDeviationPair(attr("stdDeviation"))
+                SvgFeGaussianBlur(
+                    stdDeviationX = sdx,
+                    stdDeviationY = sdy,
+                    edgeMode = attr("edgeMode") ?: "duplicate"
+                ).also { applyFilterPrimitiveCommon(it, ::attr, refW, refH) }
+            }
+            "fecolormatrix" -> SvgFeColorMatrix(
+                type = attr("type") ?: "matrix",
+                values = attr("values").orEmpty()
+            ).also { applyFilterPrimitiveCommon(it, ::attr, refW, refH) }
+            "feoffset" -> SvgFeOffset(
+                dx = parseSvgLength(attr("dx"), refW) ?: 0f,
+                dy = parseSvgLength(attr("dy"), refH) ?: 0f
+            ).also { applyFilterPrimitiveCommon(it, ::attr, refW, refH) }
+            "fedropshadow" -> {
+                val (sdx, sdy) = parseStdDeviationPair(attr("stdDeviation"), defaultVal = 2f)
+                val floodCol = attr("flood-color")?.let { SvgColorParser.parse(it) } ?: RgbaColor.BLACK
+                val floodOp = attr("flood-opacity")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                SvgFeDropShadow(
+                    dx = parseSvgLength(attr("dx"), refW) ?: 2f,
+                    dy = parseSvgLength(attr("dy"), refH) ?: 2f,
+                    stdDeviationX = sdx,
+                    stdDeviationY = sdy,
+                    floodColor = floodCol,
+                    floodOpacity = floodOp
+                ).also { applyFilterPrimitiveCommon(it, ::attr, refW, refH) }
+            }
+            "feflood" -> {
+                val floodCol = attr("flood-color")?.let { SvgColorParser.parse(it) } ?: RgbaColor.BLACK
+                val floodOp = attr("flood-opacity")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                SvgFeFlood(
+                    floodColor = floodCol,
+                    floodOpacity = floodOp
+                ).also { applyFilterPrimitiveCommon(it, ::attr, refW, refH) }
+            }
             "lineargradient" -> {
                 val units = SvgGradientUnits.fromXml(attr("gradientUnits")) ?: SvgGradientUnits.OBJECT_BOUNDING_BOX
                 val refX = if (units == SvgGradientUnits.OBJECT_BOUNDING_BOX) 1f else refW
@@ -302,6 +361,11 @@ object SvgDocumentParser {
                 element.clipPathId = raw
             }
         }
+        attr("filter")?.let { raw ->
+            if (!raw.trim().equals("none", ignoreCase = true)) {
+                element.filterRef = raw
+            }
+        }
         val display = attr("display")?.trim()?.lowercase()
         val visibility = attr("visibility")?.trim()?.lowercase()
         if (display == "none" || visibility == "hidden" || visibility == "collapse") {
@@ -365,6 +429,60 @@ object SvgDocumentParser {
         }
     }
 
+    private fun applyFilterPrimitiveCommon(
+        prim: SvgFilterPrimitive,
+        attr: (String) -> String?,
+        refW: Float,
+        refH: Float
+    ) {
+        attr("in")?.takeIf { it.isNotBlank() }?.let { prim.inSource = it }
+        attr("result")?.takeIf { it.isNotBlank() }?.let { prim.result = it }
+        attr("x")?.let { prim.x = parseSvgLength(it, refW) }
+        attr("y")?.let { prim.y = parseSvgLength(it, refH) }
+        attr("width")?.let { prim.width = parseSvgLength(it, refW) }
+        attr("height")?.let { prim.height = parseSvgLength(it, refH) }
+    }
+
+    private fun parseStdDeviationPair(raw: String?, defaultVal: Float = 0f): Pair<Float, Float> {
+        if (raw.isNullOrBlank()) return defaultVal to defaultVal
+        val nums = SvgPoint.parseNumberList(raw)
+        if (nums.isEmpty()) return defaultVal to defaultVal
+        val sx = nums[0].coerceAtLeast(0f)
+        val sy = (nums.getOrNull(1) ?: sx).coerceAtLeast(0f)
+        return sx to sy
+    }
+
+    private fun serializeDomChildrenAsHtml(nodes: List<DomNode>): String = buildString {
+        fun appendNode(n: DomNode) {
+            when (n) {
+                is DomText -> append(n.data)
+                is DomCdata -> for (c in n.children) appendNode(c)
+                is DomElement -> {
+                    append('<').append(n.name)
+                    for ((k, v) in n.attribs) {
+                        append(' ').append(k).append("=\"")
+                        append(SvgXmlSerializer.escapeXmlAttr(v))
+                        append('"')
+                    }
+                    if (n.children.isEmpty() && n.name.lowercase() in VOID_HTML_TAGS) {
+                        append("/>")
+                    } else {
+                        append('>')
+                        for (c in n.children) appendNode(c)
+                        append("</").append(n.name).append('>')
+                    }
+                }
+                else -> {}
+            }
+        }
+        for (n in nodes) appendNode(n)
+    }
+
+    private val VOID_HTML_TAGS = setOf(
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr"
+    )
+
     private val ROOT_HANDLED_ATTRS = setOf(
         "xmlns", "id", "class", "width", "height", "viewBox", "viewbox",
         "preserveAspectRatio", "preserveaspectratio", "style"
@@ -373,10 +491,12 @@ object SvgDocumentParser {
     private val COMMON_HANDLED_ATTRS = setOf(
         "id", "class", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
-        "stroke-dasharray", "stroke-dashoffset", "transform", "clip-path", "display", "visibility",
+        "stroke-dasharray", "stroke-dashoffset", "transform", "clip-path", "filter", "display", "visibility",
         "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "fx", "fy",
         "x1", "y1", "x2", "y2", "points", "d", "font-size", "font-family", "font-weight",
         "text-anchor", "href", "xlink:href", "clipPathUnits", "gradientUnits",
+        "filterUnits", "primitiveUnits", "stdDeviation", "edgeMode", "in", "result",
+        "type", "values", "dx", "dy", "flood-color", "flood-opacity",
         "spreadMethod", "gradientTransform", "style"
     )
 }

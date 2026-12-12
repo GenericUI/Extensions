@@ -8,4 +8,8 @@ internal actual object PlatformPipBootstrap {
             PipRegistry.registerBackendFactory { WebPipBackend() }
         }
     }
+
+    actual fun ensureSystemStylesInstalled() {
+        // Web relies on static <link rel="stylesheet"> ordering rather than BlinkStyleEngine.
+    }
 }

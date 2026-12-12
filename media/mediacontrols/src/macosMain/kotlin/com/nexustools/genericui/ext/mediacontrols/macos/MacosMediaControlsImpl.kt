@@ -7,6 +7,7 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlListener
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
+import com.nexustools.genericui.ext.mediacontrols.MediaControlSurface
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsCapabilities
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsNativeImpl
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
@@ -46,9 +47,10 @@ class MacosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
-        supportsSystemTransportControls = true,
-        supportsTaskbarThumbnailButtons = false,
-        supportsKeyboardMediaKeyHook = true
+        supportedSurfaces = setOf(
+            MediaControlSurface.SYSTEM_TRANSPORT,
+            MediaControlSurface.HARDWARE_KEYS
+        )
     )
 
     private val state = MediaControlsStateSupport(
@@ -95,12 +97,8 @@ class MacosMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun isActive(): Boolean = state.isActive()
 
-    override fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
-        state.setKeyboardMediaKeysEnabled(enabled)
-    }
-
-    override fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        state.setTaskbarPreviewControlsEnabled(enabled)
+    override fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
+        state.setEnabledSurfaces(surfaces)
     }
 
     override fun updateMetadata(metadata: MediaControlMetadata) {
@@ -150,7 +148,7 @@ class MacosMediaControlsImpl : MediaControlsNativeImpl {
      * and repeat flag `(data1 and 0x1) != 0`.
      */
     fun handleSystemDefinedEvent(subtype: Int, data1: Int): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         if (subtype != NSEVENT_SUBTYPE_AUX_CONTROL_BUTTONS) return false
         val keyCode = (data1 ushr 16) and 0xFFFF
         val keyState = (data1 and 0xFF00) ushr 8
@@ -160,7 +158,7 @@ class MacosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     fun handleNxKeyType(nxKeyType: Int): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = mapNxKeyType(nxKeyType) ?: return false
         return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
@@ -181,7 +179,7 @@ class MacosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     private fun interceptSystemDefinedEvent(subtype: Int, data1: Int): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         if (subtype != NSEVENT_SUBTYPE_AUX_CONTROL_BUTTONS) return false
         val keyCode = (data1 ushr 16) and 0xFFFF
         val action = mapNxKeyType(keyCode) ?: return false

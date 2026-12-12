@@ -58,8 +58,8 @@ data class RemoteClientCapabilitiesSnapshot(
         writer.writeBoolean(tc.menuBarRendersAsNavbar)
         writer.writeBoolean(tc.menuBarMergesIntoTitleNavbar)
         RemoteBinaryCodecHelpers.writeUtf8(writer, tc.defaultControlsPlacement.name)
-        writer.writeBoolean(tc.prefersBlurredTranslucentOverlayTitleBar)
-        writer.writeBoolean(tc.usesNativeOverlayTitleBarControls)
+        writer.writeBoolean(tc.prefersTranslucentCustomTitleBarBackdrop)
+        writer.writeBoolean(tc.usesNativeClientTitleBarControls)
 
         RemoteBinaryCodecHelpers.writeStringList(writer, supportedExtensions.toList())
     }
@@ -101,8 +101,8 @@ data class RemoteClientCapabilitiesSnapshot(
             val defaultControlsPlacement = TitleBarControlsPlacement.entries.firstOrNull {
                 it.name == placementName
             } ?: TitleBarControlsPlacement.TRAILING
-            val prefersBlurredTranslucentOverlayTitleBar = reader.nextBoolean()
-            val usesNativeOverlayTitleBarControls = reader.nextBoolean()
+            val prefersTranslucentCustomTitleBarBackdrop = reader.nextBoolean()
+            val usesNativeClientTitleBarControls = reader.nextBoolean()
 
             val extensions = RemoteBinaryCodecHelpers.readStringList(reader).toSet()
 
@@ -138,8 +138,8 @@ data class RemoteClientCapabilitiesSnapshot(
                     menuBarRendersAsNavbar = menuBarRendersAsNavbar,
                     menuBarMergesIntoTitleNavbar = menuBarMergesIntoTitleNavbar,
                     defaultControlsPlacement = defaultControlsPlacement,
-                    prefersBlurredTranslucentOverlayTitleBar = prefersBlurredTranslucentOverlayTitleBar,
-                    usesNativeOverlayTitleBarControls = usesNativeOverlayTitleBarControls
+                    prefersTranslucentCustomTitleBarBackdrop = prefersTranslucentCustomTitleBarBackdrop,
+                    usesNativeClientTitleBarControls = usesNativeClientTitleBarControls
                 ),
                 supportedExtensions = extensions
             )

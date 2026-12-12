@@ -4,16 +4,16 @@ import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
 import com.nexustools.genericui.ext.media.vlc.VlcDeinterlaceMode
 import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
-import com.nexustools.genericui.ext.schema.BooleanFieldSpec
-import com.nexustools.genericui.ext.schema.IntFieldSpec
-import com.nexustools.genericui.ext.schema.ObjectSchema
-import com.nexustools.genericui.ext.schema.SchemaConstraintTarget
-import com.nexustools.genericui.ext.schema.SchemaFieldSpec
-import com.nexustools.genericui.ext.schema.SchemaOption
-import com.nexustools.genericui.ext.schema.SchemaReactiveRule
-import com.nexustools.genericui.ext.schema.SchemaValueCodec
-import com.nexustools.genericui.ext.schema.SchemaWidgetHint
-import com.nexustools.genericui.ext.schema.SelectFieldSpec
+import com.nexustools.knode.schema.BooleanFieldSpec
+import com.nexustools.knode.schema.IntFieldSpec
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaFieldSpec
+import com.nexustools.knode.schema.SchemaOption
+import com.nexustools.knode.schema.SchemaReactiveRule
+import com.nexustools.knode.schema.SchemaValueCodec
+import com.nexustools.knode.schema.SchemaWidgetHint
+import com.nexustools.knode.schema.SelectFieldSpec
 
 /**
  * Builds dynamic [ObjectSchema] forms and value mappers for [MediaExtension] player settings,

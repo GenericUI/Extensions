@@ -8,4 +8,8 @@ internal actual object PlatformPipBootstrap {
             PipRegistry.registerBackendFactory { DesktopFloatingPipBackend() }
         }
     }
+
+    actual fun ensureSystemStylesInstalled() {
+        com.nexustools.genericui.system.style.BlinkStyleEngine.ensureInstalled()
+    }
 }

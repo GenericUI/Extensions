@@ -1,0 +1,33 @@
+{
+  "id": "extensions.data.schema",
+  "modulePath": ":extensions:data:schema",
+  "dslAlias": "schema",
+  "dslModulePath": ":extensions:data:schema:dsl",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.SchemaExtensionContributor",
+  "requiredKNodeExtensions": [
+    "schema"
+  ],
+  "simpleAnnotationNames": [
+    "SchemaData"
+  ],
+  "qualifiedAnnotationNames": [
+    "com.nexustools.knode.schema.SchemaData"
+  ],
+  "codegenContributions": [
+    {
+      "id": "schema",
+      "taskName": "generateGenericUiSchemas",
+      "kind": "schema",
+      "outputRelativeDir": "generated/genericui/schema/commonMain/kotlin",
+      "description": "Scans @SchemaData data classes and generates KMP SchemaDescriptor implementations and GeneratedSchemaRegistrar.",
+      "targetSourceSets": [
+        "commonMain",
+        "desktopCommon"
+      ],
+      "registrarPackageOptionKey": "schemaRegistrarPackage",
+      "annotationNames": [
+        "SchemaData"
+      ]
+    }
+  ]
+}

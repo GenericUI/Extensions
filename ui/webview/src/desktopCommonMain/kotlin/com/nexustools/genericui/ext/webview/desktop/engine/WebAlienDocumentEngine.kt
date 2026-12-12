@@ -1,26 +1,19 @@
 package com.nexustools.genericui.ext.webview.desktop.engine
 
 import com.nexustools.genericui.component.media.Canvas2D
-import com.nexustools.genericui.component.media.Canvas3D
-import com.nexustools.genericui.component.media.Canvas3DConfig
-import com.nexustools.genericui.component.media.GLContextAttributes
-import com.nexustools.genericui.component.media.GLContextVersion
-import com.nexustools.genericui.component.media.VideoPlayer
+import com.nexustools.genericui.ext.imageprocessing.codec.WebpLosslessEncoder
 import com.nexustools.genericui.ext.alien.AlienBootstrapPainter
 import com.nexustools.genericui.ext.alien.AlienDirtyTile
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.AlienWidgetNode
+import com.nexustools.genericui.ext.alien.impl.AlienImpl
 import com.nexustools.genericui.ext.alien.impl.ImageAlienImpl
-import com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienImpl
-import com.nexustools.genericui.ext.canvas3d.alien.AlienOffscreenGlContext
-import com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienImpl
-import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
-import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
-import com.nexustools.genericui.ext.media.alien.VideoPlayerAlienImpl
-import com.nexustools.genericui.ext.svg.Svg
-import com.nexustools.genericui.ext.svg.alien.SvgAlienImpl
+import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferFontStyle
+import com.nexustools.genericui.ext.imageprocessing.context2d.PlatformFontEngine
+import com.nexustools.genericui.ext.webview.WebViewCapabilities
+import com.nexustools.genericui.ext.webview.WebViewHttpCacheConfig
 import com.nexustools.genericui.ext.webview.desktop.dom.WebCssStyleSheetModel
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
@@ -28,6 +21,9 @@ import com.nexustools.genericui.ext.webview.desktop.dom.WebDomNode
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomShadowRoot
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomText
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
+import com.nexustools.genericui.ext.webview.desktop.plugin.Canvas2DWebViewFeaturePlugin
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
@@ -37,11 +33,14 @@ import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.res.DataUrlCodec
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.css.CssPosition
 import com.nexustools.genericui.enums.css.CssWhiteSpace
+import com.nexustools.genericui.enums.css.CssWordBreak
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.ext.webview.desktop.css.WebCssMediaL4Evaluator
+import com.nexustools.genericui.ext.webview.desktop.css.WebCssStylesheetCompiler
 import com.nexustools.genericui.ext.webview.desktop.css.WebResolvedElementStyle
 import com.nexustools.genericui.ext.webview.desktop.css.cache.WebCssBinaryCache
 import com.nexustools.genericui.style.color.RgbaColor
@@ -55,29 +54,42 @@ import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.ext.webview.WebPrecompiledUaStyleSheet
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.time.TimeSource
 
 /**
- * Coordinates the headless [AlienRenderSession], companion extensions (`SvgAlienImpl`,
- * `Canvas2DAlienImpl`, `Canvas3DAlienImpl`, `VideoPlayerAlienImpl`), [ImageLoader],
- * [WebCssCascadeResolver], and bidirectional [WebDomDocument] <-> [AlienWidgetNode] synchronization
- * inside an isolated desktop WebView worker OS process.
+ * Coordinates the headless [AlienRenderSession], core `Canvas2DAlienImpl` & `ImageAlienImpl`,
+ * [ImageLoader], [WebCssCascadeResolver], [WebViewFeaturePluginRegistry] extension hooks, and
+ * bidirectional [WebDomDocument] <-> [AlienWidgetNode] synchronization inside an isolated desktop
+ * WebView worker OS process.
  */
 class WebAlienDocumentEngine(
     initialWidth: Int,
     initialHeight: Int,
-    val capabilities: WebViewResolvedCapabilities,
-    allowFileAccess: Boolean,
-    cssBinaryCache: WebCssBinaryCache = WebCssBinaryCache()
+    val capabilities: WebViewResolvedCapabilities = WebViewResolvedCapabilities(),
+    allowFileAccess: Boolean = false,
+    cssBinaryCache: WebCssBinaryCache = WebCssBinaryCache(),
+    httpCacheConfig: WebViewHttpCacheConfig = WebViewHttpCacheConfig(),
+    httpCacheDirectoryPath: String = ""
 ) {
     companion object {
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val VIEWBOX_SPLIT_REGEX = Regex("[\\s,]+")
         private val NUMBER_REGEX = Regex("-?\\d+(?:\\.\\d+)?")
+        private val NON_VISUAL_TAGS = setOf("head", "meta", "link", "title", "style", "script", "template", "source", "track")
+        private val REPLACED_CONTENT_TAGS = setOf("svg", "math", "canvas", "img", "video", "audio", "iframe")
+        private val CONTROL_FORM_TAGS = setOf("input", "textarea", "select")
+        private val BORDER_EXTRA_KEYS = setOf(
+            "border", "border-style", "border-width",
+            "border-top", "border-right", "border-bottom", "border-left",
+            "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-top-width", "border-right-width", "border-bottom-width", "border-left-width"
+        )
     }
 
     val hostFactory: WorkerAlienHostFactory = WorkerAlienHostFactory()
@@ -89,7 +101,9 @@ class WebAlienDocumentEngine(
     )
 
     val resourceLoader: WebResourceLoader = WebResourceLoader(
-        allowFileAccess = allowFileAccess
+        allowFileAccess = allowFileAccess,
+        httpCacheConfig = httpCacheConfig,
+        httpCacheDirectoryPath = httpCacheDirectoryPath
     )
 
     val cssResolver: WebCssCascadeResolver = WebCssCascadeResolver(
@@ -98,7 +112,6 @@ class WebAlienDocumentEngine(
     ) { level, msg ->
         onDiagnosticMessage?.invoke(level, msg)
     }
-    val audioEngines: MutableList<WebAudioEngine> = ArrayList()
 
     internal data class DomRect(
         val x: Double,
@@ -111,10 +124,16 @@ class WebAlienDocumentEngine(
         val bottom: Double = y + height
     )
 
-    var document: WebDomDocument = WebDomDocument("about:blank", capabilities.storage)
+    var document: WebDomDocument = WebDomDocument(
+        "about:blank",
+        capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)
+    )
         private set
 
     var frameSequence: Long = 0L
+        private set
+
+    var layoutSyncRevision: Long = 0L
         private set
 
     private val domToAlienImpl = LinkedHashMap<WebDomElement, Any>()
@@ -122,18 +141,36 @@ class WebAlienDocumentEngine(
     private val lastSyncedComputedStyle = LinkedHashMap<WebDomElement, ComputedStyle>()
     private val loadedStylesheetNodes = LinkedHashMap<WebDomElement, WebCssStyleSheetModel>()
     private val loadedMediaSrcByElement = LinkedHashMap<WebDomElement, String>()
-    private val loadedSvgMarkupByElement = LinkedHashMap<WebDomElement, String>()
+    private val decodedMaskImageCache = LinkedHashMap<String, ImageBuffer?>()
     private val beforePseudoNodes = LinkedHashMap<WebDomElement, AlienWidgetNode>()
     private val afterPseudoNodes = LinkedHashMap<WebDomElement, AlienWidgetNode>()
-    internal val parsedTextTracksByMediaElement = LinkedHashMap<WebDomElement, MutableList<Pair<String, List<WebVttCue>>>>()
+    private val iframeSubEngines = LinkedHashMap<WebDomElement, WebAlienDocumentEngine>()
+    private var iframePaintDepth: Int = 0
 
     var onImageEvent: ((WebDomElement, String) -> Unit)? = null
+    var onAsyncRemoteImageRequested: ((imgEl: WebDomElement, rawSrc: String, resolvedUrl: String, baseUrl: String) -> Unit)? = null
     var onMediaEvent: ((WebDomElement, String) -> Unit)? = null
     var onDiagnosticMessage: ((String, String) -> Unit)? = null
+    internal var onDocumentMutated: (() -> Unit)? = null
+    internal var onExecutionBudgetCheck: (() -> Unit)? = null
 
     private var styleDirty: Boolean = true
     private var domTreeDirty: Boolean = true
     private var lastStylesheetFingerprint: String = ""
+    var prefersDarkColorScheme: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            cssResolver.prefersDarkColorScheme = value
+            val iter = loadedMediaSrcByElement.entries.iterator()
+            while (iter.hasNext()) {
+                val el = iter.next().key
+                if (el.parentElement?.lowerTagName == "picture") {
+                    iter.remove()
+                }
+            }
+            markStyleAndDomDirty()
+        }
     var scriptingEnabled: Boolean = true
         set(value) {
             field = value
@@ -147,14 +184,14 @@ class WebAlienDocumentEngine(
         installDocumentHooks(document)
     }
 
-    fun resolveDocumentBaseUrl(fallbackUrl: String = document.url): String {
+    fun resolveDocumentBaseUrl(rawUrl: String = document.url): String {
         val baseEl = document.head?.children?.firstOrNull { it.lowerTagName == "base" && !it.getAttribute("href").isNullOrBlank() }
             ?: document.documentElement?.children?.firstOrNull { it.lowerTagName == "base" && !it.getAttribute("href").isNullOrBlank() }
-        val href = baseEl?.getAttribute("href")?.trim()?.takeIf { it.isNotEmpty() } ?: return fallbackUrl
+        val href = baseEl?.getAttribute("href")?.trim()?.takeIf { it.isNotEmpty() } ?: return rawUrl
         return try {
-            resourceLoader.resolveUrl(href, fallbackUrl)
+            resourceLoader.resolveUrl(href, rawUrl)
         } catch (_: Throwable) {
-            fallbackUrl
+            rawUrl
         }
     }
 
@@ -238,6 +275,84 @@ class WebAlienDocumentEngine(
         session.requestLayoutAndRepaint()
     }
 
+    fun markDomTreeDirty() {
+        domTreeDirty = true
+        session.requestLayoutAndRepaint()
+    }
+
+    fun markLayoutDirty() {
+        session.requestLayoutAndRepaint()
+    }
+
+    fun attachIframeSubEngine(iframeEl: WebDomElement, subEngine: WebAlienDocumentEngine) {
+        val prev = iframeSubEngines[iframeEl]
+        if (prev != null && prev !== subEngine) {
+            try {
+                prev.onDocumentMutated = null
+                prev.dispose()
+            } catch (_: Throwable) {
+            }
+        }
+        iframeSubEngines[iframeEl] = subEngine
+        subEngine.onDocumentMutated = {
+            val aNode = iframeEl.alienNode
+            if (aNode != null && aNode.bounds.width > 0 && aNode.bounds.height > 0) {
+                session.repaintManager.markDirty(aNode.bounds, padPx = 4)
+            } else {
+                session.repaintManager.markFullViewportDirty()
+            }
+        }
+        val node = iframeEl.alienNode ?: AlienWidgetNode(
+            componentClassPrefix = "web-iframe",
+            tagName = "iframe",
+            session = session
+        ).also { bindAlienNodeToElement(iframeEl, it) }
+        configureIframePaintAndMeasure(iframeEl, node)
+        node.markLayoutDirty()
+        markDomTreeDirty()
+        markLayoutDirty()
+    }
+
+    fun getIframeSubEngine(iframeEl: WebDomElement): WebAlienDocumentEngine? = iframeSubEngines[iframeEl]
+
+    fun emitDiagnostic(level: String, message: String) {
+        onDiagnosticMessage?.invoke(level, message)
+    }
+
+    fun emitMediaEvent(element: WebDomElement, eventName: String) {
+        onMediaEvent?.invoke(element, eventName)
+    }
+
+    fun attachPluginAlienImpl(element: WebDomElement, impl: Any): AlienWidgetNode {
+        val node = when (impl) {
+            is AlienImpl -> impl.node
+            is AlienWidgetNode -> impl
+            else -> throw IllegalArgumentException(
+                "Expected AlienImpl or AlienWidgetNode for plugin attachment, got ${impl::class.simpleName}"
+            )
+        }
+        domToAlienImpl[element] = impl
+        bindAlienNodeToElement(element, node)
+        domTreeDirty = true
+        return node
+    }
+
+    fun getPluginAlienImpl(element: WebDomElement): Any? = domToAlienImpl[element]
+
+    fun removePluginAlienImpl(element: WebDomElement): Any? {
+        val removed = domToAlienImpl.remove(element)
+        if (removed != null) {
+            element.alienNode?.let { alienToDom.remove(it) }
+            if (removed is AlienImpl) {
+                alienToDom.remove(removed.node)
+            } else if (removed is AlienWidgetNode) {
+                alienToDom.remove(removed)
+            }
+            domTreeDirty = true
+        }
+        return removed
+    }
+
     fun resizeViewport(width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
@@ -249,16 +364,48 @@ class WebAlienDocumentEngine(
         }
     }
 
-    fun ensureLayoutSynced() {
+    internal fun isStylesheetDirty(): Boolean = styleDirty
+
+    internal fun isLayoutStateDirty(): Boolean = styleDirty || domTreeDirty || session.isLayoutDirty
+
+    fun ensureStylesheetsSynced() {
+        onExecutionBudgetCheck?.invoke()
         if (styleDirty) {
+            val t = TimeSource.Monotonic.markNow()
             syncStylesheetsFromDom()
             styleDirty = false
+            val syncStylesMs = t.elapsedNow().inWholeMilliseconds
+            if (syncStylesMs > 2_000L) {
+                onDiagnosticMessage?.invoke(
+                    "warn",
+                    "[LayoutPerf] url=${document.url} syncStyles=${syncStylesMs}ms syncDom=0ms layout=0ms"
+                )
+            }
         }
+    }
+
+    fun ensureLayoutSynced() {
+        onExecutionBudgetCheck?.invoke()
+        var syncStylesMs = 0L
+        var didSync = false
+        if (styleDirty) {
+            val t = TimeSource.Monotonic.markNow()
+            syncStylesheetsFromDom()
+            styleDirty = false
+            syncStylesMs = t.elapsedNow().inWholeMilliseconds
+            didSync = true
+        }
+        var syncDomMs = 0L
         if (domTreeDirty) {
+            val t = TimeSource.Monotonic.markNow()
             syncDomTreeToAlien()
             domTreeDirty = false
+            syncDomMs = t.elapsedNow().inWholeMilliseconds
+            didSync = true
         }
+        var layoutMs = 0L
         if (session.isLayoutDirty) {
+            val t = TimeSource.Monotonic.markNow()
             session.layoutEngine.performLayout(
                 root = session.rootNode,
                 viewportWidth = session.viewportWidth,
@@ -266,13 +413,20 @@ class WebAlienDocumentEngine(
                 updateTracker = session.repaintManager.updateTracker
             )
             session.isLayoutDirty = false
+            layoutMs = t.elapsedNow().inWholeMilliseconds
+            didSync = true
         }
-        syncLayoutBoundsBackToDom()
+        if (didSync) {
+            syncLayoutBoundsBackToDom()
+            layoutSyncRevision++
+        }
+        if (syncStylesMs > 2_000L || syncDomMs > 2_000L || layoutMs > 2_000L) {
+            onDiagnosticMessage?.invoke(
+                "warn",
+                "[LayoutPerf] url=${document.url} syncStyles=${syncStylesMs}ms syncDom=${syncDomMs}ms layout=${layoutMs}ms"
+            )
+        }
     }
-
-    fun hasPlayingMedia(): Boolean =
-        domToAlienImpl.values.any { it is VideoPlayerAlienImpl && it.isPlaying() } ||
-            audioEngines.isNotEmpty()
 
     fun hasActiveAlienAnimations(): Boolean {
         fun check(node: AlienWidgetNode): Boolean {
@@ -285,9 +439,9 @@ class WebAlienDocumentEngine(
         return check(session.rootNode)
     }
 
-    fun stepAlienAnimationsAndLayout(deltaMs: Float) {
+    fun stepAlienAnimationsAndLayout(deltaMs: Float, syncLayout: Boolean = true): Boolean {
         val safeDt = deltaMs.coerceAtLeast(0f)
-        if (safeDt <= 0f || !hasActiveAlienAnimations()) return
+        if (safeDt <= 0f || !hasActiveAlienAnimations()) return false
         var steppedAny = false
         fun stepTree(node: AlienWidgetNode) {
             if (!node.visible) return
@@ -309,20 +463,11 @@ class WebAlienDocumentEngine(
         }
         if (steppedAny) {
             session.requestLayoutAndRepaint()
-            ensureLayoutSynced()
-        }
-    }
-
-    fun stepActiveMediaPlayback(deltaMs: Float) {
-        val deltaSec = (deltaMs / 1000.0).coerceAtLeast(0.0)
-        for (impl in domToAlienImpl.values) {
-            if (impl is VideoPlayerAlienImpl && impl.isPlaying() && deltaSec > 0.0) {
-                impl.stepHeadlessPlaybackIfNeeded(deltaSec)
+            if (syncLayout) {
+                ensureLayoutSynced()
             }
         }
-        for (audioEngine in audioEngines) {
-            audioEngine.pumpSamples(1024)
-        }
+        return steppedAny
     }
 
     fun renderAndConsumeDirtyTiles(deltaMs: Float = 0f, fullFrame: Boolean = false): List<AlienDirtyTile> {
@@ -330,7 +475,6 @@ class WebAlienDocumentEngine(
         if (deltaMs > 0f) {
             stepAlienAnimationsAndLayout(deltaMs)
         }
-        stepActiveMediaPlayback(deltaMs)
         if (fullFrame) {
             session.repaintManager.markFullViewportDirty()
         }
@@ -342,8 +486,138 @@ class WebAlienDocumentEngine(
         return tiles
     }
 
+    fun inspectPaintPathAt(x: Int, y: Int): String {
+        if (styleDirty || domTreeDirty || session.isLayoutDirty) {
+            ensureLayoutSynced()
+        }
+        val repaintTrace = session.repaintManager.tracePaintAt(session, x, y)
+        val buf = session.canvas2D.getContext().imageBuffer
+        val pixelStr = if (x in 0 until buf.width && y in 0 until buf.height) {
+            val px = buf.getPixel(x, y)
+            "rgba(${px.r},${px.g},${px.b},${px.a})"
+        } else {
+            "oob(${buf.width}x${buf.height})"
+        }
+        val hit = session.eventDispatcher.elementFromPoint(x.toFloat(), y.toFloat())
+        val maxReportLen = 2000
+        if (hit == null) {
+            val noHit = buildString {
+                append("pt=(").append(x).append(',').append(y).append(") px=").append(pixelStr).append(" hit=null")
+                if (repaintTrace.isNotEmpty()) {
+                    append("\ntrace:\n").append(repaintTrace)
+                }
+            }
+            return if (noHit.length > maxReportLen) noHit.substring(0, maxReportLen - 3) + "..." else noHit
+        }
+
+        val chain = ArrayList<AlienWidgetNode>()
+        fun findChain(cur: AlienWidgetNode, target: AlienWidgetNode): Boolean {
+            chain.add(cur)
+            if (cur === target) return true
+            for (c in cur.children) {
+                if (findChain(c, target)) return true
+            }
+            chain.removeAt(chain.lastIndex)
+            return false
+        }
+        if (!findChain(session.rootNode, hit)) {
+            chain.clear()
+            chain.add(hit)
+        }
+
+        fun resolveNodeClasses(node: AlienWidgetNode): String =
+            (alienToDom[node]?.getAttribute("class")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: node.attributes["class"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: node.styleSnapshot.customClasses.joinToString(" ").takeIf { it.isNotEmpty() }
+                ?: "-").take(40)
+
+        val header = "pt=($x,$y) px=$pixelStr chain=${chain.size}"
+        val chainStartIdx = (chain.size - 8).coerceAtLeast(0)
+        val chainLines = ArrayList<String>(chain.size - chainStartIdx)
+        for (i in chainStartIdx until chain.size) {
+            val node = chain[i]
+            val st = node.lastResolvedVisualStyle ?: node.resolveVisualStyle()
+            val cls = resolveNodeClasses(node)
+            chainLines.add(
+                buildString {
+                    append("\n[").append(i).append("] ")
+                        .append("tag=").append(node.tagName)
+                        .append(" cls=").append(cls)
+                        .append(" bounds=[").append(node.bounds.x).append(',').append(node.bounds.y)
+                        .append(',').append(node.bounds.width).append(',').append(node.bounds.height).append(']')
+                        .append(" nVis=").append(node.visible)
+                        .append(" zClip=").append(node.suppressVisualPaintForZeroClip)
+                        .append(" sDisp=").append(st.display)
+                        .append(" sVis=").append(st.visible)
+                        .append(" op=").append(st.opacity)
+                        .append(" bg=").append(st.backgroundColor.toHex())
+                        .append(" ov=").append(st.overflowX.name.lowercase()).append('/').append(st.overflowY.name.lowercase())
+                        .append(" mask=").append(node.maskImageBuffer != null || st.maskImageBuffer != null)
+                        .append(" cPaint=").append(node.customPaint != null)
+                        .append(" kids=").append(node.children.size)
+                }
+            )
+        }
+
+        val sibLines = StringBuilder()
+        var sibCount = 0
+        for (i in 0 until chain.lastIndex) {
+            if (sibCount >= 4) break
+            val parent = chain[i]
+            val hitAncestor = chain[i + 1]
+            val hitDomIdx = parent.children.indexOfFirst { it === hitAncestor }
+            for ((sibIdx, child) in parent.children.withIndex()) {
+                if (sibCount >= 4) break
+                if (child === hitAncestor || !child.visible || !child.bounds.contains(x, y)) continue
+                val scs = child.lastResolvedVisualStyle ?: child.resolveVisualStyle()
+                if (scs.backgroundColor.a > 0 || child.customPaint != null) {
+                    sibCount++
+                    sibLines.append("\nsib[").append(sibCount).append("] ")
+                        .append("tag=").append(child.tagName)
+                        .append(" cls=").append(resolveNodeClasses(child))
+                        .append(" z=").append(scs.zIndex)
+                        .append(" dom=").append(sibIdx).append("/hit=").append(hitDomIdx)
+                        .append(" bounds=[").append(child.bounds.x).append(',').append(child.bounds.y)
+                        .append(',').append(child.bounds.width).append(',').append(child.bounds.height).append(']')
+                        .append(" bg=").append(scs.backgroundColor.toHex())
+                        .append(" cPaint=").append(child.customPaint != null)
+                }
+            }
+        }
+        val sibBlock = sibLines.toString()
+        val traceBlock = if (repaintTrace.isNotEmpty()) "\ntrace:\n$repaintTrace" else ""
+        val minTraceReserve = minOf(traceBlock.length, 700)
+        var chainLen = chainLines.sumOf { it.length }
+        while (chainLines.size > 3 && header.length + chainLen + sibBlock.length + minTraceReserve > maxReportLen) {
+            chainLen -= chainLines.removeAt(0).length
+        }
+        val prefix = buildString {
+            append(header)
+            for (line in chainLines) append(line)
+            append(sibBlock)
+        }
+        if (traceBlock.isEmpty()) {
+            return if (prefix.length > maxReportLen) prefix.substring(0, maxReportLen - 3) + "..." else prefix
+        }
+        val remaining = maxReportLen - prefix.length
+        if (remaining >= traceBlock.length) {
+            return prefix + traceBlock
+        }
+        if (remaining > 12) {
+            return prefix + traceBlock.substring(0, remaining - 3) + "..."
+        }
+        val combined = prefix + traceBlock
+        return if (combined.length > maxReportLen) combined.substring(0, maxReportLen - 3) + "..." else combined
+    }
+
     internal fun computeDomRect(element: WebDomElement): DomRect {
+        if (!element.isConnected) {
+            return DomRect(0.0, 0.0, 0.0, 0.0)
+        }
         ensureLayoutSynced()
+        if (isHiddenByClosedDetails(element)) {
+            return DomRect(0.0, 0.0, 0.0, 0.0)
+        }
         val resolved = cssResolver.resolveElementStyle(element, session.viewportWidth, session.viewportHeight)
         if (resolved.mergedStyle.display == CssDisplay.NONE || resolved.resolvedExtraProperties["display"] == "none") {
             return DomRect(0.0, 0.0, 0.0, 0.0)
@@ -372,6 +646,9 @@ class WebAlienDocumentEngine(
                     )
                 }
             }
+        }
+        if (element.namespaceURI == WebDomElement.MATHML_NAMESPACE && element.lowerTagName != "math") {
+            WebMathMlLayoutBridge.computeChildRect(element, this)?.let { return it }
         }
         val node = element.alienNode
         val b = node?.bounds
@@ -419,8 +696,16 @@ class WebAlienDocumentEngine(
         return DomRect(x, y, w, h)
     }
 
-    fun getComputedStyleMap(element: WebDomElement, pseudoElement: String? = null): Map<String, String> {
-        ensureLayoutSynced()
+    fun getComputedStyleMap(
+        element: WebDomElement,
+        pseudoElement: String? = null,
+        requireLayout: Boolean = true
+    ): Map<String, String> {
+        if (requireLayout) {
+            ensureLayoutSynced()
+        } else {
+            ensureStylesheetsSynced()
+        }
         return cssResolver.resolveComputedMap(element, session.viewportWidth, session.viewportHeight, pseudoElement)
     }
 
@@ -548,83 +833,29 @@ class WebAlienDocumentEngine(
     }
 
     fun ensureCanvas2DContext(canvasElement: WebDomElement): ImageBuffer2DContext? {
-        if (!capabilities.canvas2d) return null
-        val w = (canvasElement.getAttribute("width")?.toIntOrNull() ?: 300).coerceAtLeast(1)
-        val h = (canvasElement.getAttribute("height")?.toIntOrNull() ?: 150).coerceAtLeast(1)
-        val existing = domToAlienImpl[canvasElement] as? Canvas2DAlienImpl
-        if (existing != null) {
-            canvasElement.activeContextKind = "2d"
-            return existing.getRenderingContext()
-        }
-        if (canvasElement.activeContextKind == "webgl") return null
-        val comp = Canvas2D(width = w, height = h, doubleBuffer = true, initialAntialias = true)
-        val impl = (AlienExtension.createExtensionNativeImpl(comp, session, hostFactory) as? Canvas2DAlienImpl)
-            ?: Canvas2DAlienImpl(canvasComponent = comp, doubleBuffer = true, session = session)
-        impl.node.preferredSize = Size(w, h)
-        domToAlienImpl[canvasElement] = impl
-        canvasElement.backingCanvas2D = comp
-        canvasElement.activeContextKind = "2d"
-        bindAlienNodeToElement(canvasElement, impl.node)
-        domTreeDirty = true
-        return impl.getRenderingContext()
+        WebViewCoreFeaturePlugins.ensureRegistered()
+        return Canvas2DWebViewFeaturePlugin.ensureCanvas2DContext(canvasElement, this)
     }
 
-    fun ensureWebGLContext(canvasElement: WebDomElement, version: Int, alpha: Boolean, depth: Boolean, stencil: Boolean): AlienOffscreenGlContext? {
-        if (!capabilities.webgl) return null
-        val w = (canvasElement.getAttribute("width")?.toIntOrNull() ?: 300).coerceAtLeast(1)
-        val h = (canvasElement.getAttribute("height")?.toIntOrNull() ?: 150).coerceAtLeast(1)
-        val existing = domToAlienImpl[canvasElement] as? Canvas3DAlienImpl
-        if (existing != null) {
-            canvasElement.activeContextKind = "webgl"
-            return existing.getRenderingContext() as? AlienOffscreenGlContext
+    fun encodeCanvasBytes(
+        canvasElement: WebDomElement,
+        mimeType: String = "image/png",
+        quality: Float = 0.92f
+    ): Pair<ByteArray, String> {
+        val buffer: ImageBuffer = WebViewFeaturePluginRegistry.all().firstNotNullOfOrNull {
+            it.captureCanvasToImageBuffer(canvasElement, this)
         }
-        if (canvasElement.activeContextKind == "2d") return null
-        val glAttrs = GLContextAttributes(
-            version = if (version >= 2) GLContextVersion.ES_3_0 else GLContextVersion.ES_3_0,
-            alpha = alpha,
-            depth = depth,
-            stencil = stencil
-        )
-        val comp = Canvas3D(
-            backend = GpuBackendType.OPENGL_ES,
-            acceleration = GpuAccelerationPolicy.HARDWARE_PREFERRED,
-            config = Canvas3DConfig(gl = glAttrs),
-            width = w,
-            height = h
-        )
-        val impl = (AlienExtension.createExtensionNativeImpl(comp, session, hostFactory) as? Canvas3DAlienImpl)
-            ?: Canvas3DAlienImpl(component = comp, session = session)
-        impl.node.preferredSize = Size(w, h)
-        domToAlienImpl[canvasElement] = impl
-        canvasElement.backingCanvas3D = comp
-        canvasElement.activeContextKind = "webgl"
-        bindAlienNodeToElement(canvasElement, impl.node)
-        domTreeDirty = true
-        return impl.getRenderingContext() as? AlienOffscreenGlContext
-    }
-
-    fun canvasToDataUrl(canvasElement: WebDomElement, mimeType: String = "image/png", quality: Float = 0.92f): String {
-        val impl2d = domToAlienImpl[canvasElement] as? Canvas2DAlienImpl
-        val impl3d = domToAlienImpl[canvasElement] as? Canvas3DAlienImpl
-        val buffer: ImageBuffer = when {
-            impl2d != null -> impl2d.getRenderingContext().toImageBuffer()
-            impl3d != null -> {
-                impl3d.present()
-                val rgba = impl3d.captureFrameToRgba()
-                val w = impl3d.getSurfaceWidth()
-                val h = impl3d.getSurfaceHeight()
-                ImageBuffer(w, h, PixelFormat.RGBA_8888, ImageColorSpace.SRGB, rgba)
-            }
-            else -> {
+            ?: run {
                 val w = (canvasElement.getAttribute("width")?.toIntOrNull() ?: 300).coerceAtLeast(1)
                 val h = (canvasElement.getAttribute("height")?.toIntOrNull() ?: 150).coerceAtLeast(1)
                 ImageBuffer(w, h, PixelFormat.RGBA_8888, ImageColorSpace.SRGB, ByteArray(w * h * 4))
             }
-        }
         val cleanMime = mimeType.trim().lowercase()
+        if (cleanMime == "image/webp") {
+            return WebpLosslessEncoder.encode(buffer) to "image/webp"
+        }
         val format = when (cleanMime) {
             "image/jpeg", "image/jpg" -> ImageFormat.JPEG
-            "image/webp" -> ImageFormat.PNG
             else -> ImageFormat.PNG
         }
         val opts = ImageEncodeOptions(
@@ -633,37 +864,37 @@ class WebAlienDocumentEngine(
         )
         val encoded = ImageLoader.encode(buffer, opts)
         val actualMime = if (format == ImageFormat.JPEG) "image/jpeg" else "image/png"
+        return encoded to actualMime
+    }
+
+    fun canvasToDataUrl(canvasElement: WebDomElement, mimeType: String = "image/png", quality: Float = 0.92f): String {
+        val (encoded, actualMime) = encodeCanvasBytes(canvasElement, mimeType, quality)
         return DataUrlCodec.encodeBytes(encoded, actualMime)
     }
 
     fun resolveCanvasBackingBuffer(sourceElement: WebDomElement): ImageBuffer? {
-        val impl2d = domToAlienImpl[sourceElement] as? Canvas2DAlienImpl
-        if (impl2d != null) return impl2d.getRenderingContext().toImageBuffer()
-        val impl3d = domToAlienImpl[sourceElement] as? Canvas3DAlienImpl
-        if (impl3d != null) {
-            impl3d.present()
-            val rgba = impl3d.captureFrameToRgba()
-            return ImageBuffer(impl3d.getSurfaceWidth(), impl3d.getSurfaceHeight(), PixelFormat.RGBA_8888, ImageColorSpace.SRGB, rgba)
-        }
         if (sourceElement.lowerTagName == "img") {
-            loadImageElementIfNeeded(sourceElement)
+            loadImageElementIfNeeded(sourceElement, allowAsync = false)
             return sourceElement.backingImageBuffer
         }
-        if (sourceElement.lowerTagName == "video") {
-            val vImpl = domToAlienImpl[sourceElement] as? VideoPlayerAlienImpl
-            if (vImpl != null) return vImpl.copyLatestVideoFrame()
+        for (plugin in WebViewFeaturePluginRegistry.all()) {
+            plugin.captureCanvasToImageBuffer(sourceElement, this)?.let { return it }
         }
         return null
     }
 
-    fun loadImageElementIfNeeded(imgEl: WebDomElement) {
-        val src = resolveImageSourceCandidate(imgEl)
-        if (src.isEmpty()) return
-        val loadedKey = loadedMediaSrcByElement[imgEl]
-        if (loadedKey == src && imgEl.backingImageBuffer != null) return
-        loadedMediaSrcByElement[imgEl] = src
+    internal fun clearLoadedImageRecord(imgEl: WebDomElement) {
+        loadedMediaSrcByElement.remove(imgEl)
+    }
+
+    fun applyLoadedImageResponse(
+        imgEl: WebDomElement,
+        requestedSrc: String,
+        res: WebResourceResult,
+        predecodedBuffer: ImageBuffer? = null
+    ) {
+        if (loadedMediaSrcByElement[imgEl] != requestedSrc) return
         try {
-            val res = resourceLoader.loadSubresourceSync(src, resolveDocumentBaseUrl())
             if (!res.ok) {
                 imgEl.imageLoadedComplete = true
                 imgEl.imageNaturalWidth = 0
@@ -672,14 +903,29 @@ class WebAlienDocumentEngine(
                 return
             }
             val bytes = res.bytes
-            val isSvg = res.mimeType.contains("svg", ignoreCase = true) ||
-                src.endsWith(".svg", ignoreCase = true) ||
-                (bytes.size >= 4 && bytes.decodeToString().trimStart().startsWith("<svg", ignoreCase = true))
-            val buffer = if (isSvg) {
-                val svg = Svg.fromXml(bytes.decodeToString())
-                val natural = svg.resolveIntrinsicPixelSize()
-                svg.renderToImageBuffer(natural.width.coerceAtLeast(1), natural.height.coerceAtLeast(1))
+            val customBuffer = if (predecodedBuffer != null) {
+                null
             } else {
+                WebViewFeaturePluginRegistry.all().firstNotNullOfOrNull {
+                    it.decodeCustomImageBytes(bytes, res.mimeType, requestedSrc, this)
+                }
+            }
+            if (predecodedBuffer == null &&
+                customBuffer == null &&
+                !capabilities.isEnabled(WebViewCapabilities.FEATURE_SVG, true)
+            ) {
+                val lowerSrcPath = requestedSrc.substringBefore('?').substringBefore('#').trim().lowercase()
+                val isSvgResource = res.mimeType.contains("svg", ignoreCase = true) ||
+                    lowerSrcPath.endsWith(".svg") ||
+                    ImageFormat.detectFromHeader(bytes) == ImageFormat.SVG
+                if (isSvgResource) {
+                    throw IllegalStateException("SVG image decoding is disabled (capabilities.svg = false)")
+                }
+            }
+            val buffer = predecodedBuffer ?: customBuffer ?: run {
+                if (ImageFormat.detectFromHeader(bytes) == ImageFormat.UNKNOWN) {
+                    throw IllegalArgumentException("Unsupported or corrupt image data for '$requestedSrc'")
+                }
                 ImageLoader.loadFromBytes(bytes)
             }
             imgEl.backingImageBuffer = buffer
@@ -689,7 +935,7 @@ class WebAlienDocumentEngine(
             (domToAlienImpl[imgEl] as? ImageAlienImpl)?.let { imgImpl ->
                 imgImpl.node.intrinsicWidth = buffer.width.toFloat()
                 imgImpl.node.intrinsicHeight = buffer.height.toFloat()
-                if (!isSvg && (res.url.startsWith("http://", ignoreCase = true) ||
+                if (customBuffer == null && (res.url.startsWith("http://", ignoreCase = true) ||
                         res.url.startsWith("https://", ignoreCase = true) ||
                         res.url.startsWith("file://", ignoreCase = true))
                 ) {
@@ -697,15 +943,57 @@ class WebAlienDocumentEngine(
                 }
                 configureImageNodePaint(imgEl, imgImpl)
                 imgImpl.node.markMeasureDirty()
-            }
+                session.requestLayoutAndRepaint(imgImpl.node.bounds)
+            } ?: session.requestLayoutAndRepaint()
             onImageEvent?.invoke(imgEl, "load")
         } catch (t: Throwable) {
             imgEl.imageLoadedComplete = true
             imgEl.imageNaturalWidth = 0
             imgEl.imageNaturalHeight = 0
-            onDiagnosticMessage?.invoke("warn", "Failed to decode <img> '$src': ${t.message}")
+            onDiagnosticMessage?.invoke("warn", "Failed to decode <img> '$requestedSrc': ${t.message}")
             onImageEvent?.invoke(imgEl, "error")
         }
+    }
+
+    fun loadImageElementIfNeeded(imgEl: WebDomElement, allowAsync: Boolean = true) {
+        val src = resolveImageSourceCandidate(imgEl)
+        if (src.isEmpty()) return
+        val loadedKey = loadedMediaSrcByElement[imgEl]
+        if (loadedKey == src && (imgEl.backingImageBuffer != null || imgEl.imageLoadedComplete)) return
+        if (allowAsync && loadedKey == src && onAsyncRemoteImageRequested != null) return
+
+        val baseUrl = resolveDocumentBaseUrl()
+        val cached = resourceLoader.getCachedSubresourceOrNull(src, baseUrl)
+        if (cached != null) {
+            loadedMediaSrcByElement[imgEl] = src
+            applyLoadedImageResponse(imgEl, src, cached)
+            return
+        }
+
+        val resolved = resourceLoader.resolveUrl(src, baseUrl)
+        val asyncHook = onAsyncRemoteImageRequested
+        if (allowAsync &&
+            asyncHook != null &&
+            resourceLoader.customFetcher == null &&
+            (resolved.startsWith("http://", ignoreCase = true) || resolved.startsWith("https://", ignoreCase = true))
+        ) {
+            loadedMediaSrcByElement[imgEl] = src
+            asyncHook.invoke(imgEl, src, resolved, baseUrl)
+            return
+        }
+
+        loadedMediaSrcByElement[imgEl] = src
+        val res = try {
+            resourceLoader.loadSubresourceSync(src, baseUrl)
+        } catch (t: Throwable) {
+            WebResourceResult(
+                url = resolved,
+                status = 504,
+                statusText = t.message ?: t::class.simpleName ?: "Subresource Fetch Error",
+                mimeType = "text/plain"
+            )
+        }
+        applyLoadedImageResponse(imgEl, src, res)
     }
 
     private fun resolveImageSourceCandidate(imgEl: WebDomElement): String {
@@ -716,7 +1004,7 @@ class WebAlienDocumentEngine(
                 if (child.lowerTagName != "source") continue
                 val mediaAttr = child.getAttribute("media")?.trim()
                 if (!mediaAttr.isNullOrEmpty() &&
-                    !WebCssMediaL4Evaluator.matches(mediaAttr, session.viewportWidth, session.viewportHeight)
+                    !WebCssMediaL4Evaluator.matches(mediaAttr, session.viewportWidth, session.viewportHeight, prefersDark = prefersDarkColorScheme)
                 ) {
                     continue
                 }
@@ -797,7 +1085,7 @@ class WebAlienDocumentEngine(
             if (lastSpace > 0 && trimmed.startsWith("(")) {
                 val cond = trimmed.substring(0, lastSpace).trim()
                 val lenStr = trimmed.substring(lastSpace + 1).trim()
-                if (WebCssMediaL4Evaluator.matches(cond, session.viewportWidth, session.viewportHeight)) {
+                if (WebCssMediaL4Evaluator.matches(cond, session.viewportWidth, session.viewportHeight, prefersDark = prefersDarkColorScheme)) {
                     WebCssMathEvaluator.evaluateLengthPx(lenStr, 16f, 16f, vw, vw, session.viewportHeight.toFloat())?.let {
                         return it.coerceAtLeast(1f)
                     }
@@ -892,127 +1180,61 @@ class WebAlienDocumentEngine(
         return x to y
     }
 
-    fun loadMediaElementSource(mediaEl: WebDomElement): Pair<String?, WebWavDecoder.DecodedAudio?> {
-        if (!capabilities.media) return null to null
-        val vImpl = ensureVideoPlayerImpl(mediaEl)
-        val explicitSrc = mediaEl.getAttribute("src")?.trim()?.takeIf { it.isNotEmpty() }
-        val candidates = ArrayList<String>()
-        if (explicitSrc != null) candidates.add(explicitSrc)
-        for (c in mediaEl.children) {
-            if (c.lowerTagName == "source") {
-                val s = c.getAttribute("src")?.trim()?.takeIf { it.isNotEmpty() }
-                val mime = c.getAttribute("type")?.trim()?.lowercase().orEmpty()
-                if (s != null && (mime.isEmpty() || canPlayMimeType(mime).isNotEmpty())) {
-                    candidates.add(s)
-                }
-            }
-        }
-        var chosenResolvedUrl: String? = null
-        var decodedAudio: WebWavDecoder.DecodedAudio? = null
-        val mediaBaseUrl = resolveDocumentBaseUrl()
-        for (candidate in candidates) {
-            val localFile = resourceLoader.resolveLocalFilePathIfAccessible(candidate, mediaBaseUrl)
-            if (localFile != null) {
-                chosenResolvedUrl = localFile
-                val res = resourceLoader.loadSubresourceSync(candidate, mediaBaseUrl)
-                if (res.ok) {
-                    decodedAudio = WebWavDecoder.decodeOrNull(res.bytes)
-                    vImpl.setSource(localFile)
-                }
-                break
-            } else {
-                val res = resourceLoader.loadSubresourceSync(candidate, mediaBaseUrl)
-                if (res.ok && res.bytes.isNotEmpty()) {
-                    chosenResolvedUrl = res.url
-                    decodedAudio = WebWavDecoder.decodeOrNull(res.bytes)
-                    vImpl.setSource(res.url)
-                    break
-                }
-            }
-        }
-        // Load <track> WebVTT cues cleanly
-        val trackList = parsedTextTracksByMediaElement.getOrPut(mediaEl) { ArrayList() }
-        trackList.clear()
-        for (c in mediaEl.children) {
-            if (c.lowerTagName == "track") {
-                val trackSrc = c.getAttribute("src")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                val label = c.getAttribute("label")?.takeIf { it.isNotBlank() } ?: "Subtitles"
-                val lang = c.getAttribute("srclang")?.takeIf { it.isNotBlank() } ?: "en"
-                val resolvedTrack = resourceLoader.resolveLocalFilePathIfAccessible(trackSrc, mediaBaseUrl)
-                    ?: resourceLoader.resolveUrl(trackSrc, mediaBaseUrl)
-                vImpl.addExternalSubtitleTrack(label, lang, resolvedTrack)
-                val res = resourceLoader.loadSubresourceSync(trackSrc, mediaBaseUrl)
-                if (res.ok) {
-                    val parsedCues = WebVttParser.parse(res.decodeUtf8Text())
-                    trackList.add(label to parsedCues)
-                } else {
-                    onDiagnosticMessage?.invoke("warn", "Failed loading <track> '$trackSrc': ${res.status} ${res.statusText}")
-                }
-            }
-        }
-        return chosenResolvedUrl to decodedAudio
-    }
-
-    fun ensureVideoPlayerImpl(mediaEl: WebDomElement): VideoPlayerAlienImpl {
-        val existing = domToAlienImpl[mediaEl] as? VideoPlayerAlienImpl
-        if (existing != null) return existing
-        val player = VideoPlayer()
-        val impl = (AlienExtension.createExtensionNativeImpl(player, session, hostFactory) as? VideoPlayerAlienImpl)
-            ?: VideoPlayerAlienImpl(session = session)
-        impl.enableOffscreenFrameCapture(true)
-        impl.setMuted(mediaEl.hasAttribute("muted"))
-        impl.setLoop(mediaEl.hasAttribute("loop"))
-        domToAlienImpl[mediaEl] = impl
-        mediaEl.backingVideoPlayer = player
-        bindAlienNodeToElement(mediaEl, impl.node)
-        domTreeDirty = true
-        return impl
-    }
-
-    fun canPlayMimeType(rawMime: String): String {
-        val m = rawMime.trim().lowercase().substringBefore(';').trim()
-        return when (m) {
-            "video/mp4", "audio/mp4", "audio/wav", "audio/wave", "audio/x-wav", "audio/mpeg", "audio/ogg" -> "probably"
-            "video/webm", "video/ogg", "audio/webm", "audio/aac", "audio/flac" -> "maybe"
-            else -> ""
-        }
-    }
-
     private fun syncStylesheetsFromDom() {
         val activeModels = ArrayList<WebCssStyleSheetModel>()
         val seenSheets = HashSet<WebCssStyleSheetModel>()
+        val seenResolvedUrls = HashSet<String>()
 
         val docBaseUrl = resolveDocumentBaseUrl()
         fun collectFrom(node: WebDomNode) {
             for (c in node.childNodes) {
                 if (resourceLoader.isAbortedProvider?.invoke() == true) return
                 if (c is WebDomElement) {
-                    if (c.lowerTagName == "style") {
+                    val tag = c.lowerTagName
+                    if (tag == "template" || (tag == "noscript" && scriptingEnabled)) continue
+                    if (tag == "style") {
+                        val mediaAttr = c.getAttribute("media")?.trim()
+                        val mediaMatches = mediaAttr.isNullOrEmpty() || WebCssMediaL4Evaluator.matches(
+                            mediaAttr,
+                            session.viewportWidth,
+                            session.viewportHeight,
+                            prefersDark = prefersDarkColorScheme
+                        )
                         val existing = loadedStylesheetNodes[c]
-                        val text = c.textContent
                         val model = if (existing != null) {
-                            if (existing.serializeCssText() != text && !existing.disabled) {
-                                // Only replace if programmatic CSSOM rules weren't manually modified out-of-band
-                            }
                             existing
                         } else {
-                            WebCssStyleSheetModel(ownerNode = c, href = docBaseUrl, initialCss = text).also { m ->
+                            WebCssStyleSheetModel(ownerNode = c, href = docBaseUrl, initialCss = c.textContent).also { m ->
                                 m.onModified = { markStyleAndDomDirty() }
                                 loadedStylesheetNodes[c] = m
                             }
                         }
-                        if (seenSheets.add(model)) activeModels.add(model)
-                    } else if (c.lowerTagName == "link") {
+                        if (mediaMatches && seenSheets.add(model)) activeModels.add(model)
+                    } else if (tag == "link") {
                         val relTokens = c.getAttribute("rel")?.trim()?.lowercase()?.split(WHITESPACE_REGEX).orEmpty()
-                        if ("stylesheet" in relTokens && "alternate" !in relTokens) {
+                        val mediaAttr = c.getAttribute("media")?.trim()
+                        val mediaMatches = mediaAttr.isNullOrEmpty() || WebCssMediaL4Evaluator.matches(
+                            mediaAttr,
+                            session.viewportWidth,
+                            session.viewportHeight,
+                            prefersDark = prefersDarkColorScheme
+                        )
+                        if ("stylesheet" in relTokens && "alternate" !in relTokens && mediaMatches) {
                             val href = c.getAttribute("href")?.trim().orEmpty()
                             if (href.isNotEmpty()) {
-                                val existing = loadedStylesheetNodes[c]
+                                val resolvedHref = resourceLoader.resolveUrl(href, docBaseUrl)
+                                if (!seenResolvedUrls.add(resolvedHref)) {
+                                    continue
+                                }
+                                val existing = loadedStylesheetNodes[c]?.takeIf { it.href == resolvedHref || it.href == href }
                                 val model = existing ?: run {
                                     if (resourceLoader.isAbortedProvider?.invoke() == true) return
-                                    val res = resourceLoader.loadSubresourceSync(href, docBaseUrl)
+                                    val res = resourceLoader.loadSubresourceSync(resolvedHref, docBaseUrl)
                                     if (!res.ok) {
                                         onDiagnosticMessage?.invoke("warn", "Skipping stylesheet '$href': ${res.status} ${res.statusText}")
+                                    }
+                                    if (res.url != resolvedHref && !seenResolvedUrls.add(res.url)) {
+                                        continue
                                     }
                                     val css = if (res.ok) res.decodeUtf8Text() else ""
                                     WebCssStyleSheetModel(
@@ -1026,6 +1248,7 @@ class WebAlienDocumentEngine(
                                         loadedStylesheetNodes[c] = m
                                     }
                                 }
+                                model.href?.takeIf { it != resolvedHref }?.let { seenResolvedUrls.add(it) }
                                 if (seenSheets.add(model)) activeModels.add(model)
                             }
                         }
@@ -1047,7 +1270,8 @@ class WebAlienDocumentEngine(
         document.styleSheets.clear()
         document.styleSheets.addAll(activeModels)
         val fingerprint = buildString {
-            append(session.viewportWidth).append('x').append(session.viewportHeight).append(';')
+            append(session.viewportWidth).append('x').append(session.viewportHeight)
+                .append("|dark=").append(prefersDarkColorScheme).append(';')
             for (m in activeModels) {
                 append(m.disabled).append('|').append(m.href.orEmpty()).append('|').append(m.revision).append('\n')
             }
@@ -1089,7 +1313,13 @@ class WebAlienDocumentEngine(
             val bg = style.mergedStyle.backgroundColor ?: return null
             return if (bg.a <= 0) null else bg
         }
-        return nonTransparentBg(document.documentElement) ?: nonTransparentBg(document.body) ?: RgbaColor.WHITE
+        nonTransparentBg(document.documentElement)?.let { return it }
+        nonTransparentBg(document.body)?.let { return it }
+        return if (cssResolver.isDocumentDarkColorScheme(document)) {
+            RgbaColor(18, 18, 18, 255)
+        } else {
+            RgbaColor.WHITE
+        }
     }
 
     private fun resolveViewportCanvasBackgroundImage(): CssBackgroundImage? {
@@ -1102,21 +1332,49 @@ class WebAlienDocumentEngine(
         return nonNoneBgImg(document.documentElement) ?: nonNoneBgImg(document.body)
     }
 
+    private fun resolveViewportOverflowAxes(): Pair<OverflowBehavior, OverflowBehavior> {
+        fun nonVisibleAxis(st: ComponentStyle?, isX: Boolean): OverflowBehavior? {
+            st ?: return null
+            val axis = if (isX) (st.overflowX ?: st.overflow) else (st.overflowY ?: st.overflow)
+            return axis?.takeIf { it != OverflowBehavior.VISIBLE }
+        }
+        val htmlSt = document.documentElement?.let {
+            cssResolver.resolveElementStyle(it, session.viewportWidth, session.viewportHeight).mergedStyle
+        }
+        val htmlX = nonVisibleAxis(htmlSt, isX = true)
+        val htmlY = nonVisibleAxis(htmlSt, isX = false)
+        if (htmlX != null || htmlY != null) {
+            return (htmlX ?: OverflowBehavior.AUTO) to (htmlY ?: OverflowBehavior.AUTO)
+        }
+        val bodySt = document.body?.let {
+            cssResolver.resolveElementStyle(it, session.viewportWidth, session.viewportHeight).mergedStyle
+        }
+        val bodyX = nonVisibleAxis(bodySt, isX = true)
+        val bodyY = nonVisibleAxis(bodySt, isX = false)
+        return (bodyX ?: OverflowBehavior.AUTO) to (bodyY ?: OverflowBehavior.AUTO)
+    }
+
     private fun syncDomTreeToAlien() {
         alienToDom.clear()
         session.rootNode.clearChildren()
         val canvasBg = resolveViewportCanvasBackground()
         val canvasBgImg = resolveViewportCanvasBackgroundImage()
+        val (viewportOverflowX, viewportOverflowY) = resolveViewportOverflowAxes()
         val rootStyle = ComponentStyle().apply {
             width = CssLength.px(session.viewportWidth.toFloat())
             minHeight = CssLength.px(session.viewportHeight.toFloat())
             height = CssLength.px(session.viewportHeight.toFloat())
+            overflowX = viewportOverflowX
+            overflowY = viewportOverflowY
             backgroundColor = canvasBg
             if (canvasBgImg != null) {
                 backgroundImage = canvasBgImg
             }
         }
-        session.rootNode.authorComputedStyle = rootStyle.toComputedStyle()
+        session.rootNode.authorComputedStyle = applyBackgroundGradientsToNode(
+            session.rootNode,
+            rootStyle.toComputedStyle()
+        )
         val rootEl = document.documentElement ?: return
         val rootAlien = syncElementSubtree(rootEl, shadowScopeId = null)
         if (rootAlien != null) {
@@ -1125,20 +1383,24 @@ class WebAlienDocumentEngine(
         session.requestLayoutAndRepaint()
     }
 
+    private fun isNonVisualElement(element: WebDomElement): Boolean {
+        val tag = element.lowerTagName
+        return tag in NON_VISUAL_TAGS || (tag == "noscript" && scriptingEnabled)
+    }
+
     private fun syncElementSubtree(
         element: WebDomElement,
         shadowScopeId: String?,
-        activeShadowRoot: WebDomShadowRoot? = null
+        activeShadowRoot: WebDomShadowRoot? = null,
+        preResolvedStyle: WebResolvedElementStyle? = null
     ): AlienWidgetNode? {
-        val tag = element.lowerTagName
-        if (tag == "head" || tag == "meta" || tag == "link" || tag == "title" ||
-            tag == "style" || tag == "script" || tag == "template" || tag == "source" || tag == "track" ||
-            (tag == "noscript" && scriptingEnabled)
-        ) {
+        onExecutionBudgetCheck?.invoke()
+        if (isNonVisualElement(element)) {
             return null
         }
 
-        val resolvedStyle = cssResolver.resolveElementStyle(element, session.viewportWidth, session.viewportHeight)
+        val tag = element.lowerTagName
+        val resolvedStyle = preResolvedStyle ?: cssResolver.resolveElementStyle(element, session.viewportWidth, session.viewportHeight)
         val alienNode = obtainAlienNodeForElement(element, shadowScopeId, resolvedStyle)
         alienNode.clearChildren()
         alienToDom[alienNode] = element
@@ -1146,16 +1408,16 @@ class WebAlienDocumentEngine(
         // Sync attributes, classes, and strongly-typed ComponentStyle/ComputedStyle directly
         syncElementAttributesAndStyleToAlien(element, alienNode, shadowScopeId, resolvedStyle)
 
-        if (tag == "svg" || tag == "canvas" || tag == "img" || tag == "video" || tag == "audio") {
+        if (tag in REPLACED_CONTENT_TAGS) {
             return alienNode
         }
 
-        if (tag != "input" && tag != "textarea" && tag != "select") {
+        if (tag !in CONTROL_FORM_TAGS) {
             buildSyntheticPseudoElementNode(element, "before")?.let { alienNode.addChild(it) }
         }
 
         val shadowRoot = element.shadowRoot
-        if (shadowRoot != null && capabilities.shadowDom) {
+        if (shadowRoot != null && capabilities.isEnabled(WebViewCapabilities.FEATURE_SHADOW_DOM, true)) {
             for (srChild in shadowRoot.childNodes) {
                 appendVisualNode(srChild, alienNode, shadowRoot.scopeId, shadowRoot)
             }
@@ -1165,7 +1427,7 @@ class WebAlienDocumentEngine(
             }
         }
 
-        if (tag != "input" && tag != "textarea" && tag != "select") {
+        if (tag !in CONTROL_FORM_TAGS) {
             buildSyntheticPseudoElementNode(element, "after")?.let { alienNode.addChild(it) }
         }
         return alienNode
@@ -1175,12 +1437,12 @@ class WebAlienDocumentEngine(
         hostElement: WebDomElement,
         pseudoName: String
     ): AlienWidgetNode? {
-        val pseudoStyle = cssResolver.resolveElementStyle(
+        val pseudoStyle = cssResolver.resolvePseudoElementStyleIfMatched(
             hostElement,
             session.viewportWidth,
             session.viewportHeight,
             pseudoElement = pseudoName
-        )
+        ) ?: return null
         val contentVal = pseudoStyle.mergedStyle.content
         val rawExtraContent = pseudoStyle.resolvedExtraProperties["content"]?.trim()
         if (contentVal == null && rawExtraContent == null) return null
@@ -1197,11 +1459,13 @@ class WebAlienDocumentEngine(
             is CssContentValue.Text -> contentVal.text
             is CssContentValue.Attr -> hostElement.getAttribute(contentVal.attributeName).orEmpty()
             else -> rawExtraContent?.let { raw ->
-                val s = raw.trim()
-                if (s.length >= 2 && ((s.first() == '"' && s.last() == '"') || (s.first() == '\'' && s.last() == '\''))) {
-                    s.substring(1, s.length - 1)
-                } else {
-                    s
+                val (parsed, _) = WebCssStylesheetCompiler.parseCssContentExpression(raw) { attrName ->
+                    hostElement.getAttribute(attrName).orEmpty()
+                }
+                when (parsed) {
+                    is CssContentValue.Text -> parsed.text
+                    is CssContentValue.Attr -> hostElement.getAttribute(parsed.attributeName).orEmpty()
+                    else -> ""
                 }
             }.orEmpty()
         }
@@ -1216,16 +1480,25 @@ class WebAlienDocumentEngine(
         }
         pseudoNode.clearChildren()
         pseudoNode.visible = true
-        pseudoNode.authorComputedStyle = if (pseudoStyle.mergedStyle.isEmpty()) null else pseudoStyle.computedStyle
+        pseudoNode.suppressVisualPaintForZeroClip = isZeroAreaClip(pseudoStyle)
+        pseudoNode.maskImageBuffer = resolveMaskImageBuffer(pseudoStyle.resolvedExtraProperties)
+        pseudoNode.authorComputedStyle = if (pseudoStyle.mergedStyle.isEmpty()) {
+            pseudoNode.extraBackgroundGradients = emptyList()
+            null
+        } else {
+            applyBackgroundGradientsToNode(pseudoNode, pseudoStyle.computedStyle)
+        }
         pseudoNode.customMeasure = { availW, _, _ ->
             val vStyle = pseudoNode.resolveVisualStyle()
             if (renderedText.isNotEmpty()) {
                 val fontPx = vStyle.fontSizePx.coerceAtLeast(8f)
                 val ctx = session.canvas2D.getContext()
-                ctx.fontSizePx = fontPx
-                ctx.fontFamily = vStyle.fontFamily
-                ctx.fontWeight = vStyle.fontWeight
-                val measuredW = ctx.measureTextWidth(renderedText).roundToInt().coerceAtLeast(1)
+                ctx.save()
+                ctx.setFont(vStyle.fontFamily, fontPx, vStyle.fontWeight, vStyle.italic)
+                ctx.letterSpacingPx = vStyle.letterSpacingPx
+                ctx.wordSpacingPx = vStyle.wordSpacingPx
+                val measuredW = ceil(ctx.measureTextWidth(renderedText)).toInt().coerceAtLeast(1)
+                ctx.restore()
                 val finalW = if (availW > 0) min(measuredW, availW) else measuredW
                 val lineH = (fontPx * 1.35f).roundToInt().coerceAtLeast(14)
                 Size(finalW + vStyle.padding.left + vStyle.padding.right, lineH + vStyle.padding.top + vStyle.padding.bottom)
@@ -1256,6 +1529,7 @@ class WebAlienDocumentEngine(
         shadowScopeId: String?,
         activeShadowRoot: WebDomShadowRoot?
     ) {
+        if (isHiddenByClosedDetails(node)) return
         when (node) {
             is WebDomElement -> {
                 if (node.lowerTagName == "slot" && activeShadowRoot != null) {
@@ -1265,7 +1539,36 @@ class WebAlienDocumentEngine(
                     }
                     return
                 }
-                val childAlien = syncElementSubtree(node, shadowScopeId, activeShadowRoot)
+                if (isNonVisualElement(node)) return
+                val resolvedStyle = cssResolver.resolveElementStyle(node, session.viewportWidth, session.viewportHeight)
+                val tag = node.lowerTagName
+                val isDisplayContents = node !== document.documentElement &&
+                    tag !in REPLACED_CONTENT_TAGS &&
+                    (resolvedStyle.mergedStyle.display == CssDisplay.CONTENTS ||
+                        resolvedStyle.resolvedExtraProperties["display"] == "contents")
+                if (isDisplayContents) {
+                    node.alienNode?.let { alienToDom.remove(it) }
+                    node.alienNode = null
+                    if (node.hasAttribute("hidden")) return
+                    if (tag !in CONTROL_FORM_TAGS) {
+                        buildSyntheticPseudoElementNode(node, "before")?.let { parentAlien.addChild(it) }
+                    }
+                    val shadowRoot = node.shadowRoot
+                    if (shadowRoot != null && capabilities.isEnabled(WebViewCapabilities.FEATURE_SHADOW_DOM, true)) {
+                        for (srChild in shadowRoot.childNodes) {
+                            appendVisualNode(srChild, parentAlien, shadowRoot.scopeId, shadowRoot)
+                        }
+                    } else {
+                        for (child in node.childNodes) {
+                            appendVisualNode(child, parentAlien, shadowScopeId, activeShadowRoot)
+                        }
+                    }
+                    if (tag !in CONTROL_FORM_TAGS) {
+                        buildSyntheticPseudoElementNode(node, "after")?.let { parentAlien.addChild(it) }
+                    }
+                    return
+                }
+                val childAlien = syncElementSubtree(node, shadowScopeId, activeShadowRoot, resolvedStyle)
                 if (childAlien != null) {
                     parentAlien.addChild(childAlien)
                 }
@@ -1280,6 +1583,20 @@ class WebAlienDocumentEngine(
                     parentEl?.lowerTagName == "pre"
                 val normalized = if (preserveWhitespace) txt else txt.replace(WHITESPACE_REGEX, " ")
                 if (normalized.isBlank() && parentWhiteSpace != CssWhiteSpace.PRE) {
+                    if (!preserveWhitespace && normalized.isNotEmpty()) {
+                        val prevChild = parentAlien.children.lastOrNull()
+                        if (prevChild != null) {
+                            val prevDisp = prevChild.resolveVisualStyle().display
+                            if (prevChild.tagName == "#text" ||
+                                prevDisp == "inline" ||
+                                prevDisp == "inline-block" ||
+                                prevDisp == "inline-flex" ||
+                                prevDisp == "inline-grid"
+                            ) {
+                                prevChild.attributes["data-trailing-space"] = "true"
+                            }
+                        }
+                    }
                     return
                 }
                 val textNode = (node.alienNode ?: AlienWidgetNode(
@@ -1287,36 +1604,181 @@ class WebAlienDocumentEngine(
                     tagName = "#text",
                     session = session
                 ).also { node.alienNode = it })
+                if (preserveWhitespace) {
+                    textNode.attributes.remove("data-leading-space")
+                    textNode.attributes.remove("data-trailing-space")
+                } else {
+                    if (normalized.startsWith(' ')) {
+                        textNode.attributes["data-leading-space"] = "true"
+                    } else {
+                        textNode.attributes.remove("data-leading-space")
+                    }
+                    if (normalized.endsWith(' ')) {
+                        textNode.attributes["data-trailing-space"] = "true"
+                    } else {
+                        textNode.attributes.remove("data-trailing-space")
+                    }
+                }
+                textNode.authorComputedStyle = if (parentEl != null && parentEl.alienNode == null) {
+                    parentEl.cachedResolvedElementStyle?.computedStyle?.let { cs ->
+                        ComputedStyle(
+                            textColor = cs.textColor,
+                            fontSize = cs.fontSize,
+                            fontFamily = cs.fontFamily,
+                            fontWeight = cs.fontWeight,
+                            fontWeightNumeric = cs.fontWeightNumeric,
+                            fontStyle = cs.fontStyle,
+                            lineHeight = cs.lineHeight,
+                            letterSpacing = cs.letterSpacing,
+                            textAlign = cs.textAlign,
+                            textDecoration = cs.textDecoration,
+                            textTransform = cs.textTransform,
+                            whiteSpace = cs.whiteSpace,
+                            wordBreak = cs.wordBreak,
+                            textShadow = cs.textShadow
+                        )
+                    }
+                } else {
+                    null
+                }
+                val displayText = if (preserveWhitespace) txt else normalized.trim()
+                if (textNode.inlineFlowText != displayText || textNode.inlineFlowPreserveWhitespace != preserveWhitespace) {
+                    textNode.inlineLineFragments = null
+                }
+                textNode.inlineFlowText = displayText
+                textNode.inlineFlowPreserveWhitespace = preserveWhitespace
                 textNode.customMeasure = { availW, _, _ ->
                     val pStyle = parentEl?.alienNode?.resolveVisualStyle() ?: textNode.resolveVisualStyle()
                     val fontPx = pStyle.fontSizePx.coerceAtLeast(8f)
                     val ctx = session.canvas2D.getContext()
-                    ctx.fontSizePx = fontPx
-                    ctx.fontFamily = pStyle.fontFamily
-                    ctx.fontWeight = pStyle.fontWeight
-                    val measuredW = ctx.measureTextWidth(normalized.trim()).roundToInt().coerceAtLeast(1)
-                    val nowrap = parentWhiteSpace == CssWhiteSpace.NOWRAP
-                    val lines = if (!nowrap && availW > 0 && measuredW > availW) {
-                        ((measuredW + availW - 1) / availW).coerceAtLeast(1)
-                    } else if (preserveWhitespace) {
-                        normalized.count { it == '\n' } + 1
+                    ctx.save()
+                    ctx.setFont(pStyle.fontFamily, fontPx, pStyle.fontWeight, pStyle.italic)
+                    ctx.letterSpacingPx = pStyle.letterSpacingPx
+                    ctx.wordSpacingPx = pStyle.wordSpacingPx
+                    val measuredW = ceil(ctx.measureTextWidth(displayText)).toInt().coerceAtLeast(1)
+                    val nowrap = parentWhiteSpace == CssWhiteSpace.NOWRAP ||
+                        parentWhiteSpace == CssWhiteSpace.PRE
+                    val fm = PlatformFontEngine.fontMetrics(
+                        pStyle.fontFamily,
+                        fontPx,
+                        pStyle.fontWeight,
+                        if (pStyle.italic) ImageBufferFontStyle.ITALIC else ImageBufferFontStyle.NORMAL
+                    )
+                    val lineH = (pStyle.lineHeightPx ?: max(fm.lineHeight, fontPx * 1.25f)).roundToInt()
+                        .coerceAtLeast(ceil(fontPx).toInt().coerceAtLeast(1))
+                    if (availW <= 0) {
+                        val lineCount = if (preserveWhitespace && '\n' in displayText) {
+                            displayText.count { it == '\n' } + 1
+                        } else {
+                            1
+                        }
+                        val intrinsicW = if (preserveWhitespace && '\n' in displayText) {
+                            displayText.split('\n').maxOfOrNull { line ->
+                                ceil(ctx.measureTextWidth(line)).toInt()
+                            }?.coerceAtLeast(1) ?: 1
+                        } else {
+                            measuredW
+                        }
+                        ctx.restore()
+                        Size(intrinsicW, lineCount * lineH)
+                    } else if (nowrap || (!preserveWhitespace && measuredW <= availW)) {
+                        val lineCount = if (preserveWhitespace && '\n' in displayText) {
+                            displayText.count { it == '\n' } + 1
+                        } else {
+                            1
+                        }
+                        val singleW = if (preserveWhitespace && '\n' in displayText) {
+                            displayText.split('\n').maxOfOrNull { line ->
+                                ceil(ctx.measureTextWidth(line)).toInt()
+                            }?.coerceAtLeast(1) ?: 1
+                        } else {
+                            measuredW
+                        }
+                        ctx.restore()
+                        Size(if (nowrap) singleW else min(singleW, availW), lineCount * lineH)
                     } else {
-                        1
+                        val breakWords = pStyle.wordBreak == CssWordBreak.BREAK_ALL ||
+                            pStyle.wordBreak == CssWordBreak.BREAK_WORD
+                        val maxWidthF = availW.toFloat()
+                        var lineCount = 0
+                        var maxWrappedW = 0
+                        for (para in displayText.split('\n')) {
+                            if (preserveWhitespace) {
+                                val pw = ceil(ctx.measureTextWidth(para)).toInt()
+                                if (para.isEmpty() || pw <= availW) {
+                                    lineCount++
+                                    maxWrappedW = max(maxWrappedW, pw)
+                                    continue
+                                }
+                            }
+                            val words = para.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+                            if (words.isEmpty()) {
+                                lineCount++
+                                continue
+                            }
+                            var current = ""
+                            for (word in words) {
+                                val candidate = if (current.isEmpty()) word else "$current $word"
+                                if (ctx.measureTextWidth(candidate) <= maxWidthF + 0.5f) {
+                                    current = candidate
+                                } else {
+                                    if (current.isNotEmpty()) {
+                                        lineCount++
+                                        maxWrappedW = max(maxWrappedW, ceil(ctx.measureTextWidth(current)).toInt())
+                                        current = ""
+                                    }
+                                    if (breakWords && ctx.measureTextWidth(word) > maxWidthF) {
+                                        var chunk = ""
+                                        for (ch in word) {
+                                            val nextChunk = chunk + ch
+                                            if (chunk.isNotEmpty() && ctx.measureTextWidth(nextChunk) > maxWidthF) {
+                                                lineCount++
+                                                maxWrappedW = max(maxWrappedW, ceil(ctx.measureTextWidth(chunk)).toInt())
+                                                chunk = ch.toString()
+                                            } else {
+                                                chunk = nextChunk
+                                            }
+                                        }
+                                        current = chunk
+                                    } else {
+                                        current = word
+                                    }
+                                }
+                            }
+                            if (current.isNotEmpty()) {
+                                lineCount++
+                                maxWrappedW = max(maxWrappedW, ceil(ctx.measureTextWidth(current)).toInt())
+                            }
+                        }
+                        ctx.restore()
+                        val safeLines = lineCount.coerceAtLeast(1)
+                        Size(min(maxWrappedW.coerceAtLeast(1), availW), safeLines * lineH)
                     }
-                    val finalW = if (!nowrap && availW > 0) min(measuredW, availW) else measuredW
-                    val lineH = (fontPx * 1.35f).roundToInt().coerceAtLeast(14)
-                    Size(finalW, lines * lineH)
                 }
                 textNode.customPaint = { ctx, bounds, _ ->
                     val pStyle = parentEl?.alienNode?.resolveVisualStyle() ?: textNode.resolveVisualStyle()
-                    AlienBootstrapPainter.paintText(
-                        ctx = ctx,
-                        text = if (preserveWhitespace) txt else normalized.trim(),
-                        contentBounds = bounds,
-                        style = pStyle,
-                        verticalCenter = false,
-                        maxLines = null
-                    )
+                    val frags = textNode.inlineLineFragments
+                    if (!frags.isNullOrEmpty()) {
+                        for (frag in frags) {
+                            AlienBootstrapPainter.paintText(
+                                ctx = ctx,
+                                text = frag.text,
+                                contentBounds = frag.rect,
+                                style = pStyle,
+                                verticalCenter = false,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        AlienBootstrapPainter.paintText(
+                            ctx = ctx,
+                            text = displayText,
+                            contentBounds = bounds,
+                            style = pStyle,
+                            verticalCenter = false,
+                            maxLines = null
+                        )
+                    }
                 }
                 parentAlien.addChild(textNode)
             }
@@ -1329,33 +1791,6 @@ class WebAlienDocumentEngine(
         resolvedStyle: WebResolvedElementStyle
     ): AlienWidgetNode {
         val tag = element.lowerTagName
-        if (tag == "svg" && capabilities.svg) {
-            val markup = prepareStyledSvgMarkup(element)
-            val prevMarkup = loadedSvgMarkupByElement[element]
-            val existing = domToAlienImpl[element] as? SvgAlienImpl
-            if (existing != null && prevMarkup == markup) {
-                return existing.node
-            }
-            val svgNode = try {
-                val svgComp = Svg.fromXml(markup)
-                val impl = existing ?: ((AlienExtension.createExtensionNativeImpl(svgComp, session, hostFactory) as? SvgAlienImpl)
-                    ?: SvgAlienImpl(svgComponent = svgComp, session = session))
-                impl.syncSvgScene(svgComp)
-                element.backingSvg = svgComp
-                domToAlienImpl[element] = impl
-                loadedSvgMarkupByElement[element] = markup
-                bindAlienNodeToElement(element, impl.node)
-                impl.node
-            } catch (t: Throwable) {
-                onDiagnosticMessage?.invoke("warn", "Ignoring malformed inline <svg>: ${t.message}")
-                loadedSvgMarkupByElement[element] = markup
-                null
-            }
-            if (svgNode != null) {
-                return svgNode
-            }
-        }
-
         if (tag == "img") {
             val existing = domToAlienImpl[element] as? ImageAlienImpl
             val impl = existing ?: ImageAlienImpl(session = session).also {
@@ -1370,21 +1805,10 @@ class WebAlienDocumentEngine(
         if (tag == "canvas") {
             val w = (element.getAttribute("width")?.toIntOrNull() ?: 300).coerceAtLeast(1)
             val h = (element.getAttribute("height")?.toIntOrNull() ?: 150).coerceAtLeast(1)
-            val impl2d = domToAlienImpl[element] as? Canvas2DAlienImpl
-            val impl3d = domToAlienImpl[element] as? Canvas3DAlienImpl
-            if (impl2d != null) {
-                if (impl2d.getSurfaceWidth() != w || impl2d.getSurfaceHeight() != h) {
-                    impl2d.getRenderingContext().resizeSurface(w, h)
+            for (plugin in WebViewFeaturePluginRegistry.all()) {
+                plugin.resizeCanvasBackingIfNeeded(element, w, h, this)?.let { pluginCanvasNode ->
+                    return pluginCanvasNode
                 }
-                impl2d.node.preferredSize = Size(w, h)
-                return impl2d.node
-            }
-            if (impl3d != null) {
-                if (impl3d.getSurfaceWidth() != w || impl3d.getSurfaceHeight() != h) {
-                    impl3d.resizeSurface(w, h)
-                }
-                impl3d.node.preferredSize = Size(w, h)
-                return impl3d.node
             }
             // Do NOT eagerly lock <canvas> to 2d before JS calls getContext('2d' | 'webgl' | 'webgl2').
             val placeholder = element.alienNode ?: AlienWidgetNode(
@@ -1396,23 +1820,27 @@ class WebAlienDocumentEngine(
             return placeholder
         }
 
-        if ((tag == "video" || tag == "audio") && capabilities.media) {
-            val impl = ensureVideoPlayerImpl(element)
-            val key = element.getAttribute("src").orEmpty() + "|" + element.children.filter { it.lowerTagName == "source" }.joinToString(",") { it.getAttribute("src").orEmpty() }
-            if (loadedMediaSrcByElement[element] != key && key.isNotEmpty() && key != "|") {
-                loadedMediaSrcByElement[element] = key
-                loadMediaElementSource(element)
+        if (tag == "iframe") {
+            val node = element.alienNode ?: AlienWidgetNode(
+                componentClassPrefix = "web-iframe",
+                tagName = "iframe",
+                session = session
+            ).also { bindAlienNodeToElement(element, it) }
+            configureIframePaintAndMeasure(element, node)
+            return node
+        }
+
+        WebFormControlPainter.tryCreateOrUpdateAlienNode(element, this, resolvedStyle)?.let { formNode ->
+            return formNode
+        }
+        WebMathMlLayoutBridge.tryCreateOrUpdateAlienNode(element, this, resolvedStyle)?.let { mathNode ->
+            return mathNode
+        }
+
+        for (plugin in WebViewFeaturePluginRegistry.all()) {
+            plugin.createAlienNodeForElement(element, this, resolvedStyle)?.let { pluginNode ->
+                return pluginNode
             }
-            if (tag == "audio" && !element.hasAttribute("controls")) {
-                impl.node.preferredSize = Size(0, 0)
-            } else {
-                val wAttr = element.getAttribute("width")?.toIntOrNull()
-                val hAttr = element.getAttribute("height")?.toIntOrNull()
-                if (wAttr != null || hAttr != null) {
-                    impl.node.preferredSize = Size(wAttr ?: 300, hAttr ?: 150)
-                }
-            }
-            return impl.node
         }
 
         val node = element.alienNode ?: AlienWidgetNode(
@@ -1424,140 +1852,83 @@ class WebAlienDocumentEngine(
             configureControlPaintAndMeasureIfNeeded(element, it)
         }
         @Suppress("UNUSED_VARIABLE")
-        val unused = resolvedStyle to shadowScopeId
+        val unused = shadowScopeId
         return node
     }
 
-    private fun prepareStyledSvgMarkup(svgEl: WebDomElement): String {
-        val localDefinedIds = HashSet<String>()
-        val referencedExternalIds = LinkedHashSet<String>()
-        fun collectIdsAndUseRefs(el: WebDomElement) {
-            el.id.takeIf { it.isNotEmpty() }?.let { localDefinedIds.add(it) }
-            if (el.lowerTagName == "use") {
-                val rawHref = (el.getAttribute("href") ?: el.getAttribute("xlink:href"))?.trim().orEmpty()
-                if (rawHref.startsWith("#")) {
-                    referencedExternalIds.add(rawHref.substring(1))
+    private fun parseHtmlPixelAttribute(raw: String?): Int? {
+        val trimmed = raw?.trim()?.lowercase() ?: return null
+        if (trimmed.isEmpty() || trimmed.endsWith("%")) return null
+        val numStr = if (trimmed.endsWith("px")) trimmed.dropLast(2).trim() else trimmed
+        return numStr.toIntOrNull()?.takeIf { it >= 0 }
+            ?: numStr.toFloatOrNull()?.roundToInt()?.takeIf { it >= 0 }
+    }
+
+    private fun configureIframePaintAndMeasure(element: WebDomElement, node: AlienWidgetNode) {
+        val wAttr = parseHtmlPixelAttribute(element.getAttribute("width"))
+        val hAttr = parseHtmlPixelAttribute(element.getAttribute("height"))
+        node.intrinsicWidth = wAttr?.toFloat() ?: 300f
+        node.intrinsicHeight = hAttr?.toFloat() ?: 150f
+        node.customMeasure = null
+        node.customPaint = { ctx, bounds, style ->
+            val insetL = style.padding.left + style.borderLeftWidthPx.roundToInt()
+            val insetT = style.padding.top + style.borderTopWidthPx.roundToInt()
+            val insetR = style.padding.right + style.borderRightWidthPx.roundToInt()
+            val insetB = style.padding.bottom + style.borderBottomWidthPx.roundToInt()
+            val innerX = bounds.x + insetL
+            val innerY = bounds.y + insetT
+            val innerW = (bounds.width - insetL - insetR).coerceAtLeast(1)
+            val innerH = (bounds.height - insetT - insetB).coerceAtLeast(1)
+            val sub = iframeSubEngines[element]
+            if (sub != null && iframePaintDepth < 8) {
+                iframePaintDepth++
+                try {
+                    if (sub.session.viewportWidth != innerW || sub.session.viewportHeight != innerH) {
+                        sub.resizeViewport(innerW, innerH)
+                    }
+                    sub.ensureLayoutSynced()
+                    sub.renderAndConsumeDirtyTiles(fullFrame = (sub.frameSequence == 0L))
+                    ctx.save()
+                    ctx.beginPath()
+                    ctx.rect(innerX.toFloat(), innerY.toFloat(), innerW.toFloat(), innerH.toFloat())
+                    ctx.clip()
+                    ctx.drawImage(
+                        sub.session.offscreenBuffer,
+                        innerX.toFloat(),
+                        innerY.toFloat(),
+                        innerW.toFloat(),
+                        innerH.toFloat()
+                    )
+                    ctx.restore()
+                } finally {
+                    iframePaintDepth--
                 }
             }
-            for (c in el.children) collectIdsAndUseRefs(c)
         }
-        collectIdsAndUseRefs(svgEl)
-        referencedExternalIds.removeAll(localDefinedIds)
-
-        fun escapeAttr(v: String): String =
-            v.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-
-        fun buildInjectedStyleMap(el: WebDomElement, parentColorCss: String): Pair<String, String> {
-            val resolved = cssResolver.resolveElementStyle(el, session.viewportWidth, session.viewportHeight)
-            val effectiveColor = resolved.mergedStyle.color?.toCssRgbaString() ?: parentColorCss
-            val extra = resolved.resolvedExtraProperties
-            val styleAdditions = LinkedHashMap<String, String>()
-            for (svgProp in listOf("fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill-opacity", "stroke-opacity")) {
-                extra[svgProp]?.takeIf { it.isNotBlank() }?.let { rawV ->
-                    styleAdditions[svgProp] = rawV.replace(Regex("currentcolor", RegexOption.IGNORE_CASE), effectiveColor)
-                }
-            }
-            resolved.mergedStyle.opacity?.let { op ->
-                styleAdditions["opacity"] = op.toString()
-            }
-            if (resolved.mergedStyle.display == CssDisplay.NONE || extra["display"] == "none") {
-                styleAdditions["display"] = "none"
-            }
-            resolved.mergedStyle.fontSize?.let {
-                styleAdditions["font-size"] = "${resolved.fontSizePx}px"
-            }
-            val existingInline = el.getAttribute("style")?.trim().orEmpty()
-            val mergedStyleStr = buildString {
-                for ((k, v) in styleAdditions) {
-                    append(k).append(':').append(v).append(';')
-                }
-                if (existingInline.isNotEmpty()) {
-                    append(existingInline.replace(Regex("currentcolor", RegexOption.IGNORE_CASE), effectiveColor))
-                }
-            }
-            return effectiveColor to mergedStyleStr
-        }
-
-        fun serializeSvgNode(node: WebDomNode, parentColorCss: String, rewriteSymbolToGroup: Boolean = false): String {
-            if (node is WebDomText) {
-                return node.data.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            }
-            if (node !is WebDomElement) return ""
-            val rawTag = node.tagName
-            val isSym = rawTag.equals("symbol", ignoreCase = true)
-            val outTag = if (rewriteSymbolToGroup && isSym) "g" else rawTag
-            val (effectiveColor, injectedStyle) = buildInjectedStyleMap(node, parentColorCss)
-
-            val sb = StringBuilder()
-            sb.append('<').append(outTag)
-            for ((k, v) in node.attributesMap) {
-                if (k.equals("style", ignoreCase = true)) continue
-                if (rewriteSymbolToGroup && isSym && (k.equals("viewBox", ignoreCase = true))) continue
-                val cleanVal = if (k.equals("fill", ignoreCase = true) || k.equals("stroke", ignoreCase = true)) {
-                    v.replace(Regex("currentcolor", RegexOption.IGNORE_CASE), effectiveColor)
-                } else {
-                    v
-                }
-                sb.append(' ').append(k).append("=\"").append(escapeAttr(cleanVal)).append('"')
-            }
-            if (injectedStyle.isNotEmpty()) {
-                sb.append(" style=\"").append(escapeAttr(injectedStyle)).append('"')
-            }
-            sb.append('>')
-
-            // If root <svg> references external cross-SVG <use href="#id"> symbols, inject them inside <defs>
-            if (node === svgEl && referencedExternalIds.isNotEmpty()) {
-                sb.append("<defs>")
-                for (refId in referencedExternalIds) {
-                    val targetDef = document.getElementById(refId) ?: continue
-                    sb.append(serializeSvgNode(targetDef, effectiveColor, rewriteSymbolToGroup = true))
-                }
-                sb.append("</defs>")
-            }
-
-            // Rewrite <symbol> inside <svg>'s own <defs> too so SvgDocumentParser parses it as SvgGroup
-            val childRewriteSym = rewriteSymbolToGroup || rawTag.equals("defs", ignoreCase = true)
-            for (c in node.childNodes) {
-                sb.append(serializeSvgNode(c, effectiveColor, childRewriteSym))
-            }
-            sb.append("</").append(outTag).append('>')
-            return sb.toString()
-        }
-
-        val rootColor = cssResolver.resolveElementStyle(svgEl, session.viewportWidth, session.viewportHeight)
-            .mergedStyle.color?.toCssRgbaString() ?: "rgb(0, 0, 0)"
-        return serializeSvgNode(svgEl, rootColor)
     }
 
     private fun configureControlPaintAndMeasureIfNeeded(element: WebDomElement, node: AlienWidgetNode) {
         val tag = element.lowerTagName
         if (tag == "input" || tag == "button" || tag == "textarea" || tag == "select") {
-            node.customMeasure = { _, _, style ->
-                val isCheckRadio = tag == "input" && (element.inputType == "checkbox" || element.inputType == "radio")
-                if (tag == "button" && element.childNodes.isNotEmpty()) {
-                    // Measure from children when button has child content to avoid overriding flex/inline text layout
-                    val fallbackText = element.textContent
-                    val padX = style.padding.left + style.padding.right + 12
-                    val padY = style.padding.top + style.padding.bottom + 8
-                    val estW = max(36, (fallbackText.length * style.fontSizePx * 0.55f).roundToInt() + padX)
-                    val estH = max(24, (style.fontSizePx * 1.4f).roundToInt() + padY)
-                    Size(estW, estH)
-                } else if (isCheckRadio) {
-                    Size(16, 16)
-                } else {
-                    val textLabel = when (tag) {
-                        "button" -> element.textContent
-                        "input" -> element.value.ifEmpty { element.getAttribute("placeholder").orEmpty() }
-                        "textarea" -> element.value.ifEmpty { element.getAttribute("placeholder").orEmpty() }
-                        "select" -> (element.collectOptions().firstOrNull { it.checked }
-                            ?: element.collectOptions().firstOrNull())?.textContent.orEmpty()
-                        else -> ""
+            if (tag == "input" || tag == "textarea" || tag == "select") {
+                node.customMeasure = { _, _, style ->
+                    val isCheckRadio = tag == "input" && (element.inputType == "checkbox" || element.inputType == "radio")
+                    if (isCheckRadio) {
+                        Size(16, 16)
+                    } else {
+                        val textLabel = when (tag) {
+                            "input" -> element.value.ifEmpty { element.getAttribute("placeholder").orEmpty() }
+                            "textarea" -> element.value.ifEmpty { element.getAttribute("placeholder").orEmpty() }
+                            "select" -> (element.collectOptions().firstOrNull { it.checked }
+                                ?: element.collectOptions().firstOrNull())?.textContent.orEmpty()
+                            else -> ""
+                        }
+                        val padX = style.padding.left + style.padding.right + (if (tag == "select") 24 else 12)
+                        val padY = style.padding.top + style.padding.bottom + 8
+                        val estW = max(60, (textLabel.length * style.fontSizePx * 0.55f).roundToInt() + padX)
+                        val estH = max(if (tag == "textarea") 48 else 24, (style.fontSizePx * 1.4f).roundToInt() + padY)
+                        Size(estW, estH)
                     }
-                    val padX = style.padding.left + style.padding.right + (if (tag == "select") 24 else 12)
-                    val padY = style.padding.top + style.padding.bottom + 8
-                    val estW = max(60, (textLabel.length * style.fontSizePx * 0.55f).roundToInt() + padX)
-                    val estH = max(if (tag == "textarea") 48 else 24, (style.fontSizePx * 1.4f).roundToInt() + padY)
-                    Size(estW, estH)
                 }
             }
             node.customPaint = { ctx, bounds, style ->
@@ -1566,33 +1937,91 @@ class WebAlienDocumentEngine(
                 val appearanceRaw = (extra["appearance"] ?: extra["-webkit-appearance"])?.trim()?.lowercase()
                 val appearanceNone = appearanceRaw == "none"
 
-                val authorHasBorder = (resolved?.authorStyle?.borderWidth != null ||
-                    resolved?.authorStyle?.borderTopWidth != null ||
-                    resolved?.inlineStyle?.borderWidth != null ||
-                    resolved?.inlineStyle?.borderTopWidth != null)
-                val authorHasBg = (resolved?.authorStyle?.backgroundColor != null ||
-                    resolved?.authorStyle?.backgroundImage != null ||
-                    resolved?.inlineStyle?.backgroundColor != null ||
-                    resolved?.inlineStyle?.backgroundImage != null)
+                val authorHasBorder = resolved != null && (
+                    resolved.authorStyle.borderWidth != null ||
+                        resolved.authorStyle.borderTopWidth != null ||
+                        resolved.authorStyle.borderRightWidth != null ||
+                        resolved.authorStyle.borderBottomWidth != null ||
+                        resolved.authorStyle.borderLeftWidth != null ||
+                        resolved.authorStyle.borderStyle != null ||
+                        resolved.authorStyle.borderTopStyle != null ||
+                        resolved.authorStyle.borderRightStyle != null ||
+                        resolved.authorStyle.borderBottomStyle != null ||
+                        resolved.authorStyle.borderLeftStyle != null ||
+                        resolved.inlineStyle.borderWidth != null ||
+                        resolved.inlineStyle.borderTopWidth != null ||
+                        resolved.inlineStyle.borderRightWidth != null ||
+                        resolved.inlineStyle.borderBottomWidth != null ||
+                        resolved.inlineStyle.borderLeftWidth != null ||
+                        resolved.inlineStyle.borderStyle != null ||
+                        resolved.inlineStyle.borderTopStyle != null ||
+                        resolved.inlineStyle.borderRightStyle != null ||
+                        resolved.inlineStyle.borderBottomStyle != null ||
+                        resolved.inlineStyle.borderLeftStyle != null ||
+                        BORDER_EXTRA_KEYS.any { it in extra }
+                    )
+                val authorHasBg = resolved != null && (
+                    resolved.authorStyle.backgroundColor != null ||
+                        resolved.authorStyle.backgroundImage != null ||
+                        resolved.inlineStyle.backgroundColor != null ||
+                        resolved.inlineStyle.backgroundImage != null ||
+                        "background" in extra ||
+                        "background-color" in extra ||
+                        "background-image" in extra
+                    )
 
                 val isCheckRadio = tag == "input" && (element.inputType == "checkbox" || element.inputType == "radio")
 
                 // Draw subtle UA control frame ONLY when appearance != none and author hasn't styled border/background
                 if (!appearanceNone && !isCheckRadio && bounds.width > 1 && bounds.height > 1) {
+                    val radii = AlienBootstrapPainter.resolveCornerRadii(
+                        bounds.width.toFloat(),
+                        bounds.height.toFloat(),
+                        style
+                    )
+                    val hasRadius = radii.any { it > 0.5f }
                     if (!authorHasBg) {
                         val defaultFill = if (tag == "button") RgbaColor(239, 239, 239, 255) else RgbaColor.WHITE
                         ctx.setFillColor(defaultFill)
-                        ctx.fillRect(bounds.x.toFloat(), bounds.y.toFloat(), bounds.width.toFloat(), bounds.height.toFloat())
+                        if (hasRadius) {
+                            AlienBootstrapPainter.fillCornerRoundedRect(
+                                ctx,
+                                bounds.x.toFloat(),
+                                bounds.y.toFloat(),
+                                bounds.width.toFloat(),
+                                bounds.height.toFloat(),
+                                radii[0],
+                                radii[1],
+                                radii[2],
+                                radii[3]
+                            )
+                        } else {
+                            ctx.fillRect(bounds.x.toFloat(), bounds.y.toFloat(), bounds.width.toFloat(), bounds.height.toFloat())
+                        }
                     }
                     if (!authorHasBorder) {
                         ctx.setStrokeColor(if (element.isFocusedState) RgbaColor(0, 102, 204, 255) else RgbaColor(118, 118, 118, 255))
                         ctx.lineWidth = 1f
-                        ctx.strokeRect(
-                            bounds.x + 0.5f,
-                            bounds.y + 0.5f,
-                            (bounds.width - 1).coerceAtLeast(1).toFloat(),
-                            (bounds.height - 1).coerceAtLeast(1).toFloat()
-                        )
+                        if (hasRadius) {
+                            AlienBootstrapPainter.strokeCornerRoundedRect(
+                                ctx,
+                                bounds.x + 0.5f,
+                                bounds.y + 0.5f,
+                                (bounds.width - 1).coerceAtLeast(1).toFloat(),
+                                (bounds.height - 1).coerceAtLeast(1).toFloat(),
+                                radii[0],
+                                radii[1],
+                                radii[2],
+                                radii[3]
+                            )
+                        } else {
+                            ctx.strokeRect(
+                                bounds.x + 0.5f,
+                                bounds.y + 0.5f,
+                                (bounds.width - 1).coerceAtLeast(1).toFloat(),
+                                (bounds.height - 1).coerceAtLeast(1).toFloat()
+                            )
+                        }
                     }
                 }
 
@@ -1707,7 +2136,7 @@ class WebAlienDocumentEngine(
         }
     }
 
-    private fun bindAlienNodeToElement(element: WebDomElement, node: AlienWidgetNode) {
+    fun bindAlienNodeToElement(element: WebDomElement, node: AlienWidgetNode) {
         element.alienNode = node
         alienToDom[node] = element
     }
@@ -1736,14 +2165,66 @@ class WebAlienDocumentEngine(
         node.focusedState = element.isFocusedState
         node.textContentForSelector = element.childNodes.any { it is WebDomText && it.data.isNotBlank() }
 
-        val targetComputed = resolvedStyle.computedStyle
-        if (lastSyncedComputedStyle[element] != targetComputed) {
-            lastSyncedComputedStyle[element] = targetComputed
-            node.authorComputedStyle = if (resolvedStyle.mergedStyle.isEmpty()) null else targetComputed
+        val containTokens = resolvedStyle.resolvedExtraProperties["contain"]
+            ?.trim()
+            ?.lowercase()
+            ?.split(WHITESPACE_REGEX)
+            .orEmpty()
+        val hasPaintContainment = "paint" in containTokens || "content" in containTokens || "strict" in containTokens
+
+        val rawComputed = resolvedStyle.computedStyle
+        val targetComputed = when {
+            element === document.documentElement -> rawComputed.copy(
+                overflow = OverflowBehavior.VISIBLE,
+                overflowX = OverflowBehavior.VISIBLE,
+                overflowY = OverflowBehavior.VISIBLE,
+                width = rawComputed.width ?: CssLength.PERCENT_100,
+                minHeight = rawComputed.minHeight ?: CssLength.px(session.viewportHeight.toFloat())
+            )
+            element === document.body -> {
+                val docSt = document.documentElement?.let {
+                    cssResolver.resolveElementStyle(it, session.viewportWidth, session.viewportHeight).mergedStyle
+                }
+                val docHasOverflowX = (docSt?.overflowX ?: docSt?.overflow)?.let { it != OverflowBehavior.VISIBLE } == true
+                val docHasOverflowY = (docSt?.overflowY ?: docSt?.overflow)?.let { it != OverflowBehavior.VISIBLE } == true
+                val docHasOverflow = docHasOverflowX || docHasOverflowY
+                rawComputed.copy(
+                    overflow = if (!docHasOverflow) OverflowBehavior.VISIBLE else rawComputed.overflow,
+                    overflowX = if (!docHasOverflow) OverflowBehavior.VISIBLE else rawComputed.overflowX,
+                    overflowY = if (!docHasOverflow) OverflowBehavior.VISIBLE else rawComputed.overflowY,
+                    width = rawComputed.width ?: CssLength.PERCENT_100,
+                    minHeight = rawComputed.minHeight ?: CssLength.PERCENT_100
+                )
+            }
+            else -> if (hasPaintContainment) {
+                val baseOv = rawComputed.overflow
+                val effX = rawComputed.overflowX ?: baseOv
+                val effY = rawComputed.overflowY ?: baseOv
+                rawComputed.copy(
+                    overflowX = if (effX == null || effX == OverflowBehavior.VISIBLE) OverflowBehavior.CLIP else effX,
+                    overflowY = if (effY == null || effY == OverflowBehavior.VISIBLE) OverflowBehavior.CLIP else effY
+                )
+            } else {
+                rawComputed
+            }
         }
+        val hasAuthorStyle = !resolvedStyle.mergedStyle.isEmpty() ||
+            hasPaintContainment ||
+            element === document.documentElement ||
+            element === document.body
+        val effectiveComputed = applyBackgroundGradientsToNode(node, targetComputed)
+        if (lastSyncedComputedStyle[element] != effectiveComputed) {
+            lastSyncedComputedStyle[element] = effectiveComputed
+            node.authorComputedStyle = if (hasAuthorStyle) effectiveComputed else null
+        }
+        node.maskImageBuffer = resolveMaskImageBuffer(resolvedStyle.resolvedExtraProperties)
+        node.suppressVisualPaintForZeroClip = isZeroAreaClip(resolvedStyle)
         val disp = resolvedStyle.mergedStyle.display
         val extraDisp = resolvedStyle.resolvedExtraProperties["display"]
-        node.visible = disp != CssDisplay.NONE && extraDisp != "none" && !element.hasAttribute("hidden")
+        node.visible = disp != CssDisplay.NONE &&
+            extraDisp != "none" &&
+            !element.hasAttribute("hidden") &&
+            !isHiddenByClosedDetails(element)
         if (node.bounds.width > 0 && node.bounds.height > 0) {
             val sx = element.scrollLeftPx.roundToInt()
             val sy = element.scrollTopPx.roundToInt()
@@ -1762,6 +2243,11 @@ class WebAlienDocumentEngine(
                     node.cachedLayoutY = a.bounds.y.toDouble()
                     node.cachedLayoutWidth = a.bounds.width.toDouble()
                     node.cachedLayoutHeight = a.bounds.height.toDouble()
+                } else {
+                    node.cachedLayoutX = 0.0
+                    node.cachedLayoutY = 0.0
+                    node.cachedLayoutWidth = 0.0
+                    node.cachedLayoutHeight = 0.0
                 }
                 node.shadowRoot?.let { walk(it) }
             }
@@ -1777,19 +2263,28 @@ class WebAlienDocumentEngine(
             styleDirty = true
             domTreeDirty = true
             session.requestLayoutAndRepaint()
+            onDocumentMutated?.invoke()
         }
         doc.elementFromPointProvider = { x, y -> hitTestElement(x, y) }
         doc.elementsFromPointProvider = { x, y -> hitTestElements(x, y) }
     }
 
     fun disposeDocumentResources() {
-        for (impl in domToAlienImpl.values) {
-            when (impl) {
-                is Canvas2DAlienImpl -> impl.dispose()
-                is Canvas3DAlienImpl -> impl.dispose()
-                is SvgAlienImpl -> impl.dispose()
-                is VideoPlayerAlienImpl -> impl.dispose()
-                is ImageAlienImpl -> impl.dispose()
+        for (subEngine in iframeSubEngines.values) {
+            try {
+                subEngine.onDocumentMutated = null
+                subEngine.dispose()
+            } catch (_: Throwable) {
+            }
+        }
+        iframeSubEngines.clear()
+        val plugins = WebViewFeaturePluginRegistry.all()
+        for ((element, impl) in domToAlienImpl) {
+            val handledByPlugin = plugins.any { it.disposeElementBacking(element, impl) }
+            if (!handledByPlugin) {
+                if (impl is ImageAlienImpl) {
+                    impl.dispose()
+                }
             }
         }
         domToAlienImpl.clear()
@@ -1797,14 +2292,229 @@ class WebAlienDocumentEngine(
         lastSyncedComputedStyle.clear()
         loadedStylesheetNodes.clear()
         loadedMediaSrcByElement.clear()
-        loadedSvgMarkupByElement.clear()
+        decodedMaskImageCache.clear()
         beforePseudoNodes.clear()
         afterPseudoNodes.clear()
         lastStylesheetFingerprint = ""
-        for (ae in audioEngines) {
-            ae.disposeAll()
+        for (plugin in plugins) {
+            plugin.onDocumentDisposed(this)
         }
-        audioEngines.clear()
+    }
+
+    private fun applyBackgroundGradientsToNode(
+        node: AlienWidgetNode,
+        computed: ComputedStyle
+    ): ComputedStyle {
+        val bgImg = computed.backgroundImage
+        if (bgImg != null && bgImg.layers.isNotEmpty()) {
+            node.extraBackgroundGradients = bgImg.layers.drop(1).mapNotNull { it.gradient }
+            return computed.copy(backgroundImage = bgImg.layers.first())
+        }
+        node.extraBackgroundGradients = emptyList()
+        return computed
+    }
+
+    private fun resolveMaskImageBuffer(extraProps: Map<String, String>): ImageBuffer? {
+        val rawMask = extraProps["mask-image"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extraProps["-webkit-mask-image"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extraProps["mask"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        if (rawMask.equals("none", ignoreCase = true)) return null
+        val rawUrl = extractFirstCssUrl(rawMask) ?: return null
+        if (rawUrl.isEmpty() || rawUrl.equals("none", ignoreCase = true)) return null
+
+        val docBaseUrl = resolveDocumentBaseUrl()
+        val resolvedUrl = resourceLoader.resolveUrl(rawUrl, docBaseUrl)
+        if (decodedMaskImageCache.containsKey(resolvedUrl)) {
+            return decodedMaskImageCache[resolvedUrl]
+        }
+        val decoded = try {
+            val res = resourceLoader.loadSubresourceSync(resolvedUrl, docBaseUrl)
+            if (!res.ok) {
+                null
+            } else {
+                val bytes = res.bytes
+                val customBuffer = WebViewFeaturePluginRegistry.all().firstNotNullOfOrNull {
+                    it.decodeCustomImageBytes(bytes, res.mimeType, resolvedUrl, this)
+                }
+                if (customBuffer != null) {
+                    customBuffer
+                } else {
+                    val lowerPath = resolvedUrl.substringBefore('?').substringBefore('#').trim().lowercase()
+                    val isSvgResource = res.mimeType.contains("svg", ignoreCase = true) ||
+                        lowerPath.endsWith(".svg") ||
+                        ImageFormat.detectFromHeader(bytes) == ImageFormat.SVG
+                    if (!capabilities.isEnabled(WebViewCapabilities.FEATURE_SVG, true) && isSvgResource) {
+                        null
+                    } else if (ImageFormat.detectFromHeader(bytes) == ImageFormat.UNKNOWN) {
+                        null
+                    } else {
+                        ImageLoader.loadFromBytes(bytes)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            onDiagnosticMessage?.invoke("warn", "Failed to decode CSS mask-image '$resolvedUrl': ${t.message}")
+            null
+        }
+        decodedMaskImageCache[resolvedUrl] = decoded
+        return decoded
+    }
+
+    private fun extractFirstCssUrl(rawValue: String): String? {
+        val idx = rawValue.indexOf("url(", ignoreCase = true)
+        if (idx < 0) return null
+        var i = idx + 4
+        val len = rawValue.length
+        while (i < len && rawValue[i].isWhitespace()) i++
+        if (i >= len) return null
+        val quote = rawValue[i]
+        if (quote == '"' || quote == '\'') {
+            i++
+            val sb = StringBuilder()
+            while (i < len) {
+                val ch = rawValue[i]
+                if (ch == '\\' && i + 1 < len) {
+                    sb.append(rawValue[i + 1])
+                    i += 2
+                    continue
+                }
+                if (ch == quote) break
+                sb.append(ch)
+                i++
+            }
+            return sb.toString().trim()
+        }
+        var paren = 1
+        val start = i
+        while (i < len && paren > 0) {
+            when (rawValue[i]) {
+                '(' -> paren++
+                ')' -> paren--
+            }
+            if (paren > 0) i++
+        }
+        return rawValue.substring(start, i).trim()
+    }
+
+    private fun isZeroAreaClip(resolvedStyle: WebResolvedElementStyle): Boolean {
+        val extra = resolvedStyle.resolvedExtraProperties
+        val rawClip = extra["clip"]?.trim()
+        if (!rawClip.isNullOrEmpty() && !rawClip.equals("auto", ignoreCase = true)) {
+            if (isZeroRectClip(rawClip, resolvedStyle.fontSizePx)) return true
+        }
+        val rawClipPath = (extra["clip-path"] ?: extra["-webkit-clip-path"])?.trim()
+        if (!rawClipPath.isNullOrEmpty() && !rawClipPath.equals("none", ignoreCase = true)) {
+            if (isZeroClipPath(rawClipPath, resolvedStyle)) return true
+        }
+        return false
+    }
+
+    private fun isZeroRectClip(rawClip: String, fontSizePx: Float): Boolean {
+        if (!rawClip.startsWith("rect(", ignoreCase = true) || !rawClip.endsWith(")")) return false
+        val inner = rawClip.substring(5, rawClip.length - 1).trim()
+        val commaParts = inner.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = if (commaParts.size == 4) commaParts else inner.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        if (parts.size != 4) return false
+
+        val rootFontPx = document.documentElement?.resolvedFontSizePx ?: 16f
+        val vw = session.viewportWidth.toFloat()
+        val vh = session.viewportHeight.toFloat()
+        fun parseEdge(tok: String): Float? {
+            val t = tok.trim()
+            if (t.equals("auto", ignoreCase = true)) return null
+            return WebCssMathEvaluator.evaluateLengthPx(t, fontSizePx, rootFontPx, 0f, vw, vh)
+        }
+        val top = parseEdge(parts[0])
+        val right = parseEdge(parts[1])
+        val bottom = parseEdge(parts[2])
+        val left = parseEdge(parts[3])
+        val effTop = top ?: 0f
+        val effLeft = left ?: 0f
+        return (bottom != null && bottom <= effTop) || (right != null && right <= effLeft)
+    }
+
+    private fun isZeroClipPath(rawClipPath: String, resolvedStyle: WebResolvedElementStyle): Boolean {
+        val lower = rawClipPath.lowercase()
+        val rootFontPx = document.documentElement?.resolvedFontSizePx ?: 16f
+        val fontSizePx = resolvedStyle.fontSizePx
+        val vw = session.viewportWidth.toFloat()
+        val vh = session.viewportHeight.toFloat()
+
+        if (lower.startsWith("inset(") && rawClipPath.endsWith(")")) {
+            val inner = rawClipPath.substring(6, rawClipPath.length - 1).trim()
+            val roundIdx = inner.indexOf(" round ", ignoreCase = true)
+            val edgesRaw = (if (roundIdx >= 0) inner.substring(0, roundIdx) else inner).trim()
+            if (edgesRaw.isEmpty()) return false
+            val tokens = edgesRaw.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+            if (tokens.isEmpty() || tokens.size > 4) return false
+            val topTok = tokens[0]
+            val rightTok = tokens.getOrElse(1) { topTok }
+            val bottomTok = tokens.getOrElse(2) { topTok }
+            val leftTok = tokens.getOrElse(3) { rightTok }
+
+            fun parsePct(tok: String): Float? =
+                if (tok.endsWith("%")) tok.dropLast(1).toFloatOrNull() else null
+
+            val topPct = parsePct(topTok)
+            val bottomPct = parsePct(bottomTok)
+            val leftPct = parsePct(leftTok)
+            val rightPct = parsePct(rightTok)
+            if (topPct != null && bottomPct != null && topPct + bottomPct >= 100f) return true
+            if (leftPct != null && rightPct != null && leftPct + rightPct >= 100f) return true
+
+            val boxW = resolvedStyle.mergedStyle.width?.resolvePx(
+                com.nexustools.genericui.style.css.CssResolveContext(fontSizePx, rootFontPx, vw, vw, vh)
+            )
+            val boxH = resolvedStyle.mergedStyle.height?.resolvePx(
+                com.nexustools.genericui.style.css.CssResolveContext(fontSizePx, rootFontPx, vh, vw, vh)
+            )
+            if (boxH != null && boxH > 0f) {
+                val topPx = WebCssMathEvaluator.evaluateLengthPx(topTok, fontSizePx, rootFontPx, boxH, vw, vh)
+                val bottomPx = WebCssMathEvaluator.evaluateLengthPx(bottomTok, fontSizePx, rootFontPx, boxH, vw, vh)
+                if (topPx != null && bottomPx != null && topPx + bottomPx >= boxH) return true
+            }
+            if (boxW != null && boxW > 0f) {
+                val leftPx = WebCssMathEvaluator.evaluateLengthPx(leftTok, fontSizePx, rootFontPx, boxW, vw, vh)
+                val rightPx = WebCssMathEvaluator.evaluateLengthPx(rightTok, fontSizePx, rootFontPx, boxW, vw, vh)
+                if (leftPx != null && rightPx != null && leftPx + rightPx >= boxW) return true
+            }
+            return false
+        }
+
+        if (lower.startsWith("circle(") && rawClipPath.endsWith(")")) {
+            val inner = rawClipPath.substring(7, rawClipPath.length - 1).trim()
+            val radiusTok = inner.substringBefore(" at ").trim()
+            val rPx = WebCssMathEvaluator.evaluateLengthPx(radiusTok, fontSizePx, rootFontPx, 100f, vw, vh)
+            return rPx != null && rPx <= 0f
+        }
+
+        if (lower.startsWith("ellipse(") && rawClipPath.endsWith(")")) {
+            val inner = rawClipPath.substring(8, rawClipPath.length - 1).trim()
+            val radiiToks = inner.substringBefore(" at ").trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+            if (radiiToks.size >= 2) {
+                val rx = WebCssMathEvaluator.evaluateLengthPx(radiiToks[0], fontSizePx, rootFontPx, 100f, vw, vh)
+                val ry = WebCssMathEvaluator.evaluateLengthPx(radiiToks[1], fontSizePx, rootFontPx, 100f, vw, vh)
+                return (rx != null && rx <= 0f) || (ry != null && ry <= 0f)
+            }
+        }
+        return false
+    }
+
+    private fun isHiddenByClosedDetails(node: WebDomNode): Boolean {
+        var cur: WebDomNode = node
+        var parent = cur.parentNode as? WebDomElement
+        while (parent != null) {
+            if (parent.lowerTagName == "details" && !parent.hasAttribute("open")) {
+                val firstSummary = parent.children.firstOrNull { it.lowerTagName == "summary" }
+                if (cur !== firstSummary) {
+                    return true
+                }
+            }
+            cur = parent
+            parent = parent.parentElement
+        }
+        return false
     }
 
     fun dispose() {

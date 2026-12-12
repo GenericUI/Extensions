@@ -2,18 +2,19 @@ package com.nexustools.genericui.ext.pip
 
 import com.nexustools.genericui.component.shell.IApplication
 import com.nexustools.genericui.core.ApplicationLifecycleExtensionHook
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
-import com.nexustools.genericui.ext.overlay.OverlayExtension
+import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.pip.res.GeneratedResourceRegistry
 import com.nexustools.genericui.ext.pip.res.R
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
-import com.nexustools.genericui.style.sass.SassCompiler
+import com.nexustools.genericui.style.css.StyleSheetRegistry
 import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
 
 /**
- * Central entry point for `:extensions:ui:pip` stylesheet compilation and registration.
+ * Central entry point for `:extensions:ui:pip` stylesheet registration.
  */
 object PipExtension {
 
@@ -23,32 +24,41 @@ object PipExtension {
     private var lifecycleHookInstalled: Boolean = false
 
     /**
-     * Lazily compiles and caches `:extensions:ui:pip`'s generic, theme-independent `style.scss`
-     * stylesheet (`R.style.style`). Never compiles `theme.scss`.
+     * Returns `:extensions:ui:pip`'s build-time precompiled `style.scss` stylesheet (`R.style.style`)
+     * on `:system`, or [CssStyleSheet.empty] on backends using static `<link rel="stylesheet">` (`:web`).
      */
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
-        GeneratedResourceRegistry.ensureInitialized()
-        val rawScss = Resources.getRawText(R.style.style).orEmpty()
-        return SassCompiler.compileToStyleSheet(rawScss).also { sheet ->
-            cachedDefaultStyleSheet = sheet
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
+            PlatformPipBootstrap.ensureSystemStylesInstalled()
         }
+        val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
+            ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
+            ?: Resources.activeTable.getStyleSheet(R.style.style)
+        val resolved = precompiled?.styleSheet ?: CssStyleSheet.empty()
+        if (resolved.rules.isNotEmpty() || resolved.keyframes.isNotEmpty()) {
+            cachedDefaultStyleSheet = resolved
+        }
+        return resolved
     }
 
     /**
-     * Composes Overlay + PiP base stylesheets with any active registered consumer theme sheets
-     * so standalone floating PiP windows receive complete generic + consumer styling.
+     * Composes PiP's base stylesheet with any active registered consumer theme sheets so standalone
+     * floating PiP windows receive complete generic + consumer styling without depending on any other extension.
      */
     fun composeEffectiveStyleSheet(): CssStyleSheet {
-        OverlayExtension.ensureStyleSheetRegistered()
         ensureStyleSheetRegistered()
+        if (GenericUI.activeFactory?.backendTarget == BackendTarget.Web) {
+            return CssStyleSheet.empty()
+        }
+        val base = defaultStyleSheet()
         val sheets = buildList {
-            add(OverlayExtension.defaultStyleSheet())
-            add(defaultStyleSheet())
+            if (base.rules.isNotEmpty() || base.keyframes.isNotEmpty()) {
+                add(base)
+            }
             for ((moduleId, sheet) in ThemeStyleSheetRegistry.getCompiledThemeEntries()) {
-                if (moduleId != OverlayExtension.DEFAULT_STYLE_MODULE_ID &&
-                    moduleId != DEFAULT_STYLE_MODULE_ID
-                ) {
+                if (moduleId != DEFAULT_STYLE_MODULE_ID) {
                     add(sheet)
                 }
             }
@@ -57,13 +67,15 @@ object PipExtension {
     }
 
     /**
-     * Registers [defaultStyleSheet] with [ThemeStyleSheetRegistry] (`"ext:pip:style"`) and installs
-     * an application lifecycle hook so consumer apps receive PiP chrome styling automatically.
+     * Ensures [defaultStyleSheet] is registered in [ThemeStyleSheetRegistry] (`"ext:pip:style"`) on
+     * `:system` targets while leaving `:web` reliant on static `<link rel="stylesheet">` order.
      */
     fun ensureStyleSheetRegistered(): CssStyleSheet {
-        OverlayExtension.ensureStyleSheetRegistered()
         val sheet = defaultStyleSheet()
-        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
+        val isWeb = GenericUI.activeFactory?.backendTarget == BackendTarget.Web
+        if (!isWeb && (sheet.rules.isNotEmpty() || sheet.keyframes.isNotEmpty()) &&
+            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+        ) {
             ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, sheet)
         }
         if (!lifecycleHookInstalled) {
@@ -71,8 +83,15 @@ object PipExtension {
             GenericUiExtensionRegistry.registerLifecycleHook(
                 object : ApplicationLifecycleExtensionHook {
                     override fun onAppPrepared(app: IApplication, descriptor: GenericUiAppDescriptor) {
-                        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
-                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, defaultStyleSheet())
+                        if (GenericUI.activeFactory?.backendTarget == BackendTarget.Web) {
+                            ThemeStyleSheetRegistry.unregisterCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID)
+                            return
+                        }
+                        val preparedSheet = defaultStyleSheet()
+                        if ((preparedSheet.rules.isNotEmpty() || preparedSheet.keyframes.isNotEmpty()) &&
+                            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+                        ) {
+                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, preparedSheet)
                         }
                     }
                 }

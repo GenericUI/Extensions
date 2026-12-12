@@ -20,7 +20,7 @@ open class OverlayControlButton(
     tooltipText: String? = null
 ) : StyledButton(
     text = "",
-    icon = iconType?.let { OverlayIcons.uriFor(it) },
+    icon = null,
     type = BootstrapType.NONE,
     size = when (variant) {
         OverlayButtonVariant.CENTER_PRIMARY,
@@ -55,6 +55,8 @@ open class OverlayControlButton(
 
     var isFrosted: Boolean = backdropFilter != null
         private set
+
+    private var frostedBackdropFilter: CssFilter = backdropFilter ?: DEFAULT_FROSTED_BACKDROP_FILTER
 
     init {
         OverlayExtension.ensureStyleSheetRegistered()
@@ -99,9 +101,11 @@ open class OverlayControlButton(
         if (frosted) {
             addClass("player-btn-frosted")
             setAttribute("data-frosted", "true")
+            setAttribute("backdrop-filter", formatBackdropFilterCss(frostedBackdropFilter))
         } else {
             removeClass("player-btn-frosted")
             removeAttribute("data-frosted")
+            removeAttribute("backdrop-filter")
         }
     }
 
@@ -110,9 +114,11 @@ open class OverlayControlButton(
         fillColor: RgbaColor = DEFAULT_FROSTED_FILL_COLOR,
         borderColor: RgbaColor = DEFAULT_FROSTED_BORDER_COLOR
     ) {
+        frostedBackdropFilter = filter
         isFrosted = true
         addClass("player-btn-frosted")
         setAttribute("data-frosted", "true")
+        setAttribute("backdrop-filter", formatBackdropFilterCss(filter))
     }
 
     fun clearFrostedGlassStyle(
@@ -122,6 +128,7 @@ open class OverlayControlButton(
         isFrosted = false
         removeClass("player-btn-frosted")
         removeAttribute("data-frosted")
+        removeAttribute("backdrop-filter")
     }
 
     private fun applyIconType(type: OverlayIconType?) {
@@ -138,12 +145,35 @@ open class OverlayControlButton(
         val DEFAULT_CIRCLE_FILL_COLOR: RgbaColor = RgbaColor(18, 18, 22, 188)
         val DEFAULT_CIRCLE_BORDER_COLOR: RgbaColor = RgbaColor(255, 255, 255, 36)
         val DEFAULT_CENTER_FILL_COLOR: RgbaColor = RgbaColor(0, 0, 0, 136)
-        val DEFAULT_FROSTED_FILL_COLOR: RgbaColor = RgbaColor(20, 24, 32, 97)
-        val DEFAULT_FROSTED_BORDER_COLOR: RgbaColor = RgbaColor(255, 255, 255, 56)
+        val DEFAULT_FROSTED_FILL_COLOR: RgbaColor = RgbaColor(18, 20, 28, 143)
+        val DEFAULT_FROSTED_BORDER_COLOR: RgbaColor = RgbaColor(255, 255, 255, 61)
         val DEFAULT_FROSTED_BACKDROP_FILTER: CssFilter = CssFilter(
             blur = com.nexustools.genericui.style.css.CssLength.px(16f),
-            saturate = 1.2f
+            saturate = 1.25f
         )
+
+        private fun formatCssNumber(value: Float): String {
+            val asInt = value.toInt()
+            return if (value == asInt.toFloat()) asInt.toString() else value.toString()
+        }
+
+        private fun formatBackdropFilterCss(filter: CssFilter): String {
+            if (filter.isNone) return "none"
+            val parts = ArrayList<String>(4)
+            filter.blur?.let { parts.add("blur(${formatCssNumber(it.value)}${it.unit.symbol})") }
+            filter.brightness?.let { parts.add("brightness($it)") }
+            filter.contrast?.let { parts.add("contrast($it)") }
+            filter.grayscale?.let { parts.add("grayscale($it)") }
+            filter.hueRotate?.let { parts.add("hue-rotate(${formatCssNumber(it.value)}${it.unit.symbol})") }
+            filter.invert?.let { parts.add("invert($it)") }
+            filter.opacity?.let { parts.add("opacity($it)") }
+            filter.saturate?.let { parts.add("saturate($it)") }
+            filter.sepia?.let { parts.add("sepia($it)") }
+            filter.dropShadow?.let { sh ->
+                parts.add("drop-shadow(${formatCssNumber(sh.offsetX.value)}${sh.offsetX.unit.symbol} ${formatCssNumber(sh.offsetY.value)}${sh.offsetY.unit.symbol} ${formatCssNumber(sh.blurRadius.value)}${sh.blurRadius.unit.symbol} ${sh.color.toCssRgbaString()})")
+            }
+            return if (parts.isEmpty()) "none" else parts.joinToString(" ")
+        }
 
         fun defaultFillColorFor(variant: OverlayButtonVariant): RgbaColor = when {
             variant.isBorderless -> RgbaColor.TRANSPARENT

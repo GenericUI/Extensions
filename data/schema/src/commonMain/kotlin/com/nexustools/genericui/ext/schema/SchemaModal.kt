@@ -11,6 +11,9 @@ import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaDescriptor
+import com.nexustools.knode.schema.SchemaRegistry
 
 /**
  * Dialog modal wrapping a [SchemaForm] with optional preset selector, header/preview slots,

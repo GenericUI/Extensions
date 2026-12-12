@@ -70,6 +70,11 @@ object Canvas3DRegistry {
         }
     }
 
+    fun clearSupportOverridesForTesting() {
+        supportOverridesForTesting.clear()
+        supportCache.clear()
+    }
+
     fun resetForTesting() {
         supportDetector = null
         canvas3DFactory = null

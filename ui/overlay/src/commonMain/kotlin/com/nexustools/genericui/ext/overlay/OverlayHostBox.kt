@@ -1,28 +1,34 @@
 package com.nexustools.genericui.ext.overlay
 
 import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.layout.ContainerStackingMode
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.ComponentWrapper
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.FramePresentTarget
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.core.ViewportSurfaceProvider
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.IWindow
+import com.nexustools.genericui.window.WindowPresentationMode
 import kotlin.math.roundToInt
 
 /**
- * Pure, background-free [LayeredContainer] implementing [OverlayHost].
+ * Pure, background-free [LayeredContainer] implementing [OverlayHost] and [ComponentWrapper].
  *
- * Mounts [targetComponent] as a full-bleed base layer (`zIndex = 0`), mounts the active fading
- * [overlay] inside [overlayRoot] (`zIndex = 10`), and mounts persistent non-fading items
- * (such as captions and buffering indicators) inside [persistentOverlayRoot] (`zIndex = 20`)
- * at `opacity = 1`.
+ * Mounts [targetComponent] as a full-bleed base layer (`zIndex = 0`), mounts persistent
+ * non-fading stage items (such as captions and buffering indicators) inside [persistentOverlayRoot]
+ * (`zIndex = 5`) at `opacity = 1` strictly below interactive HUD chrome, and mounts the active
+ * fading [overlay] inside [overlayRoot] (`zIndex = 10`).
  */
 open class OverlayHostBox(
     content: AbstractComponent? = null,
     initialOverlay: AbstractOverlay? = null
-) : LayeredContainer("genericui:overlay-host", "gui-overlay-host"), OverlayHost {
+) : LayeredContainer("genericui:overlay-host", "gui-overlay-host"), OverlayHost, ComponentWrapper {
 
     private var fallbackTarget: Container? = if (content == null) {
         Container("genericui-overlay-host-target").apply {
@@ -37,6 +43,9 @@ open class OverlayHostBox(
 
     override val targetComponent: AbstractComponent
         get() = contentComponent ?: fallbackTarget!!
+
+    override val wrappedComponent: AbstractComponent
+        get() = targetComponent
 
     override val overlayRoot: LayeredContainer = LayeredContainer(
         tagName = "genericui:overlay-host-root",
@@ -116,10 +125,20 @@ open class OverlayHostBox(
             }
         }
 
-    override var activeOverlay: AbstractOverlay?
-        get() = overlay
+    private var fullscreenTargetBacking: AbstractComponent? = null
+    override var fullscreenTarget: AbstractComponent?
+        get() = fullscreenTargetBacking ?: targetComponent
         set(value) {
-            overlay = value
+            if (fullscreenTargetBacking === value) return
+            explicitFullscreenDisposable?.dispose()
+            explicitFullscreenDisposable = null
+            fullscreenTargetBacking = value
+            targetComponent.fullscreenDelegate = value
+            if (value != null && value !== targetComponent && !value.isDisposed) {
+                explicitFullscreenDisposable = value.addFullscreenListener { fs ->
+                    propagateFullscreenChange(fs)
+                }
+            }
         }
 
     private var stateBacking: OverlayState = OverlayState()
@@ -127,18 +146,9 @@ open class OverlayHostBox(
         get() = stateBacking
         set(value) {
             stateBacking = value
-            val pipChanged = value.isInPictureInPictureMode != pipBacking
-            if (pipChanged) {
-                pipBacking = value.isInPictureInPictureMode
-                overlayRoot.isVisible = !pipBacking
-                persistentOverlayRoot.isVisible = !pipBacking
-            }
             overlay?.updateState(value)
             if (overlay == null) {
                 defaultTitleBarOverlay?.updateState(value)
-            }
-            if (pipChanged) {
-                syncCursorHiddenClassFromOverlay()
             }
         }
 
@@ -153,11 +163,28 @@ open class OverlayHostBox(
             }
         }
 
-    private var pipBacking: Boolean = false
-    override var isInPictureInPictureMode: Boolean
-        get() = pipBacking
+    private var forcedVisibilityBacking: Boolean? = null
+    private var applyingForcedVisibility: Boolean = false
+    override var forcedVisibility: Boolean?
+        get() = forcedVisibilityBacking
         set(value) {
-            setPictureInPictureMode(value)
+            val wasHidden = (forcedVisibilityBacking == false)
+            forcedVisibilityBacking = value
+            overlayRoot.isVisible = (value != false)
+            persistentOverlayRoot.isVisible = true
+            applyingForcedVisibility = true
+            try {
+                overlay?.forcedVisibility = value
+                if (overlay == null) {
+                    defaultTitleBarOverlay?.forcedVisibility = value
+                }
+            } finally {
+                applyingForcedVisibility = false
+            }
+            syncCursorHiddenClassFromOverlay()
+            if (wasHidden && value != false && lastLayoutNotifiedW > 0 && lastLayoutNotifiedH > 0) {
+                (overlay ?: defaultTitleBarOverlay)?.notifyTargetResize(lastLayoutNotifiedW, lastLayoutNotifiedH)
+            }
         }
 
     private var themeColorHexBacking: String? = null
@@ -169,6 +196,24 @@ open class OverlayHostBox(
         }
 
     private var boundPresentTarget: FramePresentTarget? = null
+    private var boundViewportProvider: ViewportSurfaceProvider? = null
+    private var viewportDisposable: Disposable? = null
+    private var targetFullscreenDisposable: Disposable? = null
+    private var explicitFullscreenDisposable: Disposable? = null
+    private var forwardedTargetComponent: AbstractComponent? = null
+    private var savedTargetPointerDown: ((PointerEvent) -> Unit)? = null
+    private var savedTargetPointerMove: ((PointerEvent) -> Unit)? = null
+    private var savedTargetPointerUp: ((PointerEvent) -> Unit)? = null
+    private var savedTargetClick: (() -> Unit)? = null
+    private var savedTargetDoubleClick: (() -> Unit)? = null
+    private var savedTargetPointerEnter: ((PointerEvent) -> Unit)? = null
+    private var savedTargetPointerLeave: ((PointerEvent) -> Unit)? = null
+    private var presentationModeSavedForcedVisibility: Boolean? = null
+    private var presentationModeSuppressed: Boolean = false
+    private var lastSyncedTargetW: Int = -1
+    private var lastSyncedTargetH: Int = -1
+    private var lastLayoutNotifiedW: Int = -1
+    private var lastLayoutNotifiedH: Int = -1
     private val beforePresentListener: (Long, Double) -> Unit = { frameIndex, timestampMs ->
         dispatchBeforeTargetFramePresent(frameIndex, timestampMs)
     }
@@ -176,21 +221,40 @@ open class OverlayHostBox(
     private val autoHideVisibilityObserver: (Boolean, Float) -> Unit = { _, _ ->
         syncCursorHiddenClassFromOverlay()
     }
+    private val autoHideForcedVisibilityObserver: (Boolean?) -> Unit = { forced ->
+        if (!applyingForcedVisibility) {
+            val wasHidden = (forcedVisibilityBacking == false)
+            forcedVisibilityBacking = forced
+            overlayRoot.isVisible = (forced != false)
+            persistentOverlayRoot.isVisible = true
+            syncCursorHiddenClassFromOverlay()
+            if (wasHidden && forced != false && lastLayoutNotifiedW > 0 && lastLayoutNotifiedH > 0) {
+                (overlay ?: defaultTitleBarOverlay)?.notifyTargetResize(lastLayoutNotifiedW, lastLayoutNotifiedH)
+            }
+        }
+    }
 
     init {
         val initW = content?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
         val initH = content?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
         OverlayExtension.ensureStyleSheetRegistered()
+        stackingMode = ContainerStackingMode.LAYERED
+        surfaceThemeOverride = ThemeMode.DARK
         addClass("gui-overlay-host")
         setAttribute("data-overlay-host", "true")
         overlayRoot.setAttribute("data-overlay-host-root", "true")
         persistentOverlayRoot.setAttribute("data-overlay-persistent-root", "true")
         addLayer(targetComponent, LayerConstraint.fill(zIndex = 0))
+        addLayer(persistentOverlayRoot, LayerConstraint.fill(zIndex = 5, passThroughPointerEvents = true))
         addLayer(overlayRoot, LayerConstraint.fill(zIndex = 10, passThroughPointerEvents = true))
-        addLayer(persistentOverlayRoot, LayerConstraint.fill(zIndex = 20, passThroughPointerEvents = true))
         val wakeActiveOverlay: (PointerEvent) -> Unit = { _ ->
             val target = overlayBacking ?: defaultTitleBarOverlay
-            if (target != null && !pipBacking && !target.inputRouter.isTouchPrimaryMode && !target.autoHideController.isOverlayVisible) {
+            if (target != null &&
+                forcedVisibilityBacking != false &&
+                target.autoHideController.forcedVisibility != false &&
+                !target.inputRouter.isTouchPrimaryMode &&
+                !target.autoHideController.isOverlayVisible
+            ) {
                 target.autoHideController.notifyUserActivity()
             }
         }
@@ -210,11 +274,16 @@ open class OverlayHostBox(
             persistentOverlayRoot.style.width = CssLength.px(initW)
             persistentOverlayRoot.style.height = CssLength.px(initH)
         }
-        if (content is FramePresentTarget) {
-            bindToFramePresentTarget(content)
-        }
+        bindTargetCapabilities(targetComponent)
         if (initialOverlay != null) {
             attachOverlay(initialOverlay)
+        }
+    }
+
+    override fun setAttribute(name: String, value: String) {
+        super.setAttribute(name, value)
+        if (name == PRESENTATION_MODE_ATTR) {
+            handlePresentationModeChanged(value)
         }
     }
 
@@ -222,6 +291,9 @@ open class OverlayHostBox(
         super.onAttachNative(impl)
         impl.setOnBeforeTargetFramePresent { sc, ts ->
             dispatchBeforeTargetFramePresent(sc, ts ?: 0.0)
+        }
+        impl.setOnLayoutSizeChanged { widthDp, heightDp ->
+            notifyOverlayBoundsFromLayout(widthDp, heightDp)
         }
         overlayRoot.ensureNativeImpl()?.setOnBeforeTargetFramePresent { sc, ts ->
             dispatchBeforeTargetFramePresent(sc, ts ?: 0.0)
@@ -231,26 +303,32 @@ open class OverlayHostBox(
 
     override fun onResize(viewportWidth: Int, viewportHeight: Int) {
         super.onResize(viewportWidth, viewportHeight)
-        syncWithTargetResize(viewportWidth, viewportHeight)
+        val viewportProvider = contentComponent as? ViewportSurfaceProvider
+        if (viewportProvider != null &&
+            viewportProvider.viewportExcludesScrollbars &&
+            viewportProvider.viewportWidth > 0 &&
+            viewportProvider.viewportHeight > 0
+        ) {
+            syncWithTargetResize(viewportProvider.viewportWidth, viewportProvider.viewportHeight)
+        } else {
+            syncWithTargetResize(viewportWidth, viewportHeight)
+        }
     }
 
     fun setContent(component: AbstractComponent?) {
         val currentTarget = targetComponent
+        unbindTargetCapabilities()
         clearCursorHiddenClassesFromTarget(currentTarget)
         removeLayer(currentTarget)
         contentComponent = component
-        if (component is FramePresentTarget) {
-            bindToFramePresentTarget(component)
-        } else {
-            boundPresentTarget?.removeBeforeFramePresentListener(beforePresentListener)
-            boundPresentTarget = null
-        }
         if (component == null && fallbackTarget == null) {
             fallbackTarget = Container("genericui-overlay-host-target").apply {
                 addClass("genericui-overlay-host-target")
             }
         }
+        targetComponent.fullscreenDelegate = fullscreenTargetBacking
         addLayer(targetComponent, LayerConstraint.fill(zIndex = 0))
+        bindTargetCapabilities(targetComponent)
         setLayerConstraint(
             overlayRoot,
             LayerConstraint.fill(
@@ -259,10 +337,19 @@ open class OverlayHostBox(
             )
         )
         syncCursorHiddenClassFromOverlay()
-        val w = component?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
-        val h = component?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
-        if (w > 0 && h > 0) {
-            syncWithTargetResize(w, h)
+        val viewportProvider = component as? ViewportSurfaceProvider
+        if (viewportProvider != null &&
+            viewportProvider.viewportExcludesScrollbars &&
+            viewportProvider.viewportWidth > 0 &&
+            viewportProvider.viewportHeight > 0
+        ) {
+            syncWithTargetResize(viewportProvider.viewportWidth, viewportProvider.viewportHeight)
+        } else {
+            val w = component?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
+            val h = component?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
+            if (w > 0 && h > 0) {
+                syncWithTargetResize(w, h)
+            }
         }
     }
 
@@ -301,6 +388,8 @@ open class OverlayHostBox(
         overlayRoot.addLayer(overlay, LayerConstraint.fill(zIndex = 10))
         if (targetW > 0 && targetH > 0) {
             overlay.notifyTargetResize(targetW, targetH)
+        } else if (lastLayoutNotifiedW > 0 && lastLayoutNotifiedH > 0) {
+            overlay.notifyTargetResize(lastLayoutNotifiedW, lastLayoutNotifiedH)
         }
         setLayerConstraint(
             overlayRoot,
@@ -308,9 +397,12 @@ open class OverlayHostBox(
         )
         overlay.onAttachToHost(this)
         bindAutoHideObserver(overlay.autoHideController)
-        if (pipBacking) {
-            overlay.setPictureInPictureMode(true)
-            overlayRoot.isVisible = false
+        val initialForced = forcedVisibilityBacking ?: overlay.forcedVisibility
+        if (initialForced != null) {
+            forcedVisibility = initialForced
+        } else {
+            overlayRoot.isVisible = true
+            persistentOverlayRoot.isVisible = true
         }
         syncCursorHiddenClassFromOverlay()
     }
@@ -362,8 +454,33 @@ open class OverlayHostBox(
         target.addBeforeFramePresentListener(beforePresentListener)
     }
 
+    private fun notifyOverlayBoundsFromLayout(widthDp: Int, heightDp: Int) {
+        if (widthDp <= 0 || heightDp <= 0) return
+        val provider = boundViewportProvider
+        val effectiveW = if (provider != null && provider.viewportExcludesScrollbars && provider.viewportWidth > 0) {
+            provider.viewportWidth
+        } else {
+            widthDp
+        }
+        val effectiveH = if (provider != null && provider.viewportExcludesScrollbars && provider.viewportHeight > 0) {
+            provider.viewportHeight
+        } else {
+            heightDp
+        }
+        if (lastLayoutNotifiedW == effectiveW && lastLayoutNotifiedH == effectiveH) return
+        lastLayoutNotifiedW = effectiveW
+        lastLayoutNotifiedH = effectiveH
+        if (forcedVisibilityBacking == false) return
+        (overlay ?: defaultTitleBarOverlay)?.notifyTargetResize(effectiveW, effectiveH)
+    }
+
     override fun syncWithTargetResize(widthPx: Int, heightPx: Int) {
         if (widthPx > 0 && heightPx > 0) {
+            if (lastSyncedTargetW == widthPx && lastSyncedTargetH == heightPx) {
+                return
+            }
+            lastSyncedTargetW = widthPx
+            lastSyncedTargetH = heightPx
             overlayRoot.style.width = CssLength.px(widthPx)
             overlayRoot.style.height = CssLength.px(heightPx)
             persistentOverlayRoot.style.width = CssLength.px(widthPx)
@@ -381,18 +498,6 @@ open class OverlayHostBox(
 
     override fun updateState(transform: (OverlayState) -> OverlayState) {
         state = transform(state)
-    }
-
-    override fun setPictureInPictureMode(enabled: Boolean) {
-        pipBacking = enabled
-        stateBacking = stateBacking.copy(isInPictureInPictureMode = enabled)
-        overlayRoot.isVisible = !enabled
-        persistentOverlayRoot.isVisible = !enabled
-        overlay?.setPictureInPictureMode(enabled)
-        if (overlay == null) {
-            defaultTitleBarOverlay?.setPictureInPictureMode(enabled)
-        }
-        syncCursorHiddenClassFromOverlay()
     }
 
     private fun shouldMountDefaultTitleBarOverlay(): Boolean =
@@ -468,9 +573,9 @@ open class OverlayHostBox(
             overlayRoot,
             LayerConstraint.fill(zIndex = 10, passThroughPointerEvents = false)
         )
-        if (pipBacking) {
-            defOverlay.setPictureInPictureMode(true)
-            overlayRoot.isVisible = false
+        if (forcedVisibilityBacking != null) {
+            defOverlay.forcedVisibility = forcedVisibilityBacking
+            overlayRoot.isVisible = (forcedVisibilityBacking != false)
         }
     }
 
@@ -489,24 +594,32 @@ open class OverlayHostBox(
         if (!controller.visibilityObservers.contains(autoHideVisibilityObserver)) {
             controller.visibilityObservers.add(autoHideVisibilityObserver)
         }
+        if (!controller.forcedVisibilityObservers.contains(autoHideForcedVisibilityObserver)) {
+            controller.forcedVisibilityObservers.add(autoHideForcedVisibilityObserver)
+        }
     }
 
     private fun unbindAutoHideObserver() {
         observedAutoHideController?.visibilityObservers?.remove(autoHideVisibilityObserver)
+        observedAutoHideController?.forcedVisibilityObservers?.remove(autoHideForcedVisibilityObserver)
         observedAutoHideController = null
     }
 
     private fun syncCursorHiddenClassFromOverlay() {
-        val activeOverlay = overlayBacking
+        val currentOverlay = overlayBacking
         val hideCursor = !disposedState &&
-            activeOverlay != null &&
-            !pipBacking &&
-            !activeOverlay.autoHideController.isOverlayVisible &&
-            activeOverlay.autoHideController.spec.hideCursorWhenOverlayHidden &&
-            !activeOverlay.hasClass(AutoHideController.KEEP_CURSOR_CLASS)
+            currentOverlay != null &&
+            forcedVisibilityBacking == null &&
+            currentOverlay.autoHideController.forcedVisibility == null &&
+            !currentOverlay.autoHideController.isOverlayVisible &&
+            currentOverlay.autoHideController.spec.hideCursorWhenOverlayHidden &&
+            !currentOverlay.hasClass(AutoHideController.KEEP_CURSOR_CLASS)
         setClassPresent(this, CURSOR_HIDDEN_CLASS, hideCursor)
         setClassPresent(overlayRoot, CURSOR_HIDDEN_CLASS, hideCursor)
         setClassPresent(targetComponent, TARGET_CURSOR_HIDDEN_CLASS, hideCursor)
+        if (currentOverlay != null) {
+            setClassPresent(currentOverlay, HUD_CURSOR_HIDDEN_CLASS, hideCursor)
+        }
         if (contentComponent != null && fallbackTarget != null && fallbackTarget !== contentComponent) {
             clearCursorHiddenClassesFromTarget(fallbackTarget)
         }
@@ -534,11 +647,180 @@ open class OverlayHostBox(
         }
     }
 
+    private fun bindTargetCapabilities(target: AbstractComponent) {
+        if (target is FramePresentTarget) {
+            bindToFramePresentTarget(target)
+        } else {
+            boundPresentTarget?.removeBeforeFramePresentListener(beforePresentListener)
+            boundPresentTarget = null
+        }
+
+        if (target is ViewportSurfaceProvider) {
+            boundViewportProvider = target
+            viewportDisposable = target.addViewportSizeListener { widthPx, heightPx ->
+                syncViewportSurfaceBounds(target, widthPx, heightPx)
+            }
+            if (target.viewportWidth > 0 && target.viewportHeight > 0) {
+                syncViewportSurfaceBounds(target, target.viewportWidth, target.viewportHeight)
+            }
+        }
+
+        if (!target.isDisposed) {
+            targetFullscreenDisposable = target.addFullscreenListener { fs ->
+                propagateFullscreenChange(fs)
+            }
+        }
+        bindTargetStageForwarding(target)
+    }
+
+    private fun unbindTargetCapabilities() {
+        viewportDisposable?.dispose()
+        viewportDisposable = null
+        boundViewportProvider = null
+
+        targetFullscreenDisposable?.dispose()
+        targetFullscreenDisposable = null
+
+        boundPresentTarget?.removeBeforeFramePresentListener(beforePresentListener)
+        boundPresentTarget = null
+
+        detachTargetStageForwarding()
+    }
+
+    private fun syncViewportSurfaceBounds(
+        provider: ViewportSurfaceProvider,
+        widthPx: Int,
+        heightPx: Int
+    ) {
+        if (disposedState || widthPx <= 0 || heightPx <= 0) return
+        if (provider.viewportExcludesScrollbars) {
+            syncWithTargetResize(widthPx, heightPx)
+        }
+    }
+
+    private fun propagateFullscreenChange(isFullscreen: Boolean) {
+        if (disposedState) return
+        if (stateBacking.isFullscreen != isFullscreen) {
+            stateBacking = stateBacking.copy(isFullscreen = isFullscreen)
+        }
+        val active = overlayBacking
+        if (active != null) {
+            if (active.state.isFullscreen != isFullscreen) {
+                active.updateState { it.copy(isFullscreen = isFullscreen) }
+            } else {
+                active.syncFullscreenTargets(isFullscreen)
+            }
+        } else {
+            defaultTitleBarOverlay?.updateState { it.copy(isFullscreen = isFullscreen) }
+        }
+    }
+
+    private fun handlePresentationModeChanged(value: String) {
+        val compact = value == WindowPresentationMode.COMPACT_FLOATING.name
+        if (compact) {
+            if (!presentationModeSuppressed) {
+                presentationModeSavedForcedVisibility = forcedVisibilityBacking
+                presentationModeSuppressed = true
+            }
+            forcedVisibility = false
+        } else if (presentationModeSuppressed) {
+            val restored = presentationModeSavedForcedVisibility
+            presentationModeSavedForcedVisibility = null
+            presentationModeSuppressed = false
+            forcedVisibility = restored
+        }
+    }
+
+    private fun bindTargetStageForwarding(target: AbstractComponent) {
+        if (forwardedTargetComponent === target) return
+        detachTargetStageForwarding()
+        forwardedTargetComponent = target
+
+        val prevDown = target.onPointerDown
+        val prevMove = target.onPointerMove
+        val prevUp = target.onPointerUp
+        val prevClick = target.onClick
+        val prevDoubleClick = target.onDoubleClick
+        val prevEnter = target.onPointerEnter
+        val prevLeave = target.onPointerLeave
+
+        savedTargetPointerDown = prevDown
+        savedTargetPointerMove = prevMove
+        savedTargetPointerUp = prevUp
+        savedTargetClick = prevClick
+        savedTargetDoubleClick = prevDoubleClick
+        savedTargetPointerEnter = prevEnter
+        savedTargetPointerLeave = prevLeave
+
+        target.onPointerDown = { event ->
+            prevDown?.invoke(event)
+            activeTargetOverlay()?.inputRouter?.handlePointerDown(event)
+        }
+        target.onPointerMove = { event ->
+            prevMove?.invoke(event)
+            activeTargetOverlay()?.inputRouter?.handlePointerMove(event)
+        }
+        target.onPointerUp = { event ->
+            prevUp?.invoke(event)
+            activeTargetOverlay()?.inputRouter?.handlePointerUp(event)
+        }
+        target.onClick = {
+            prevClick?.invoke()
+            activeTargetOverlay()?.let { ov ->
+                ov.inputRouter.handlePointerClick(
+                    stateProvider = { ov.state },
+                    actionsProvider = { ov.actions }
+                )
+            }
+        }
+        target.onDoubleClick = {
+            prevDoubleClick?.invoke()
+            activeTargetOverlay()?.let { ov ->
+                ov.inputRouter.handlePointerDoubleClick(
+                    stateProvider = { ov.state },
+                    actionsProvider = { ov.actions }
+                )
+            }
+        }
+        target.onPointerEnter = { event ->
+            prevEnter?.invoke(event)
+            activeTargetOverlay()?.inputRouter?.handlePointerEnter(event)
+        }
+        target.onPointerLeave = { event ->
+            prevLeave?.invoke(event)
+            activeTargetOverlay()?.inputRouter?.handlePointerLeave(event)
+        }
+    }
+
+    private fun detachTargetStageForwarding() {
+        val target = forwardedTargetComponent ?: return
+        target.onPointerDown = savedTargetPointerDown
+        target.onPointerMove = savedTargetPointerMove
+        target.onPointerUp = savedTargetPointerUp
+        target.onClick = savedTargetClick
+        target.onDoubleClick = savedTargetDoubleClick
+        target.onPointerEnter = savedTargetPointerEnter
+        target.onPointerLeave = savedTargetPointerLeave
+        forwardedTargetComponent = null
+        savedTargetPointerDown = null
+        savedTargetPointerMove = null
+        savedTargetPointerUp = null
+        savedTargetClick = null
+        savedTargetDoubleClick = null
+        savedTargetPointerEnter = null
+        savedTargetPointerLeave = null
+    }
+
+    private fun activeTargetOverlay(): AbstractOverlay? =
+        if (disposedState || forcedVisibilityBacking == false) null else overlayBacking ?: defaultTitleBarOverlay
+
     override fun dispose() {
         disposedState = true
         unbindAutoHideObserver()
-        boundPresentTarget?.removeBeforeFramePresentListener(beforePresentListener)
-        boundPresentTarget = null
+        unbindTargetCapabilities()
+        explicitFullscreenDisposable?.dispose()
+        explicitFullscreenDisposable = null
+        fullscreenTargetBacking = null
         val current = overlay
         detachOverlayInternal(remountDefaultTitleBar = false)
         unmountDefaultTitleBarOverlay()
@@ -552,5 +834,7 @@ open class OverlayHostBox(
     companion object {
         private const val CURSOR_HIDDEN_CLASS: String = "gui-overlay-cursor-hidden"
         private const val TARGET_CURSOR_HIDDEN_CLASS: String = "gui-overlay-host-target-cursor-hidden"
+        private const val HUD_CURSOR_HIDDEN_CLASS: String = "hud-cursor-hidden"
+        private const val PRESENTATION_MODE_ATTR: String = "data-presentation-mode"
     }
 }

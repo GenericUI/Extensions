@@ -26,7 +26,7 @@ import com.nexustools.genericui.enums.ui.ObjectFit
 /**
  * In-place Bootstrap [Card] builder.
  */
-inline fun AbstractContainer.card(
+fun AbstractContainer.card(
     title: String? = null,
     type: BootstrapType = BootstrapType.NONE,
     classes: String? = null,
@@ -37,7 +37,7 @@ inline fun AbstractContainer.card(
 /**
  * In-place [CollapsiblePanel] builder.
  */
-inline fun AbstractContainer.collapsiblePanel(
+fun AbstractContainer.collapsiblePanel(
     title: String = "",
     expanded: Boolean = true,
     classes: String? = null,
@@ -54,7 +54,7 @@ inline fun AbstractContainer.collapsiblePanel(
 /**
  * In-place `<ul>` [Ul] builder matching `kotlinx.html`'s `ul`.
  */
-inline fun AbstractContainer.ul(
+fun AbstractContainer.ul(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Ul).() -> Unit = {}
@@ -63,7 +63,7 @@ inline fun AbstractContainer.ul(
 /**
  * In-place `<ol>` [Ol] builder matching `kotlinx.html`'s `ol`.
  */
-inline fun AbstractContainer.ol(
+fun AbstractContainer.ol(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Ol).() -> Unit = {}
@@ -72,7 +72,7 @@ inline fun AbstractContainer.ol(
 /**
  * In-place Bootstrap [ListGroup] builder (`listGroup`).
  */
-inline fun AbstractContainer.listGroup(
+fun AbstractContainer.listGroup(
     type: BootstrapType = BootstrapType.NONE,
     classes: String? = null,
     id: String? = null,
@@ -82,7 +82,7 @@ inline fun AbstractContainer.listGroup(
 /**
  * In-place `<li>` [Li] builder matching `kotlinx.html`'s `li`.
  */
-inline fun AbstractContainer.li(
+fun AbstractContainer.li(
     text: String = "",
     active: Boolean = false,
     classes: String? = null,
@@ -98,7 +98,7 @@ inline fun AbstractContainer.li(
 /**
  * In-place Bootstrap [ListGroupItem] builder (`listGroupItem`).
  */
-inline fun AbstractContainer.listGroupItem(
+fun AbstractContainer.listGroupItem(
     text: String = "",
     active: Boolean = false,
     type: BootstrapType = BootstrapType.NONE,
@@ -115,7 +115,7 @@ inline fun AbstractContainer.listGroupItem(
 /**
  * In-place `<img>` / [ImageView] builder matching `kotlinx.html`'s `img`.
  */
-inline fun AbstractContainer.img(
+fun AbstractContainer.img(
     src: String? = null,
     alt: String? = null,
     objectFit: ObjectFit = ObjectFit.CONTAIN,
@@ -132,7 +132,7 @@ inline fun AbstractContainer.img(
 /**
  * Alias for [img] (`imageView`).
  */
-inline fun AbstractContainer.imageView(
+fun AbstractContainer.imageView(
     src: String? = null,
     alt: String? = null,
     objectFit: ObjectFit = ObjectFit.CONTAIN,
@@ -144,7 +144,7 @@ inline fun AbstractContainer.imageView(
 /**
  * In-place structured [Table] component builder (`dataTable`).
  */
-inline fun AbstractContainer.dataTable(
+fun AbstractContainer.dataTable(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Table).() -> Unit = {}
@@ -153,7 +153,7 @@ inline fun AbstractContainer.dataTable(
 /**
  * In-place [MasterDetailStepSelect] (`vhselect`) builder.
  */
-inline fun AbstractContainer.masterDetailStepSelect(
+fun AbstractContainer.masterDetailStepSelect(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker MasterDetailStepSelect).() -> Unit = {}
@@ -162,7 +162,7 @@ inline fun AbstractContainer.masterDetailStepSelect(
 /**
  * In-place [HorizontalCarouselSelector] (`entries`) builder.
  */
-inline fun AbstractContainer.horizontalCarouselSelector(
+fun AbstractContainer.horizontalCarouselSelector(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker HorizontalCarouselSelector).() -> Unit = {}
@@ -171,7 +171,7 @@ inline fun AbstractContainer.horizontalCarouselSelector(
 /**
  * In-place [Navbar] builder.
  */
-inline fun AbstractContainer.navbar(
+fun AbstractContainer.navbar(
     brandTitle: String = "",
     classes: String? = null,
     id: String? = null,
@@ -181,7 +181,7 @@ inline fun AbstractContainer.navbar(
 /**
  * In-place Bootstrap [Alert] builder.
  */
-inline fun AbstractContainer.alert(
+fun AbstractContainer.alert(
     message: String = "",
     type: BootstrapType = BootstrapType.INFO,
     dismissible: Boolean = false,
@@ -199,7 +199,7 @@ inline fun AbstractContainer.alert(
 /**
  * In-place Bootstrap [Banner] builder.
  */
-inline fun AbstractContainer.banner(
+fun AbstractContainer.banner(
     message: String = "",
     type: BootstrapType = BootstrapType.WARNING,
     classes: String? = null,
@@ -210,7 +210,7 @@ inline fun AbstractContainer.banner(
 /**
  * In-place Bootstrap [Toast] builder.
  */
-inline fun AbstractContainer.toast(
+fun AbstractContainer.toast(
     title: String = "",
     message: String = "",
     type: BootstrapType = BootstrapType.INFO,
@@ -229,7 +229,7 @@ inline fun AbstractContainer.toast(
 /**
  * In-place Bootstrap [Jumbotron] builder.
  */
-inline fun AbstractContainer.jumbotron(
+fun AbstractContainer.jumbotron(
     type: BootstrapType = BootstrapType.NONE,
     classes: String? = null,
     id: String? = null,
@@ -239,7 +239,7 @@ inline fun AbstractContainer.jumbotron(
 /**
  * In-place Bootstrap [Well] builder.
  */
-inline fun AbstractContainer.well(
+fun AbstractContainer.well(
     type: BootstrapType = BootstrapType.NONE,
     classes: String? = null,
     id: String? = null,
@@ -249,7 +249,7 @@ inline fun AbstractContainer.well(
 /**
  * In-place [ProgressBar] builder.
  */
-inline fun AbstractContainer.progressBar(
+fun AbstractContainer.progressBar(
     progress: Float = 0f,
     indeterminate: Boolean = false,
     busy: Boolean = false,
@@ -268,7 +268,7 @@ inline fun AbstractContainer.progressBar(
 /**
  * In-place [Spinner] builder.
  */
-inline fun AbstractContainer.spinner(
+fun AbstractContainer.spinner(
     growStyle: Boolean = false,
     label: String? = "Loading...",
     classes: String? = null,

@@ -113,6 +113,7 @@ abstract class WebDomNode(
             if (this is WebDomText) {
                 val old = data
                 data = value
+                parentElement?.invalidateResolvedStyleForMutation(includeFollowingSiblings = false, includeAncestorsIfHasRules = true)
                 ownerDocument?.recordMutation(
                     WebDomMutationRecord(type = "characterData", target = this, oldValue = old)
                 )
@@ -131,6 +132,7 @@ abstract class WebDomNode(
             val wasConnected = isConnected
             for (c in removed) {
                 c.parentNode = null
+                (c as? WebDomElement)?.invalidateResolvedStyleSubtree()
                 if (wasConnected) ownerDocument?.notifyElementDisconnectedSubtree(c)
             }
             childNodes.clear()
@@ -142,6 +144,7 @@ abstract class WebDomNode(
             } else {
                 emptyList()
             }
+            invalidateParentForStructuralMutation()
             if (removed.isNotEmpty() || added.isNotEmpty()) {
                 ownerDocument?.recordMutation(
                     WebDomMutationRecord(
@@ -201,7 +204,9 @@ abstract class WebDomNode(
                 fc.parentNode = this
                 propagateOwnerDocument(fc, ownerDocument ?: (this as? WebDomDocument))
                 childNodes.add(insertIdx + offset, fc)
+                (fc as? WebDomElement)?.invalidateResolvedStyleSubtree()
             }
+            invalidateParentForStructuralMutation()
             ownerDocument?.recordMutation(
                 WebDomMutationRecord(
                     type = "childList",
@@ -228,6 +233,8 @@ abstract class WebDomNode(
         newNode.parentNode = this
         propagateOwnerDocument(newNode, ownerDocument ?: (this as? WebDomDocument))
         childNodes.add(insertIdx, newNode)
+        (newNode as? WebDomElement)?.invalidateResolvedStyleSubtree()
+        invalidateParentForStructuralMutation()
         ownerDocument?.recordMutation(
             WebDomMutationRecord(
                 type = "childList",
@@ -256,6 +263,8 @@ abstract class WebDomNode(
         val nextSib = if (idx + 1 < childNodes.size) childNodes[idx + 1] else null
         childNodes.removeAt(idx)
         child.parentNode = null
+        (child as? WebDomElement)?.invalidateResolvedStyleSubtree()
+        invalidateParentForStructuralMutation()
         ownerDocument?.recordMutation(
             WebDomMutationRecord(
                 type = "childList",
@@ -403,6 +412,16 @@ abstract class WebDomNode(
     }
 
     internal open fun serializeOuterHtml(): String = serializeInnerHtml()
+
+    private fun invalidateParentForStructuralMutation() {
+        when (this) {
+            is WebDomElement -> invalidateResolvedStyleForMutation(
+                includeFollowingSiblings = false,
+                includeAncestorsIfHasRules = true
+            )
+            is WebDomShadowRoot -> host.invalidateResolvedStyleSubtree()
+        }
+    }
 
     private fun findRoot(): WebDomNode {
         var cur: WebDomNode = this

@@ -26,7 +26,8 @@ class AndroidPipTargetIsolator {
         val paddingRight: Int,
         val paddingBottom: Int,
         val scrollX: Int,
-        val scrollY: Int
+        val scrollY: Int,
+        val flexAspectRatio: Float? = null
     )
 
     private data class SavedLayoutState(
@@ -67,9 +68,9 @@ class AndroidPipTargetIsolator {
     private val recordedGeometryGroups = HashSet<Int>()
     private val savedLayoutStates = mutableListOf<SavedLayoutState>()
 
-    fun isolateTarget(activity: GenericUiFragmentActivity, targetView: View) {
+    fun isolateTarget(activity: GenericUiFragmentActivity, targetView: View, forceReisolate: Boolean = false) {
         if (isIsolated) {
-            if (isolatedTargetView === targetView) {
+            if (!forceReisolate && isolatedTargetView === targetView) {
                 return
             }
             restoreInternal(activity, syncChrome = false)
@@ -170,6 +171,9 @@ class AndroidPipTargetIsolator {
 
         for (saved in savedGroupGeometries.asReversed()) {
             val vg = saved.viewGroup
+            if (vg is AndroidFlexContainerView && saved.flexAspectRatio != null) {
+                vg.aspectRatio = saved.flexAspectRatio
+            }
             vg.setPadding(saved.paddingLeft, saved.paddingTop, saved.paddingRight, saved.paddingBottom)
             vg.scrollTo(saved.scrollX, saved.scrollY)
             vg.requestLayout()
@@ -211,6 +215,7 @@ class AndroidPipTargetIsolator {
 
     private fun recordAndClearGroupGeometry(vg: ViewGroup, resetScroll: Boolean) {
         val key = System.identityHashCode(vg)
+        val flexView = vg as? AndroidFlexContainerView
         if (recordedGeometryGroups.add(key)) {
             savedGroupGeometries.add(
                 SavedGroupGeometry(
@@ -220,9 +225,13 @@ class AndroidPipTargetIsolator {
                     paddingRight = vg.paddingRight,
                     paddingBottom = vg.paddingBottom,
                     scrollX = vg.scrollX,
-                    scrollY = vg.scrollY
+                    scrollY = vg.scrollY,
+                    flexAspectRatio = flexView?.aspectRatio
                 )
             )
+        }
+        if (flexView != null && flexView.aspectRatio != 0f) {
+            flexView.aspectRatio = 0f
         }
         if (vg.paddingLeft != 0 || vg.paddingTop != 0 || vg.paddingRight != 0 || vg.paddingBottom != 0) {
             vg.setPadding(0, 0, 0, 0)

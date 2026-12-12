@@ -197,7 +197,11 @@ class SwingLwjglGpuContext(
     override fun createComputeProgramFromGlsl(glslSource: String, label: String?): GpuShaderProgram {
         val vk = computeVkDelegate
             ?: throw IllegalStateException("GLSL compute requires Vulkan backend on $deviceName")
-        val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        val spirv = if (GpuComputeFactory.supportsRuntimeGlslCompilation) {
+            GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        } else {
+            ByteArray(0)
+        }
         val module = vk.createShaderModule(
             GpuShaderStageSource(
                 stage = ShaderType.COMPUTE,

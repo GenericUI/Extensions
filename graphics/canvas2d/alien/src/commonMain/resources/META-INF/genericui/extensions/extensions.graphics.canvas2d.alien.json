@@ -1,0 +1,18 @@
+{
+  "id": "extensions.graphics.canvas2d.alien",
+  "modulePath": ":extensions:graphics:canvas2d:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:canvas2d",
+    ":extensions:graphics:imageprocessing",
+    ":extensions:ui:alien"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienExtension.register()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienExtension.register()"
+    ]
+  }
+}

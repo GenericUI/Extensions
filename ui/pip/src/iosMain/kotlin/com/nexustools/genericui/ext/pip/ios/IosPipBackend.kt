@@ -4,10 +4,11 @@ package com.nexustools.genericui.ext.pip.ios
 
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.ComponentWrapper
 import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
-import com.nexustools.genericui.ext.pip.PipContentType
+import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.window.IWindow
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
@@ -81,7 +82,7 @@ class IosPipBackend : PipBackend {
             val supported = isPipSupportedBySystem()
             return PipCapabilities(
                 isSupported = supported,
-                supportedContentTypes = if (supported) setOf(PipContentType.VIDEO) else emptySet(),
+                supportedContentKinds = if (supported) setOf(PipContentKind.VIDEO) else emptySet(),
                 supportsCustomControlOverlay = false,
                 supportsInPlaceWindowPip = false,
                 supportsAutoEnterOnMinimize = false,
@@ -93,8 +94,16 @@ class IosPipBackend : PipBackend {
     override var isInPipMode: Boolean = false
         private set
 
-    override fun supportsComponent(component: AbstractComponent): Boolean =
-        IosPipLayerFinder.findPlayerLayer(component) != null
+    override fun supportsComponent(component: AbstractComponent): Boolean {
+        var cur: AbstractComponent? = component
+        val visited = mutableListOf<AbstractComponent>()
+        while (cur != null && visited.none { it === cur }) {
+            visited.add(cur)
+            if (IosPipLayerFinder.findPlayerLayer(cur) != null) return true
+            cur = (cur as? ComponentWrapper)?.wrappedComponent
+        }
+        return false
+    }
 
     override fun attachHost(
         window: IWindow?,
@@ -185,7 +194,15 @@ class IosPipBackend : PipBackend {
     }
 
     private fun ensureControllerForTarget(target: AbstractComponent?) {
-        val layer = IosPipLayerFinder.findPlayerLayer(target)
+        var layer: AVPlayerLayer? = null
+        var cur: AbstractComponent? = target
+        val visited = mutableListOf<AbstractComponent>()
+        while (cur != null && visited.none { it === cur }) {
+            visited.add(cur)
+            layer = IosPipLayerFinder.findPlayerLayer(cur)
+            if (layer != null) break
+            cur = (cur as? ComponentWrapper)?.wrappedComponent
+        }
         if (layer == null) {
             if (!isInPipMode) {
                 pipController?.delegate = null

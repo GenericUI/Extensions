@@ -26,7 +26,6 @@ object AndroidMediaProvider {
             audioPlayerFactory = { AndroidAudioPlayerImpl() },
             audioAnalyzerFactory = { AndroidAudioAnalyzerImpl() },
             mediaSessionManagerFactory = { AndroidMediaSessionManagerImpl() },
-            screenWakeLockFactory = { AndroidScreenWakeLockImpl() },
             codecSupportProvider = AndroidMediaCodecSupportProvider()
         )
     }

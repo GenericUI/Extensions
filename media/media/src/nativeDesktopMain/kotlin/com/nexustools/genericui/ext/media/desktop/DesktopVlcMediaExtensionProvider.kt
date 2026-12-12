@@ -6,10 +6,9 @@
 
 package com.nexustools.genericui.ext.media.desktop
 
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.system.DesktopMediaSessionManagerNativeImpl
-import com.nexustools.genericui.desktop.system.DesktopScreenWakeLockNativeImpl
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 import com.nexustools.genericui.ext.media.LibVlcCodecSupportProvider
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.desktop.libvlc.DesktopLibVlcAudioAnalyzerImpl
@@ -22,6 +21,7 @@ import com.nexustools.genericui.ext.media.vlc.VlcBackendConfigHandler
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
 import com.nexustools.genericui.ext.media.vlc.VlcDesktopOsKind
 import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
+import com.nexustools.genericui.ext.media.vlc.VlcMediaPlayerSettingsProvider
 import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
 import com.nexustools.genericui.util.WeakReference
@@ -209,7 +209,7 @@ object DesktopVlcMediaExtensionProvider {
     ) {
         MediaExtension.registerProviders(
             videoPlayer = {
-                val widget = DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget?.invoke("libvlc-video")
+                val widget = SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle?.invoke("libvlc-video")?.handle as? DesktopNativeWidget
                     ?: DesktopNativeWidget(platformName, "libvlc-video")
                 DesktopLibVlcVideoPlayerImpl(
                     nativeWidget = widget,
@@ -220,7 +220,7 @@ object DesktopVlcMediaExtensionProvider {
                 DesktopLibVlcAudioPlayerImpl()
             },
             audioAnalyzer = { fftSize ->
-                val widget = DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget?.invoke("libvlc-audio-analyzer")
+                val widget = SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle?.invoke("libvlc-audio-analyzer")?.handle as? DesktopNativeWidget
                     ?: DesktopNativeWidget(platformName, "libvlc-audio-analyzer")
                 DesktopLibVlcAudioAnalyzerImpl(
                     initialFftSize = fftSize,
@@ -230,11 +230,12 @@ object DesktopVlcMediaExtensionProvider {
             mediaSessionManager = {
                 DesktopMediaSessionManagerNativeImpl(backendToolkit = platformName)
             },
-            screenWakeLock = {
-                DesktopScreenWakeLockNativeImpl()
-            },
             vlcConfigHandler = vlcConfigHandler,
-            codecSupportProvider = LibVlcCodecSupportProvider("libvlc [$platformName]")
+            playerSettingsProvider = VlcMediaPlayerSettingsProvider(),
+            codecSupportProvider = LibVlcCodecSupportProvider(
+                hardwareAccelerationBackend = "libvlc [$platformName]",
+                runtimeAvailabilityProbe = { LibVlcBindings.isAvailable }
+            )
         )
     }
 }

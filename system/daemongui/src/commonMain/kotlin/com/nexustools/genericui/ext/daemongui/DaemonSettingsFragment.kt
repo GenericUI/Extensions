@@ -9,10 +9,11 @@ import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
-import com.nexustools.genericui.ext.schema.ObjectSchema
 import com.nexustools.genericui.ext.schema.SchemaForm
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
-import com.nexustools.genericui.ext.schema.SchemaValidationResult
+import com.nexustools.knode.daemon.DaemonIpcBridge
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaValidationResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,8 +21,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Built-in daemon settings [Fragment] backed by [SchemaForm] (from [DaemonSpec.settingsSchema]),
- * providing live validation, dirty tracking, and Save & Apply persistence over [DaemonIpcBridge].
+ * Built-in daemon settings [Fragment] backed by [SchemaForm] (from [DaemonGuiOptions.settingsSchema]
+ * or [DaemonGuiExtension.settingsSchema]), providing live validation, dirty tracking, and
+ * Save & Apply persistence over [DaemonIpcBridge].
  */
 open class DaemonSettingsFragment(
     initialSchema: ObjectSchema? = null,
@@ -74,8 +76,9 @@ open class DaemonSettingsFragment(
             resetChanges()
         }
 
-        if (initialSchema != null) {
-            setSchema(initialSchema, initialValues)
+        val resolvedSchema = initialSchema ?: DaemonGuiExtension.resolveSettingsSchema()
+        if (resolvedSchema != null) {
+            setSchema(resolvedSchema, initialValues)
         } else {
             syncActionButtons()
         }

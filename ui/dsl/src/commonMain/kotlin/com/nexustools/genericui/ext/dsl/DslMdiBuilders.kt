@@ -9,7 +9,7 @@ import com.nexustools.genericui.geometry.Rect
 /**
  * In-place [MdiContainer] (`genericui:mdicontainer`) builder for Multiple Document Interface workspaces.
  */
-inline fun AbstractContainer.mdiContainer(
+fun AbstractContainer.mdiContainer(
     showWindowToolbar: Boolean = true,
     showTaskbar: Boolean = true,
     classes: String? = null,
@@ -26,7 +26,7 @@ inline fun AbstractContainer.mdiContainer(
 /**
  * Creates and mounts a child [MdiWindow] (`genericui:mdiwindow`) inside this [MdiContainer].
  */
-inline fun MdiContainer.mdiWindow(
+fun MdiContainer.mdiWindow(
     windowId: String,
     title: String = "",
     category: String = "",
@@ -63,7 +63,7 @@ inline fun MdiContainer.mdiWindow(
 /**
  * Creates and mounts a child [MdiWindow] (`genericui:mdiwindow`) hosting a [Fragment] inside this [MdiContainer].
  */
-inline fun MdiContainer.mdiFragmentWindow(
+fun MdiContainer.mdiFragmentWindow(
     windowId: String,
     fragment: Fragment,
     title: String = windowId,

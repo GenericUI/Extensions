@@ -270,11 +270,11 @@ class RemoteWindowNativeImpl(
 
     override fun configureAsToolModalWindow(
         ownerWindow: WindowNativeImpl<*>?,
-        hasTaskbarEntry: Boolean,
+        showInTaskbar: Boolean,
         minimizable: Boolean,
-        alwaysOnTop: Boolean
+        alwaysOnTopOfOwner: Boolean
     ) {
-        alwaysOnTopState = alwaysOnTop
+        alwaysOnTopState = alwaysOnTopOfOwner
         emitChromeSync()
     }
 

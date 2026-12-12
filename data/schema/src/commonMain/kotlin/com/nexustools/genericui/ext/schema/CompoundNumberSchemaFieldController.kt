@@ -5,6 +5,10 @@ import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.typography.Label
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.CompoundNumberFieldSpec
+import com.nexustools.knode.schema.DoubleFieldSpec
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaValueCodec
 
 internal class CompoundNumberSchemaFieldController(
     private val compoundSpec: CompoundNumberFieldSpec,

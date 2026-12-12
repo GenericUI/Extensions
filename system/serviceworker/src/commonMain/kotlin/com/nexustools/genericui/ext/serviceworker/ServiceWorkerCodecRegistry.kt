@@ -138,9 +138,13 @@ object ServiceWorkerCodecRegistry {
             Boolean::class -> ((raw as? Boolean) ?: raw.toString().toBoolean()) as T
             ByteArray::class -> (raw as? ByteArray ?: payload.asBytes()) as T
             BinaryValue::class -> (raw as? BinaryValue ?: payload) as T
-            else -> raw as? T ?: throw IllegalStateException(
-                "Decoded ServiceWorker payload of wire type '$typeId' is incompatible with expected class ${expectedClass.simpleName ?: "Unknown"}."
-            )
+            else -> if (raw != null && expectedClass.isInstance(raw)) {
+                raw as T
+            } else {
+                throw IllegalStateException(
+                    "Decoded ServiceWorker payload of wire type '$typeId' is incompatible with expected class ${expectedClass.simpleName ?: "Unknown"}."
+                )
+            }
         }
     }
 

@@ -1,8 +1,13 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.uuid.ExperimentalUuidApi::class)
+@file:OptIn(
+    kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlin.uuid.ExperimentalUuidApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class
+)
 
 package com.nexustools.genericui.ext.serviceworker
 
 import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -11,9 +16,12 @@ import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import platform.posix.atexit
 import platform.posix.fclose
 import platform.posix.fread
 import platform.posix.fseek
@@ -24,6 +32,11 @@ import platform.posix.memset
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix._wfopen
+import platform.windows.CTRL_BREAK_EVENT
+import platform.windows.CTRL_CLOSE_EVENT
+import platform.windows.CTRL_C_EVENT
+import platform.windows.CTRL_LOGOFF_EVENT
+import platform.windows.CTRL_SHUTDOWN_EVENT
 import platform.windows.CloseHandle
 import platform.windows.CreateDirectoryW
 import platform.windows.CreateMutexW
@@ -32,6 +45,7 @@ import platform.windows.DETACHED_PROCESS
 import platform.windows.DeleteFileW
 import platform.windows.ERROR_ALREADY_EXISTS
 import platform.windows.GetCurrentProcessId
+import platform.windows.GetExitCodeProcess
 import platform.windows.GetLastError
 import platform.windows.GetModuleFileNameW
 import platform.windows.HANDLE
@@ -41,15 +55,39 @@ import platform.windows.MOVEFILE_REPLACE_EXISTING
 import platform.windows.MoveFileExW
 import platform.windows.PROCESS_INFORMATION
 import platform.windows.STARTUPINFOW
+import platform.windows.SetConsoleCtrlHandler
 import platform.windows.Sleep
+import platform.windows.TerminateProcess
+import platform.windows.WaitForSingleObject
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.uuid.Uuid
+
+private val mingwAtexitShutdownHandler = staticCFunction<Unit> {
+    DesktopOsHelpers.runShutdownHooks()
+}
+
+private val mingwConsoleCtrlShutdownHandler = staticCFunction { ctrlType: UInt ->
+    when (ctrlType.toInt()) {
+        CTRL_C_EVENT,
+        CTRL_BREAK_EVENT,
+        CTRL_CLOSE_EVENT,
+        CTRL_LOGOFF_EVENT,
+        CTRL_SHUTDOWN_EVENT -> DesktopOsHelpers.runShutdownHooks()
+    }
+    0
+}
 
 internal actual object DesktopOsHelpers {
 
     private const val CREATE_NEW_PROCESS_GROUP_FLAG: UInt = 0x00000200u
     private const val CREATE_BREAKAWAY_FROM_JOB_FLAG: UInt = 0x01000000u
+    private const val CREATE_NO_WINDOW_FLAG: UInt = 0x08000000u
 
     private val heldMutexHandles = linkedMapOf<String, HANDLE>()
+    private val shutdownLock = AtomicBoolean(false)
+    private val shutdownHooksRegistered = AtomicBoolean(false)
+    private val shutdownHooksExecuted = AtomicBoolean(false)
+    private val shutdownHooks = mutableListOf<() -> Unit>()
 
     actual fun currentExecutablePath(): String? = memScoped {
         val buf = allocArray<UShortVar>(MAX_PATH * 2)
@@ -134,7 +172,34 @@ internal actual object DesktopOsHelpers {
     }
 
     actual fun registerShutdownHook(hook: () -> Unit) {
-        // OS automatically releases Win32 mutex handles upon process exit.
+        withShutdownLock {
+            if (!shutdownHooks.contains(hook)) {
+                shutdownHooks.add(hook)
+            }
+        }
+        if (shutdownHooksRegistered.compareAndSet(expectedValue = false, newValue = true)) {
+            atexit(mingwAtexitShutdownHandler)
+            SetConsoleCtrlHandler(mingwConsoleCtrlShutdownHandler, 1)
+        }
+    }
+
+    internal fun runShutdownHooks() {
+        if (!shutdownHooksExecuted.compareAndSet(expectedValue = false, newValue = true)) {
+            return
+        }
+        val hooks = withShutdownLock { shutdownHooks.toList() }
+        for (entry in hooks) {
+            runCatching { entry() }
+        }
+    }
+
+    private inline fun <T> withShutdownLock(block: () -> T): T {
+        while (!shutdownLock.compareAndSet(expectedValue = false, newValue = true)) {}
+        return try {
+            block()
+        } finally {
+            shutdownLock.store(false)
+        }
     }
 
     actual fun spawnDetachedProcess(
@@ -249,7 +314,87 @@ internal actual object DesktopOsHelpers {
         return candidate to emptyList()
     }
 
-    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean = false
+    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean {
+        val sysRoot = (getenv("SystemRoot")?.toKString()?.takeIf { it.isNotBlank() } ?: "C:\\Windows")
+            .trimEnd('\\', '/')
+        val scExe = "$sysRoot\\System32\\sc.exe"
+        val schtasksExe = "$sysRoot\\System32\\schtasks.exe"
+        val candidates = serviceNameCandidates(appId)
+        for (name in candidates) {
+            if (runHiddenCommand(scExe, listOf("query", name)) == 0) {
+                return runHiddenCommand(scExe, listOf("start", name)) == 0
+            }
+        }
+        for (name in candidates) {
+            if (runHiddenCommand(schtasksExe, listOf("/Query", "/TN", name)) == 0) {
+                return runHiddenCommand(schtasksExe, listOf("/Run", "/TN", name)) == 0
+            }
+        }
+        return false
+    }
+
+    internal fun serviceNameCandidates(appId: String): List<String> {
+        val cleanId = sanitizeId(appId)
+        return listOf(
+            "$cleanId.serviceworker",
+            "$cleanId-serviceworker",
+            cleanId
+        ).distinct()
+    }
+
+    private fun runHiddenCommand(
+        executablePath: String,
+        args: List<String>,
+        timeoutMs: Long = 2_000L
+    ): Int = memScoped {
+        val exeWin = executablePath.replace('/', '\\')
+        val cmdLine = buildString {
+            append('"').append(exeWin).append('"')
+            for (arg in args) {
+                append(' ')
+                if (arg.any { it.isWhitespace() || it == '"' }) {
+                    append('"').append(arg.replace("\"", "\\\"")).append('"')
+                } else {
+                    append(arg)
+                }
+            }
+        }
+        val si = alloc<STARTUPINFOW>()
+        memset(si.ptr, 0, sizeOf<STARTUPINFOW>().convert())
+        si.cb = sizeOf<STARTUPINFOW>().toUInt()
+        val pi = alloc<PROCESS_INFORMATION>()
+        memset(pi.ptr, 0, sizeOf<PROCESS_INFORMATION>().convert())
+        val cmdBuf = cmdLine.wcstr.getPointer(this)
+        val ok = CreateProcessW(
+            null,
+            cmdBuf,
+            null,
+            null,
+            0,
+            CREATE_NO_WINDOW_FLAG,
+            null,
+            null,
+            si.ptr,
+            pi.ptr
+        ) != 0
+        if (!ok) return@memScoped -1
+        val procHandle = pi.hProcess
+        val threadHandle = pi.hThread
+        return@memScoped try {
+            if (procHandle == null) return@memScoped -1
+            val waitResult = WaitForSingleObject(procHandle, timeoutMs.toUInt())
+            if (waitResult != 0u) {
+                TerminateProcess(procHandle, 1u)
+                -1
+            } else {
+                val exitCode = alloc<UIntVar>()
+                if (GetExitCodeProcess(procHandle, exitCode.ptr) != 0) exitCode.value.toInt() else -1
+            }
+        } finally {
+            procHandle?.let { CloseHandle(it) }
+            threadHandle?.let { CloseHandle(it) }
+        }
+    }
 
     private fun writeBytesAtomic(path: String, bytes: ByteArray): Boolean = memScoped {
         val normalized = path.replace('/', '\\')

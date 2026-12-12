@@ -31,6 +31,7 @@ abstract class SvgElement(val tagName: String) {
             is SvgGroup -> p.removeChild(this)
             is SvgDefs -> p.removeChild(this)
             is SvgClipPath -> p.removeChild(this)
+            is SvgFilter -> p.removeChild(this)
             null -> ownerSvg?.removeChild(this)
         }
         parentElement = null
@@ -267,6 +268,18 @@ abstract class SvgElement(val tagName: String) {
             notifyMutated()
         }
 
+    var filterRef: String? = null
+        set(value) {
+            val normalized = value?.let { raw ->
+                val t = raw.trim()
+                if (t.equals("none", ignoreCase = true) || t.isEmpty()) null
+                else SvgPaint.normalizeId(t).ifEmpty { null }
+            }
+            if (field == normalized) return
+            field = normalized
+            notifyMutated()
+        }
+
     var visible: Boolean = true
         set(value) {
             if (field == value) return
@@ -343,6 +356,7 @@ abstract class SvgElement(val tagName: String) {
         target.backingTransforms.clear()
         target.backingTransforms.addAll(backingTransforms)
         target.clipPathId = clipPathId
+        target.filterRef = filterRef
         target.visible = visible
         target.backingAttributes.clear()
         target.backingAttributes.putAll(backingAttributes)

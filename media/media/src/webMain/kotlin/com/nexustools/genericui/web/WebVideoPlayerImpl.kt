@@ -2,6 +2,7 @@ package com.nexustools.genericui.web
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.enums.media.AudioCodec
@@ -10,8 +11,10 @@ import com.nexustools.genericui.enums.media.MediaContainer
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.knode.io.KNodeReadable
 import kotlin.math.min
 
 /**
@@ -20,11 +23,13 @@ import kotlin.math.min
 class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlayerNativeImpl<WebDomElement> {
     private var sourceUrl: String = ""
     private var currentTimeSec: Double = 0.0
-    private var transcodeBaseOffsetSec: Double = 0.0
+    private var timelineOriginOffsetSec: Double = 0.0
     private var pendingDirectSeekSec: Double? = null
     private var durationSec: Double = 0.0
     private var durationOverrideSec: Double? = null
-    private var isTranscodeStream: Boolean = false
+    private var timelineOriginIsSeekOffset: Boolean = false
+    private var byteRangeSeekable: Boolean = true
+    private var primeInitialFrameFlag: Boolean = false
     private var isChangingSource: Boolean = false
     private var wantsPlayback: Boolean = false
     private var playing: Boolean = false
@@ -40,7 +45,6 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
     private var adaptivePreloadBufferingEnabled: Boolean = true
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
     private var nativePlayerDisposed: Boolean = false
     private var mediaReadyFlag: Boolean = false
     private var lastProgressWallTimeMs: Long = 0L
@@ -51,6 +55,7 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
     private var activeSubtitleTrackId: String? = null
     private var bufferedRangesList: List<Pair<Double, Double>> = emptyList()
     private var attachedAnalyzer: AudioAnalyzer? = null
+    private var activeReadableSession: WebReadableMediaSession? = null
 
     private var onTimeUpdateListener: ((Double) -> Unit)? = null
     private var onDurationChangedListener: ((Double) -> Unit)? = null
@@ -96,12 +101,11 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
         nativeWidget.style["object-fit"] = "contain"
         nativeWidget.style["background-color"] = "#000000"
         applyAntialiasingStyles()
-        WebBrowserDomBridge.attachMediaElementListeners(nativeWidget)
+        WebMediaElementBridge.attachMediaElementListeners(nativeWidget)
 
         nativeWidget.addEventListener("play") {
             playing = true
             nativeWidget.setAttribute("data-playing", "true")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(true)
         }
         nativeWidget.addEventListener("pause") {
@@ -110,7 +114,6 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             }
             playing = false
             nativeWidget.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
         }
         nativeWidget.addEventListener("ended") {
@@ -118,7 +121,6 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             wantsPlayback = false
             playing = false
             nativeWidget.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             onEndedListener?.invoke()
         }
@@ -138,7 +140,6 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             isChangingSource = false
             playing = true
             nativeWidget.setAttribute("data-playing", "true")
-            syncWakeLockState()
             if (buffering) {
                 buffering = false
                 onBufferingChangedListener?.invoke(false)
@@ -156,9 +157,8 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             if (wantsPlayback && !playing) {
                 playing = true
                 nativeWidget.setAttribute("data-playing", "true")
-                syncWakeLockState()
                 onPlayingStateChangedListener?.invoke(true)
-                WebBrowserDomBridge.mediaPlay(nativeWidget)
+                WebMediaElementBridge.mediaPlay(nativeWidget)
             }
             markMediaReady()
         }
@@ -186,14 +186,14 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
                         currentTimeSec = pendingSeek
                     }
                 } else {
-                    currentTimeSec = transcodeBaseOffsetSec + sec
+                    currentTimeSec = timelineOriginOffsetSec + sec
                 }
             }
             onTimeUpdateListener?.invoke(currentTimeSec)
         }
         nativeWidget.addEventListener("durationchange") { payload ->
             if (durationOverrideSec != null && durationOverrideSec!! > 0.0) return@addEventListener
-            if (isTranscodeStream && durationSec > 0.0) return@addEventListener
+            if (timelineOriginIsSeekOffset && durationSec > 0.0) return@addEventListener
             val dur = (payload as? Number)?.toDouble()
                 ?: nativeWidget.getAttribute("data-duration")?.toDoubleOrNull()
             if (dur != null && !dur.isNaN() && dur > 0.0) {
@@ -209,20 +209,26 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             val pendingSeek = pendingDirectSeekSec
             if (pendingSeek != null) {
                 pendingDirectSeekSec = null
-                WebBrowserDomBridge.mediaSeekTo(nativeWidget, pendingSeek)
-            } else if (!isTranscodeStream && !playing && !wantsPlayback && preloadMode != MediaPreloadMode.NONE && currentTimeSec <= 0.0) {
-                WebBrowserDomBridge.mediaSeekTo(nativeWidget, 0.001)
+                WebMediaElementBridge.mediaSeekTo(nativeWidget, pendingSeek)
+            } else if (
+                primeInitialFrameFlag &&
+                !timelineOriginIsSeekOffset &&
+                !playing &&
+                !wantsPlayback &&
+                preloadMode != MediaPreloadMode.NONE &&
+                currentTimeSec <= 0.0
+            ) {
+                WebMediaElementBridge.mediaSeekTo(nativeWidget, 0.001)
             }
             if (wantsPlayback && !playing) {
                 playing = true
                 nativeWidget.setAttribute("data-playing", "true")
-                syncWakeLockState()
                 onPlayingStateChangedListener?.invoke(true)
-                WebBrowserDomBridge.mediaPlay(nativeWidget)
+                WebMediaElementBridge.mediaPlay(nativeWidget)
             }
             if (durationOverrideSec == null || durationOverrideSec!! <= 0.0) {
                 val dur = nativeWidget.getAttribute("data-duration")?.toDoubleOrNull()
-                if (dur != null && !dur.isNaN() && dur > 0.0 && (!isTranscodeStream || durationSec <= 0.0)) {
+                if (dur != null && !dur.isNaN() && dur > 0.0 && (!timelineOriginIsSeekOffset || durationSec <= 0.0)) {
                     durationSec = dur
                     onDurationChangedListener?.invoke(durationSec)
                 }
@@ -281,38 +287,31 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             isChangingSource = false
             playing = false
             nativeWidget.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             val detail = (payload as? String)?.takeIf { it.isNotBlank() } ?: "Video playback error for $sourceUrl"
             onErrorListener?.invoke(detail)
         }
     }
 
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && playing
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
+    private fun releaseActiveReadableSession() {
+        activeReadableSession?.dispose()
+        activeReadableSession = null
     }
 
-    private fun isTranscodeUrl(url: String): Boolean {
-        if (url.isBlank()) return false
-        return url.contains("mode=transcode", ignoreCase = true) ||
-            url.contains("/v1/transcode/", ignoreCase = true) ||
-            TRANS_QUERY_PARAM_REGEX.containsMatchIn(url)
-    }
-
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    private fun applySourceUrlInternal(url: String, options: MediaSourceOptions) {
         val urlChanged = sourceUrl != url || url.isBlank()
         sourceUrl = url
-        durationOverrideSec = durationOverrideSeconds?.takeIf { it > 0.0 }
-        val targetSeek = seekOffsetSeconds.coerceAtLeast(0.0)
-        val isTranscoded = isTranscodeUrl(url)
-        isTranscodeStream = isTranscoded
-        if (isTranscoded) {
-            transcodeBaseOffsetSec = targetSeek
+        durationOverrideSec = options.durationOverrideSeconds?.takeIf { it > 0.0 }
+        val targetSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        timelineOriginIsSeekOffset = options.timelineOriginIsSeekOffset
+        byteRangeSeekable = options.byteRangeSeekable
+        primeInitialFrameFlag = options.primeInitialFrame
+        if (timelineOriginIsSeekOffset) {
+            timelineOriginOffsetSec = targetSeek
             pendingDirectSeekSec = null
             currentTimeSec = targetSeek
         } else {
-            transcodeBaseOffsetSec = 0.0
+            timelineOriginOffsetSec = 0.0
             pendingDirectSeekSec = if (targetSeek > 0.0) targetSeek else null
             currentTimeSec = targetSeek
         }
@@ -325,23 +324,71 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             mediaReadyFlag = false
             nativeWidget.setAttribute("data-media-ready", "false")
             nativeWidget.setAttribute("src", url)
-            val initialElementTime = if (isTranscoded) 0.0 else targetSeek
-            WebBrowserDomBridge.mediaLoad(nativeWidget, initialElementTime)
+            val initialElementTime = if (timelineOriginIsSeekOffset) 0.0 else targetSeek
+            WebMediaElementBridge.mediaLoad(
+                element = nativeWidget,
+                seekOffsetSeconds = initialElementTime,
+                primeInitialFrame = primeInitialFrameFlag && !timelineOriginIsSeekOffset
+            )
             if (url.isNotBlank() && !WebBrowserDomBridge.isBrowserEnvironment) {
                 markMediaReady()
             }
-        } else if (!isTranscoded && targetSeek > 0.0) {
-            WebBrowserDomBridge.mediaSeekTo(nativeWidget, targetSeek)
+        } else if (!timelineOriginIsSeekOffset && byteRangeSeekable && targetSeek > 0.0) {
+            WebMediaElementBridge.mediaSeekTo(nativeWidget, targetSeek)
         }
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        releaseActiveReadableSession()
+        nativeWidget.removeAttribute("data-stream-tier")
+        applySourceUrlInternal(url, options)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        releaseActiveReadableSession()
+        nativeWidget.removeAttribute("data-stream-tier")
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        applySourceUrlInternal(resolvedUrl, options)
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        releaseActiveReadableSession()
+        mediaReadyFlag = false
+        nativeWidget.setAttribute("data-media-ready", "false")
+        options.durationOverrideSeconds?.takeIf { it > 0.0 }?.let { dur ->
+            durationOverrideSec = dur
+            durationSec = dur
+            onDurationChangedListener?.invoke(dur)
+        }
+        currentTimeSec = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val session = WebReadableMediaSession(
+            element = nativeWidget,
+            readable = readable,
+            explicitMimeType = mimeType,
+            contentLength = contentLength,
+            options = options,
+            applyResolvedSourceUrl = { url, resolvedOptions ->
+                applySourceUrlInternal(url, resolvedOptions)
+            },
+            onError = { err ->
+                onErrorListener?.invoke(err)
+            }
+        )
+        activeReadableSession = session
+        session.start()
     }
 
     override fun play() {
         wantsPlayback = true
         playing = true
         nativeWidget.setAttribute("data-playing", "true")
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(true)
-        WebBrowserDomBridge.mediaPlay(nativeWidget) { errMsg ->
+        WebMediaElementBridge.mediaPlay(nativeWidget) { errMsg ->
             if (!playing || errMsg.contains("AbortError", ignoreCase = true) || errMsg.contains("interrupted", ignoreCase = true)) {
                 return@mediaPlay
             }
@@ -349,7 +396,6 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             isChangingSource = false
             playing = false
             nativeWidget.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             onErrorListener?.invoke(errMsg)
         }
@@ -360,9 +406,8 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
         isChangingSource = false
         playing = false
         nativeWidget.setAttribute("data-playing", "false")
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
-        WebBrowserDomBridge.mediaPause(nativeWidget)
+        WebMediaElementBridge.mediaPause(nativeWidget)
     }
 
     override fun stop() {
@@ -370,12 +415,11 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
         isChangingSource = false
         playing = false
         currentTimeSec = 0.0
-        transcodeBaseOffsetSec = 0.0
+        timelineOriginOffsetSec = 0.0
         pendingDirectSeekSec = null
         nativeWidget.setAttribute("data-playing", "false")
-        syncWakeLockState()
-        WebBrowserDomBridge.mediaPause(nativeWidget)
-        WebBrowserDomBridge.mediaSeekTo(nativeWidget, 0.0)
+        WebMediaElementBridge.mediaPause(nativeWidget)
+        WebMediaElementBridge.mediaSeekTo(nativeWidget, 0.0)
         onPlayingStateChangedListener?.invoke(false)
         onTimeUpdateListener?.invoke(0.0)
     }
@@ -384,8 +428,8 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
         pendingDirectSeekSec = null
         val clamped = seconds.coerceAtLeast(0.0)
         currentTimeSec = clamped
-        val mediaTarget = (clamped - transcodeBaseOffsetSec).coerceAtLeast(0.0)
-        WebBrowserDomBridge.mediaSeekTo(nativeWidget, mediaTarget)
+        val mediaTarget = (clamped - timelineOriginOffsetSec).coerceAtLeast(0.0)
+        WebMediaElementBridge.mediaSeekTo(nativeWidget, mediaTarget)
         onTimeUpdateListener?.invoke(currentTimeSec)
     }
 
@@ -395,21 +439,21 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
 
     override fun setPlaybackSpeed(speed: Float) {
         this.speed = speed.coerceIn(0.25f, 4.0f)
-        WebBrowserDomBridge.mediaSetPlaybackRate(nativeWidget, this.speed)
+        WebMediaElementBridge.mediaSetPlaybackRate(nativeWidget, this.speed)
     }
 
     override fun getPlaybackSpeed(): Float = speed
 
     override fun setVolume(volume: Float) {
         volumeLevel = volume.coerceIn(0f, 1f)
-        WebBrowserDomBridge.mediaSetVolume(nativeWidget, volumeLevel)
+        WebMediaElementBridge.mediaSetVolume(nativeWidget, volumeLevel)
     }
 
     override fun getVolume(): Float = volumeLevel
 
     override fun setMuted(muted: Boolean) {
         mutedFlag = muted
-        WebBrowserDomBridge.mediaSetMuted(nativeWidget, muted)
+        WebMediaElementBridge.mediaSetMuted(nativeWidget, muted)
     }
 
     override fun isMuted(): Boolean = mutedFlag
@@ -516,25 +560,16 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
     override fun setKeepScreenOn(keepScreenOn: Boolean) {
         keepScreenOnState = keepScreenOn
         nativeWidget.setAttribute("data-keep-screen-on", keepScreenOn.toString())
-        syncWakeLockState()
     }
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
-
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
 
     override fun dispose() {
         nativePlayerDisposed = true
         wantsPlayback = false
         playing = false
-        MediaScreenWakeController.releaseToken(screenWakeToken)
+        releaseActiveReadableSession()
+        nativeWidget.removeAttribute("src")
         super.dispose()
     }
 
@@ -606,7 +641,7 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
     }
 
     private fun parseBufferedRangesFromWidget(payload: Any?): List<Pair<Double, Double>> {
-        val baseOffset = if (isTranscodeStream) transcodeBaseOffsetSec else 0.0
+        val baseOffset = if (timelineOriginIsSeekOffset) timelineOriginOffsetSec else 0.0
         val rawRanges = nativeWidget.getAttribute("data-buffered-ranges")?.trim()
         if (!rawRanges.isNullOrEmpty()) {
             val parsed = rawRanges.split(',').mapNotNull { token ->
@@ -633,12 +668,5 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
             return listOf(baseOffset to (baseOffset + bufEnd))
         }
         return bufferedRangesList
-    }
-
-    companion object {
-        private val TRANS_QUERY_PARAM_REGEX = Regex(
-            "(?:\\?|&)(?:start|start_seconds|tv|ta|tc)=",
-            RegexOption.IGNORE_CASE
-        )
     }
 }

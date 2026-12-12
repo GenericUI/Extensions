@@ -3,18 +3,18 @@ package com.nexustools.genericui.ext.box2d.dsl
 import com.nexustools.genericui.ext.box2d.Body2D
 import com.nexustools.genericui.ext.box2d.BodyDef2D
 import com.nexustools.genericui.ext.box2d.BodyType2D
-import com.nexustools.genericui.ext.box2d.Box2DDebugDrawer
+import com.nexustools.genericui.ext.box2d.PhysicsDebugDraw2D
 import com.nexustools.genericui.ext.box2d.Vec2
 import com.nexustools.genericui.ext.box2d.World2D
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 
 /**
- * Fluent DSL scope for populating a 2D physics [World2D] and configuring its [Box2DDebugDrawer].
+ * Fluent DSL scope for populating a 2D physics [World2D] and optionally configuring a [PhysicsDebugDraw2D].
  */
 @GenericUiDslMarker
 class Box2DWorldDslScope(
     val world: World2D = World2D(),
-    val debugDrawer: Box2DDebugDrawer = Box2DDebugDrawer()
+    var debugDrawer: PhysicsDebugDraw2D? = null
 ) {
     /**
      * Creates a [Body2D] in [world] and configures its fixtures via [Box2DBodyDslScope].

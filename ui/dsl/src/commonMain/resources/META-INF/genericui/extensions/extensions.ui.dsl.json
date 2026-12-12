@@ -1,0 +1,5 @@
+{
+  "id": "extensions.ui.dsl",
+  "modulePath": ":extensions:ui:dsl",
+  "dslAlias": "dsl"
+}

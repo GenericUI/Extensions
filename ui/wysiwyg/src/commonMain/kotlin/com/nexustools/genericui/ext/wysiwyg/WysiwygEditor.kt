@@ -73,6 +73,8 @@ open class WysiwygEditor(
 
     private var suppressImeProxySync: Boolean = false
     private var lastKnownBlockCount: Int = document.blockCount
+    private var batchDepth: Int = 0
+    private var pendingViewportRefresh: Boolean = false
 
     var mode: WysiwygEditMode = mode
         set(value) {
@@ -106,20 +108,25 @@ open class WysiwygEditor(
 
     var fontFamily: String? = null
         set(value) {
+            if (field == value) return
             field = value
             refreshViewport()
         }
 
     var fontSizePx: Float = 14f
         set(value) {
-            field = value.coerceAtLeast(6f)
+            val clamped = value.coerceAtLeast(6f)
+            if (field == clamped) return
+            field = clamped
             refreshViewport()
         }
 
     var lineHeightPx: Float = 22f
         set(value) {
-            field = value.coerceAtLeast(10f)
-            lazyViewport.estimatedItemExtentPx = field
+            val clamped = value.coerceAtLeast(10f)
+            if (field == clamped) return
+            field = clamped
+            lazyViewport.estimatedItemExtentPx = clamped
             refreshViewport()
         }
 
@@ -221,7 +228,9 @@ open class WysiwygEditor(
         }
 
         document.addSelectionChangeListener { sel ->
-            refreshViewport()
+            if (!document.suppressSelectionViewportRefreshHint) {
+                refreshViewport()
+            }
             onSelectionChanged?.invoke(sel)
         }
 
@@ -233,11 +242,29 @@ open class WysiwygEditor(
         refreshViewport()
     }
 
+    /**
+     * Batches multiple property or document updates into a single viewport refresh.
+     */
+    fun batchUpdate(block: () -> Unit) {
+        batchDepth++
+        try {
+            block()
+        } finally {
+            batchDepth--
+            if (batchDepth == 0 && pendingViewportRefresh) {
+                pendingViewportRefresh = false
+                refreshViewport()
+            }
+        }
+    }
+
     fun setText(newText: String, notifyListener: Boolean = false) {
         val prevCount = document.blockCount
-        document.setText(newText, recordUndo = false)
-        lastKnownBlockCount = document.blockCount
-        refreshViewport()
+        batchUpdate {
+            document.setText(newText, recordUndo = false)
+            lastKnownBlockCount = document.blockCount
+            pendingViewportRefresh = true
+        }
         if (notifyListener) {
             if (document.blockCount != prevCount) {
                 onLineCountChanged?.invoke(document.blockCount)
@@ -462,11 +489,19 @@ open class WysiwygEditor(
 
     private fun syncViewportMode() {
         val virtualized = usesVirtualizedViewport()
-        lazyViewport.isVisible = virtualized
-        richScrollView.isVisible = !virtualized
+        if (lazyViewport.isVisible != virtualized) {
+            lazyViewport.isVisible = virtualized
+        }
+        if (richScrollView.isVisible != !virtualized) {
+            richScrollView.isVisible = !virtualized
+        }
     }
 
     private fun refreshViewport() {
+        if (batchDepth > 0) {
+            pendingViewportRefresh = true
+            return
+        }
         val blocks = document.getBlocks()
         val activeDecorator = if (focusStyleMode == WysiwygFocusStyleMode.PLAIN_ON_FOCUS && isFocused) null else decorator
         val showCaret = isFocused

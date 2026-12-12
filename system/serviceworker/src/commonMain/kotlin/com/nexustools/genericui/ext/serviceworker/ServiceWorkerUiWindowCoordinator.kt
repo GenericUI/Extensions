@@ -13,6 +13,8 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.fragment.FragmentState
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.window.TitleCapabilities
+import com.nexustools.genericui.window.WindowChromePreference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -409,6 +411,9 @@ internal object ServiceWorkerUiWindowCoordinator {
             val factory = activeFactory ?: GenericUI.activeFactory
             if (!mainWin.isWindowShown || !mainWin.isVisible) {
                 mainWin.show(factory)
+                if (!mainWin.isVisible) {
+                    mainWin.isVisible = true
+                }
             }
             if (mainWin.getWindowState() == WindowState.MINIMIZED) {
                 mainWin.restore()
@@ -462,6 +467,9 @@ internal object ServiceWorkerUiWindowCoordinator {
             val factory = activeFactory ?: GenericUI.activeFactory
             if (!mainWin.isWindowShown || !mainWin.isVisible) {
                 mainWin.show(factory)
+                if (!mainWin.isVisible) {
+                    mainWin.isVisible = true
+                }
             }
             if (request.bringToFront) {
                 mainWin.bringToFront()
@@ -545,21 +553,21 @@ internal object ServiceWorkerUiWindowCoordinator {
             if (fragment.pageTitle.isNotBlank()) {
                 secondaryWindow.setTitle(fragment.pageTitle)
             }
+            val chromePref = fragment.windowChromePreference
             val targetCaps = factory?.defaultTitleCapabilities ?: secondaryWindow.titleCapabilities
-            val canUseCustomUndecoratedChrome = targetCaps.supportsCustomTitleBar || !targetCaps.isTitleBarRequired
-            if (fragment.prefersUndecoratedWindow && canUseCustomUndecoratedChrome) {
+            if (chromePref != WindowChromePreference.SYSTEM_DEFAULT &&
+                canApplyChromeWithCapabilities(chromePref, targetCaps)
+            ) {
                 secondaryWindow.setTitleBar(null)
                 secondaryWindow.setUndecorated(true)
             }
 
             app.applyActiveStyleSheetsTo(fragment)
             secondaryWindow.show(factory)
-            if (fragment.prefersUndecoratedWindow) {
-                val runtimeCaps = secondaryWindow.titleCapabilities
-                val runtimeCanUseUndecorated = runtimeCaps.supportsCustomTitleBar || !runtimeCaps.isTitleBarRequired
-                if (!runtimeCanUseUndecorated && secondaryWindow.isUndecorated) {
-                    secondaryWindow.setUndecorated(false)
-                }
+            if (chromePref != WindowChromePreference.SYSTEM_DEFAULT &&
+                !secondaryWindow.applyChromePreference(chromePref)
+            ) {
+                secondaryWindow.applyChromePreference(WindowChromePreference.SYSTEM_DEFAULT)
             }
             if (request.bringToFront) {
                 secondaryWindow.bringToFront()
@@ -649,11 +657,9 @@ internal object ServiceWorkerUiWindowCoordinator {
             if (fragment.pageTitle.isNotBlank()) {
                 dialogWindow.setTitle(fragment.pageTitle)
             }
-            val dialogCaps = dialogWindow.titleCapabilities
-            val canUseCustomUndecoratedChrome = dialogCaps.supportsCustomTitleBar || !dialogCaps.isTitleBarRequired
-            if (fragment.prefersUndecoratedWindow && canUseCustomUndecoratedChrome) {
-                dialogWindow.setTitleBar(null)
-                dialogWindow.setUndecorated(true)
+            val chromePref = fragment.windowChromePreference
+            if (chromePref != WindowChromePreference.SYSTEM_DEFAULT) {
+                dialogWindow.applyChromePreference(chromePref)
             }
 
             app.applyActiveStyleSheetsTo(fragment)
@@ -672,6 +678,17 @@ internal object ServiceWorkerUiWindowCoordinator {
             syncDialogEntryMountState(entry)
             acquireExitHoldIfNeeded(app)
         }
+    }
+
+    private fun canApplyChromeWithCapabilities(
+        preference: WindowChromePreference,
+        capabilities: TitleCapabilities
+    ): Boolean = when (preference) {
+        WindowChromePreference.SYSTEM_DEFAULT -> true
+        WindowChromePreference.CUSTOM_OVERLAY_CHROME ->
+            (capabilities.supportsCustomTitleBar && capabilities.canEmbedComponentsInTitleBar) ||
+                !capabilities.isTitleBarRequired
+        WindowChromePreference.BORDERLESS -> true
     }
 
     private fun syncActiveDialogsAboveMainWindow(mainWin: Window) {

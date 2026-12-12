@@ -1,0 +1,21 @@
+{
+  "id": "extensions.ui.remote",
+  "modulePath": ":extensions:ui:remote",
+  "dslAlias": "remote",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.RemoteExtensionContributor",
+  "requiredKNodeBuiltins": [
+    "net",
+    "tls",
+    "crypto",
+    "http",
+    "https"
+  ],
+  "androidPermissions": [
+    "android.permission.INTERNET"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.remote.RemoteExtension.install()"
+    ]
+  }
+}

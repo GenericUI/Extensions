@@ -49,6 +49,14 @@ class RemoteDialogWindowNativeImpl(
         emitProps(RemotePropEntry.ofBoolean("fullscreen", fullscreen))
     }
 
+    override fun setClosable(closable: Boolean) {
+        emitProps(RemotePropEntry.ofBoolean("closable", closable))
+    }
+
+    override fun setDismissOnBackdropClick(dismissOnBackdropClick: Boolean) {
+        emitProps(RemotePropEntry.ofBoolean("dismissOnBackdropClick", dismissOnBackdropClick))
+    }
+
     override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
         emitProps(
             RemotePropEntry.ofInt("x", x),

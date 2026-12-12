@@ -34,9 +34,30 @@ interface RemoteComponentProxyHandler {
         session: RemoteClientSessionBridge
     )
 
+    fun applyClientProps(
+        componentId: String,
+        component: AbstractComponent,
+        props: List<RemotePropEntry>,
+        session: RemoteClientSessionBridge
+    ): Boolean = false
+
     fun handleServerExtensionCommand(
         componentId: String,
         payload: ByteArray,
         session: RemoteServerSessionBridge
     ) {}
+
+    fun onClientConnected(session: RemoteClientSessionBridge) {}
+
+    fun onClientDisconnected(session: RemoteClientSessionBridge) {}
+
+    fun handleClientServiceCommand(
+        serviceId: String,
+        payload: ByteArray,
+        session: RemoteClientSessionBridge
+    ) {}
+
+    fun onServerSessionStarted(session: RemoteServerSessionBridge) {}
+
+    fun onServerSessionClosed(session: RemoteServerSessionBridge) {}
 }

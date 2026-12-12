@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.media
 
-import com.nexustools.genericui.ext.schema.ObjectSchema
+import com.nexustools.knode.schema.ObjectSchema
 
 /**
  * Optional SPI allowing non-VLC media backends to expose backend-specific player settings

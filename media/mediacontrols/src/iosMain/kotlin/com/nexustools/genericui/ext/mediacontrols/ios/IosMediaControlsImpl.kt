@@ -7,6 +7,7 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlListener
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
+import com.nexustools.genericui.ext.mediacontrols.MediaControlSurface
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsCapabilities
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsNativeImpl
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
@@ -36,9 +37,10 @@ class IosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
-        supportsSystemTransportControls = true,
-        supportsTaskbarThumbnailButtons = false,
-        supportsKeyboardMediaKeyHook = true
+        supportedSurfaces = setOf(
+            MediaControlSurface.SYSTEM_TRANSPORT,
+            MediaControlSurface.HARDWARE_KEYS
+        )
     )
 
     private val state = MediaControlsStateSupport(capabilities)
@@ -75,12 +77,8 @@ class IosMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun isActive(): Boolean = state.isActive()
 
-    override fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
-        state.setKeyboardMediaKeysEnabled(enabled)
-    }
-
-    override fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        state.setTaskbarPreviewControlsEnabled(enabled)
+    override fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
+        state.setEnabledSurfaces(surfaces)
     }
 
     override fun updateMetadata(metadata: MediaControlMetadata) {
@@ -136,7 +134,7 @@ class IosMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     fun handleHardwareMediaKeyInput(input: String): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = when (input) {
             "UIKeyInputPlayPause", "MediaPlayPause", " " -> MediaControlAction.PLAY_PAUSE
             "MediaPlay" -> MediaControlAction.PLAY

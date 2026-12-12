@@ -106,21 +106,27 @@ class GpuCommandEncoder(initialCapacity: Int = 1024) {
         label = entryPoint
     )
 
-    fun canvas2dBatch(
+    fun presentSurfaceBytes(
         surfaceId: Long,
-        batchBytes: ByteArray,
-        drawOpCount: Int = 1,
-        width: Int = 0,
-        height: Int = 0
-    ): GpuCommandEncoder = appendCommand(
-        op = GpuCommandOp.CANVAS2D_BATCH,
-        resourceId = surfaceId,
-        arg0 = drawOpCount,
-        arg1 = width,
-        arg2 = height,
-        arg3 = batchBytes.size,
-        payload = batchBytes
-    )
+        frameBytes: ByteArray,
+        width: Int,
+        height: Int,
+        strideBytes: Int = width * 4
+    ): GpuCommandEncoder {
+        require(width > 0 && height > 0) { "Surface dimensions must be positive (${width}x$height)" }
+        require(strideBytes >= width * 4) {
+            "Surface strideBytes ($strideBytes) must be >= width * 4 (${width * 4})"
+        }
+        return appendCommand(
+            op = GpuCommandOp.PRESENT_SURFACE_BYTES,
+            resourceId = surfaceId,
+            arg0 = width,
+            arg1 = height,
+            arg2 = strideBytes,
+            arg3 = frameBytes.size,
+            payload = frameBytes
+        )
+    }
 
     fun computeBind(
         pipelineId: Long,
@@ -164,22 +170,27 @@ class GpuCommandEncoder(initialCapacity: Int = 1024) {
             arg0 = scopeOrdinal
         )
 
-    fun videoUploadYuvPlane(
+    fun uploadTexturePlane(
         textureId: Long,
         planeIndex: Int,
         width: Int,
         height: Int,
-        strideBytes: Int,
+        strideBytes: Int = width,
         planeBytes: ByteArray
-    ): GpuCommandEncoder = appendCommand(
-        op = GpuCommandOp.VIDEO_UPLOAD_YUV_PLANE,
-        resourceId = textureId,
-        arg0 = planeIndex,
-        arg1 = width,
-        arg2 = height,
-        arg3 = strideBytes,
-        payload = planeBytes
-    )
+    ): GpuCommandEncoder {
+        require(planeIndex >= 0) { "Texture planeIndex must be non-negative (got $planeIndex)" }
+        require(width > 0 && height > 0) { "Texture plane dimensions must be positive (${width}x$height)" }
+        require(strideBytes >= width) { "Plane strideBytes ($strideBytes) must be >= width ($width)" }
+        return appendCommand(
+            op = GpuCommandOp.UPLOAD_TEXTURE_PLANE,
+            resourceId = textureId,
+            arg0 = planeIndex,
+            arg1 = width,
+            arg2 = height,
+            arg3 = strideBytes,
+            payload = planeBytes
+        )
+    }
 
     fun appendCommand(
         op: GpuCommandOp,

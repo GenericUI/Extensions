@@ -11,6 +11,11 @@ import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisorListener
+import com.nexustools.knode.daemon.DaemonHealthSnapshot
+import com.nexustools.knode.daemon.DaemonLifecycleState
+import com.nexustools.knode.daemon.DaemonMetricsSnapshot
 
 /**
  * Built-in dashboard [Fragment] displaying live daemon lifecycle status, Start/Stop/Restart/Pause

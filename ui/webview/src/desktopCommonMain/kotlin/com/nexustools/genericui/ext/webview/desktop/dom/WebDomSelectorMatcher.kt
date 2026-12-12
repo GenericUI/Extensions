@@ -3,6 +3,8 @@ package com.nexustools.genericui.ext.webview.desktop.dom
 import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledCompound
 import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledNthMatcher
 import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledSelector
+import com.nexustools.genericui.ext.webview.desktop.css.WebCssStylesheetCompiler
+import com.nexustools.genericui.ext.webview.desktop.njs.WebFormInputValidator
 import com.nexustools.genericui.style.css.CssAttributeMatcher
 import com.nexustools.genericui.style.css.CssAttributeOperator
 
@@ -18,7 +20,12 @@ object WebDomSelectorMatcher {
 
     private val ATTR_OP_REGEX = Regex("^([a-zA-Z0-9_:\\-]+)\\s*([~|^$*]?=)\\s*(.+)$")
     private val WHITESPACE_REGEX = Regex("\\s+")
-    private val UNESCAPE_IDENT_REGEX = Regex("\\\\(.)")
+    private val NON_REQUIRED_INPUT_TYPES = setOf("hidden", "range", "color", "submit", "reset", "button", "image")
+    private val READONLY_APPLICABLE_INPUT_TYPES = setOf(
+        "text", "search", "url", "tel", "email", "password",
+        "date", "month", "week", "time", "datetime-local", "number"
+    )
+    private val RANGE_INPUT_TYPES = setOf("number", "range", "date", "month", "week", "time", "datetime-local")
 
     data class Specificity(val ids: Int, val attrsAndClasses: Int, val types: Int) : Comparable<Specificity> {
         operator fun plus(other: Specificity): Specificity =
@@ -274,8 +281,11 @@ object WebDomSelectorMatcher {
         for (reqId in compound.ids) {
             if (element.id != reqId) return false
         }
-        for (cls in compound.classes) {
-            if (!element.classOrder.contains(cls)) return false
+        if (compound.classes.isNotEmpty()) {
+            if (element.classOrder.isEmpty()) return false
+            for (cls in compound.classes) {
+                if (!element.classOrder.contains(cls)) return false
+            }
         }
         for (attr in compound.attributes) {
             if (!matchesCompiledAttribute(element, attr)) return false
@@ -292,17 +302,17 @@ object WebDomSelectorMatcher {
         for (nth in compound.nthMatchers) {
             if (!matchesCompiledNth(element, nth, scopeRoot)) return false
         }
-        if (compound.isSelectors.isNotEmpty() && !matchesCompiledList(element, compound.isSelectors, scopeRoot)) {
-            return false
+        for (group in compound.isSelectorGroups) {
+            if (!matchesCompiledList(element, group, scopeRoot)) return false
         }
-        if (compound.whereSelectors.isNotEmpty() && !matchesCompiledList(element, compound.whereSelectors, scopeRoot)) {
-            return false
+        for (group in compound.whereSelectorGroups) {
+            if (!matchesCompiledList(element, group, scopeRoot)) return false
         }
         if (compound.notSelectors.isNotEmpty() && matchesCompiledList(element, compound.notSelectors, scopeRoot)) {
             return false
         }
-        if (compound.hasSelectors.isNotEmpty() && !matchesCompiledHas(element, compound.hasSelectors)) {
-            return false
+        for (group in compound.hasSelectorGroups) {
+            if (!matchesCompiledHas(element, group)) return false
         }
         return true
     }
@@ -358,8 +368,8 @@ object WebDomSelectorMatcher {
                 element.lowerTagName == "option"
             if (!formTag || element.isEffectivelyDisabled()) return false
         }
-        if ((mask and WebCompiledCompound.PSEUDO_REQUIRED) != 0L && !element.hasAttribute("required")) return false
-        if ((mask and WebCompiledCompound.PSEUDO_OPTIONAL) != 0L && element.hasAttribute("required")) return false
+        if ((mask and WebCompiledCompound.PSEUDO_REQUIRED) != 0L && !isElementRequired(element)) return false
+        if ((mask and WebCompiledCompound.PSEUDO_OPTIONAL) != 0L && !isElementOptional(element)) return false
         if ((mask and WebCompiledCompound.PSEUDO_VALID) != 0L && !element.isValidityValid()) return false
         if ((mask and WebCompiledCompound.PSEUDO_INVALID) != 0L && element.isValidityValid()) return false
         if ((mask and WebCompiledCompound.PSEUDO_LINK) != 0L) {
@@ -576,6 +586,12 @@ object WebDomSelectorMatcher {
                 i++
                 continue
             }
+            if (c == '\\') {
+                val escEnd = WebCssStylesheetCompiler.scanCssEscapeEnd(text, i)
+                current.append(text, i, escEnd)
+                i = escEnd
+                continue
+            }
             if (c == '\'' || c == '"') {
                 quote = c
                 current.append(c)
@@ -692,7 +708,7 @@ object WebDomSelectorMatcher {
                     val start = if (isDoubleColon) i + 2 else i + 1
                     val nameEnd = skipIdentifier(compound, start)
                     if (nameEnd <= start) return false
-                    val name = compound.substring(start, nameEnd).lowercase()
+                    val name = unescapeCssIdent(compound.substring(start, nameEnd)).lowercase()
                     var next = nameEnd
                     var arg: String? = null
                     if (next < compound.length && compound[next] == '(') {
@@ -705,7 +721,7 @@ object WebDomSelectorMatcher {
                         if (name == "slotted") {
                             val hostSr = element.parentElement?.shadowRoot ?: return false
                             if (scopeRoot is WebDomShadowRoot && hostSr !== scopeRoot) return false
-                            if (!arg.isNullOrBlank() && !matches(element, arg, scopeRoot)) return false
+                            if (arg.isNullOrBlank() || !matches(element, arg, scopeRoot)) return false
                         }
                     } else if (!matchesPseudoClass(element, name, arg, scopeRoot)) {
                         return false
@@ -773,16 +789,24 @@ object WebDomSelectorMatcher {
                 active != null && element.contains(active)
             }
             "active" -> element.isActiveState
+            "fullscreen", "-webkit-full-screen" -> element.isFullscreenState
             "checked" -> element.checked
             "indeterminate" -> element.isIndeterminateState
             "disabled" -> element.isEffectivelyDisabled()
             "enabled" -> (element.lowerTagName == "input" || element.lowerTagName == "button" ||
                 element.lowerTagName == "select" || element.lowerTagName == "textarea" ||
                 element.lowerTagName == "option") && !element.isEffectivelyDisabled()
-            "required" -> element.hasAttribute("required")
-            "optional" -> !element.hasAttribute("required")
-            "valid" -> element.isValidityValid()
-            "invalid" -> !element.isValidityValid()
+            "required" -> isElementRequired(element)
+            "optional" -> isElementOptional(element)
+            "in-range" -> (WebFormInputValidator.isInRange(element) ?: (evaluateRangeState(element) > 0))
+            "out-of-range" -> when (val inRange = WebFormInputValidator.isInRange(element)) {
+                null -> evaluateRangeState(element) < 0
+                else -> !inRange
+            }
+            "read-write" -> !WebFormInputValidator.isReadOnlyControl(element) || isElementEditable(element)
+            "read-only" -> WebFormInputValidator.isReadOnlyControl(element) && !isElementEditable(element)
+            "valid" -> WebFormInputValidator.isValidControl(element) ?: element.isValidityValid()
+            "invalid" -> !(WebFormInputValidator.isValidControl(element) ?: element.isValidityValid())
             "link" -> (element.lowerTagName == "a" || element.lowerTagName == "area") && element.hasAttribute("href")
             "first-child" -> element.previousElementSibling == null && element.parentNode != null
             "last-child" -> element.nextElementSibling == null && element.parentNode != null
@@ -795,11 +819,18 @@ object WebDomSelectorMatcher {
             "nth-of-type" -> matchesNth(element, arg.orEmpty(), fromEnd = false, sameType = true, scopeRoot = scopeRoot)
             "nth-last-of-type" -> matchesNth(element, arg.orEmpty(), fromEnd = true, sameType = true, scopeRoot = scopeRoot)
             "is", "where", "matches" -> !arg.isNullOrBlank() && matches(element, arg, scopeRoot)
-            "not" -> arg.isNullOrBlank() || !matches(element, arg, scopeRoot)
+            "not" -> {
+                if (arg.isNullOrBlank()) {
+                    false
+                } else {
+                    val chains = splitTopLevelList(arg, ',').mapNotNull { parseChain(it) }
+                    chains.isNotEmpty() && chains.none { matchesChain(element, it, scopeRoot) }
+                }
+            }
             "has" -> !arg.isNullOrBlank() && matchesHas(element, arg)
             "host" -> {
                 val isHost = element.shadowRoot != null
-                if (!isHost) false else if (arg.isNullOrBlank()) true else matches(element, arg, scopeRoot)
+                if (!isHost) false else if (arg == null) true else if (arg.isBlank()) false else matches(element, arg, scopeRoot)
             }
             else -> false
         }
@@ -897,6 +928,9 @@ object WebDomSelectorMatcher {
                     continue
                 }
                 if (c == quote) quote = null
+            } else if (c == '\\') {
+                i += if (i + 1 < input.length) 2 else 1
+                continue
             } else {
                 when (c) {
                     '\'', '"' -> quote = c
@@ -924,7 +958,14 @@ object WebDomSelectorMatcher {
         while (i + 3 < arg.length) {
             val c = arg[i]
             if (quote != null) {
+                if (c == '\\' && i + 1 < arg.length) {
+                    i += 2
+                    continue
+                }
                 if (c == quote) quote = null
+            } else if (c == '\\') {
+                i += if (i + 1 < arg.length) 2 else 1
+                continue
             } else {
                 when (c) {
                     '\'', '"' -> quote = c
@@ -945,22 +986,8 @@ object WebDomSelectorMatcher {
         return -1
     }
 
-    private fun skipIdentifier(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length) {
-            val c = text[i]
-            if (c == '\\' && i + 1 < text.length) {
-                i += 2
-                continue
-            }
-            if (c.isLetterOrDigit() || c == '-' || c == '_') {
-                i++
-            } else {
-                break
-            }
-        }
-        return i
-    }
+    private fun skipIdentifier(text: String, start: Int): Int =
+        WebCssStylesheetCompiler.scanCssIdent(text, start)
 
     private fun skipBalanced(text: String, start: Int, open: Char, close: Char): Int {
         var depth = 0
@@ -974,6 +1001,9 @@ object WebDomSelectorMatcher {
                     continue
                 }
                 if (c == quote) quote = null
+            } else if (c == '\\') {
+                i += if (i + 1 < text.length) 2 else 1
+                continue
             } else {
                 when (c) {
                     '\'', '"' -> quote = c
@@ -996,6 +1026,74 @@ object WebDomSelectorMatcher {
             s
         }
 
+    private fun supportsRequiredConstraint(element: WebDomElement): Boolean = when (element.lowerTagName) {
+        "select", "textarea" -> true
+        "input" -> element.inputType !in NON_REQUIRED_INPUT_TYPES
+        else -> false
+    }
+
+    private fun isElementRequired(element: WebDomElement): Boolean =
+        supportsRequiredConstraint(element) && element.hasAttribute("required")
+
+    private fun isElementOptional(element: WebDomElement): Boolean =
+        supportsRequiredConstraint(element) && !element.hasAttribute("required")
+
+    private fun evaluateRangeState(element: WebDomElement): Int {
+        if (element.lowerTagName != "input" || !element.willValidate()) return 0
+        val type = element.inputType
+        if (type !in RANGE_INPUT_TYPES) return 0
+        if (type == "number" || type == "range") {
+            val minVal = element.getAttribute("min")?.trim()?.toDoubleOrNull()
+                ?: if (type == "range") 0.0 else null
+            val maxVal = element.getAttribute("max")?.trim()?.toDoubleOrNull()
+                ?: if (type == "range") 100.0 else null
+            if (minVal == null && maxVal == null) return 0
+            val raw = element.value.trim()
+            if (raw.isEmpty()) return 1
+            val num = raw.toDoubleOrNull() ?: return 0
+            if (!num.isFinite()) return 0
+            val under = minVal != null && num < minVal
+            val over = maxVal != null && num > maxVal
+            return if (under || over) -1 else 1
+        }
+        val minStr = element.getAttribute("min")?.trim()?.takeIf { it.isNotEmpty() }
+        val maxStr = element.getAttribute("max")?.trim()?.takeIf { it.isNotEmpty() }
+        if (minStr == null && maxStr == null) return 0
+        val raw = element.value.trim()
+        if (raw.isEmpty()) return 1
+        val under = minStr != null && raw < minStr
+        val over = maxStr != null && raw > maxStr
+        return if (under || over) -1 else 1
+    }
+
+    private fun isElementReadWrite(element: WebDomElement): Boolean = when (element.lowerTagName) {
+        "input" -> element.inputType in READONLY_APPLICABLE_INPUT_TYPES &&
+            !element.hasAttribute("readonly") &&
+            !element.isEffectivelyDisabled()
+        "textarea" -> !element.hasAttribute("readonly") &&
+            !element.isEffectivelyDisabled()
+        else -> isElementEditable(element)
+    }
+
+    private fun isElementEditable(element: WebDomElement): Boolean {
+        if (element.isConnected && element.ownerDocument?.designMode?.equals("on", ignoreCase = true) == true) {
+            return true
+        }
+        var cur: WebDomElement? = element
+        while (cur != null) {
+            val attr = cur.getAttribute("contenteditable")
+            if (attr != null) {
+                val normalized = attr.trim().lowercase()
+                if (normalized == "false") return false
+                if (normalized.isEmpty() || normalized == "true" || normalized == "plaintext-only") {
+                    return true
+                }
+            }
+            cur = cur.parentElement
+        }
+        return false
+    }
+
     private fun unescapeCssIdent(s: String): String =
-        if (!s.contains('\\')) s else s.replace(UNESCAPE_IDENT_REGEX, "$1")
+        WebCssStylesheetCompiler.decodeCssStringEscapes(s)
 }

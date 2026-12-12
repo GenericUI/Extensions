@@ -7,7 +7,7 @@ data class PipSessionConfig(
     val autoEnterOnMinimize: Boolean = true,
     val autoEnterOnBackground: Boolean = true,
     val autoEnterOnTabSwitch: Boolean = true,
-    val pauseOnCloseButton: Boolean = true,
+    val dispatchCloseActionOnDismiss: Boolean = true,
     val preferredWidthPx: Int = 420,
     val preferredHeightPx: Int = 236,
     val screenMarginPx: Int = 24,

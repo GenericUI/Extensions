@@ -22,7 +22,7 @@ open class OverlayFullscreenButton(
     accentColor = accentColor,
     backdropFilter = backdropFilter,
     tooltipText = tooltipText
-) {
+), OverlayFullscreenTarget {
 
     @get:JvmName("isFullscreenProperty")
     @set:JvmName("setFullscreenProperty")
@@ -40,6 +40,10 @@ open class OverlayFullscreenButton(
         onClick = {
             toggle()
         }
+    }
+
+    override fun onOverlayFullscreenChanged(isFullscreen: Boolean) {
+        this.isFullscreen = isFullscreen
     }
 
     fun toggle(): Boolean {

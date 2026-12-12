@@ -4,12 +4,15 @@ import com.nexustools.genericui.component.fragment.helper.FragmentHostFragment
 import com.nexustools.genericui.component.fragment.helper.FragmentNavigationChromeConfig
 import com.nexustools.genericui.component.fragment.helper.FragmentTransitionSpec
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
+import com.nexustools.genericui.style.policy.StyleEngineMode
 import kotlin.reflect.KClass
 
 /**
@@ -53,10 +56,23 @@ open class AlienFragmentHostFragment(
             alienImplProvider.insertApplicationStyleSheets = value
         }
 
+    override var themeMode: ThemeMode?
+        get() = alienImplProvider.themeMode
+        set(value) {
+            alienImplProvider.themeMode = value
+        }
+
     init {
         htmlTag = "genericui:fragment"
+        styleEngineMode = StyleEngineMode.CUSTOM
         AlienPrecompiledBootstrapStyleSheet.ensureRegistered()
     }
+
+    override fun addThemeModeListener(listener: (ThemeMode?) -> Unit): Disposable =
+        alienImplProvider.addThemeModeListener(listener)
+
+    override fun removeThemeModeListener(listener: (ThemeMode?) -> Unit) =
+        alienImplProvider.removeThemeModeListener(listener)
 
     override fun addStyleSheet(styleSheetPath: String) =
         alienImplProvider.addStyleSheet(styleSheetPath)

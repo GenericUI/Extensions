@@ -4,7 +4,9 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.ext.alien.impl.*
+import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
 import com.nexustools.genericui.nativeimpl.action.StyledButtonNativeImpl
@@ -39,12 +41,16 @@ import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
+import com.nexustools.genericui.resources.ResourceResolverNativeImpl
+import com.nexustools.genericui.system.ClipboardService
+import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
+import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.knode.loop.KNodeEventLoop
 
 /**
  * [NativeFactory] implementation that provides self-rendered `*AlienImpl` instances for every
  * component in `:common`, while delegating OS-level `Application`, `Window`, `FileBrowserDialog`,
- * and system services (`PermissionManager`, `SystemTray`, `NotificationManager`, `NetworkMonitor`,
+ * and system services (`PermissionManager`, `SystemTray`, `NetworkMonitor`,
  * `PreferenceStore`) to [hostFactory].
  */
 class AlienFactory(
@@ -58,11 +64,79 @@ class AlienFactory(
     override val backendName: String
         get() = "alien(${hostFactory.backendName})"
 
+    override val defaultTitleCapabilities: TitleCapabilities
+        get() = hostFactory.defaultTitleCapabilities
+
+    override val usesBrowserManagedImageLoading: Boolean
+        get() = hostFactory.usesBrowserManagedImageLoading
+
     override val ignoresAestheticStylesOnStandardComponents: Boolean
         get() = false
 
     override val supportsNativeHtmlLabelFor: Boolean
         get() = false
+
+    override val supportsMultipleWindows: Boolean
+        get() = hostFactory.supportsMultipleWindows
+
+    override val supportsDialogWindows: Boolean
+        get() = hostFactory.supportsDialogWindows
+
+    override val supportsToolModalWindows: Boolean
+        get() = hostFactory.supportsToolModalWindows
+
+    override val supportsServices: Boolean
+        get() = hostFactory.supportsServices
+
+    override val supportsSystemMenuBar: Boolean
+        get() = hostFactory.supportsSystemMenuBar
+
+    override val supportsSystemApplicationMenu: Boolean
+        get() = hostFactory.supportsSystemApplicationMenu
+
+    override val supportsSystemTray: Boolean
+        get() = hostFactory.supportsSystemTray
+
+    override val supportsScreenWakeLock: Boolean
+        get() = hostFactory.supportsScreenWakeLock
+
+    override val supportsClipboardService: Boolean
+        get() = hostFactory.supportsClipboardService
+
+    override val supportsDirectorySelection: Boolean
+        get() = hostFactory.supportsDirectorySelection
+
+    override val supportsDirectFileSystemAccess: Boolean
+        get() = hostFactory.supportsDirectFileSystemAccess
+
+    override val providesNativeNavigationChrome: Boolean
+        get() = hostFactory.providesNativeNavigationChrome
+
+    override val supportsWindowStatePersistence: Boolean
+        get() = hostFactory.supportsWindowStatePersistence
+
+    override val displayDensityScale: Float
+        get() = hostFactory.displayDensityScale
+
+    override val isSplashScreenSupported: Boolean
+        get() = hostFactory.isSplashScreenSupported
+
+    override fun getPrimaryMonitorBounds(): Rect? = hostFactory.getPrimaryMonitorBounds()
+
+    override fun isWindowRectOnScreen(rect: Rect): Boolean = hostFactory.isWindowRectOnScreen(rect)
+
+    override fun setSplashScreenStatus(statusText: String, type: BootstrapType) =
+        hostFactory.setSplashScreenStatus(statusText, type)
+
+    override fun setSplashScreenProgress(progressPercent: Int, type: BootstrapType) =
+        hostFactory.setSplashScreenProgress(progressPercent, type)
+
+    override fun setSplashScreenError(message: String, stackTrace: String?, title: String) =
+        hostFactory.setSplashScreenError(message, stackTrace, title)
+
+    override fun finishSplashScreen() = hostFactory.finishSplashScreen()
+
+    override fun unwrapHostFactory(): NativeFactory = hostFactory.unwrapHostFactory()
 
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         hostFactory.configureKNodeRuntime(eventLoop)
@@ -157,9 +231,13 @@ class AlienFactory(
     override fun createTreeView(): TreeViewNativeImpl<*> = TreeViewAlienImpl(session)
 
     // System Services (delegated to hostFactory)
+    override fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl = hostFactory.createUiThreadDispatcher()
+    override fun createUiTimerScheduler(): UiTimerNativeImpl = hostFactory.createUiTimerScheduler()
+    override fun createAnimationScheduler(): AnimationNativeImpl = hostFactory.createAnimationScheduler()
     override fun createPermissionManager(): PermissionManagerNativeImpl = hostFactory.createPermissionManager()
     override fun createSystemTray(): SystemTrayNativeImpl = hostFactory.createSystemTray()
-    override fun createNotificationManager(): NotificationManagerNativeImpl = hostFactory.createNotificationManager()
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = hostFactory.createScreenWakeLock()
+    override fun createClipboardService(): ClipboardService = hostFactory.createClipboardService()
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = hostFactory.createNetworkMonitor()
     override fun createPreferenceStore(appName: String): PreferenceStoreNativeImpl =
         hostFactory.createPreferenceStore(appName)
@@ -167,6 +245,12 @@ class AlienFactory(
         hostFactory.createConfigDirectory(appName, subdirectory)
     override fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =
         hostFactory.createCacheDirectory(appName, subdirectory)
+    override fun createDatabase(
+        databaseName: String,
+        filePath: String?,
+        version: Int
+    ): DatabaseNativeImpl = hostFactory.createDatabase(databaseName, filePath, version)
+    override fun createResourceResolver(): ResourceResolverNativeImpl = hostFactory.createResourceResolver()
 
     override fun createExtensionNativeImpl(component: AbstractComponent): NativeImpl<*>? =
         AlienExtension.createExtensionNativeImpl(component, session, hostFactory)

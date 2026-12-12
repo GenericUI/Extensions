@@ -1,0 +1,17 @@
+{
+  "id": "extensions.graphics.canvas3d.alien",
+  "modulePath": ":extensions:graphics:canvas3d:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:canvas3d",
+    ":extensions:ui:alien"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienExtension.register()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienExtension.register()"
+    ]
+  }
+}

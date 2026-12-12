@@ -2,13 +2,15 @@ package com.nexustools.genericui.ext.overlay
 
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentContainer
+import com.nexustools.genericui.component.layout.ContainerStackingMode
 import com.nexustools.genericui.component.layout.LayerAlignment
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.AbstractComponent
-import com.nexustools.genericui.core.AbstractContainer
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.IWindow
@@ -44,15 +46,15 @@ abstract class AbstractOverlay(
 
     private val mountedElements = mutableListOf<OverlayElement>()
     private val persistentElementsList = mutableListOf<OverlayElement>()
+    private val stateObservers = mutableListOf<(OverlayState, OverlayActions) -> Unit>()
+    private val targetResizeListeners = mutableListOf<(widthPx: Int, heightPx: Int) -> Unit>()
+    private val fullscreenTargets = linkedSetOf<OverlayFullscreenTarget>()
+    private val topBarInsetTargets = linkedSetOf<OverlayTopBarInsetTarget>()
 
     private var observedWindowFullscreenComponent: AbstractComponent? = null
-    private var previousWindowFullscreenListener: ((Boolean) -> Unit)? = null
+    private var observedWindowFullscreenDisposable: Disposable? = null
     private var lastObservedWindowFullscreen: Boolean? = null
     private var isHandlingWindowFullscreenCallback: Boolean = false
-    private val observedWindowFullscreenForwarder: (Boolean) -> Unit = { fs ->
-        previousWindowFullscreenListener?.invoke(fs)
-        handleAttachedWindowFullscreenChanged(fs)
-    }
 
     var host: OverlayHost? = null
         internal set
@@ -125,8 +127,11 @@ abstract class AbstractOverlay(
             }
         }
 
-    val isInPictureInPictureMode: Boolean
-        get() = autoHideController.isInPictureInPictureMode
+    open var forcedVisibility: Boolean?
+        get() = autoHideController.forcedVisibility
+        set(value) {
+            autoHideController.forcedVisibility = value
+        }
 
     val elements: List<OverlayElement>
         get() = mountedElements.toList()
@@ -149,6 +154,8 @@ abstract class AbstractOverlay(
 
     init {
         OverlayExtension.ensureStyleSheetRegistered()
+        surfaceThemeOverride = ThemeMode.DARK
+        stackingMode = ContainerStackingMode.LAYERED
         addClass("gui-overlay")
         setAttribute("data-overlay-id", overlayId)
         setAttribute("data-overlay-layer", "true")
@@ -156,6 +163,12 @@ abstract class AbstractOverlay(
         setAttribute("hudVisible", "true")
         setAttribute("hudPointerLeftHidden", "false")
         setAttribute("stageActivitySeq", "1")
+        if (this is OverlayFullscreenTarget) {
+            fullscreenTargets.add(this)
+        }
+        if (this is OverlayTopBarInsetTarget) {
+            topBarInsetTargets.add(this)
+        }
         inputRouter.windowDragEnabledProvider = { canDragHostingWindow() }
         inputRouter.onWindowDragMove = { triggerWindowDragMove() }
         inputRouter.bindToComponent(
@@ -176,10 +189,87 @@ abstract class AbstractOverlay(
         }
     }
 
+    /**
+     * Subscribes [observer] to unified [OverlayState] and [OverlayActions] updates.
+     */
+    fun addStateObserver(observer: (OverlayState, OverlayActions) -> Unit): Disposable {
+        if (!stateObservers.contains(observer)) {
+            stateObservers.add(observer)
+        }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                stateObservers.remove(observer)
+            }
+        }
+    }
+
+    /**
+     * Subscribes [listener] to host/target viewport resize notifications in px/dp.
+     */
+    fun addTargetResizeListener(listener: (widthPx: Int, heightPx: Int) -> Unit): Disposable {
+        if (!targetResizeListeners.contains(listener)) {
+            targetResizeListeners.add(listener)
+        }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                targetResizeListeners.remove(listener)
+            }
+        }
+    }
+
+    fun registerFullscreenTarget(target: OverlayFullscreenTarget): Disposable {
+        fullscreenTargets.add(target)
+        target.onOverlayFullscreenChanged(state.isFullscreen)
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                unregisterFullscreenTarget(target)
+            }
+        }
+    }
+
+    fun unregisterFullscreenTarget(target: OverlayFullscreenTarget) {
+        fullscreenTargets.remove(target)
+    }
+
+    fun registerTopBarInsetTarget(target: OverlayTopBarInsetTarget): Disposable {
+        topBarInsetTargets.add(target)
+        target.onWindowTitleBarInsetChanged(windowTitleBar.effectiveHeightPx)
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                unregisterTopBarInsetTarget(target)
+            }
+        }
+    }
+
+    fun unregisterTopBarInsetTarget(target: OverlayTopBarInsetTarget) {
+        topBarInsetTargets.remove(target)
+    }
+
     override fun addChild(child: AbstractComponent, index: Int) {
         super.addChild(child, index)
         if (child !== windowTitleBar) {
-            syncFullscreenButtons(state.isFullscreen)
+            registerCapabilitiesForComponent(child)
+            syncFullscreenTargets(state.isFullscreen)
             if (windowTitleBarEnabled) {
                 syncTopBarWindowTitleBarOffset()
             }
@@ -199,8 +289,9 @@ abstract class AbstractOverlay(
             mountedElements.add(element)
         }
         addLayer(element.component, constraint)
+        registerCapabilitiesForComponent(element.component)
         element.onStateChanged(state, actions)
-        syncFullscreenButtons(state.isFullscreen)
+        syncFullscreenTargets(state.isFullscreen)
         if (targetWidthPx > 0 && targetHeightPx > 0) {
             element.onTargetResize(targetWidthPx, targetHeightPx)
         }
@@ -243,6 +334,7 @@ abstract class AbstractOverlay(
 
     fun removeElement(element: OverlayElement) {
         mountedElements.remove(element)
+        unregisterCapabilitiesForComponent(element.component)
         removeLayer(element.component)
         element.dispose()
     }
@@ -253,6 +345,7 @@ abstract class AbstractOverlay(
             mountedElements.remove(element)
             element.dispose()
         }
+        unregisterCapabilitiesForComponent(component)
         removeLayer(component)
     }
 
@@ -260,6 +353,7 @@ abstract class AbstractOverlay(
         val index = mountedElements.indexOfFirst { it.elementId == elementId }
         if (index < 0) return false
         val removed = mountedElements.removeAt(index)
+        unregisterCapabilitiesForComponent(removed.component)
         removeLayer(removed.component)
         removed.dispose()
         return true
@@ -298,8 +392,9 @@ abstract class AbstractOverlay(
         } else {
             addLayer(element.component, constraint)
         }
+        registerCapabilitiesForComponent(element.component)
         element.onStateChanged(state, actions)
-        syncFullscreenButtons(state.isFullscreen)
+        syncFullscreenTargets(state.isFullscreen)
         if (targetWidthPx > 0 && targetHeightPx > 0) {
             element.onTargetResize(targetWidthPx, targetHeightPx)
         }
@@ -308,6 +403,7 @@ abstract class AbstractOverlay(
 
     fun removePersistentElement(element: OverlayElement) {
         persistentElementsList.remove(element)
+        unregisterCapabilitiesForComponent(element.component)
         host?.persistentOverlayRoot?.removeLayer(element.component)
         removeLayer(element.component)
         element.dispose()
@@ -319,11 +415,13 @@ abstract class AbstractOverlay(
         val persistentSnapshot = persistentElementsList.toList()
         persistentElementsList.clear()
         for (element in persistentSnapshot) {
+            unregisterCapabilitiesForComponent(element.component)
             host?.persistentOverlayRoot?.removeLayer(element.component)
             element.dispose()
         }
         clearLayers()
         for (element in snapshot) {
+            unregisterCapabilitiesForComponent(element.component)
             element.dispose()
         }
         if (windowTitleBarEnabled) {
@@ -332,13 +430,13 @@ abstract class AbstractOverlay(
         }
     }
 
-    open fun updateState(newState: OverlayState) {
-        val pipChanged = newState.isInPictureInPictureMode != state.isInPictureInPictureMode
+    protected fun syncStateWithoutNotify(newState: OverlayState) {
         state = newState
-        if (pipChanged) {
-            autoHideController.setPictureInPictureMode(newState.isInPictureInPictureMode)
-        }
-        syncFullscreenButtons(newState.isFullscreen)
+    }
+
+    open fun updateState(newState: OverlayState) {
+        state = newState
+        syncFullscreenTargets(newState.isFullscreen)
         notifyElementsAndSubclass()
     }
 
@@ -353,14 +451,6 @@ abstract class AbstractOverlay(
 
     open fun updateActions(transform: (OverlayActions) -> OverlayActions) {
         updateActions(transform(actions))
-    }
-
-    open fun setPictureInPictureMode(enabled: Boolean) {
-        autoHideController.setPictureInPictureMode(enabled)
-        if (state.isInPictureInPictureMode != enabled) {
-            state = state.copy(isInPictureInPictureMode = enabled)
-            notifyElementsAndSubclass()
-        }
     }
 
     open fun onBeforeTargetFramePresent(frameIndex: Long, timestampMs: Double) {
@@ -380,8 +470,10 @@ abstract class AbstractOverlay(
             notifyTargetResize(widthPx, heightPx)
         }
         onTargetFrameRendered?.invoke(frameTimestampMs, targetWidthPx, targetHeightPx)
-        for (element in mountedElements.toList()) {
-            element.onTargetRenderFrame(frameTimestampMs, targetWidthPx, targetHeightPx)
+        var i = 0
+        while (i < mountedElements.size) {
+            mountedElements[i].onTargetRenderFrame(frameTimestampMs, targetWidthPx, targetHeightPx)
+            i++
         }
     }
 
@@ -395,6 +487,9 @@ abstract class AbstractOverlay(
         }
         syncWindowTitleBar()
         onTargetResized?.invoke(widthPx, heightPx)
+        for (listener in targetResizeListeners.toList()) {
+            listener(widthPx, heightPx)
+        }
         for (element in mountedElements.toList()) {
             element.onTargetResize(widthPx, heightPx)
         }
@@ -424,26 +519,10 @@ abstract class AbstractOverlay(
                 persistentRoot.addLayer(element.component, element.constraint)
             }
         }
-        state = targetHost.state
-        actions = OverlayActions(
-            onPlayPause = targetHost.actions.onPlayPause ?: actions.onPlayPause,
-            onPlay = targetHost.actions.onPlay ?: actions.onPlay,
-            onPause = targetHost.actions.onPause ?: actions.onPause,
-            onSeekToSec = targetHost.actions.onSeekToSec ?: actions.onSeekToSec,
-            onSkipDeltaSec = targetHost.actions.onSkipDeltaSec ?: actions.onSkipDeltaSec,
-            onNext = targetHost.actions.onNext ?: actions.onNext,
-            onPrevious = targetHost.actions.onPrevious ?: actions.onPrevious,
-            onVolumeChange = targetHost.actions.onVolumeChange ?: actions.onVolumeChange,
-            onMuteToggle = targetHost.actions.onMuteToggle ?: actions.onMuteToggle,
-            onSpeedChange = targetHost.actions.onSpeedChange ?: actions.onSpeedChange,
-            onSelectAudioTrack = targetHost.actions.onSelectAudioTrack ?: actions.onSelectAudioTrack,
-            onSelectSubtitleTrack = targetHost.actions.onSelectSubtitleTrack ?: actions.onSelectSubtitleTrack,
-            onToggleFullscreen = targetHost.actions.onToggleFullscreen ?: actions.onToggleFullscreen,
-            onBadgeClick = targetHost.actions.onBadgeClick ?: actions.onBadgeClick,
-            onCustomAction = targetHost.actions.onCustomAction ?: actions.onCustomAction
-        )
-        if (targetHost.isInPictureInPictureMode) {
-            setPictureInPictureMode(true)
+        state = state.mergeWith(targetHost.state)
+        actions = actions.mergeWith(targetHost.actions)
+        targetHost.forcedVisibility?.let { hostForced ->
+            forcedVisibility = hostForced
         }
         val resolvedWin = resolveAttachedWindow()
         attachWindowFullscreenObserverIfNeeded(resolvedWin)
@@ -454,7 +533,7 @@ abstract class AbstractOverlay(
                 state = state.copy(isFullscreen = true)
             }
         }
-        syncFullscreenButtons(state.isFullscreen)
+        syncFullscreenTargets(state.isFullscreen)
         syncWindowTitleBar()
         notifyElementsAndSubclass()
     }
@@ -523,7 +602,7 @@ abstract class AbstractOverlay(
             onBeforeTargetFramePresent(sc, ts ?: 0.0)
         }
         setAttribute("hudPointerLeftHidden", "false")
-        if (!isInPictureInPictureMode && autoHideController.isOverlayVisible) {
+        if (forcedVisibility != false && autoHideController.isOverlayVisible) {
             setAttribute("hudVisible", "true")
             autoHideController.targetComponent?.removeClass(AutoHideController.HIDDEN_CLASS)
         }
@@ -581,38 +660,38 @@ abstract class AbstractOverlay(
                 (prevWinFs != null && prevWinFs != winFs && state.isFullscreen != winFs)
             ) {
                 state = state.copy(isFullscreen = winFs)
-                for (element in mountedElements.toList()) {
-                    element.onStateChanged(state, actions)
-                }
-                for (element in persistentElementsList.toList()) {
-                    element.onStateChanged(state, actions)
-                }
-                onStateUpdated(state, actions)
+                notifyStateSubscribers()
             }
         }
         windowTitleBar.syncFromWindow(window)
-        syncFullscreenButtons(state.isFullscreen)
+        syncFullscreenTargets(state.isFullscreen)
         syncTopBarWindowTitleBarOffset()
     }
 
-    fun syncFullscreenButtons(isFullscreen: Boolean) {
-        syncFullscreenButtonsRecursively(this, isFullscreen)
-        val persistentRoot = host?.persistentOverlayRoot
-        if (persistentRoot != null) {
-            for (element in persistentElementsList.toList()) {
-                syncFullscreenButtonsRecursively(element.component, isFullscreen)
-            }
+    fun syncFullscreenTargets(isFullscreen: Boolean) {
+        if (this is OverlayFullscreenTarget) {
+            onOverlayFullscreenChanged(isFullscreen)
+        }
+        for (target in fullscreenTargets.toList()) {
+            target.onOverlayFullscreenChanged(isFullscreen)
         }
     }
 
-    private fun syncFullscreenButtonsRecursively(node: AbstractComponent, isFullscreen: Boolean) {
-        if (node is OverlayFullscreenButton && node.isFullscreen != isFullscreen) {
-            node.isFullscreen = isFullscreen
+    private fun registerCapabilitiesForComponent(component: AbstractComponent) {
+        if (component is OverlayFullscreenTarget) {
+            fullscreenTargets.add(component)
         }
-        if (node is AbstractContainer) {
-            for (child in node.children) {
-                syncFullscreenButtonsRecursively(child, isFullscreen)
-            }
+        if (component is OverlayTopBarInsetTarget) {
+            topBarInsetTargets.add(component)
+        }
+    }
+
+    private fun unregisterCapabilitiesForComponent(component: AbstractComponent) {
+        if (component is OverlayFullscreenTarget && component !== this) {
+            fullscreenTargets.remove(component)
+        }
+        if (component is OverlayTopBarInsetTarget && component !== this) {
+            topBarInsetTargets.remove(component)
         }
     }
 
@@ -621,20 +700,17 @@ abstract class AbstractOverlay(
         if (target === observedWindowFullscreenComponent) return
         detachWindowFullscreenObserver()
         if (target != null && !target.isDisposed) {
-            previousWindowFullscreenListener = target.onFullscreenChanged
-            target.onFullscreenChanged = observedWindowFullscreenForwarder
             observedWindowFullscreenComponent = target
+            observedWindowFullscreenDisposable = target.addFullscreenListener { fs ->
+                handleAttachedWindowFullscreenChanged(fs)
+            }
         }
     }
 
     private fun detachWindowFullscreenObserver() {
-        val prevTarget = observedWindowFullscreenComponent
-        val prevListener = previousWindowFullscreenListener
+        observedWindowFullscreenDisposable?.dispose()
+        observedWindowFullscreenDisposable = null
         observedWindowFullscreenComponent = null
-        previousWindowFullscreenListener = null
-        if (prevTarget != null && prevTarget.onFullscreenChanged === observedWindowFullscreenForwarder) {
-            prevTarget.onFullscreenChanged = prevListener
-        }
     }
 
     private fun handleAttachedWindowFullscreenChanged(fs: Boolean) {
@@ -645,7 +721,7 @@ abstract class AbstractOverlay(
             if (state.isFullscreen != fs) {
                 updateState(state.copy(isFullscreen = fs))
             } else {
-                syncFullscreenButtons(fs)
+                syncFullscreenTargets(fs)
                 syncWindowTitleBar()
             }
         } finally {
@@ -661,38 +737,46 @@ abstract class AbstractOverlay(
 
     protected open fun syncTopBarWindowTitleBarOffset() {
         val offsetPx = windowTitleBar.effectiveHeightPx
-        applyTopBarOffsetRecursively(this, offsetPx)
-    }
-
-    private fun applyTopBarOffsetRecursively(node: AbstractComponent, offsetPx: Int) {
-        if (node === windowTitleBar) return
-        if (node !== this && node.getAttribute("data-overlay-role") == "top-bar") {
-            val targetMargin = if (offsetPx > 0) CssLength.px(offsetPx) else CssLength.ZERO
-            if (node.style.marginTop != targetMargin) {
-                node.style.marginTop = targetMargin
-            }
-            val offsetStr = offsetPx.toString()
-            if (node.getAttribute("data-titlebar-offset-px") != offsetStr) {
-                node.setAttribute("data-titlebar-offset-px", offsetStr)
-            }
-        }
-        if (node is AbstractContainer) {
-            for (child in node.children) {
-                applyTopBarOffsetRecursively(child, offsetPx)
-            }
+        for (target in topBarInsetTargets.toList()) {
+            target.onWindowTitleBarInsetChanged(offsetPx)
         }
     }
 
     protected open fun onStateUpdated(state: OverlayState, actions: OverlayActions) {}
 
-    private fun notifyElementsAndSubclass() {
-        for (element in mountedElements.toList()) {
-            element.onStateChanged(state, actions)
+    private fun notifyStateSubscribers() {
+        when (mountedElements.size) {
+            0 -> {}
+            1 -> mountedElements[0].onStateChanged(state, actions)
+            else -> {
+                for (element in mountedElements.toList()) {
+                    element.onStateChanged(state, actions)
+                }
+            }
         }
-        for (element in persistentElementsList.toList()) {
-            element.onStateChanged(state, actions)
+        when (persistentElementsList.size) {
+            0 -> {}
+            1 -> persistentElementsList[0].onStateChanged(state, actions)
+            else -> {
+                for (element in persistentElementsList.toList()) {
+                    element.onStateChanged(state, actions)
+                }
+            }
         }
         onStateUpdated(state, actions)
+        when (stateObservers.size) {
+            0 -> {}
+            1 -> stateObservers[0](state, actions)
+            else -> {
+                for (observer in stateObservers.toList()) {
+                    observer(state, actions)
+                }
+            }
+        }
+    }
+
+    private fun notifyElementsAndSubclass() {
+        notifyStateSubscribers()
         syncWindowTitleBar()
     }
 
@@ -700,6 +784,10 @@ abstract class AbstractOverlay(
         inputRouter.dispose()
         autoHideController.dispose()
         clearElements()
+        stateObservers.clear()
+        targetResizeListeners.clear()
+        fullscreenTargets.clear()
+        topBarInsetTargets.clear()
         if (!windowTitleBar.isDisposed) {
             windowTitleBar.dispose()
         }

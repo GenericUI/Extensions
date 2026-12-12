@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.imageprocessing.context2d
 
+import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.style.color.RgbaColor
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -490,6 +491,24 @@ class WebImageBuffer2DContext(
     override fun fill(fillRule: ImageBufferFillRule) = fill(currentPath, fillRule)
 
     override fun fill(path: ImageBufferPath2D, fillRule: ImageBufferFillRule) {
+        if (path.isEmpty()) return
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported &&
+            clipRect == null &&
+            fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
+        ) {
+            imageBuffer.syncCanvasFromCpuIfNeeded()
+            WebImageBuffer2DBridge.fillPath(
+                surfaceElement = imageBuffer.surfaceElement,
+                pathCommands = path.toCanvasPathCommandsString(),
+                fillCss = colorToCss(fillStyle.color),
+                fillRule = if (fillRule == ImageBufferFillRule.EVENODD) "evenodd" else "nonzero",
+                globalAlpha = globalAlpha,
+                compositeOp = mapCompositeOperationCss(globalCompositeOperation),
+                transform = currentTransformArray()
+            )
+            imageBuffer.markCanvasModified()
+            return
+        }
         val subpaths = transformPolylines(path, currentMatrix)
         if (subpaths.isEmpty()) return
         var minX = Float.POSITIVE_INFINITY
@@ -527,6 +546,28 @@ class WebImageBuffer2DContext(
     override fun stroke() = stroke(currentPath)
 
     override fun stroke(path: ImageBufferPath2D) {
+        if (path.isEmpty()) return
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported &&
+            clipRect == null &&
+            strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR &&
+            lineDashSegments.isEmpty()
+        ) {
+            imageBuffer.syncCanvasFromCpuIfNeeded()
+            WebImageBuffer2DBridge.strokePath(
+                surfaceElement = imageBuffer.surfaceElement,
+                pathCommands = path.toCanvasPathCommandsString(),
+                strokeCss = colorToCss(strokeStyle.color),
+                lineWidth = lineWidth,
+                lineCap = mapLineCapCss(lineCap),
+                lineJoin = mapLineJoinCss(lineJoin),
+                miterLimit = miterLimit,
+                globalAlpha = globalAlpha,
+                compositeOp = mapCompositeOperationCss(globalCompositeOperation),
+                transform = currentTransformArray()
+            )
+            imageBuffer.markCanvasModified()
+            return
+        }
         val subpaths = transformPolylines(path, currentMatrix)
         if (subpaths.isEmpty()) return
         val halfW = max(0.5f, lineWidth * 0.5f)
@@ -1074,6 +1115,183 @@ class WebImageBuffer2DContext(
 
     override fun floodFill(seedX: Int, seedY: Int, fillColor: RgbaColor, tolerance: Int) {
         if (seedX !in 0 until width || seedY !in 0 until height) return
-        imageBuffer.fill(fillColor)
+        val tol = tolerance.coerceAtLeast(0)
+        if (imageBuffer.pixelFormat == PixelFormat.RGBA_8888) {
+            val raw = imageBuffer.bytes
+            val w = width
+            val h = height
+            val total = w * h
+            if (raw.size < total * 4) return
+            val startIdx = seedY * w + seedX
+            val seedOff = startIdx shl 2
+            val tr = raw[seedOff].toInt() and 0xFF
+            val tg = raw[seedOff + 1].toInt() and 0xFF
+            val tb = raw[seedOff + 2].toInt() and 0xFF
+            val ta = raw[seedOff + 3].toInt() and 0xFF
+            if (tr == fillColor.r && tg == fillColor.g && tb == fillColor.b && ta == fillColor.a) {
+                return
+            }
+            val visited = BooleanArray(total)
+            val queue = IntArray(total)
+            visited[startIdx] = true
+            queue[0] = startIdx
+            val state = intArrayOf(0, 1) // [head, tail]
+            while (state[0] < state[1]) {
+                processFloodFillRgbaChunk(
+                    raw = raw,
+                    w = w,
+                    h = h,
+                    tr = tr,
+                    tg = tg,
+                    tb = tb,
+                    ta = ta,
+                    tol = tol,
+                    fillR = fillColor.r.toByte(),
+                    fillG = fillColor.g.toByte(),
+                    fillB = fillColor.b.toByte(),
+                    fillA = fillColor.a.toByte(),
+                    visited = visited,
+                    queue = queue,
+                    state = state
+                )
+            }
+            imageBuffer.markCpuModified()
+            imageBuffer.syncCanvasFromCpuIfNeeded()
+            return
+        }
+
+        val target = imageBuffer.getPixel(seedX, seedY)
+        if (target.r == fillColor.r && target.g == fillColor.g && target.b == fillColor.b && target.a == fillColor.a) {
+            return
+        }
+        val w = width
+        val h = height
+        val total = w * h
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+        val startIdx = seedY * w + seedX
+        visited[startIdx] = true
+        queue[tail++] = startIdx
+        while (head < tail) {
+            val idx = queue[head++]
+            val px = idx % w
+            val py = idx / w
+            imageBuffer.setPixel(px, py, fillColor)
+            if (px > 0) {
+                val left = idx - 1
+                if (!visited[left] && rgbaWithinTolerance(imageBuffer.getPixel(px - 1, py), target, tol)) {
+                    visited[left] = true
+                    queue[tail++] = left
+                }
+            }
+            if (px + 1 < w) {
+                val right = idx + 1
+                if (!visited[right] && rgbaWithinTolerance(imageBuffer.getPixel(px + 1, py), target, tol)) {
+                    visited[right] = true
+                    queue[tail++] = right
+                }
+            }
+            if (py > 0) {
+                val up = idx - w
+                if (!visited[up] && rgbaWithinTolerance(imageBuffer.getPixel(px, py - 1), target, tol)) {
+                    visited[up] = true
+                    queue[tail++] = up
+                }
+            }
+            if (py + 1 < h) {
+                val down = idx + w
+                if (!visited[down] && rgbaWithinTolerance(imageBuffer.getPixel(px, py + 1), target, tol)) {
+                    visited[down] = true
+                    queue[tail++] = down
+                }
+            }
+        }
+        imageBuffer.syncCanvasFromCpuIfNeeded()
     }
+
+    private fun processFloodFillRgbaChunk(
+        raw: ByteArray,
+        w: Int,
+        h: Int,
+        tr: Int,
+        tg: Int,
+        tb: Int,
+        ta: Int,
+        tol: Int,
+        fillR: Byte,
+        fillG: Byte,
+        fillB: Byte,
+        fillA: Byte,
+        visited: BooleanArray,
+        queue: IntArray,
+        state: IntArray
+    ) {
+        var head = state[0]
+        var tail = state[1]
+        var remaining = 4096
+        while (head < tail && remaining > 0) {
+            remaining--
+            val idx = queue[head++]
+            val off = idx shl 2
+            raw[off] = fillR
+            raw[off + 1] = fillG
+            raw[off + 2] = fillB
+            raw[off + 3] = fillA
+
+            val px = idx % w
+            val py = idx / w
+            if (px > 0) {
+                val left = idx - 1
+                if (!visited[left] && rgbaBytesWithinTolerance(raw, left shl 2, tr, tg, tb, ta, tol)) {
+                    visited[left] = true
+                    queue[tail++] = left
+                }
+            }
+            if (px + 1 < w) {
+                val right = idx + 1
+                if (!visited[right] && rgbaBytesWithinTolerance(raw, right shl 2, tr, tg, tb, ta, tol)) {
+                    visited[right] = true
+                    queue[tail++] = right
+                }
+            }
+            if (py > 0) {
+                val up = idx - w
+                if (!visited[up] && rgbaBytesWithinTolerance(raw, up shl 2, tr, tg, tb, ta, tol)) {
+                    visited[up] = true
+                    queue[tail++] = up
+                }
+            }
+            if (py + 1 < h) {
+                val down = idx + w
+                if (!visited[down] && rgbaBytesWithinTolerance(raw, down shl 2, tr, tg, tb, ta, tol)) {
+                    visited[down] = true
+                    queue[tail++] = down
+                }
+            }
+        }
+        state[0] = head
+        state[1] = tail
+    }
+
+    private fun rgbaBytesWithinTolerance(
+        raw: ByteArray,
+        off: Int,
+        tr: Int,
+        tg: Int,
+        tb: Int,
+        ta: Int,
+        tol: Int
+    ): Boolean =
+        abs((raw[off].toInt() and 0xFF) - tr) <= tol &&
+            abs((raw[off + 1].toInt() and 0xFF) - tg) <= tol &&
+            abs((raw[off + 2].toInt() and 0xFF) - tb) <= tol &&
+            abs((raw[off + 3].toInt() and 0xFF) - ta) <= tol
+
+    private fun rgbaWithinTolerance(a: RgbaColor, b: RgbaColor, tol: Int): Boolean =
+        abs(a.r - b.r) <= tol &&
+            abs(a.g - b.g) <= tol &&
+            abs(a.b - b.b) <= tol &&
+            abs(a.a - b.a) <= tol
 }

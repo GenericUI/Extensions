@@ -1,7 +1,10 @@
 package com.nexustools.genericui.ext.webview.swing
 
+import com.nexustools.genericui.ext.webview.WebViewCapability
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
+import com.nexustools.genericui.ext.webview.WebViewRuntimeDiagnostics
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerHostSession
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.css.ComponentStyle
@@ -9,6 +12,7 @@ import com.nexustools.genericui.swing.SwingBaseNativeImpl
 import javax.swing.JComponent
 import javax.swing.SwingUtilities
 import kotlin.math.roundToInt
+import kotlin.reflect.KClass
 
 /**
  * Swing desktop implementation of [WebViewNativeImpl] backed by an isolated child JVM OS worker
@@ -43,6 +47,16 @@ class SwingAlienNjsWebViewImpl(
                 viewportPanel.repaint()
             }
             viewportRedrawListener?.invoke()
+        }
+        workerSession.onFullscreenRequested = { fullscreen ->
+            val window = SwingUtilities.getWindowAncestor(viewportPanel)
+            if (window != null) {
+                val device = window.graphicsConfiguration?.device
+                    ?: java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
+                if (device.isFullScreenSupported) {
+                    device.fullScreenWindow = if (fullscreen) window else null
+                }
+            }
         }
         workerSession.ensureStartedSmart()
     }
@@ -150,35 +164,57 @@ class SwingAlienNjsWebViewImpl(
     }
 
     override fun resizeViewport(width: Int, height: Int) {
-        workerSession.resizeSmart(width, height)
-        viewportPanel.repaint()
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        viewportPanel.preferredSize = java.awt.Dimension(w, h)
+        workerSession.resizeSmart(w, h)
+        if (SwingUtilities.isEventDispatchThread()) {
+            viewportPanel.revalidate()
+            viewportPanel.repaint()
+        } else {
+            SwingUtilities.invokeLater {
+                viewportPanel.revalidate()
+                viewportPanel.repaint()
+            }
+        }
     }
 
     override fun captureViewportRgba(): ByteArray =
         workerSession.framebuffer.copyRgbaSnapshot()
 
+    private val runtimeDiagnosticsCapability = object : WebViewRuntimeDiagnostics {
+        override fun getWorkerProcessId(): Long? = workerSession.currentWorkerPid
+    }
+
+    private val devToolsSessionCapability = object : WebViewDevToolsSession {
+        override suspend fun sendCommand(method: String, paramsJson: String): String =
+            workerSession.sendDevToolsCommand(method, paramsJson)
+
+        override fun setAttached(attached: Boolean) {
+            workerSession.setDevToolsAttached(attached)
+        }
+
+        override fun addEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            workerSession.addDevToolsEventListener(listener)
+        }
+
+        override fun removeEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            workerSession.removeDevToolsEventListener(listener)
+        }
+    }
+
     override fun captureViewportSize(): Pair<Int, Int> =
         workerSession.framebuffer.copySize()
-
-    override fun getWorkerProcessId(): Long? = workerSession.currentWorkerPid
 
     override fun setViewportRedrawListener(listener: (() -> Unit)?) {
         viewportRedrawListener = listener
     }
 
-    override suspend fun sendDevToolsCommand(method: String, paramsJson: String): String =
-        workerSession.sendDevToolsCommand(method, paramsJson)
-
-    override fun setDevToolsAttached(attached: Boolean) {
-        workerSession.setDevToolsAttached(attached)
-    }
-
-    override fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        workerSession.addDevToolsEventListener(listener)
-    }
-
-    override fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        workerSession.removeDevToolsEventListener(listener)
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : WebViewCapability> getCapability(capabilityClass: KClass<T>): T? = when (capabilityClass) {
+        WebViewRuntimeDiagnostics::class -> runtimeDiagnosticsCapability as T
+        WebViewDevToolsSession::class -> devToolsSessionCapability as T
+        else -> null
     }
 
     override fun setOnInspectNodeRequested(listener: ((nodeId: Int, x: Float, y: Float) -> Unit)?) {
@@ -191,6 +227,22 @@ class SwingAlienNjsWebViewImpl(
 
     override fun requestContextMenuHitTest(x: Float, y: Float): com.nexustools.genericui.ext.webview.WebViewContextMenuTarget? =
         workerSession.requestContextMenuHitTest(x, y)
+
+    override fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {
+        workerSession.setColorSchemeSmart(resolvedTheme == com.nexustools.genericui.enums.ui.ThemeMode.DARK)
+    }
+
+    override fun addUserScript(script: String) {
+        workerSession.addUserScriptSmart(script)
+    }
+
+    override fun clearUserScripts() {
+        workerSession.clearUserScriptsSmart()
+    }
+
+    override suspend fun clearHttpCache() {
+        workerSession.clearHttpCache()
+    }
 
     override fun dispose() {
         workerSession.disposeSmart()

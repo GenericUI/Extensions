@@ -57,6 +57,29 @@ expect object WebImageBuffer2DBridge {
         transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
     )
 
+    fun fillPath(
+        surfaceElement: WebDomElement,
+        pathCommands: String,
+        fillCss: String,
+        fillRule: String = "nonzero",
+        globalAlpha: Float = 1f,
+        compositeOp: String = "source-over",
+        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
+    )
+
+    fun strokePath(
+        surfaceElement: WebDomElement,
+        pathCommands: String,
+        strokeCss: String,
+        lineWidth: Float,
+        lineCap: String = "butt",
+        lineJoin: String = "miter",
+        miterLimit: Float = 10f,
+        globalAlpha: Float = 1f,
+        compositeOp: String = "source-over",
+        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
+    )
+
     fun fillText(
         surfaceElement: WebDomElement,
         text: String,

@@ -8,7 +8,6 @@ import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
-import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
 
 /**
  * Wires native mobile (`BackendTarget.Android`, `BackendTarget.IOS`, and `BackendTarget.IPadOS`)
@@ -24,7 +23,6 @@ object MobileMediaExtensionProvider {
         audioPlayer: (() -> AudioPlayerNativeImpl)? = null,
         audioAnalyzer: ((Int) -> AudioAnalyzerNativeImpl)? = null,
         mediaSessionManager: (() -> MediaSessionManagerNativeImpl)? = null,
-        screenWakeLock: (() -> ScreenWakeLockNativeImpl)? = null,
         codecSupportProvider: MediaCodecSupportProvider? = null,
         playerSettingsProvider: MediaPlayerSettingsProvider? = null
     ) {
@@ -36,7 +34,6 @@ object MobileMediaExtensionProvider {
             audioPlayer = audioPlayer,
             audioAnalyzer = audioAnalyzer,
             mediaSessionManager = mediaSessionManager,
-            screenWakeLock = screenWakeLock,
             codecSupportProvider = codecSupportProvider,
             playerSettingsProvider = playerSettingsProvider
         )
@@ -47,7 +44,6 @@ object MobileMediaExtensionProvider {
         audioPlayer: (() -> AudioPlayerNativeImpl)? = null,
         audioAnalyzer: ((Int) -> AudioAnalyzerNativeImpl)? = null,
         mediaSessionManager: (() -> MediaSessionManagerNativeImpl)? = null,
-        screenWakeLock: (() -> ScreenWakeLockNativeImpl)? = null,
         codecSupportProvider: MediaCodecSupportProvider? = null,
         playerSettingsProvider: MediaPlayerSettingsProvider? = null
     ) {
@@ -56,7 +52,6 @@ object MobileMediaExtensionProvider {
             audioPlayer = audioPlayer,
             audioAnalyzer = audioAnalyzer,
             mediaSessionManager = mediaSessionManager,
-            screenWakeLock = screenWakeLock,
             codecSupportProvider = codecSupportProvider,
             playerSettingsProvider = playerSettingsProvider
         )
@@ -67,7 +62,6 @@ object MobileMediaExtensionProvider {
         audioPlayerFactory: () -> AudioPlayerNativeImpl,
         audioAnalyzerFactory: () -> AudioAnalyzerNativeImpl,
         mediaSessionManagerFactory: () -> MediaSessionManagerNativeImpl,
-        screenWakeLockFactory: (() -> ScreenWakeLockNativeImpl)? = null,
         codecSupportProvider: MediaCodecSupportProvider? = null,
         playerSettingsProvider: MediaPlayerSettingsProvider? = null
     ) {
@@ -78,7 +72,6 @@ object MobileMediaExtensionProvider {
                 audioAnalyzerFactory().also { it.fftSize = fftSize }
             },
             mediaSessionManager = mediaSessionManagerFactory,
-            screenWakeLock = screenWakeLockFactory,
             codecSupportProvider = codecSupportProvider,
             playerSettingsProvider = playerSettingsProvider
         )

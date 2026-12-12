@@ -1,8 +1,12 @@
+@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+
 package com.nexustools.genericui.ext.webviewdevtools
 
 import com.nexustools.genericui.ext.webview.WebView
+import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,7 +47,23 @@ class WebViewDevToolsController(
         private set
 
     private var nextConsoleId: Long = 1L
+    private val consoleLock = AtomicBoolean(false)
     val consoleEntries: MutableList<DevToolsConsoleEntry> = mutableListOf()
+
+    private inline fun <T> withConsoleLock(block: () -> T): T {
+        while (!consoleLock.compareAndSet(false, true)) {
+            // spin until concurrent protocol update releases console buffer
+        }
+        return try {
+            block()
+        } finally {
+            consoleLock.store(false)
+        }
+    }
+
+    fun snapshotConsoleEntries(): List<DevToolsConsoleEntry> = withConsoleLock {
+        consoleEntries.toList()
+    }
     val networkEntries: MutableList<DevToolsNetworkEntry> = mutableListOf()
     val sources: LinkedHashMap<String, DevToolsSourceEntry> = LinkedHashMap()
     var cookies: List<DevToolsCookieEntry> = emptyList()
@@ -81,8 +101,10 @@ class WebViewDevToolsController(
     fun attach() {
         if (attached) return
         attached = true
-        webView.addDevToolsEventListener(cdpEventListener)
-        webView.setDevToolsAttached(true)
+        webView.getCapability<WebViewDevToolsSession>()?.let { devTools ->
+            devTools.addEventListener(cdpEventListener)
+            devTools.setAttached(true)
+        }
         scope.launch {
             runCatching {
                 client.enableDomains()
@@ -94,8 +116,10 @@ class WebViewDevToolsController(
     fun detach() {
         if (!attached) return
         attached = false
-        webView.removeDevToolsEventListener(cdpEventListener)
-        webView.setDevToolsAttached(false)
+        webView.getCapability<WebViewDevToolsSession>()?.let { devTools ->
+            devTools.removeEventListener(cdpEventListener)
+            devTools.setAttached(false)
+        }
     }
 
     fun dispose() {
@@ -185,7 +209,9 @@ class WebViewDevToolsController(
     }
 
     suspend fun clearConsole() {
-        consoleEntries.clear()
+        withConsoleLock {
+            consoleEntries.clear()
+        }
         runCatching { client.clearConsole() }
         notifyStateChanged()
     }
@@ -256,19 +282,21 @@ class WebViewDevToolsController(
         line: Int = 0,
         isException: Boolean = false
     ): DevToolsConsoleEntry {
-        val entry = DevToolsConsoleEntry(
-            id = nextConsoleId++,
-            level = level,
-            message = message,
-            sourceId = sourceId,
-            line = line,
-            isException = isException
-        )
-        consoleEntries.add(entry)
-        while (consoleEntries.size > 500) {
-            consoleEntries.removeAt(0)
+        return withConsoleLock {
+            val entry = DevToolsConsoleEntry(
+                id = nextConsoleId++,
+                level = level,
+                message = message,
+                sourceId = sourceId,
+                line = line,
+                isException = isException
+            )
+            consoleEntries.add(entry)
+            while (consoleEntries.size > 500) {
+                consoleEntries.removeAt(0)
+            }
+            entry
         }
-        return entry
     }
 
     fun launchAsync(block: suspend () -> Unit) {

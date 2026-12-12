@@ -1,7 +1,12 @@
-// Theme-independent default positioning for `:extensions:graphics:canvas2d` overlay hosts.
+// Theme-independent default positioning for `:extensions:graphics:canvas2d`.
 
 .canvas-2d-overlay-root {
     position: absolute;
     top: 0px;
     left: 0px;
+}
+
+.printable-page {
+    display: block;
+    width: 100%;
 }

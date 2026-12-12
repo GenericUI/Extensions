@@ -1,10 +1,13 @@
 package com.nexustools.genericui.web
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.MediaPreloadMode
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.knode.io.KNodeReadable
 import kotlin.math.min
 
 /**
@@ -20,12 +23,12 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
     private var preloadMode: MediaPreloadMode = MediaPreloadMode.AUTO
     private var adaptivePreloadBufferingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
     private var nativePlayerDisposed: Boolean = false
     private var mediaReadyFlag: Boolean = false
     private var smoothedNetworkRateAudioSecPerSec: Double = 2.0
     private var bufferedRangesList: List<Pair<Double, Double>> = emptyList()
     private var attachedAnalyzer: AudioAnalyzer? = null
+    private var activeReadableSession: WebReadableMediaSession? = null
     private var onTimeUpdateListener: ((Double) -> Unit)? = null
     private var onDurationChangedListener: ((Double) -> Unit)? = null
     private var onBufferedRangesChangedListener: ((List<Pair<Double, Double>>) -> Unit)? = null
@@ -33,11 +36,6 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
     private var onErrorListener: ((String) -> Unit)? = null
     private var onPlayingStateChangedListener: ((Boolean) -> Unit)? = null
     private var onMediaReadyListener: (() -> Unit)? = null
-
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && playing
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
-    }
 
     private fun markMediaReady() {
         if (!mediaReadyFlag) {
@@ -55,11 +53,10 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         audioElement.setAttribute("data-adaptive-preload-buffering", "true")
         audioElement.setAttribute("data-keep-screen-on", "true")
         WebAudioContextBridge.ensureCrossOriginAnonymous(audioElement)
-        WebBrowserDomBridge.attachMediaElementListeners(audioElement)
+        WebMediaElementBridge.attachMediaElementListeners(audioElement)
         audioElement.addEventListener("play") {
             playing = true
             audioElement.setAttribute("data-playing", "true")
-            syncWakeLockState()
             val analyzer = attachedAnalyzer
             if (analyzer != null) {
                 WebAudioContextBridge.connectMediaElement(audioElement, analyzer.fftSize)
@@ -70,7 +67,6 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         audioElement.addEventListener("playing") {
             playing = true
             audioElement.setAttribute("data-playing", "true")
-            syncWakeLockState()
             val analyzer = attachedAnalyzer
             if (analyzer != null) {
                 WebAudioContextBridge.connectMediaElement(audioElement, analyzer.fftSize)
@@ -81,13 +77,11 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         audioElement.addEventListener("pause") {
             playing = false
             audioElement.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
         }
         audioElement.addEventListener("ended") {
             playing = false
             audioElement.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             onEndedListener?.invoke()
         }
@@ -143,14 +137,22 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         audioElement.addEventListener("error") {
             playing = false
             audioElement.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             onErrorListener?.invoke("Audio playback error")
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double) {
-        currentTimeSec = seekOffsetSeconds.coerceAtLeast(0.0)
+    private fun releaseActiveReadableSession() {
+        activeReadableSession?.dispose()
+        activeReadableSession = null
+    }
+
+    private fun applySourceUrlInternal(url: String, options: MediaSourceOptions) {
+        currentTimeSec = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        options.durationOverrideSeconds?.takeIf { it > 0.0 }?.let { dur ->
+            durationSec = dur
+            onDurationChangedListener?.invoke(dur)
+        }
         mediaReadyFlag = false
         audioElement.setAttribute("crossorigin", "anonymous")
         WebAudioContextBridge.ensureCrossOriginAnonymous(audioElement)
@@ -160,26 +162,68 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         if (analyzer != null) {
             WebAudioContextBridge.connectMediaElement(audioElement, analyzer.fftSize)
         }
-        WebBrowserDomBridge.mediaLoad(audioElement, currentTimeSec)
+        WebMediaElementBridge.mediaLoad(audioElement, currentTimeSec, options.primeInitialFrame)
         if (url.isNotBlank() && !WebBrowserDomBridge.isBrowserEnvironment) {
             markMediaReady()
         }
     }
 
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        releaseActiveReadableSession()
+        audioElement.removeAttribute("data-stream-tier")
+        applySourceUrlInternal(url, options)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        releaseActiveReadableSession()
+        audioElement.removeAttribute("data-stream-tier")
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        applySourceUrlInternal(resolvedUrl, options)
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        releaseActiveReadableSession()
+        mediaReadyFlag = false
+        audioElement.setAttribute("data-media-ready", "false")
+        options.durationOverrideSeconds?.takeIf { it > 0.0 }?.let { dur ->
+            durationSec = dur
+            onDurationChangedListener?.invoke(dur)
+        }
+        currentTimeSec = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val session = WebReadableMediaSession(
+            element = audioElement,
+            readable = readable,
+            explicitMimeType = mimeType,
+            contentLength = contentLength,
+            options = options,
+            applyResolvedSourceUrl = { url, resolvedOptions ->
+                applySourceUrlInternal(url, resolvedOptions)
+            },
+            onError = { err ->
+                onErrorListener?.invoke(err)
+            }
+        )
+        activeReadableSession = session
+        session.start()
+    }
+
     override fun play() {
         playing = true
         audioElement.setAttribute("data-playing", "true")
-        syncWakeLockState()
         val analyzer = attachedAnalyzer
         if (analyzer != null) {
             WebAudioContextBridge.connectMediaElement(audioElement, analyzer.fftSize)
         }
         WebAudioContextBridge.resumeAudioContext()
         onPlayingStateChangedListener?.invoke(true)
-        WebBrowserDomBridge.mediaPlay(audioElement) { errMsg ->
+        WebMediaElementBridge.mediaPlay(audioElement) { errMsg ->
             playing = false
             audioElement.setAttribute("data-playing", "false")
-            syncWakeLockState()
             onPlayingStateChangedListener?.invoke(false)
             onErrorListener?.invoke(errMsg)
         }
@@ -188,24 +232,22 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun pause() {
         playing = false
         audioElement.setAttribute("data-playing", "false")
-        syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
-        WebBrowserDomBridge.mediaPause(audioElement)
+        WebMediaElementBridge.mediaPause(audioElement)
     }
 
     override fun stop() {
         playing = false
         currentTimeSec = 0.0
         audioElement.setAttribute("data-playing", "false")
-        syncWakeLockState()
-        WebBrowserDomBridge.mediaPause(audioElement)
-        WebBrowserDomBridge.mediaSeekTo(audioElement, 0.0)
+        WebMediaElementBridge.mediaPause(audioElement)
+        WebMediaElementBridge.mediaSeekTo(audioElement, 0.0)
         onPlayingStateChangedListener?.invoke(false)
     }
 
     override fun seekTo(seconds: Double) {
         currentTimeSec = seconds.coerceAtLeast(0.0)
-        WebBrowserDomBridge.mediaSeekTo(audioElement, currentTimeSec)
+        WebMediaElementBridge.mediaSeekTo(audioElement, currentTimeSec)
         onTimeUpdateListener?.invoke(currentTimeSec)
     }
 
@@ -215,7 +257,7 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
 
     override fun setVolume(volume: Float) {
         volumeLevel = volume.coerceIn(0f, 1f)
-        WebBrowserDomBridge.mediaSetVolume(audioElement, volumeLevel)
+        WebMediaElementBridge.mediaSetVolume(audioElement, volumeLevel)
     }
 
     override fun getVolume(): Float = volumeLevel
@@ -242,17 +284,8 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
     override fun setKeepScreenOn(keepScreenOn: Boolean) {
         keepScreenOnState = keepScreenOn
         audioElement.setAttribute("data-keep-screen-on", keepScreenOn.toString())
-        syncWakeLockState()
     }
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
 
     override fun setPreloadMode(mode: MediaPreloadMode) {
         preloadMode = mode
@@ -288,8 +321,8 @@ class WebAudioPlayerImpl : AudioPlayerNativeImpl {
         nativePlayerDisposed = true
         playing = false
         currentTimeSec = 0.0
-        MediaScreenWakeController.releaseToken(screenWakeToken)
-        WebBrowserDomBridge.mediaPause(audioElement)
+        releaseActiveReadableSession()
+        WebMediaElementBridge.mediaPause(audioElement)
         audioElement.removeAttribute("src")
         audioElement.parent?.let { parent ->
             WebBrowserDomBridge.removeChild(parent, audioElement)

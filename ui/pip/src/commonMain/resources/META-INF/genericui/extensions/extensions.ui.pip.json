@@ -1,0 +1,49 @@
+{
+  "id": "extensions.ui.pip",
+  "modulePath": ":extensions:ui:pip",
+  "dslAlias": "pip",
+  "dslAliases": [
+    "pip",
+    "PiP"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.PipExtensionContributor",
+  "requiredExtensionModulePaths": [],
+  "appleBackgroundModes": [
+    "audio"
+  ],
+  "providerInstallersByScope": {
+    "windows": [
+      "com.nexustools.genericui.ext.pip.windows.WindowsPipProvider.register()"
+    ],
+    "macos": [
+      "com.nexustools.genericui.ext.pip.macos.MacosPipProvider.register()"
+    ],
+    "gtk": [
+      "com.nexustools.genericui.ext.pip.gtk.GtkPipProvider.register()"
+    ],
+    "kde": [
+      "com.nexustools.genericui.ext.pip.kde.KdePipProvider.register()"
+    ],
+    "linuxCommon": [
+      "com.nexustools.genericui.ext.pip.desktop.DesktopPipProvider.register()"
+    ],
+    "nativeDesktopCommon": [
+      "com.nexustools.genericui.ext.pip.desktop.DesktopPipProvider.register()"
+    ],
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.pip.desktop.DesktopPipProvider.register()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.pip.swing.SwingPipProvider.register()"
+    ],
+    "android": [
+      "com.nexustools.genericui.ext.pip.android.AndroidPipProvider.register()"
+    ],
+    "iosCommon": [
+      "com.nexustools.genericui.ext.pip.ios.IosPipProvider.register()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.pip.web.WebPipProvider.register()"
+    ]
+  }
+}

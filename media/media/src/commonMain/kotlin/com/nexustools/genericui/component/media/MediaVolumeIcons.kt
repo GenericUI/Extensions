@@ -1,7 +1,8 @@
 package com.nexustools.genericui.component.media
 
+import com.nexustools.genericui.component.media.res.GeneratedResourceRegistry
 import com.nexustools.genericui.component.media.res.R
-import com.nexustools.genericui.ext.media.MediaExtension
+import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.resources.ResourceID
 
 /**
@@ -9,7 +10,7 @@ import com.nexustools.genericui.resources.ResourceID
  */
 object MediaVolumeIcons {
     init {
-        MediaExtension.rawDefaultStyleScss()
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
     }
 
     val speaker: ResourceID get() = R.drawable.ic_volume_speaker

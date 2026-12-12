@@ -1,12 +1,14 @@
 package com.nexustools.genericui.ext.media.alien
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.enums.bootstrap.DisplayMode
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoResizeMode
+import com.nexustools.genericui.ext.alien.AlienBootstrapPainter
 import com.nexustools.genericui.ext.alien.AlienCssStyleResolver
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.AlienResolvedVisualStyle
@@ -46,6 +48,17 @@ class VideoPlayerAlienImpl(
         get() = disposedFlag
 
     private var lastPaintedFrameVersion: Long = -1L
+
+    /**
+     * Optional still image displayed when no decoded video frame is available yet (e.g. HTML `<video poster="...">`).
+     */
+    var posterImage: ImageBuffer? = null
+        set(value) {
+            if (field !== value) {
+                field = value
+                node.invalidateBounds()
+            }
+        }
 
     private var upstreamOnTimeUpdate: ((Double) -> Unit)? = null
     private var upstreamOnDurationChanged: ((Double) -> Unit)? = null
@@ -224,88 +237,115 @@ class VideoPlayerAlienImpl(
 
         val frame = delegate.copyLatestVideoFrame()
         lastPaintedFrameVersion = delegate.videoFrameVersion
+        val imageToDraw = frame?.takeIf { it.width > 0 && it.height > 0 }
+            ?: posterImage?.takeIf { it.width > 0 && it.height > 0 }
 
         ctx.save()
+        val radii = AlienBootstrapPainter.resolveCornerRadii(drawW, drawH, style)
+        if (radii.any { it > 0f }) {
+            ctx.beginPath()
+            if (radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3]) {
+                ctx.roundRect(drawX, drawY, drawW, drawH, radii[0])
+            } else {
+                ctx.roundRect(drawX, drawY, drawW, drawH, radii[0], radii[1], radii[2], radii[3])
+            }
+            ctx.clip()
+        }
         ctx.setGlobalAlpha(style.opacity.coerceIn(0f, 1f))
         ctx.setFillColor(RgbaColor(0, 0, 0, 255))
         ctx.fillRect(drawX, drawY, drawW, drawH)
 
-        if (frame != null && frame.width > 0 && frame.height > 0) {
-            val fw = frame.width.toFloat()
-            val fh = frame.height.toFloat()
+        if (imageToDraw != null) {
             ctx.imageSmoothingEnabled = delegate.isAntialiasing()
-            when (delegate.getResizeMode()) {
-                VideoResizeMode.FIT -> {
-                    val scale = minOf(drawW / fw, drawH / fh)
-                    val destW = fw * scale
-                    val destH = fh * scale
-                    val destX = drawX + (drawW - destW) / 2f
-                    val destY = drawY + (drawH - destH) / 2f
-                    ctx.drawImage(
-                        image = frame,
-                        sx = 0f,
-                        sy = 0f,
-                        sWidth = fw,
-                        sHeight = fh,
-                        dx = destX,
-                        dy = destY,
-                        dWidth = destW,
-                        dHeight = destH
-                    )
-                }
-                VideoResizeMode.FILL -> {
-                    val targetAspect = drawW / drawH
-                    val frameAspect = fw / fh
-                    val sx: Float
-                    val sy: Float
-                    val sw: Float
-                    val sh: Float
-                    if (frameAspect > targetAspect) {
-                        sh = fh
-                        sw = fh * targetAspect
-                        sx = (fw - sw) / 2f
-                        sy = 0f
-                    } else {
-                        sw = fw
-                        sh = fw / targetAspect
-                        sx = 0f
-                        sy = (fh - sh) / 2f
-                    }
-                    ctx.drawImage(
-                        image = frame,
-                        sx = sx,
-                        sy = sy,
-                        sWidth = sw,
-                        sHeight = sh,
-                        dx = drawX,
-                        dy = drawY,
-                        dWidth = drawW,
-                        dHeight = drawH
-                    )
-                }
-                VideoResizeMode.STRETCH -> {
-                    ctx.drawImage(
-                        image = frame,
-                        sx = 0f,
-                        sy = 0f,
-                        sWidth = fw,
-                        sHeight = fh,
-                        dx = drawX,
-                        dy = drawY,
-                        dWidth = drawW,
-                        dHeight = drawH
-                    )
-                }
-            }
+            paintScaledImage(ctx, imageToDraw, drawX, drawY, drawW, drawH)
         }
         ctx.restore()
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    private fun paintScaledImage(
+        ctx: ImageBuffer2DContext,
+        image: ImageBuffer,
+        drawX: Float,
+        drawY: Float,
+        drawW: Float,
+        drawH: Float
+    ) {
+        val fw = image.width.toFloat()
+        val fh = image.height.toFloat()
+        when (delegate.getResizeMode()) {
+            VideoResizeMode.FIT -> {
+                val scale = minOf(drawW / fw, drawH / fh)
+                val destW = fw * scale
+                val destH = fh * scale
+                val destX = drawX + (drawW - destW) / 2f
+                val destY = drawY + (drawH - destH) / 2f
+                ctx.drawImage(
+                    image = image,
+                    sx = 0f,
+                    sy = 0f,
+                    sWidth = fw,
+                    sHeight = fh,
+                    dx = destX,
+                    dy = destY,
+                    dWidth = destW,
+                    dHeight = destH
+                )
+            }
+            VideoResizeMode.FILL -> {
+                val targetAspect = drawW / drawH
+                val frameAspect = fw / fh
+                val sx: Float
+                val sy: Float
+                val sw: Float
+                val sh: Float
+                if (frameAspect > targetAspect) {
+                    sh = fh
+                    sw = fh * targetAspect
+                    sx = (fw - sw) / 2f
+                    sy = 0f
+                } else {
+                    sw = fw
+                    sh = fw / targetAspect
+                    sx = 0f
+                    sy = (fh - sh) / 2f
+                }
+                ctx.drawImage(
+                    image = image,
+                    sx = sx,
+                    sy = sy,
+                    sWidth = sw,
+                    sHeight = sh,
+                    dx = drawX,
+                    dy = drawY,
+                    dWidth = drawW,
+                    dHeight = drawH
+                )
+            }
+            VideoResizeMode.STRETCH -> {
+                ctx.drawImage(
+                    image = image,
+                    sx = 0f,
+                    sy = 0f,
+                    sWidth = fw,
+                    sHeight = fh,
+                    dx = drawX,
+                    dy = drawY,
+                    dWidth = drawW,
+                    dHeight = drawH
+                )
+            }
+        }
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
         delegate.enableOffscreenFrameCapture(true)
-        delegate.setSource(url, seekOffsetSeconds, durationOverrideSeconds)
+        delegate.setSource(url, options)
         syncNaturalDimensionsIfChanged()
         node.invalidateBounds()
+    }
+
+    override fun updateDurationOverride(durationSeconds: Double) {
+        delegate.updateDurationOverride(durationSeconds)
     }
 
     override fun play() {
@@ -476,10 +516,6 @@ class VideoPlayerAlienImpl(
 
     override fun isKeepScreenOn(): Boolean = delegate.isKeepScreenOn()
 
-    override fun bindScreenWakeToken(token: Long) {
-        delegate.bindScreenWakeToken(token)
-    }
-
     override fun enableOffscreenFrameCapture(enabled: Boolean) {
         // Alien renders strictly inline without OS child windows; always keep delegate capture enabled.
         delegate.enableOffscreenFrameCapture(true)
@@ -508,6 +544,7 @@ class VideoPlayerAlienImpl(
     override fun dispose() {
         if (disposedFlag) return
         disposedFlag = true
+        posterImage = null
         node.hasContinuousAnimation = false
         if (!delegate.isDisposed) {
             delegate.dispose()

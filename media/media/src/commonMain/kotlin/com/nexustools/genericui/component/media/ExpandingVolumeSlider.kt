@@ -66,7 +66,6 @@ open class ExpandingVolumeSlider(
         tagName = StyledContainer_TAG_NAME
     ).apply {
         addClass(ICON_STACK_CLASS)
-        setAttribute("data-overlay-role", "volume-icon-stack")
         addChild(speakerIconLayer)
         addChild(wave1Layer)
         addChild(wave2Layer)
@@ -182,7 +181,6 @@ open class ExpandingVolumeSlider(
         addClass(DEFAULT_CLASS_PREFIX)
         addClass(PILL_CONTROLS_CLASS)
         addClass(PILL_VOLUME_CLASS)
-        setAttribute("data-overlay-role", "expanding-slider-pill")
 
         addCompositeChild(muteButton)
         addCompositeChild(volumeSlider)

@@ -18,7 +18,11 @@ object WebViewIpcPacketTypes {
     const val CMD_POST_MESSAGE: String = "webview.postMessage"
     const val CMD_REGISTER_BRIDGE_FN: String = "webview.registerBridgeFn"
     const val CMD_UNREGISTER_BRIDGE_FN: String = "webview.unregisterBridgeFn"
+    const val CMD_ADD_USER_SCRIPT: String = "webview.addUserScript"
+    const val CMD_CLEAR_USER_SCRIPTS: String = "webview.clearUserScripts"
+    const val CMD_CLEAR_HTTP_CACHE: String = "webview.clearHttpCache"
     const val CMD_RESIZE: String = "webview.resize"
+    const val CMD_SET_COLOR_SCHEME: String = "webview.setColorScheme"
     const val CMD_POINTER_EVENT: String = "webview.pointerEvent"
     const val CMD_WHEEL_EVENT: String = "webview.wheelEvent"
     const val CMD_KEY_EVENT: String = "webview.keyEvent"
@@ -30,9 +34,11 @@ object WebViewIpcPacketTypes {
     const val CMD_DEVTOOLS_ATTACH: String = "webview.devtools.attach"
     const val CMD_DEVTOOLS_COMMAND: String = "webview.devtools.command"
     const val CMD_CONTEXT_MENU_HIT_TEST: String = "webview.contextMenuHitTest"
+    const val CMD_PLUGIN_REQUEST: String = "webview.pluginRequest"
 
     // Host -> Worker RPC reply
     const val RES_BRIDGE_CALL: String = "webview.bridgeCallReply"
+    const val RES_PLUGIN_REQUEST: String = "webview.pluginRequestReply"
 
     // Worker -> Host replies & events
     const val RES_OK: String = "webview.ok"
@@ -51,4 +57,5 @@ object WebViewIpcPacketTypes {
     const val EVT_BRIDGE_CALL: String = "webview.bridgeCall"
     const val EVT_DEVTOOLS_EVENT: String = "webview.devtools.event"
     const val EVT_CONTEXT_MENU_REQUESTED: String = "webview.contextMenuRequested"
+    const val EVT_PLUGIN_EVENT: String = "webview.pluginEvent"
 }

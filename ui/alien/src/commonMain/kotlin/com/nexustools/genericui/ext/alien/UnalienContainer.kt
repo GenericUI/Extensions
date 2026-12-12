@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.alien
 import com.nexustools.genericui.component.layout.Container
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
+import com.nexustools.genericui.style.policy.StyleEngineMode
 
 /**
  * Native escape-hatch [Container] that can be placed anywhere inside an [AlienContainer] or [AlienFragment]
@@ -24,6 +25,7 @@ open class UnalienContainer(
 
     init {
         htmlTag = "genericui:unalien-container"
+        styleEngineMode = StyleEngineMode.NATIVE
     }
 
     override fun resolveActiveFactory(): NativeFactory? {

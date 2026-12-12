@@ -4,8 +4,8 @@ import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.web.WebAudioAnalyzerImpl
 import com.nexustools.genericui.web.WebAudioPlayerImpl
 import com.nexustools.genericui.web.WebMediaCodecSupportProvider
+import com.nexustools.genericui.web.WebMediaElementBridge
 import com.nexustools.genericui.web.WebMediaSessionManagerImpl
-import com.nexustools.genericui.web.WebScreenWakeLockImpl
 import com.nexustools.genericui.web.WebVideoPlayerImpl
 
 /**
@@ -14,6 +14,7 @@ import com.nexustools.genericui.web.WebVideoPlayerImpl
  */
 object WebMediaExtensionProvider {
     fun install() {
+        WebMediaElementBridge.installServiceWorkerStreamPluginIfInWorker()
         MediaExtension.registerProviders(
             videoPlayer = { WebVideoPlayerImpl() },
             audioPlayer = { WebAudioPlayerImpl() },
@@ -21,7 +22,6 @@ object WebMediaExtensionProvider {
                 WebAudioAnalyzerImpl().also { it.fftSize = fftSize }
             },
             mediaSessionManager = { WebMediaSessionManagerImpl() },
-            screenWakeLock = { WebScreenWakeLockImpl() },
             codecSupportProvider = WebMediaCodecSupportProvider()
         )
     }

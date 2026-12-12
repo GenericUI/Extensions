@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.media.remote
 
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.NativeImpl
@@ -94,6 +95,13 @@ class MediaRemoteProxyHandler : RemoteComponentProxyHandler {
                     MediaRemoteCommandCodec.encodeString(MediaRemoteCommandOp.TELEMETRY_ERROR, msg)
                 )
             }
+            player.addBeforeFramePresentListener { frameIndex, timestampMs ->
+                session.sendExtensionCommand(
+                    MediaRemoteExtension.EXTENSION_KEY,
+                    componentId,
+                    MediaRemoteCommandCodec.encodeFramePresented(frameIndex, timestampMs)
+                )
+            }
         }
     }
 
@@ -111,7 +119,19 @@ class MediaRemoteProxyHandler : RemoteComponentProxyHandler {
                     val seekOffset = reader.nextDouble()
                     val hasDur = reader.nextBoolean()
                     val dur = if (hasDur) reader.nextDouble() else null
-                    player.setSource(url, seekOffset, dur)
+                    val timelineOriginIsSeekOffset = reader.nextBoolean()
+                    val byteRangeSeekable = reader.nextBoolean()
+                    val primeInitialFrame = reader.nextBoolean()
+                    player.setSource(
+                        url,
+                        MediaSourceOptions(
+                            seekOffsetSeconds = seekOffset,
+                            durationOverrideSeconds = dur,
+                            timelineOriginIsSeekOffset = timelineOriginIsSeekOffset,
+                            byteRangeSeekable = byteRangeSeekable,
+                            primeInitialFrame = primeInitialFrame
+                        )
+                    )
                 }
                 MediaRemoteCommandOp.PLAY -> player.play()
                 MediaRemoteCommandOp.PAUSE -> player.pause()

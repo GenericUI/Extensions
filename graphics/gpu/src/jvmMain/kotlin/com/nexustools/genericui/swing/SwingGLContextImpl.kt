@@ -9,14 +9,15 @@ import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 
 /**
- * Swing/JVM implementation of [com.nexustools.genericui.component.media.GLContext] backed by
- * LWJGL 3 OpenGL ES / EGL when available on the classpath and the GenericUI GLES3 pipeline.
+ * Swing/JVM CPU software implementation of [com.nexustools.genericui.component.media.GLContext]
+ * delegating rendering to [DesktopGLContextImpl].
  */
 class SwingGLContextImpl(
     config: GLContextAttributes = GLContextAttributes(),
     initialWidth: Int = 800,
     initialHeight: Int = 600,
-    acceleration: GpuAcceleration = if (isLwjglGlAvailable()) GpuAcceleration.HARDWARE else GpuAcceleration.SOFTWARE
+    @Suppress("UNUSED_PARAMETER")
+    acceleration: GpuAcceleration = GpuAcceleration.SOFTWARE
 ) : DesktopGLContextImpl(
     config = config,
     initialWidth = initialWidth,
@@ -29,8 +30,8 @@ class SwingGLContextImpl(
             GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
             GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
         },
-        acceleration = acceleration,
-        renderer = if (acceleration == GpuAcceleration.HARDWARE) "LWJGL OpenGL ES 3.0" else "GenericUI Software GLES 3.0",
+        acceleration = GpuAcceleration.SOFTWARE,
+        renderer = "GenericUI Software GLES 3.0",
         vendor = "LWJGL / GenericUI"
     )
 ) {

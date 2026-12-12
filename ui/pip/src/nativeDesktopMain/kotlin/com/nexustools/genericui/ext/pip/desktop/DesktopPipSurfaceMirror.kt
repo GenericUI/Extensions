@@ -107,11 +107,15 @@ class DesktopPipSurfaceMirror {
         const val TIMESTAMP_EPSILON_MS = 0.25
         const val MIN_VBLANK_INTERVAL_MS = 8L
         val MIRRORED_ATTRIBUTE_KEYS = listOf(
+            "systemInteractiveSurfaceSpec",
             "surfaceWidth",
             "surfaceHeight",
             "swapCount",
             "preferHardwareStretchBlit",
             "suppressDefaultBorder",
+            "isActivelyPresenting",
+            "paintOpaqueBackdrop",
+            "backdropColor",
             "onBeforePresentFrame",
             "defaultAspectRatio",
             "contentFitMode",

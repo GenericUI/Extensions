@@ -1,16 +1,19 @@
 package com.nexustools.genericui.ext.remote.peer
 
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.remote.protocol.RemoteComponentKind
 import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.nativeimpl.content.ImageNativeImpl
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 
 /**
- * Server-side [ImageNativeImpl] replicating URL/placeholder/fit/tint properties to the client.
+ * Server-side [ImageNativeImpl] replicating URL/placeholder/fit/tint properties and PNG-encoded
+ * [ImageBuffer] frames to the client.
  */
 class RemoteImageNativeImpl(
     componentId: String,
@@ -24,6 +27,7 @@ class RemoteImageNativeImpl(
 ), ImageNativeImpl<String> {
 
     private var sourceUrlState: String? = null
+    private var imageBufferState: ImageBuffer? = null
     private var placeholderUrlState: String? = null
     private var fallbackTextState: String? = null
     private var objectFitState: ObjectFit = ObjectFit.CONTAIN
@@ -39,8 +43,32 @@ class RemoteImageNativeImpl(
     override fun getSourceUrl(): String? = sourceUrlState
 
     override fun setImageBuffer(buffer: ImageBuffer?) {
-        // Transfer semantic placeholder or URI updates; avoid raw pixel streaming
+        if (buffer == null) {
+            imageBufferState = null
+            emitProps(RemotePropEntry.ofNull("imageBufferPng"))
+            return
+        }
+        val requiredBytes = buffer.width.toLong() * buffer.height.toLong() * buffer.pixelFormat.bytesPerPixel.toLong()
+        if (buffer.width <= 0 || buffer.height <= 0 || buffer.bytes.size < requiredBytes) {
+            throw UnsupportedBackendCapabilityException("image.setImageBuffer", "Remote")
+        }
+        val pngBytes = try {
+            LibPngCodec.encode(buffer)
+        } catch (_: Throwable) {
+            throw UnsupportedBackendCapabilityException("image.setImageBuffer", "Remote")
+        }
+        if (pngBytes.isEmpty()) {
+            throw UnsupportedBackendCapabilityException("image.setImageBuffer", "Remote")
+        }
+        imageBufferState = buffer
+        emitProps(
+            RemotePropEntry.ofInt("imageBufferWidth", buffer.width),
+            RemotePropEntry.ofInt("imageBufferHeight", buffer.height),
+            RemotePropEntry.ofBytes("imageBufferPng", pngBytes)
+        )
     }
+
+    fun getImageBuffer(): ImageBuffer? = imageBufferState
 
     override fun setPlaceholderUrl(url: String?) {
         placeholderUrlState = url

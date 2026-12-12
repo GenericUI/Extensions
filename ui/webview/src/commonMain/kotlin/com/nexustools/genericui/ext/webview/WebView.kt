@@ -1,8 +1,21 @@
 package com.nexustools.genericui.ext.webview
 
+import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.Disposable
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
+import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
+import com.nexustools.genericui.style.ThemeScope
+import com.nexustools.genericui.style.css.ComputedStyle
+import com.nexustools.genericui.style.css.CssStyleSheet
+import com.nexustools.genericui.style.policy.StyleEngineMode
+import com.nexustools.genericui.style.theme.SystemThemeDetector
+import com.nexustools.genericui.util.CacheDirectory
+import kotlin.reflect.KClass
 
 /**
  * Modular WebView component provided by `:extensions:webview`.
@@ -32,6 +45,58 @@ class WebView(
     private val devToolsEventListeners = ArrayList<(method: String, paramsJson: String) -> Unit>()
     private var devToolsAttachedFlag: Boolean = config.enableDevTools
     private var standaloneWebViewImpl: WebViewNativeImpl<*>? = null
+    private var boundApplication: Application? = null
+    private var systemThemeHookInstalled: Boolean = false
+    private val ancestorThemeScopeDisposables = ArrayList<Disposable>()
+    private var lastSyncedResolvedTheme: ThemeMode? = null
+
+    init {
+        styleEngineMode = StyleEngineMode.CUSTOM
+    }
+
+    private val appThemeChangeListener: (ThemeMode) -> Unit = {
+        applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode))
+    }
+
+    private val systemThemeChangeListener: (ThemeMode) -> Unit = {
+        applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode))
+    }
+
+    private val ancestorThemeModeListener: (ThemeMode?) -> Unit = {
+        applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode))
+    }
+
+    private val devToolsSessionAdapter: WebViewDevToolsSession = object : WebViewDevToolsSession {
+        override suspend fun sendCommand(method: String, paramsJson: String): String {
+            val impl = activeWebViewImpl(autoCreate = true) ?: return "{}"
+            return impl.getCapability(WebViewDevToolsSession::class)?.sendCommand(method, paramsJson) ?: "{}"
+        }
+
+        override fun setAttached(attached: Boolean) {
+            devToolsAttachedFlag = attached
+            val impl = activeWebViewImpl(autoCreate = attached) ?: return
+            impl.getCapability(WebViewDevToolsSession::class)?.setAttached(attached)
+        }
+
+        override fun addEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            if (!devToolsEventListeners.contains(listener)) {
+                devToolsEventListeners.add(listener)
+            }
+            activeWebViewImpl(autoCreate = false)
+                ?.getCapability(WebViewDevToolsSession::class)
+                ?.addEventListener(listener)
+        }
+
+        override fun removeEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            devToolsEventListeners.remove(listener)
+            activeWebViewImpl(autoCreate = false)
+                ?.getCapability(WebViewDevToolsSession::class)
+                ?.removeEventListener(listener)
+        }
+    }
+
+    val resolvedTheme: ThemeMode
+        get() = WebViewThemeResolver.resolveTheme(this, config.themeMode)
 
     var onWebMessageReceived: ((String) -> Unit)? = null
         set(value) {
@@ -202,6 +267,30 @@ class WebView(
         activeWebViewImpl(autoCreate = false)?.stopLoading()
     }
 
+    /**
+     * Clears this WebView's persistent HTTP cache on disk (desktop `FetchCache` / native
+     * Android/iOS WebView caches), or throws [UnsupportedBackendCapabilityException] on
+     * browser-managed `:web`.
+     */
+    suspend fun clearHttpCache() {
+        val impl = activeWebViewImpl(autoCreate = false)
+        if (impl != null) {
+            impl.clearHttpCache()
+            return
+        }
+        if (ImageCacheManager.isWebBrowserManaged) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "WebView.clearHttpCache",
+                backendName = "Web",
+                message = "Browser-managed <iframe> HTTP cache cannot be cleared programmatically."
+            )
+        }
+        CacheDirectory(
+            appName = GenericUI.applicationName.ifBlank { "genericui-webview" },
+            subdirectory = config.httpCache.subdirectory
+        ).clear()
+    }
+
     fun resizeViewport(width: Int, height: Int) {
         activeWebViewImpl(autoCreate = true)?.resizeViewport(width, height)
     }
@@ -212,33 +301,51 @@ class WebView(
     fun captureViewportSize(): Pair<Int, Int>? =
         activeWebViewImpl(autoCreate = false)?.captureViewportSize()
 
-    fun getWorkerProcessId(): Long? =
-        activeWebViewImpl(autoCreate = false)?.getWorkerProcessId()
-
-    suspend fun sendDevToolsCommand(method: String, paramsJson: String = "{}"): String =
-        activeWebViewImpl(autoCreate = true)?.sendDevToolsCommand(method, paramsJson) ?: "{}"
-
-    fun setDevToolsAttached(attached: Boolean) {
-        devToolsAttachedFlag = attached
-        activeWebViewImpl(autoCreate = attached)?.setDevToolsAttached(attached)
-    }
-
-    fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        if (!devToolsEventListeners.contains(listener)) {
-            devToolsEventListeners.add(listener)
+    @Suppress("UNCHECKED_CAST")
+    fun <T : WebViewCapability> getCapability(capabilityClass: KClass<T>): T? {
+        val impl = activeWebViewImpl(autoCreate = false)
+        if (capabilityClass == WebViewDevToolsSession::class) {
+            if (impl != null && impl.getCapability(WebViewDevToolsSession::class) == null) {
+                return null
+            }
+            return devToolsSessionAdapter as T
         }
-        activeWebViewImpl(autoCreate = false)?.addDevToolsEventListener(listener)
+        return impl?.getCapability(capabilityClass)
     }
 
-    fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        devToolsEventListeners.remove(listener)
-        activeWebViewImpl(autoCreate = false)?.removeDevToolsEventListener(listener)
-    }
+    inline fun <reified T : WebViewCapability> getCapability(): T? = getCapability(T::class)
 
     fun requestContextMenuHitTest(x: Float, y: Float): WebViewContextMenuTarget? =
         activeWebViewImpl(autoCreate = false)?.requestContextMenuHitTest(x, y)
 
+    protected override fun onAncestorHierarchyChanged() {
+        super.onAncestorHierarchyChanged()
+        refreshColorSchemeFromHierarchy()
+    }
+
+    override fun applyStyleSheet(styleSheet: CssStyleSheet, viewportWidthPx: Int) {
+        super.applyStyleSheet(styleSheet, viewportWidthPx)
+        refreshColorSchemeFromHierarchy()
+    }
+
+    override fun applyComputedStyle(style: ComputedStyle) {
+        super.applyComputedStyle(style)
+        refreshColorSchemeFromHierarchy()
+    }
+
+    private fun refreshColorSchemeFromHierarchy(force: Boolean = false) {
+        bindThemeObservers()
+        applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode), force = force)
+    }
+
     override fun dispose() {
+        boundApplication?.removeThemeChangeListener(appThemeChangeListener)
+        boundApplication = null
+        if (systemThemeHookInstalled) {
+            SystemThemeDetector.removeSystemThemeListener(systemThemeChangeListener)
+            systemThemeHookInstalled = false
+        }
+        clearAncestorThemeObservers()
         val standalone = standaloneWebViewImpl
         standaloneWebViewImpl = null
         if (standalone != null && standalone !== nativeImpl) {
@@ -272,7 +379,50 @@ class WebView(
         return created
     }
 
+    private fun bindThemeObservers() {
+        if (isDisposed) return
+        val currentApp = Application.current
+        if (boundApplication !== currentApp) {
+            boundApplication?.removeThemeChangeListener(appThemeChangeListener)
+            boundApplication = currentApp
+            currentApp?.addThemeChangeListener(appThemeChangeListener)
+        }
+        if (!systemThemeHookInstalled) {
+            SystemThemeDetector.addSystemThemeListener(systemThemeChangeListener)
+            systemThemeHookInstalled = true
+        }
+        clearAncestorThemeObservers()
+        var cur: AbstractComponent? = parent
+        while (cur != null) {
+            if (cur is ThemeScope) {
+                ancestorThemeScopeDisposables.add(cur.addThemeModeListener(ancestorThemeModeListener))
+            }
+            cur = cur.parent
+        }
+    }
+
+    private fun clearAncestorThemeObservers() {
+        for (disposable in ancestorThemeScopeDisposables) {
+            disposable.dispose()
+        }
+        ancestorThemeScopeDisposables.clear()
+    }
+
+    private fun applyResolvedColorScheme(
+        resolved: ThemeMode,
+        force: Boolean = false,
+        targetImpl: WebViewNativeImpl<*>? = activeWebViewImpl(autoCreate = false)
+    ) {
+        if (isDisposed) return
+        val normalized = if (resolved == ThemeMode.DARK) ThemeMode.DARK else ThemeMode.LIGHT
+        if (!force && lastSyncedResolvedTheme == normalized) return
+        lastSyncedResolvedTheme = normalized
+        targetImpl?.setColorScheme(normalized)
+    }
+
     private fun syncWebViewStateTo(impl: WebViewNativeImpl<*>, loadPendingPage: Boolean = true) {
+        bindThemeObservers()
+        applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode), force = true, targetImpl = impl)
         impl.setOnWebMessageReceived(onWebMessageReceived)
         impl.setOnPageFinished(onPageFinished)
         impl.setOnConsoleMessage(onConsoleMessage)
@@ -283,9 +433,11 @@ class WebView(
         impl.setOnNavStateChanged(onNavStateChanged)
         impl.setOnInspectNodeRequested(onInspectNodeRequested)
         impl.setOnWebViewContextMenuRequested(onWebViewContextMenuRequested)
-        impl.setDevToolsAttached(devToolsAttachedFlag)
-        for (listener in devToolsEventListeners) {
-            impl.addDevToolsEventListener(listener)
+        impl.getCapability(WebViewDevToolsSession::class)?.let { devTools ->
+            devTools.setAttached(devToolsAttachedFlag)
+            for (listener in devToolsEventListeners) {
+                devTools.addEventListener(listener)
+            }
         }
         for ((fnName, fnHandler) in communicationFunctions) {
             impl.registerCommunicationFunction(fnName, fnHandler)

@@ -1,9 +1,12 @@
 package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.style.ThemeScope
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
 import kotlin.reflect.KClass
@@ -21,7 +24,7 @@ import kotlin.reflect.KClass
  *   stylesheets (`$ApplicationStyleSheets`) are inserted into the Alien stylesheet cascade
  *   (`[Bootstrap, $ApplicationStyleSheets, AllAdditionalStyleSheets...]` when `1`, disabled when `-1`).
  */
-interface IAlien {
+interface IAlien : ThemeScope {
 
     val isAlienModeActive: Boolean
         get() = !AlienExtension.platformBridge.isWebPassThrough
@@ -39,6 +42,17 @@ interface IAlien {
      * - `-1` (or `< 0`): Application stylesheets are disabled for this [IAlien].
      */
     var insertApplicationStyleSheets: Int
+
+    /**
+     * Optional Kotlin-configured [ThemeMode] override for this [IAlien] root container/fragment
+     * and child components such as `WebView`. When `null` (default), inherits from the active
+     * GenericUI `Application` / system theme.
+     */
+    override var themeMode: ThemeMode?
+
+    override fun addThemeModeListener(listener: (ThemeMode?) -> Unit): Disposable
+
+    override fun removeThemeModeListener(listener: (ThemeMode?) -> Unit)
 
     fun addStyleSheet(styleSheetPath: String)
 

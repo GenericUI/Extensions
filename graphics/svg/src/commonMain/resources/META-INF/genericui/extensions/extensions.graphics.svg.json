@@ -1,0 +1,32 @@
+{
+  "id": "extensions.graphics.svg",
+  "modulePath": ":extensions:graphics:svg",
+  "dslAlias": "svg",
+  "dslModulePath": ":extensions:graphics:svg:dsl",
+  "alienModulePath": ":extensions:graphics:svg:alien",
+  "companionModules": {
+    ":extensions:ui:alien": ":extensions:graphics:svg:alien",
+    ":extensions:ui:remote": ":extensions:graphics:svg:remote",
+    ":extensions:ui:webview": ":extensions:graphics:svg:webview"
+  },
+  "requiredKNodeExtensions": [
+    "htmlparser"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.svg.system.SystemSvgProvider.install()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.svg.web.WebSvgProvider.install()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableSvg",
+    "specProperty": "enableSvg",
+    "defaultEnabled": true,
+    "companionModulePath": ":extensions:graphics:svg:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.svg.webview.SvgWebViewExtension",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

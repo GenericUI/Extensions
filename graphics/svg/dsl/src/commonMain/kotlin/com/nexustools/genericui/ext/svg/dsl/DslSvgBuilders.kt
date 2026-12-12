@@ -6,8 +6,7 @@ import com.nexustools.genericui.ext.svg.*
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssLength
 
-@PublishedApi
-internal inline fun <T : SvgElement> mountSvgElement(
+internal fun <T : SvgElement> mountSvgElement(
     container: SvgContainer,
     element: T,
     id: String? = null,
@@ -36,7 +35,7 @@ internal inline fun <T : SvgElement> mountSvgElement(
 /**
  * Builds a standalone [Svg] scene graph component without attaching it to a parent container yet.
  */
-inline fun buildSvg(
+fun buildSvg(
     viewBox: SvgViewBox? = null,
     width: Float? = null,
     height: Float? = null,
@@ -65,7 +64,7 @@ inline fun buildSvg(
  * Creates a standalone [Svg] scene graph by parsing W3C SVG XML markup, with an optional
  * configuration [block] for querying and mutating parsed nodes.
  */
-inline fun svgFromXml(
+fun svgFromXml(
     svgMarkup: String,
     id: String? = null,
     classes: String? = null,
@@ -85,7 +84,7 @@ inline fun svgFromXml(
 /**
  * In-place [Svg] vector scene graph builder mounted into this [AbstractContainer].
  */
-inline fun AbstractContainer.svg(
+fun AbstractContainer.svg(
     viewBox: SvgViewBox? = null,
     width: Float? = null,
     height: Float? = null,
@@ -110,7 +109,7 @@ inline fun AbstractContainer.svg(
 /**
  * In-place XML-backed [Svg] component builder mounted into this [AbstractContainer].
  */
-inline fun AbstractContainer.svgFromXml(
+fun AbstractContainer.svgFromXml(
     svgMarkup: String,
     id: String? = null,
     classes: String? = null,
@@ -136,7 +135,7 @@ fun Svg.viewBox(minX: Float, minY: Float, width: Float, height: Float) {
 /**
  * Configures this [Svg] document's `<defs>` container.
  */
-inline fun Svg.defs(
+fun Svg.defs(
     block: (@GenericUiDslMarker SvgDefs).() -> Unit
 ): SvgDefs {
     defs.block()
@@ -146,7 +145,7 @@ inline fun Svg.defs(
 /**
  * Adds a `<linearGradient>` inside `<defs>`.
  */
-inline fun SvgDefs.linearGradient(
+fun SvgDefs.linearGradient(
     id: String? = null,
     x1: Float = 0f,
     y1: Float = 0f,
@@ -171,7 +170,7 @@ inline fun SvgDefs.linearGradient(
 /**
  * Adds a `<radialGradient>` inside `<defs>`.
  */
-inline fun SvgDefs.radialGradient(
+fun SvgDefs.radialGradient(
     id: String? = null,
     cx: Float = 0.5f,
     cy: Float = 0.5f,
@@ -230,7 +229,7 @@ fun SvgRadialGradient.stop(
 /**
  * Adds a `<clipPath>` container inside `<defs>`.
  */
-inline fun SvgDefs.clipPath(
+fun SvgDefs.clipPath(
     id: String? = null,
     clipPathUnits: SvgGradientUnits = SvgGradientUnits.USER_SPACE_ON_USE,
     block: (@GenericUiDslMarker SvgClipPath).() -> Unit = {}
@@ -242,7 +241,7 @@ inline fun SvgDefs.clipPath(
 /**
  * Adds a `<g>` group container inside any [SvgContainer] (`Svg`, `SvgGroup`, `SvgDefs`, `SvgClipPath`).
  */
-inline fun SvgContainer.g(
+fun SvgContainer.g(
     id: String? = null,
     className: String? = null,
     fill: SvgPaint? = null,
@@ -269,7 +268,7 @@ inline fun SvgContainer.g(
 /**
  * Adds a `<rect>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.rect(
+fun SvgContainer.rect(
     x: Float = 0f,
     y: Float = 0f,
     width: Float = 0f,
@@ -302,7 +301,7 @@ inline fun SvgContainer.rect(
 /**
  * Adds a `<circle>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.circle(
+fun SvgContainer.circle(
     cx: Float = 0f,
     cy: Float = 0f,
     r: Float = 0f,
@@ -332,7 +331,7 @@ inline fun SvgContainer.circle(
 /**
  * Adds an `<ellipse>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.ellipse(
+fun SvgContainer.ellipse(
     cx: Float = 0f,
     cy: Float = 0f,
     rx: Float = 0f,
@@ -363,7 +362,7 @@ inline fun SvgContainer.ellipse(
 /**
  * Adds a `<line>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.line(
+fun SvgContainer.line(
     x1: Float = 0f,
     y1: Float = 0f,
     x2: Float = 0f,
@@ -392,7 +391,7 @@ inline fun SvgContainer.line(
 /**
  * Adds a `<polyline>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.polyline(
+fun SvgContainer.polyline(
     points: List<SvgPoint> = emptyList(),
     id: String? = null,
     className: String? = null,
@@ -420,7 +419,7 @@ inline fun SvgContainer.polyline(
 /**
  * Adds a `<polyline>` shape inside any [SvgContainer] parsed from an SVG `points` coordinate string.
  */
-inline fun SvgContainer.polyline(
+fun SvgContainer.polyline(
     points: String,
     id: String? = null,
     className: String? = null,
@@ -447,7 +446,7 @@ inline fun SvgContainer.polyline(
 /**
  * Adds a `<polygon>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.polygon(
+fun SvgContainer.polygon(
     points: List<SvgPoint> = emptyList(),
     id: String? = null,
     className: String? = null,
@@ -475,7 +474,7 @@ inline fun SvgContainer.polygon(
 /**
  * Adds a `<polygon>` shape inside any [SvgContainer] parsed from an SVG `points` coordinate string.
  */
-inline fun SvgContainer.polygon(
+fun SvgContainer.polygon(
     points: String,
     id: String? = null,
     className: String? = null,
@@ -502,7 +501,7 @@ inline fun SvgContainer.polygon(
 /**
  * Adds a `<path>` shape inside any [SvgContainer].
  */
-inline fun SvgContainer.path(
+fun SvgContainer.path(
     d: String = "",
     id: String? = null,
     className: String? = null,
@@ -531,7 +530,7 @@ inline fun SvgContainer.path(
 /**
  * Adds a `<text>` element inside any [SvgContainer].
  */
-inline fun SvgContainer.text(
+fun SvgContainer.text(
     x: Float = 0f,
     y: Float = 0f,
     content: String = "",
@@ -573,7 +572,7 @@ inline fun SvgContainer.text(
 /**
  * Adds a `<use>` reference element inside any [SvgContainer].
  */
-inline fun SvgContainer.use(
+fun SvgContainer.use(
     href: String = "",
     x: Float = 0f,
     y: Float = 0f,

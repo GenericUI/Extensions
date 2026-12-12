@@ -1,16 +1,21 @@
+@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+
 package com.nexustools.genericui.ext.media.remote
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoResizeMode
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.remote.peer.RemoteBaseNativeImpl
 import com.nexustools.genericui.ext.remote.protocol.RemoteBinaryCodecHelpers
 import com.nexustools.genericui.ext.remote.protocol.RemoteComponentKind
 import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import kotlin.concurrent.atomics.AtomicLong
 
 /**
  * Server-side [VideoPlayerNativeImpl] streaming media source/control commands to a real client
@@ -47,6 +52,9 @@ class RemoteVideoPlayerNativeImpl(
     private var keepScreenOnState: Boolean = true
     private var loopState: Boolean = false
 
+    private val videoFrameVersionCounter = AtomicLong(0L)
+    private val presentedFrameCounter = AtomicLong(0L)
+
     private val audioTracks = mutableListOf<MediaTrackInfo>()
     private val subtitleTracks = mutableListOf<SubtitleTrackInfo>()
 
@@ -66,10 +74,10 @@ class RemoteVideoPlayerNativeImpl(
         session.emitExtensionCommand(MediaRemoteExtension.EXTENSION_KEY, componentId, payload)
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
-        currentTimeState = seekOffsetSeconds
-        if (durationOverrideSeconds != null) durationState = durationOverrideSeconds
-        emit(MediaRemoteCommandCodec.encodeSetSource(url, seekOffsetSeconds, durationOverrideSeconds))
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        currentTimeState = options.seekOffsetSeconds
+        options.durationOverrideSeconds?.let { durationState = it }
+        emit(MediaRemoteCommandCodec.encodeSetSource(url, options))
     }
 
     override fun play() {
@@ -146,7 +154,14 @@ class RemoteVideoPlayerNativeImpl(
         return true
     }
 
-    override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {}
+    override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {
+        if (analyzer != null) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "media.attachAudioAnalyzer",
+                backendName = "Remote"
+            )
+        }
+    }
 
     override fun setOnTimeUpdate(listener: ((Double) -> Unit)?) { onTimeUpdateListener = listener }
     override fun setOnDurationChanged(listener: ((Double) -> Unit)?) { onDurationChangedListener = listener }
@@ -190,7 +205,10 @@ class RemoteVideoPlayerNativeImpl(
 
     override fun isLoop(): Boolean = loopState
 
-    override val videoFrameVersion: Long = 0L
+    override fun getPresentedFrameCount(): Long = presentedFrameCounter.load()
+
+    override val videoFrameVersion: Long
+        get() = videoFrameVersionCounter.load()
 
     fun handleTelemetry(payload: ByteArray) {
         MediaRemoteCommandCodec.decode(payload) { op, reader ->
@@ -198,6 +216,7 @@ class RemoteVideoPlayerNativeImpl(
                 MediaRemoteCommandOp.TELEMETRY_TIME_UPDATE -> {
                     val t = reader.nextDouble()
                     currentTimeState = t
+                    videoFrameVersionCounter.addAndFetch(1L)
                     onTimeUpdateListener?.invoke(t)
                 }
                 MediaRemoteCommandOp.TELEMETRY_DURATION_CHANGED -> {
@@ -217,6 +236,7 @@ class RemoteVideoPlayerNativeImpl(
                 }
                 MediaRemoteCommandOp.TELEMETRY_MEDIA_READY -> {
                     mediaReadyState = true
+                    videoFrameVersionCounter.addAndFetch(1L)
                     onMediaReadyListener?.invoke()
                 }
                 MediaRemoteCommandOp.TELEMETRY_ENDED -> {
@@ -226,6 +246,13 @@ class RemoteVideoPlayerNativeImpl(
                 MediaRemoteCommandOp.TELEMETRY_ERROR -> {
                     val err = RemoteBinaryCodecHelpers.readNullableUtf8(reader) ?: "Unknown media error"
                     onErrorListener?.invoke(err)
+                }
+                MediaRemoteCommandOp.TELEMETRY_FRAME_PRESENTED -> {
+                    val frameIndex = reader.nextLong()
+                    val timestampMs = reader.nextDouble()
+                    presentedFrameCounter.store(frameIndex)
+                    videoFrameVersionCounter.addAndFetch(1L)
+                    onBeforeFramePresentListener?.invoke(frameIndex, timestampMs)
                 }
                 else -> Unit
             }

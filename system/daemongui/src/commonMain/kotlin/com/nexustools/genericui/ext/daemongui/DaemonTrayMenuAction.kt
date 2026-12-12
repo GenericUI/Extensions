@@ -1,5 +1,7 @@
 package com.nexustools.genericui.ext.daemongui
 
+import com.nexustools.knode.daemon.DaemonActionIds
+
 /**
  * Declarative system tray menu item / quick action wired by [DaemonTrayManager].
  */
@@ -14,12 +16,12 @@ data class DaemonTrayMenuAction(
     val onClick: () -> Unit = {}
 ) {
     companion object {
-        const val ACTION_START: String = "daemon.tray.start"
-        const val ACTION_STOP: String = "daemon.tray.stop"
-        const val ACTION_RESTART: String = "daemon.tray.restart"
-        const val ACTION_OPEN_DASHBOARD: String = "daemon.tray.openDashboard"
-        const val ACTION_OPEN_SETTINGS: String = "daemon.tray.openSettings"
-        const val ACTION_VIEW_LOGS: String = "daemon.tray.viewLogs"
-        const val ACTION_QUIT: String = "daemon.tray.quit"
+        const val ACTION_START: String = DaemonActionIds.START
+        const val ACTION_STOP: String = DaemonActionIds.STOP
+        const val ACTION_RESTART: String = DaemonActionIds.RESTART
+        const val ACTION_OPEN_DASHBOARD: String = DaemonActionIds.OPEN_DASHBOARD
+        const val ACTION_OPEN_SETTINGS: String = DaemonActionIds.OPEN_SETTINGS
+        const val ACTION_VIEW_LOGS: String = DaemonActionIds.VIEW_LOGS
+        const val ACTION_QUIT: String = DaemonActionIds.QUIT
     }
 }

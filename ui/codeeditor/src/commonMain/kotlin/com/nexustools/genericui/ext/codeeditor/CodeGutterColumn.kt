@@ -58,6 +58,9 @@ class CodeGutterColumn(
     val renderedLineNumbers: List<Int>
         get() = trackedLineNumbers
 
+    internal val rowsContainerForTests: VStack
+        get() = rowsStack
+
     init {
         addClass("code-gutter")
         style.width = CssLength.px(gutterWidthPx)
@@ -106,10 +109,12 @@ class CodeGutterColumn(
                     addClass("code-gutter-row-active")
                 }
                 bootstrap.alignItems = AlignItems.CENTER
-                style.width = CssLength.PERCENT_100
-                style.height = CssLength.px(lineHeightPx)
-                style.minHeight = CssLength.px(lineHeightPx)
-                style.backgroundColor = if (isActive) theme.activeLineBackground else theme.gutterBackground
+                style.update {
+                    width = CssLength.PERCENT_100
+                    height = CssLength.px(lineHeightPx)
+                    minHeight = CssLength.px(lineHeightPx)
+                    backgroundColor = if (isActive) theme.activeLineBackground else theme.gutterBackground
+                }
             }
 
             val bpBtn = StyledButton(

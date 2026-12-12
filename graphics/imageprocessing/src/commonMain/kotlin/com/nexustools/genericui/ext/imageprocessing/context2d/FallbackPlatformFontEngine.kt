@@ -53,6 +53,9 @@ internal object FallbackPlatformFontEngine {
         registeredFonts.clear()
     }
 
+    fun hasRegisteredFont(fontFamily: String, fontWeight: Int, italic: Boolean): Boolean =
+        findRegisteredFont(fontFamily, fontWeight, italic) != null
+
     fun fontMetrics(
         fontFamily: String,
         fontSizePx: Float,

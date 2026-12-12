@@ -7,6 +7,7 @@ import com.nexustools.genericui.component.media.AudioEnergyBands
 import com.nexustools.genericui.component.media.AudioFftSize
 import com.nexustools.genericui.component.media.AudioPcmFftAnalyzer
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.res.GeneratedResourceRegistry
 import com.nexustools.genericui.component.media.res.R
 import com.nexustools.genericui.component.shell.IApplication
@@ -17,9 +18,10 @@ import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.VideoCodec
+import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
-import com.nexustools.genericui.style.sass.SassCompiler
+import com.nexustools.genericui.style.css.StyleSheetRegistry
 import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
 import com.nexustools.genericui.ext.media.vlc.VlcAudioOutputDevice
 import com.nexustools.genericui.ext.media.vlc.VlcAudioOutputModule
@@ -27,15 +29,15 @@ import com.nexustools.genericui.ext.media.vlc.VlcBackendConfigHandler
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
 import com.nexustools.genericui.ext.media.vlc.VlcConfigurationSchemaDescriptor
 import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
+import com.nexustools.genericui.ext.media.vlc.VlcMediaPlayerSettingsProvider
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
-import com.nexustools.genericui.ext.schema.ObjectSchema
-import com.nexustools.genericui.ext.schema.SchemaRegistry
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaRegistry
 import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.MediaNotificationNativeImpl
 import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
-import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
 import kotlin.concurrent.atomics.AtomicReference
 
 /**
@@ -51,68 +53,63 @@ import kotlin.concurrent.atomics.AtomicReference
 object MediaExtension {
     const val DEFAULT_STYLE_MODULE_ID: String = "ext:media:style"
 
-    private var cachedRawStyleScss: String? = null
     private var cachedDefaultStyleSheet: CssStyleSheet? = null
     private var styleLifecycleHookInstalled: Boolean = false
     private var videoPlayerProvider: (() -> VideoPlayerNativeImpl<*>)? = null
     private var audioPlayerProvider: (() -> AudioPlayerNativeImpl)? = null
     private var audioAnalyzerProvider: ((Int) -> AudioAnalyzerNativeImpl)? = null
     private var mediaSessionManagerProvider: (() -> MediaSessionManagerNativeImpl)? = null
-    private var screenWakeLockProvider: (() -> ScreenWakeLockNativeImpl)? = null
     var mediaNotificationFactory: (() -> MediaNotificationNativeImpl)? = null
 
     private val codecSupportProviderRef = AtomicReference<MediaCodecSupportProvider?>(null)
     private val playerSettingsProviderRef = AtomicReference<MediaPlayerSettingsProvider?>(null)
     private val vlcConfigHandlerRef = AtomicReference<VlcBackendConfigHandler?>(null)
     private val vlcConfigurationRef = AtomicReference(VlcConfiguration())
+    private val mediaSourceResolverRef = AtomicReference<MediaSourceResolver?>(null)
     private val autoInstalledFactoryRef = AtomicReference<NativeFactory?>(null)
     private var isInstallingPlatformDefaults: Boolean = false
 
     init {
         SchemaRegistry.register(VlcConfigurationSchemaDescriptor, VlcConfiguration::class)
-        rawDefaultStyleScss()
     }
 
     /**
-     * Captures and returns the raw generic `:extensions:media:media` `style.scss` source (`R.style.style`)
-     * before another module with the same generated style resource ID (`0x6f0c0001`) can overwrite
-     * the shared [Resources.activeTable] slot.
-     */
-    fun rawDefaultStyleScss(): String {
-        cachedRawStyleScss?.let { return it }
-        GeneratedResourceRegistry.ensureInitialized()
-        return Resources.getRawText(R.style.style).also { raw ->
-            if (raw.isNotBlank()) {
-                cachedRawStyleScss = raw
-            }
-        }
-    }
-
-    /**
-     * Lazily compiles and caches `:extensions:media:media`'s generic, theme-independent `style.scss`
-     * stylesheet (`R.style.style`). Never compiles consumer `theme.scss`.
+     * Returns `:extensions:media:media`'s build-time precompiled `style.scss` stylesheet (`R.style.style`)
+     * on `:system`, or [CssStyleSheet.empty] on backends using static `<link rel="stylesheet">` (`:web`).
      */
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
-        val rawScss = rawDefaultStyleScss()
-        return SassCompiler.compileToStyleSheet(rawScss).also { sheet ->
-            cachedDefaultStyleSheet = sheet
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
+            ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
+            ?: Resources.activeTable.getStyleSheet(R.style.style)
+        val resolved = precompiled?.styleSheet ?: CssStyleSheet.empty()
+        if (resolved.rules.isNotEmpty() || resolved.keyframes.isNotEmpty()) {
+            cachedDefaultStyleSheet = resolved
         }
+        return resolved
     }
 
     /**
-     * Installs an [ApplicationLifecycleExtensionHook] so consumer apps register [DEFAULT_STYLE_MODULE_ID]
-     * in [ThemeStyleSheetRegistry] without forcing eager CSS compilation during headless construction.
+     * Installs an [ApplicationLifecycleExtensionHook] so consumer apps on `:system` register
+     * [DEFAULT_STYLE_MODULE_ID] in [ThemeStyleSheetRegistry] without impacting `:web` `<link>` cascade order.
      */
     fun installStyleSheetHook() {
-        rawDefaultStyleScss()
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
         if (styleLifecycleHookInstalled) return
         styleLifecycleHookInstalled = true
         GenericUiExtensionRegistry.registerLifecycleHook(
             object : ApplicationLifecycleExtensionHook {
                 override fun onAppPrepared(app: IApplication, descriptor: GenericUiAppDescriptor) {
-                    if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
-                        ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, defaultStyleSheet())
+                    if (GenericUI.activeFactory?.backendTarget == BackendTarget.Web) {
+                        ThemeStyleSheetRegistry.unregisterCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID)
+                        return
+                    }
+                    val preparedSheet = defaultStyleSheet()
+                    if ((preparedSheet.rules.isNotEmpty() || preparedSheet.keyframes.isNotEmpty()) &&
+                        ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+                    ) {
+                        ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, preparedSheet)
                     }
                 }
             }
@@ -121,11 +118,14 @@ object MediaExtension {
 
     /**
      * Synchronously ensures [defaultStyleSheet] is registered in [ThemeStyleSheetRegistry]
-     * (`"ext:media:style"`) and installs the application lifecycle hook.
+     * (`"ext:media:style"`) on `:system` targets and installs the application lifecycle hook.
      */
     fun ensureStyleSheetRegistered(): CssStyleSheet {
         val sheet = defaultStyleSheet()
-        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
+        val isWeb = GenericUI.activeFactory?.backendTarget == BackendTarget.Web
+        if (!isWeb && (sheet.rules.isNotEmpty() || sheet.keyframes.isNotEmpty()) &&
+            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+        ) {
             ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, sheet)
         }
         installStyleSheetHook()
@@ -153,7 +153,12 @@ object MediaExtension {
             previous?.onDetached()
         }
         if (handler != null) {
+            if (playerSettingsProviderRef.load() == null) {
+                playerSettingsProviderRef.store(VlcMediaPlayerSettingsProvider())
+            }
             handler.onVlcConfigurationChanged(vlcConfigurationRef.load())
+        } else if (playerSettingsProviderRef.load() is VlcMediaPlayerSettingsProvider) {
+            playerSettingsProviderRef.store(null)
         }
     }
 
@@ -165,37 +170,37 @@ object MediaExtension {
         playerSettingsProviderRef.store(provider)
     }
 
+    fun registerMediaSourceResolver(resolver: MediaSourceResolver?) {
+        mediaSourceResolverRef.store(resolver)
+    }
+
+    internal fun resolveMediaSource(url: String, options: MediaSourceOptions): ResolvedMediaSource =
+        mediaSourceResolverRef.load()?.resolve(url, options) ?: ResolvedMediaSource(url, options)
+
     fun registerProviders(
         videoPlayer: (() -> VideoPlayerNativeImpl<*>)? = null,
         audioPlayer: (() -> AudioPlayerNativeImpl)? = null,
         audioAnalyzer: ((Int) -> AudioAnalyzerNativeImpl)? = null,
         mediaSessionManager: (() -> MediaSessionManagerNativeImpl)? = null,
         mediaNotification: (() -> MediaNotificationNativeImpl)? = null,
-        screenWakeLock: (() -> ScreenWakeLockNativeImpl)? = null,
         vlcConfigHandler: VlcBackendConfigHandler? = null,
         codecSupportProvider: MediaCodecSupportProvider? = null,
         playerSettingsProvider: MediaPlayerSettingsProvider? = null
     ) {
-        autoInstalledFactoryRef.store(
-            if (isInstallingPlatformDefaults) GenericUI.activeFactory else null
-        )
+        autoInstalledFactoryRef.store(GenericUI.activeFactory)
         if (videoPlayer != null) videoPlayerProvider = videoPlayer
         if (audioPlayer != null) audioPlayerProvider = audioPlayer
         if (audioAnalyzer != null) audioAnalyzerProvider = audioAnalyzer
         if (mediaSessionManager != null) mediaSessionManagerProvider = mediaSessionManager
         if (mediaNotification != null) mediaNotificationFactory = mediaNotification
-        if (screenWakeLock != null) {
-            screenWakeLockProvider = screenWakeLock
-            MediaScreenWakeController.onWakeLockProviderUpdated()
+        if (playerSettingsProvider != null) {
+            playerSettingsProviderRef.store(playerSettingsProvider)
         }
         if (vlcConfigHandler != null) {
             registerVlcConfigHandler(vlcConfigHandler)
         }
         if (codecSupportProvider != null) {
             codecSupportProviderRef.store(codecSupportProvider)
-        }
-        if (playerSettingsProvider != null) {
-            playerSettingsProviderRef.store(playerSettingsProvider)
         }
     }
 
@@ -287,17 +292,32 @@ object MediaExtension {
 
     fun createMediaSessionManagerNative(): MediaSessionManagerNativeImpl? {
         invalidateAutoInstalledProvidersIfFactoryChanged()
-        return mediaSessionManagerProvider?.invoke()
+        mediaSessionManagerProvider?.invoke()?.let { return it }
+        if (GenericUI.activeFactory != null) {
+            isInstallingPlatformDefaults = true
+            try {
+                installPlatformDefaultMediaProvidersIfNeeded()
+            } finally {
+                isInstallingPlatformDefaults = false
+            }
+            mediaSessionManagerProvider?.invoke()?.let { return it }
+        }
+        return null
     }
 
     fun createMediaNotificationNative(): MediaNotificationNativeImpl? {
         invalidateAutoInstalledProvidersIfFactoryChanged()
-        return mediaNotificationFactory?.invoke()
-    }
-
-    fun createScreenWakeLockNative(): ScreenWakeLockNativeImpl? {
-        invalidateAutoInstalledProvidersIfFactoryChanged()
-        return screenWakeLockProvider?.invoke()
+        mediaNotificationFactory?.invoke()?.let { return it }
+        if (GenericUI.activeFactory != null) {
+            isInstallingPlatformDefaults = true
+            try {
+                installPlatformDefaultMediaProvidersIfNeeded()
+            } finally {
+                isInstallingPlatformDefaults = false
+            }
+            mediaNotificationFactory?.invoke()?.let { return it }
+        }
+        return null
     }
 
     internal fun resetProvidersForTest() {
@@ -306,15 +326,14 @@ object MediaExtension {
         audioPlayerProvider = null
         audioAnalyzerProvider = null
         mediaSessionManagerProvider = null
-        screenWakeLockProvider = null
         mediaNotificationFactory = null
+        mediaSourceResolverRef.store(null)
         codecSupportProviderRef.store(null)
         playerSettingsProviderRef.store(null)
         val previousHandler = vlcConfigHandlerRef.load()
         vlcConfigHandlerRef.store(null)
         previousHandler?.onDetached()
         vlcConfigurationRef.store(VlcConfiguration())
-        MediaScreenWakeController.onWakeLockProviderUpdated()
     }
 
     /**
@@ -367,7 +386,7 @@ object MediaExtension {
     fun hasConfigurablePlayerSettings(
         target: MediaPlayerSettingsTarget = MediaPlayerSettingsTarget.BOTH
     ): Boolean =
-        supportsVlcConfiguration || (playerSettingsProviderRef.load()?.hasConfigurableSettings(target) == true)
+        playerSettingsProviderRef.load()?.hasConfigurableSettings(target) == true
 
     /**
      * Builds the dynamic `:extensions:data:schema` [ObjectSchema] for configurable player settings
@@ -376,32 +395,20 @@ object MediaExtension {
     fun getPlayerSettingsSchema(
         target: MediaPlayerSettingsTarget = MediaPlayerSettingsTarget.BOTH
     ): ObjectSchema =
-        if (supportsVlcConfiguration) {
-            MediaPlayerSettingsSchemaFactory.buildVlcSettingsSchema(target)
-        } else {
-            playerSettingsProviderRef.load()?.buildSettingsSchema(target)
-                ?: MediaPlayerSettingsSchemaFactory.emptySettingsSchema(target)
-        }
+        playerSettingsProviderRef.load()?.buildSettingsSchema(target)
+            ?: MediaPlayerSettingsSchemaFactory.emptySettingsSchema(target)
 
     /**
      * Returns the current backend player setting values keyed by schema field key.
      */
     fun getPlayerSettingsValues(): Map<String, Any?> =
-        if (supportsVlcConfiguration) {
-            MediaPlayerSettingsSchemaFactory.toValueMap(vlcConfiguration)
-        } else {
-            playerSettingsProviderRef.load()?.getSettingsValues() ?: emptyMap()
-        }
+        playerSettingsProviderRef.load()?.getSettingsValues() ?: emptyMap()
 
     /**
      * Applies schema-validated [values] onto the active backend player configuration.
      */
     fun applyPlayerSettingsValues(values: Map<String, Any?>) {
-        if (supportsVlcConfiguration) {
-            vlcConfiguration = MediaPlayerSettingsSchemaFactory.fromValueMap(values, base = vlcConfiguration)
-        } else {
-            playerSettingsProviderRef.load()?.applySettingsValues(values)
-        }
+        playerSettingsProviderRef.load()?.applySettingsValues(values)
     }
 
     private class HeadlessDspAudioAnalyzerNativeImpl(

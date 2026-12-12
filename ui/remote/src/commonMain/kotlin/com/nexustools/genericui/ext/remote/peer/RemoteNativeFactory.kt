@@ -46,7 +46,6 @@ import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
@@ -78,6 +77,27 @@ class RemoteNativeFactory(
 
     override val supportsSystemMenuBar: Boolean
         get() = session.clientCapabilities.supportsSystemMenuBar
+
+    override val supportsSystemApplicationMenu: Boolean
+        get() = false
+
+    override val supportsSystemTray: Boolean
+        get() = false
+
+    override val supportsScreenWakeLock: Boolean
+        get() = false
+
+    override val supportsClipboardService: Boolean
+        get() = false
+
+    override val supportsDirectorySelection: Boolean
+        get() = false
+
+    override val supportsDirectFileSystemAccess: Boolean
+        get() = false
+
+    override val isSplashScreenSupported: Boolean
+        get() = false
 
     override val displayDensityScale: Float
         get() = session.clientCapabilities.displayDensityScale
@@ -208,10 +228,10 @@ class RemoteNativeFactory(
         RemoteDialogWindowNativeImpl(nextId("dlg"), session)
 
     override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl =
-        RemoteFileBrowserDialogNativeImpl()
+        RemoteFileBrowserDialogNativeImpl(backendName)
 
     override fun createStandardDialogs(): StandardDialogsNativeImpl =
-        RemoteStandardDialogsNativeImpl()
+        RemoteStandardDialogsNativeImpl(backendName)
 
     override fun createLazyList(): LazyListNativeImpl<*> =
         RemoteLazyListNativeImpl(nextId("llist"), session)
@@ -223,16 +243,13 @@ class RemoteNativeFactory(
         RemoteTreeViewNativeImpl(nextId("tree"), session)
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        RemotePermissionManagerNativeImpl()
+        RemotePermissionManagerNativeImpl(backendName)
 
     override fun createSystemTray(): SystemTrayNativeImpl =
-        RemoteSystemTrayNativeImpl()
-
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        RemoteNotificationManagerNativeImpl()
+        RemoteSystemTrayNativeImpl(backendName)
 
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl =
-        RemoteNetworkMonitorNativeImpl()
+        RemoteNetworkMonitorNativeImpl(backendName)
 
     override fun createExtensionNativeImpl(component: AbstractComponent): NativeImpl<*>? =
         RemoteComponentRegistry.createServerNativeImpl(component, session)

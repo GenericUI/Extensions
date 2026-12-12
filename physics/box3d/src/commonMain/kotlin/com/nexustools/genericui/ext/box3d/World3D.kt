@@ -1,13 +1,12 @@
 package com.nexustools.genericui.ext.box3d
 
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
-import com.nexustools.genericui.ext.threejs.core.Object3D
 import kotlin.math.abs
 import kotlin.math.min
 
 /**
  * 3D Physics World managing rigid bodies, colliders, broadphase/narrowphase collision manifolds,
- * sequential impulse constraints, raycasting, automatic Three.js [Object3D] synchronization,
+ * sequential impulse constraints, raycasting, transform update callbacks,
  * and hardware Vulkan compute acceleration.
  */
 class World3D(
@@ -47,11 +46,14 @@ class World3D(
     internal fun internalManifoldsMutable(): MutableList<ContactManifold3D> = _manifolds
     internal fun internalPreviousCollisionPairsMutable(): MutableSet<Pair<Collider3D, Collider3D>> = previousCollisionPairs
 
-    fun createRigidBody(desc: RigidBodyDesc3D, boundObject3D: Object3D? = null): RigidBody3D {
+    fun createRigidBody(
+        desc: RigidBodyDesc3D,
+        onTransformUpdated: ((RigidBody3D) -> Unit)? = null
+    ): RigidBody3D {
         val body = RigidBody3D(nextBodyId++, desc)
-        if (boundObject3D != null) {
-            body.boundObject3D = boundObject3D
-            body.syncToThreeObject3D(boundObject3D)
+        if (onTransformUpdated != null) {
+            body.onTransformUpdated = onTransformUpdated
+            body.notifyTransformUpdated()
         }
         _bodies.add(body)
         return body
@@ -72,7 +74,7 @@ class World3D(
     }
 
     /**
-     * Advances the 3D physics world by [dtSeconds] and synchronizes all bound Three.js [Object3D] instances.
+     * Advances the 3D physics world by [dtSeconds] and notifies rigid-body transform listeners.
      */
     fun step(dtSeconds: Float) {
         solverBackend.step(this, dtSeconds)

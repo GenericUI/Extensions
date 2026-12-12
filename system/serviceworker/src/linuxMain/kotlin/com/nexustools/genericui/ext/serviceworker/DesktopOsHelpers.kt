@@ -1,8 +1,13 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.uuid.ExperimentalUuidApi::class)
+@file:OptIn(
+    kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlin.uuid.ExperimentalUuidApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class
+)
 
 package com.nexustools.genericui.ext.serviceworker
 
 import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
@@ -11,8 +16,10 @@ import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.set
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import platform.posix.FD_CLOEXEC
 import platform.posix.F_GETFD
 import platform.posix.F_OK
@@ -23,10 +30,17 @@ import platform.posix.O_CREAT
 import platform.posix.O_RDWR
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
+import platform.posix.SIGINT
+import platform.posix.SIGKILL
+import platform.posix.SIGTERM
+import platform.posix.SIG_DFL
+import platform.posix.SIG_IGN
 import platform.posix.S_IRUSR
 import platform.posix.S_IWUSR
+import platform.posix.X_OK
 import platform.posix._exit
 import platform.posix.access
+import platform.posix.atexit
 import platform.posix.chmod
 import platform.posix.close
 import platform.posix.dup2
@@ -42,19 +56,36 @@ import platform.posix.ftell
 import platform.posix.fwrite
 import platform.posix.getenv
 import platform.posix.getpid
+import platform.posix.kill
 import platform.posix.mkdir
 import platform.posix.open
+import platform.posix.raise
 import platform.posix.readlink
 import platform.posix.rename
 import platform.posix.setsid
+import platform.posix.signal
 import platform.posix.unlink
 import platform.posix.usleep
+import platform.posix.waitpid
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.uuid.Uuid
+
+private val linuxAtexitShutdownHandler = staticCFunction<Unit> {
+    DesktopOsHelpers.runShutdownHooks()
+}
+
+private val linuxSignalShutdownHandler = staticCFunction { sig: Int ->
+    DesktopOsHelpers.handleTerminationSignal(sig)
+}
 
 internal actual object DesktopOsHelpers {
 
     private val heldLockFds = linkedMapOf<String, Int>()
     private val heldLockPaths = linkedMapOf<String, String>()
+    private val shutdownLock = AtomicBoolean(false)
+    private val shutdownHooksRegistered = AtomicBoolean(false)
+    private val shutdownHooksExecuted = AtomicBoolean(false)
+    private val shutdownHooks = mutableListOf<() -> Unit>()
 
     actual fun currentExecutablePath(): String? = memScoped {
         val buf = allocArray<ByteVar>(4096)
@@ -192,7 +223,47 @@ internal actual object DesktopOsHelpers {
     }
 
     actual fun registerShutdownHook(hook: () -> Unit) {
-        // Kernel automatically releases fcntl advisory locks and closes FDs when the process exits.
+        withShutdownLock {
+            if (!shutdownHooks.contains(hook)) {
+                shutdownHooks.add(hook)
+            }
+        }
+        if (shutdownHooksRegistered.compareAndSet(expectedValue = false, newValue = true)) {
+            atexit(linuxAtexitShutdownHandler)
+            val prevSigTerm = signal(SIGTERM, linuxSignalShutdownHandler)
+            if (prevSigTerm == SIG_IGN) {
+                signal(SIGTERM, SIG_IGN)
+            }
+            val prevSigInt = signal(SIGINT, linuxSignalShutdownHandler)
+            if (prevSigInt == SIG_IGN) {
+                signal(SIGINT, SIG_IGN)
+            }
+        }
+    }
+
+    internal fun runShutdownHooks() {
+        if (!shutdownHooksExecuted.compareAndSet(expectedValue = false, newValue = true)) {
+            return
+        }
+        val hooks = withShutdownLock { shutdownHooks.toList() }
+        for (entry in hooks) {
+            runCatching { entry() }
+        }
+    }
+
+    internal fun handleTerminationSignal(sig: Int) {
+        runShutdownHooks()
+        signal(sig, SIG_DFL)
+        raise(sig)
+    }
+
+    private inline fun <T> withShutdownLock(block: () -> T): T {
+        while (!shutdownLock.compareAndSet(expectedValue = false, newValue = true)) {}
+        return try {
+            block()
+        } finally {
+            shutdownLock.store(false)
+        }
     }
 
     actual fun spawnDetachedProcess(
@@ -305,7 +376,97 @@ X-GNOME-Autostart-enabled=true
         return resolved to emptyList()
     }
 
-    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean = false
+    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean {
+        val unitName = findRegisteredSystemdUserUnit(appId) ?: return false
+        val systemctlPath = listOf("/usr/bin/systemctl", "/bin/systemctl")
+            .firstOrNull { access(it, X_OK) == 0 } ?: return false
+        return runCommandWithTimeout(
+            executablePath = systemctlPath,
+            args = listOf("--user", "start", unitName),
+            timeoutMs = 2_000L
+        ) == 0
+    }
+
+    internal fun findRegisteredSystemdUserUnit(
+        appId: String,
+        searchDirs: List<String> = systemdUserUnitDirs()
+    ): String? {
+        val cleanId = sanitizeId(appId)
+        val unitNames = listOf(
+            "$cleanId-serviceworker.service",
+            "$cleanId.serviceworker.service",
+            "$cleanId.service"
+        )
+        for (dir in searchDirs) {
+            val cleanDir = dir.trimEnd('/')
+            if (cleanDir.isEmpty()) continue
+            for (unitName in unitNames) {
+                if (access("$cleanDir/$unitName", F_OK) == 0) {
+                    return unitName
+                }
+            }
+        }
+        return null
+    }
+
+    private fun systemdUserUnitDirs(): List<String> = buildList {
+        val configHome = getenv("XDG_CONFIG_HOME")?.toKString()?.takeIf { it.isNotBlank() }
+            ?: getenv("HOME")?.toKString()?.takeIf { it.isNotBlank() }?.let { "${it.trimEnd('/')}/.config" }
+        if (configHome != null) {
+            add("${configHome.trimEnd('/')}/systemd/user")
+        }
+        add("/etc/systemd/user")
+        add("/usr/lib/systemd/user")
+    }
+
+    private fun runCommandWithTimeout(
+        executablePath: String,
+        args: List<String>,
+        timeoutMs: Long = 2_000L
+    ): Int {
+        val pid = fork()
+        if (pid < 0) return -1
+        if (pid == 0) {
+            val devNull = open("/dev/null", O_RDWR)
+            if (devNull >= 0) {
+                dup2(devNull, 0)
+                dup2(devNull, 1)
+                dup2(devNull, 2)
+                if (devNull > 2) {
+                    close(devNull)
+                }
+            }
+            memScoped {
+                val argv = allocArray<kotlinx.cinterop.CPointerVar<ByteVar>>(args.size + 2)
+                argv[0] = executablePath.cstr.getPointer(this)
+                for (i in args.indices) {
+                    argv[i + 1] = args[i].cstr.getPointer(this)
+                }
+                argv[args.size + 1] = null
+                execv(executablePath, argv)
+            }
+            _exit(127)
+        }
+        return memScoped {
+            val statusVar = alloc<IntVar>()
+            var waited = 0L
+            while (waited < timeoutMs) {
+                val res = waitpid(pid, statusVar.ptr, 1) // WNOHANG = 1
+                if (res == pid) {
+                    val st = statusVar.value
+                    return@memScoped if ((st and 0x7F) == 0) ((st ushr 8) and 0xFF) else -1
+                }
+                if (res < 0) {
+                    return@memScoped -1
+                }
+                usleep(10_000u)
+                waited += 10L
+            }
+            kill(pid, SIGKILL)
+            waitpid(pid, statusVar.ptr, 0)
+            -1
+        }
+    }
 
     private fun setCloseOnExec(fd: Int) {
         if (fd < 0) return

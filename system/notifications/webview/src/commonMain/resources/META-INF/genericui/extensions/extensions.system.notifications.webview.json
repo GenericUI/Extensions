@@ -1,0 +1,16 @@
+{
+  "id": "extensions.system.notifications.webview",
+  "modulePath": ":extensions:system:notifications:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:system:notifications"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.notifications.webview.NotificationsWebViewExtension.register()"
+    ]
+  }
+}

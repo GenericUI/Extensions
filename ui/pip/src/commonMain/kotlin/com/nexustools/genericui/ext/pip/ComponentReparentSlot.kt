@@ -1,14 +1,11 @@
 package com.nexustools.genericui.ext.pip
 
+import com.nexustools.genericui.component.layout.ConstraintPreservingContainer
 import com.nexustools.genericui.component.layout.Container
-import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
-import com.nexustools.genericui.component.layout.StackConstraint
-import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
-import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.roundToInt
 
@@ -22,8 +19,7 @@ class ComponentReparentSlot {
     private var savedTarget: AbstractComponent? = null
     private var savedOriginalParent: AbstractContainer? = null
     private var savedOriginalIndex: Int = -1
-    private var savedStackConstraint: StackConstraint? = null
-    private var savedLayerConstraint: LayerConstraint? = null
+    private var savedConstraint: Any? = null
     private var activePlaceholder: Container? = null
     private var activeHostContainer: AbstractContainer? = null
 
@@ -46,8 +42,7 @@ class ComponentReparentSlot {
 
         val originalParent = target.parent as? AbstractContainer
         var originalIndex = -1
-        var stackConstraint: StackConstraint? = null
-        var layerConstraint: LayerConstraint? = null
+        var capturedConstraint: Any? = null
         var placeholder: Container? = null
 
         if (originalParent != null) {
@@ -55,12 +50,7 @@ class ComponentReparentSlot {
             if (originalIndex < 0) {
                 originalIndex = originalParent.children.size
             }
-            stackConstraint = when (originalParent) {
-                is VStack -> originalParent.getChildConstraint(target)
-                is HStack -> originalParent.getChildConstraint(target)
-                else -> null
-            }
-            layerConstraint = (originalParent as? LayeredContainer)?.getLayerConstraint(target)
+            capturedConstraint = (originalParent as? ConstraintPreservingContainer)?.captureChildConstraint(target)
 
             val createdPlaceholder = createPlaceholderFor(target)
             originalParent.removeChild(target)
@@ -69,8 +59,7 @@ class ComponentReparentSlot {
                 parent = originalParent,
                 child = createdPlaceholder,
                 index = insertIndex,
-                stackConstraint = stackConstraint,
-                layerConstraint = layerConstraint
+                constraint = capturedConstraint
             )
             placeholder = createdPlaceholder
         }
@@ -83,8 +72,7 @@ class ComponentReparentSlot {
         savedTarget = target
         savedOriginalParent = originalParent
         savedOriginalIndex = originalIndex
-        savedStackConstraint = stackConstraint
-        savedLayerConstraint = layerConstraint
+        savedConstraint = capturedConstraint
         activePlaceholder = placeholder
         activeHostContainer = hostContainer
         return true
@@ -94,8 +82,7 @@ class ComponentReparentSlot {
         val target = savedTarget ?: return false
         val originalParent = savedOriginalParent
         val originalIndex = savedOriginalIndex
-        val stackConstraint = savedStackConstraint
-        val layerConstraint = savedLayerConstraint
+        val capturedConstraint = savedConstraint
         val placeholder = activePlaceholder
         val hostContainer = activeHostContainer
 
@@ -127,8 +114,7 @@ class ComponentReparentSlot {
                 parent = originalParent,
                 child = target,
                 index = restoreIndex,
-                stackConstraint = stackConstraint,
-                layerConstraint = layerConstraint
+                constraint = capturedConstraint
             )
         } else {
             placeholder?.dispose()
@@ -141,8 +127,7 @@ class ComponentReparentSlot {
         savedTarget = null
         savedOriginalParent = null
         savedOriginalIndex = -1
-        savedStackConstraint = null
-        savedLayerConstraint = null
+        savedConstraint = null
         activePlaceholder = null
         activeHostContainer = null
     }
@@ -178,22 +163,12 @@ class ComponentReparentSlot {
         parent: AbstractContainer,
         child: AbstractComponent,
         index: Int,
-        stackConstraint: StackConstraint?,
-        layerConstraint: LayerConstraint?
+        constraint: Any?
     ) {
-        when {
-            parent is VStack && stackConstraint != null -> {
-                parent.addChild(child, stackConstraint, index)
-            }
-            parent is HStack && stackConstraint != null -> {
-                parent.addChild(child, stackConstraint, index)
-            }
-            else -> {
-                parent.addChild(child, index)
-                if (parent is LayeredContainer && layerConstraint != null) {
-                    parent.setLayerConstraint(child, layerConstraint)
-                }
-            }
+        if (parent is ConstraintPreservingContainer) {
+            parent.insertChildWithConstraint(child, index, constraint)
+        } else {
+            parent.addChild(child, index)
         }
     }
 

@@ -49,8 +49,11 @@ kotlin {
         commonMain.dependencies {
             api(project(":common"))
         }
-        commonTest.dependencies {
-            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+        val commonJest = maybeCreate("commonJest").apply {
+            dependencies {
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+
+            }
         }
     }
 }

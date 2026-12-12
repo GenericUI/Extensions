@@ -1,9 +1,12 @@
 package com.nexustools.genericui.ext.alien
 
+import com.nexustools.genericui.enums.css.CssBoxSizing
 import com.nexustools.genericui.enums.css.CssVerticalAlign
+import com.nexustools.genericui.enums.css.CssWordBreak
 import com.nexustools.genericui.ext.imageprocessing.context2d.FontLineMetrics
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferFontStyle
 import com.nexustools.genericui.ext.imageprocessing.context2d.PlatformFontEngine
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
@@ -72,6 +75,8 @@ internal object AlienInlineFormattingContext {
         }
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private data class InlineRunBox(
         val node: AlienWidgetNode,
         val style: AlienResolvedVisualStyle,
@@ -80,7 +85,9 @@ internal object AlienInlineFormattingContext {
         val descent: Float,
         val fontMetrics: FontLineMetrics,
         val trailingSpaceAdvance: Int,
-        val isLineBreak: Boolean = false
+        val isLineBreak: Boolean = false,
+        val fragmentText: String? = null,
+        val fragmentIndex: Int = 0
     )
 
     data class InlineMeasureResult(
@@ -93,10 +100,23 @@ internal object AlienInlineFormattingContext {
         parentStyle: AlienResolvedVisualStyle,
         group: List<Pair<AlienWidgetNode, AlienResolvedVisualStyle>>,
         availWidth: Int,
-        gapPx: Int
+        gapPx: Int,
+        availHeight: Int = 0,
+        hasDefiniteHeight: Boolean = false
     ): InlineMeasureResult {
         if (group.isEmpty()) return InlineMeasureResult(0, 0)
-        val lines = buildLineBoxes(engine, parentStyle, group, 0, 0, availWidth, gapPx, floatTracker = null)
+        val lines = buildLineBoxes(
+            engine = engine,
+            parentStyle = parentStyle,
+            group = group,
+            contentX = 0,
+            startY = 0,
+            contentW = availWidth,
+            gapPx = gapPx,
+            floatTracker = null,
+            contentH = availHeight,
+            hasDefiniteHeight = hasDefiniteHeight
+        )
         var maxW = 0
         var totalH = 0
         for ((idx, line) in lines.withIndex()) {
@@ -120,6 +140,10 @@ internal object AlienInlineFormattingContext {
     ): Int {
         if (group.isEmpty()) return startY
 
+        for ((node, _) in group) {
+            node.inlineLineFragments = null
+        }
+
         val parentMetrics = PlatformFontEngine.fontMetrics(
             fontFamily = parentStyle.fontFamily,
             fontSizePx = parentStyle.fontSizePx,
@@ -135,9 +159,12 @@ internal object AlienInlineFormattingContext {
             startY = startY,
             contentW = contentW,
             gapPx = gapPx,
-            floatTracker = floatTracker
+            floatTracker = floatTracker,
+            contentH = contentH,
+            hasDefiniteHeight = (contentH > 0)
         )
 
+        val fragmentsByNode = LinkedHashMap<AlienWidgetNode, MutableList<AlienInlineTextFragment>>()
         var cursorY = startY
         for (line in lines) {
             // Re-evaluate float clearance if a line box contains clearing elements
@@ -244,12 +271,37 @@ internal object AlienInlineFormattingContext {
 
                 val cx = normalX + m.left
                 normalX = cx + sz.width + m.right + run.trailingSpaceAdvance
-                engine.arrangeNode(run.node, Rect(cx, cy, sz.width, sz.height), updateTracker)
+                val runRect = Rect(cx, cy, sz.width, sz.height)
+                if (run.fragmentText != null) {
+                    fragmentsByNode.getOrPut(run.node) { mutableListOf() }
+                        .add(AlienInlineTextFragment(run.fragmentText, runRect))
+                } else {
+                    engine.arrangeNode(run.node, runRect, updateTracker)
+                }
             }
 
             if (line.hasNormalFlow || line.hasLineBreak) {
                 cursorY += effectiveLineH + gapPx
             }
+        }
+        for ((fragNode, frags) in fragmentsByNode) {
+            fragNode.inlineLineFragments = frags
+            var minX = frags[0].rect.x
+            var minY = frags[0].rect.y
+            var maxR = frags[0].rect.right
+            var maxB = frags[0].rect.bottom
+            for (i in 1 until frags.size) {
+                val r = frags[i].rect
+                if (r.x < minX) minX = r.x
+                if (r.y < minY) minY = r.y
+                if (r.right > maxR) maxR = r.right
+                if (r.bottom > maxB) maxB = r.bottom
+            }
+            engine.arrangeNode(
+                fragNode,
+                Rect(minX, minY, (maxR - minX).coerceAtLeast(1), (maxB - minY).coerceAtLeast(1)),
+                updateTracker
+            )
         }
         return cursorY
     }
@@ -272,7 +324,9 @@ internal object AlienInlineFormattingContext {
         startY: Int,
         contentW: Int,
         gapPx: Int,
-        floatTracker: BfcFloatTracker?
+        floatTracker: BfcFloatTracker?,
+        contentH: Int = 0,
+        hasDefiniteHeight: Boolean = false
     ): List<LineBox> {
         val lines = mutableListOf<LineBox>()
         var current = LineBox()
@@ -300,6 +354,28 @@ internal object AlienInlineFormattingContext {
             line.lineHeight = max(maxBoxH, ceil(maxAsc + maxDesc).toInt())
         }
 
+        fun advanceToNextLine(lineMinHeightPx: Int, trimTrailingSpace: Boolean = false): Int {
+            if (trimTrailingSpace && current.runs.isNotEmpty()) {
+                val last = current.runs.removeAt(current.runs.lastIndex)
+                if (last.trailingSpaceAdvance > 0 && last.style.floatMode == "none") {
+                    current.contentWidth -= last.trailingSpaceAdvance
+                    current.runs.add(last.copy(trailingSpaceAdvance = 0))
+                } else {
+                    current.runs.add(last)
+                }
+            }
+            finalizeLine(current)
+            lines.add(current)
+            currentY += max(current.lineHeight, lineMinHeightPx) + gapPx
+            current = LineBox()
+            return if (floatTracker != null && contentW > 0) {
+                val (bl, br) = floatTracker.availableBand(currentY, lineMinHeightPx, contentX, contentX + contentW)
+                (br - bl).coerceAtLeast(1)
+            } else {
+                contentW
+            }
+        }
+
         for (index in group.indices) {
             val (c, cs) = group[index]
             if (c.tagName.equals("br", ignoreCase = true)) {
@@ -323,15 +399,20 @@ internal object AlienInlineFormattingContext {
                 continue
             }
 
-            val bandRightDelta = if (floatTracker != null && contentW > 0) {
+            var bandRightDelta = if (floatTracker != null && contentW > 0) {
                 val (bl, br) = floatTracker.availableBand(currentY, cs.fontSizePx.roundToInt(), contentX, contentX + contentW)
                 (br - bl).coerceAtLeast(1)
             } else {
                 contentW
             }
 
-            val availForRun = if (bandRightDelta > 0) (bandRightDelta - current.contentWidth).coerceAtLeast(1) else bandRightDelta
-            val isTextInline = c.ownerImpl is TextNativeImpl<*> && cs.widthCss == null && cs.display == "inline"
+            val isAutoWidth = cs.widthCss == null || cs.widthCss.trim().equals("auto", ignoreCase = true)
+            val isTextInline = (c.ownerImpl is TextNativeImpl<*> || c.tagName == "#text") &&
+                isAutoWidth &&
+                cs.display == "inline"
+            val nodeAllowWrap = allowWrap &&
+                !cs.whiteSpace.equals("nowrap", ignoreCase = true) &&
+                !cs.whiteSpace.equals("pre", ignoreCase = true)
 
             val fm = PlatformFontEngine.fontMetrics(
                 fontFamily = cs.fontFamily,
@@ -340,23 +421,54 @@ internal object AlienInlineFormattingContext {
                 fontStyle = if (cs.italic) ImageBufferFontStyle.ITALIC else ImageBufferFontStyle.NORMAL
             )
 
-            // Re-measure wrappable inline text nodes against full band width when starting or tight
-            var measured = Size(
-                width = engine.resolveCssDimensionPx(cs.widthCss, bandRightDelta, cs.fontSizePx) ?: c.measuredSize.width,
-                height = if (cs.aspectRatio != null && cs.aspectRatio > 0f && cs.heightCss == null) {
-                    ((engine.resolveCssDimensionPx(cs.widthCss, bandRightDelta, cs.fontSizePx) ?: c.measuredSize.width) / cs.aspectRatio).roundToInt()
-                } else {
-                    engine.resolveCssDimensionPx(cs.heightCss, bandRightDelta, cs.fontSizePx) ?: c.measuredSize.height
+            // Measure unwrapped width first for inline text runs so we can decide whether it fits on the
+            // current line before breaking and wrapping against the full band width.
+            val unwrappedTextMeasure = if (isTextInline) {
+                c.customMeasure?.invoke(0, 0, cs) ?: c.inlineFlowText?.let { raw ->
+                    val w = ceil(measureTextAdvancePx(c, cs, raw.trim())).toInt().coerceAtLeast(1)
+                    val h = (cs.lineHeightPx ?: max(fm.lineHeight, cs.fontSizePx * 1.25f)).roundToInt()
+                        .coerceAtLeast(ceil(cs.fontSizePx).toInt().coerceAtLeast(1))
+                    Size(w, h)
                 }
-            )
+            } else {
+                null
+            }
+            var measured = if (unwrappedTextMeasure != null && cs.aspectRatio == null && cs.heightCss == null) {
+                unwrappedTextMeasure
+            } else {
+                val padBorderH = cs.padding.left + cs.padding.right +
+                    cs.borderLeftWidthPx.roundToInt() + cs.borderRightWidthPx.roundToInt()
+                val padBorderV = cs.padding.top + cs.padding.bottom +
+                    cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
+                val isContentBox = cs.boxSizing == CssBoxSizing.CONTENT_BOX
+                val resolvedWidth = if (cs.widthCss != null) {
+                    engine.resolveCssDimensionPx(cs.widthCss, bandRightDelta, cs.fontSizePx)?.let { w ->
+                        if (isContentBox) w + padBorderH else w
+                    } ?: c.measuredSize.width
+                } else {
+                    c.measuredSize.width
+                }
+                val resolvedHeight = if (cs.aspectRatio != null && cs.aspectRatio > 0f && cs.heightCss == null) {
+                    (resolvedWidth / cs.aspectRatio).roundToInt()
+                } else if (cs.heightCss != null) {
+                    if ('%' in cs.heightCss && (!hasDefiniteHeight || contentH <= 0)) {
+                        c.measuredSize.height
+                    } else {
+                        engine.resolveCssDimensionPx(cs.heightCss, contentH, cs.fontSizePx)?.let { h ->
+                            if (isContentBox) h + padBorderV else h
+                        } ?: c.measuredSize.height
+                    }
+                } else {
+                    c.measuredSize.height
+                }
+                Size(width = resolvedWidth, height = resolvedHeight)
+            }
 
             // Preserve CSS Text Level 3 inter-element collapsed single space when two adjacent inline text/inline spans have space semantics
             val nextPair = group.getOrNull(index + 1)
             val needsInterElementSpace = if (nextPair != null && !nextPair.first.tagName.equals("br", ignoreCase = true) && cs.floatMode == "none" && nextPair.second.floatMode == "none") {
-                val curText = (c.ownerImpl as? TextNativeImpl<*>)?.getText()
-                val nextText = (nextPair.first.ownerImpl as? TextNativeImpl<*>)?.getText()
-                val hasXmlSpaceAttr = c.attributes["data-trailing-space"] == "true" || nextPair.first.attributes["data-leading-space"] == "true"
-                val naturalEdgeSpaces = (curText != null && curText.endsWith(' ')) || (nextText != null && nextText.startsWith(' '))
+                val hasXmlSpaceAttr = hasEdgeSpaceAttr(c, leading = false) || hasEdgeSpaceAttr(nextPair.first, leading = true)
+                val naturalEdgeSpaces = hasNaturalEdgeSpace(c, leading = false) || hasNaturalEdgeSpace(nextPair.first, leading = true)
                 hasXmlSpaceAttr && !naturalEdgeSpaces
             } else false
             val spaceAdvance = if (needsInterElementSpace) {
@@ -371,21 +483,135 @@ internal object AlienInlineFormattingContext {
             } else 0
 
             val itemOuterW = measured.width + cs.margin.left + cs.margin.right
-            if (allowWrap && bandRightDelta > 0 && current.runs.isNotEmpty() && current.contentWidth + itemOuterW > bandRightDelta) {
+            val hasActiveFloats = floatTracker != null &&
+                (floatTracker.leftFloats.isNotEmpty() || floatTracker.rightFloats.isNotEmpty())
+            val canSplitInlineText = isTextInline &&
+                nodeAllowWrap &&
+                bandRightDelta > 0 &&
+                cs.floatMode == "none" &&
+                c.inlineFlowText != null &&
+                !c.inlineFlowPreserveWhitespace
+            val shouldSplitInlineText = canSplitInlineText && (
+                (current.runs.isNotEmpty() && current.contentWidth + itemOuterW > bandRightDelta) ||
+                    ((group.size > 1 || hasActiveFloats) && measured.width > bandRightDelta)
+                )
+
+            if (shouldSplitInlineText) {
+                val words = c.inlineFlowText!!.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }.toMutableList()
+                if (words.isNotEmpty()) {
+                    val fragLineH = unwrappedTextMeasure?.height?.coerceAtLeast(1)
+                        ?: (cs.lineHeightPx ?: max(fm.lineHeight, cs.fontSizePx * 1.25f)).roundToInt()
+                            .coerceAtLeast(ceil(cs.fontSizePx).toInt().coerceAtLeast(1))
+                    val fragAscent = min(fragLineH.toFloat(), fm.ascent + cs.padding.top + cs.borderTopWidthPx)
+                    val fragDescent = max(0f, fragLineH.toFloat() - fragAscent)
+                    val breakWords = cs.wordBreak == CssWordBreak.BREAK_ALL || cs.wordBreak == CssWordBreak.BREAK_WORD
+                    var wordIdx = 0
+                    var fragIdx = 0
+                    while (wordIdx < words.size) {
+                        var firstWord = words[wordIdx]
+                        var firstWordW = ceil(measureTextAdvancePx(c, cs, firstWord)).toInt().coerceAtLeast(1)
+                        val marginL = if (fragIdx == 0) cs.margin.left else 0
+                        if (current.runs.isNotEmpty() && current.contentWidth + marginL + firstWordW > bandRightDelta) {
+                            bandRightDelta = advanceToNextLine(cs.fontSizePx.roundToInt(), trimTrailingSpace = true)
+                            continue
+                        }
+
+                        val lineBudget = (bandRightDelta - current.contentWidth - marginL).coerceAtLeast(1)
+                        if (breakWords && current.runs.isEmpty() && firstWordW > lineBudget && firstWord.length > 1) {
+                            var splitLen = 1
+                            while (splitLen < firstWord.length) {
+                                val nextSub = firstWord.substring(0, splitLen + 1)
+                                val subW = ceil(measureTextAdvancePx(c, cs, nextSub)).toInt()
+                                if (subW <= lineBudget) splitLen++ else break
+                            }
+                            if (splitLen < firstWord.length) {
+                                val remainder = firstWord.substring(splitLen)
+                                firstWord = firstWord.substring(0, splitLen)
+                                firstWordW = ceil(measureTextAdvancePx(c, cs, firstWord)).toInt().coerceAtLeast(1)
+                                words[wordIdx] = firstWord
+                                words.add(wordIdx + 1, remainder)
+                            }
+                        }
+
+                        var fragText = firstWord
+                        var fragW = firstWordW
+                        wordIdx++
+                        while (wordIdx < words.size) {
+                            val candidate = "$fragText ${words[wordIdx]}"
+                            val candW = ceil(measureTextAdvancePx(c, cs, candidate)).toInt().coerceAtLeast(1)
+                            if (candW <= lineBudget) {
+                                fragText = candidate
+                                fragW = candW
+                                wordIdx++
+                            } else {
+                                break
+                            }
+                        }
+
+                        val isLastFragment = wordIdx >= words.size
+                        val marginR = if (isLastFragment) cs.margin.right else 0
+                        val fragSpaceAdvance = if (isLastFragment) spaceAdvance else 0
+                        val adjMargin = EdgeInsets(
+                            top = cs.margin.top,
+                            right = marginR,
+                            bottom = cs.margin.bottom,
+                            left = marginL
+                        )
+                        val fragStyle = if (adjMargin == cs.margin) cs else cs.copy(margin = adjMargin)
+
+                        current.runs.add(
+                            InlineRunBox(
+                                node = c,
+                                style = fragStyle,
+                                size = Size(fragW, fragLineH),
+                                ascent = fragAscent,
+                                descent = fragDescent,
+                                fontMetrics = fm,
+                                trailingSpaceAdvance = fragSpaceAdvance,
+                                isLineBreak = false,
+                                fragmentText = fragText,
+                                fragmentIndex = fragIdx
+                            )
+                        )
+                        current.hasNormalFlow = true
+                        current.contentWidth += fragW + marginL + marginR + fragSpaceAdvance
+                        fragIdx++
+
+                        if (!isLastFragment) {
+                            bandRightDelta = advanceToNextLine(cs.fontSizePx.roundToInt(), trimTrailingSpace = false)
+                        }
+                    }
+                    continue
+                }
+            }
+
+            if (nodeAllowWrap && bandRightDelta > 0 && current.runs.isNotEmpty() && current.contentWidth + itemOuterW > bandRightDelta) {
                 // If an inline text node can fit by wrapping within its own box if placed on a fresh line, break line first
-                finalizeLine(current)
-                lines.add(current)
-                currentY += max(current.lineHeight, cs.fontSizePx.roundToInt()) + gapPx
-                current = LineBox()
+                bandRightDelta = advanceToNextLine(cs.fontSizePx.roundToInt(), trimTrailingSpace = true)
             }
 
-            if (isTextInline && allowWrap && bandRightDelta > 0 && measured.width > bandRightDelta && c.customMeasure != null) {
+            if (isTextInline && nodeAllowWrap && bandRightDelta > 0 && measured.width > bandRightDelta && c.customMeasure != null) {
                 measured = c.customMeasure!!.invoke(bandRightDelta, 0, cs)
+            } else if (!isTextInline && cs.display == "inline" && isAutoWidth && nodeAllowWrap && bandRightDelta > 0 && measured.width > bandRightDelta && c.children.isNotEmpty()) {
+                measured = engine.measureNode(
+                    node = c,
+                    availableWidth = bandRightDelta,
+                    availableHeight = 0,
+                    hasDefiniteParentHeight = false,
+                    hasDefiniteParentWidth = true,
+                    shrinkToFitWidth = false
+                )
             }
 
-            val isReplacedOrBlock = cs.display == "inline-block" || cs.display == "inline-flex" || cs.display == "inline-grid" ||
-                c.ownerImpl !is TextNativeImpl<*> && c.children.isEmpty()
-            val itemAscent = if (isReplacedOrBlock && c.ownerImpl !is TextNativeImpl<*>) {
+            val isTextRun = c.ownerImpl is TextNativeImpl<*> ||
+                c.tagName == "#text" ||
+                c.tagName == "::before" ||
+                c.tagName == "::after"
+            val isReplacedOrBlock = cs.display == "inline-block" ||
+                cs.display == "inline-flex" ||
+                cs.display == "inline-grid" ||
+                (!isTextRun && c.children.isEmpty())
+            val itemAscent = if (isReplacedOrBlock && !isTextRun) {
                 // CSS2.1 §10.8.1: inline-block / replaced element without baseline sits on its bottom margin edge
                 measured.height.toFloat()
             } else {
@@ -416,5 +642,66 @@ internal object AlienInlineFormattingContext {
             lines.add(current)
         }
         return lines
+    }
+
+    private fun measureTextAdvancePx(
+        node: AlienWidgetNode,
+        style: AlienResolvedVisualStyle,
+        text: String
+    ): Float {
+        val transformed = when (style.textTransform) {
+            "uppercase" -> text.uppercase()
+            "lowercase" -> text.lowercase()
+            "capitalize" -> text.split(' ').joinToString(" ") { word ->
+                word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+            else -> text
+        }
+        val fontPx = style.fontSizePx.coerceAtLeast(8f)
+        val sess = node.session
+        if (sess != null) {
+            val ctx = sess.canvas2D.getContext()
+            ctx.save()
+            ctx.setFont(style.fontFamily, fontPx, style.fontWeight, style.italic)
+            ctx.letterSpacingPx = style.letterSpacingPx
+            ctx.wordSpacingPx = style.wordSpacingPx
+            val w = ctx.measureTextWidth(transformed)
+            ctx.restore()
+            return w
+        }
+        return PlatformFontEngine.measureText(
+            text = transformed,
+            fontFamily = style.fontFamily,
+            fontSizePx = fontPx,
+            fontWeight = style.fontWeight,
+            fontStyle = if (style.italic) ImageBufferFontStyle.ITALIC else ImageBufferFontStyle.NORMAL,
+            letterSpacingPx = style.letterSpacingPx,
+            wordSpacingPx = style.wordSpacingPx
+        ).width
+    }
+
+    private fun edgeInlineChild(node: AlienWidgetNode, leading: Boolean): AlienWidgetNode? {
+        val edge = if (leading) {
+            node.children.firstOrNull { it.visible && it.resolveVisualStyle().display != "none" }
+        } else {
+            node.children.lastOrNull { it.visible && it.resolveVisualStyle().display != "none" }
+        }
+        return edge?.takeIf { it.resolveVisualStyle().display == "inline" }
+    }
+
+    private fun hasEdgeSpaceAttr(node: AlienWidgetNode, leading: Boolean, depth: Int = 0): Boolean {
+        if (depth > 8) return false
+        val attrName = if (leading) "data-leading-space" else "data-trailing-space"
+        if (node.attributes[attrName] == "true") return true
+        return edgeInlineChild(node, leading)?.let { hasEdgeSpaceAttr(it, leading, depth + 1) } ?: false
+    }
+
+    private fun hasNaturalEdgeSpace(node: AlienWidgetNode, leading: Boolean, depth: Int = 0): Boolean {
+        if (depth > 8) return false
+        val ownText = (node.ownerImpl as? TextNativeImpl<*>)?.getText() ?: node.attributes["text"]
+        if (ownText != null) {
+            return if (leading) ownText.firstOrNull()?.isWhitespace() == true else ownText.lastOrNull()?.isWhitespace() == true
+        }
+        return edgeInlineChild(node, leading)?.let { hasNaturalEdgeSpace(it, leading, depth + 1) } ?: false
     }
 }

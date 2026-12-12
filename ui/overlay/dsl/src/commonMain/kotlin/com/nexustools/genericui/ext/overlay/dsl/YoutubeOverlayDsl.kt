@@ -135,11 +135,11 @@ fun YoutubePlayerOverlay.hybridOverlayDifference(
     block: (@GenericUiDslMarker HybridOverlayDifferenceController.() -> Unit)? = null
 ): HybridOverlayDifferenceController {
     val controller = HybridOverlayDifferenceController(
-        overlay = this,
+        target = this,
         spec = spec,
         initialMode = initialMode,
         forcedMode = forcedMode,
-        bindToOverlayResize = bindToOverlayResize,
+        bindToTargetResize = bindToOverlayResize,
         onLayoutModeChanged = onLayoutModeChanged
     )
     if (block != null) {

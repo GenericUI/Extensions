@@ -15,6 +15,11 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
 import com.nexustools.genericui.enums.ui.Orientation
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisorListener
+import com.nexustools.knode.daemon.DaemonLogBuffer
+import com.nexustools.knode.daemon.DaemonLogEntry
+import com.nexustools.knode.daemon.DaemonLogLevel
 
 /**
  * [LazyList]-backed ring-buffer log viewer [Fragment] with severity filter

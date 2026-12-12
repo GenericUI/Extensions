@@ -1,0 +1,14 @@
+{
+  "id": "extensions.graphics.canvas2d.remote",
+  "modulePath": ":extensions:graphics:canvas2d:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:canvas2d",
+    ":extensions:graphics:imageprocessing",
+    ":extensions:ui:remote"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.canvas2d.remote.Canvas2DRemoteExtension.install()"
+    ]
+  }
+}

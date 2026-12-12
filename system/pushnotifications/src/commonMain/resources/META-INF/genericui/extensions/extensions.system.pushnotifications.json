@@ -1,0 +1,58 @@
+{
+  "id": "extensions.system.pushnotifications",
+  "modulePath": ":extensions:system:pushnotifications",
+  "dslAlias": "pushNotifications",
+  "dslAliases": [
+    "pushNotifications",
+    "pushnotifications"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.PushNotificationsExtensionContributor",
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:system:pushnotifications:webview"
+  },
+  "requiredKNodeBuiltins": [
+    "http",
+    "https",
+    "crypto",
+    "url"
+  ],
+  "simpleAnnotationNames": [
+    "MainPushHandler"
+  ],
+  "qualifiedAnnotationNames": [
+    "com.nexustools.genericui.ext.pushnotifications.MainPushHandler"
+  ],
+  "webViewCapability": {
+    "optionKey": "webView.enablePushNotifications",
+    "specProperty": "enablePushNotifications",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:system:pushnotifications:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.pushnotifications.webview.PushNotificationsWebViewExtension",
+    "alsoRequiresExtensionPaths": [
+      ":extensions:system:serviceworker"
+    ]
+  },
+  "appDelegateBridgeMethods": [
+    {
+      "kotlinBridgeMethodName": "didRegisterForRemoteNotifications",
+      "kotlinParameters": "deviceToken: platform.Foundation.NSData",
+      "kotlinBodyExpression": "com.nexustools.genericui.ios.IosAppDelegate.didRegisterForRemoteNotifications(deviceToken)",
+      "swiftDelegateSignature": "func application(\n        _ application: UIApplication,\n        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data\n    )",
+      "swiftDelegateBody": "GenericUiIosAppDelegateBridge.shared.didRegisterForRemoteNotifications(deviceToken: deviceToken)"
+    },
+    {
+      "kotlinBridgeMethodName": "didFailToRegisterForRemoteNotifications",
+      "kotlinParameters": "error: platform.Foundation.NSError",
+      "kotlinBodyExpression": "com.nexustools.genericui.ios.IosAppDelegate.didFailToRegisterForRemoteNotifications(error)",
+      "swiftDelegateSignature": "func application(\n        _ application: UIApplication,\n        didFailToRegisterForRemoteNotificationsWithError error: Error\n    )",
+      "swiftDelegateBody": "GenericUiIosAppDelegateBridge.shared.didFailToRegisterForRemoteNotifications(error: error)"
+    },
+    {
+      "kotlinBridgeMethodName": "didReceiveRemoteNotification",
+      "kotlinParameters": "userInfo: Map<Any?, *>,\n        completionHandler: (Boolean) -> Unit",
+      "kotlinBodyExpression": "com.nexustools.genericui.ios.IosAppDelegate.didReceiveRemoteNotification(userInfo, completionHandler)",
+      "swiftDelegateSignature": "func application(\n        _ application: UIApplication,\n        didReceiveRemoteNotification userInfo: [AnyHashable: Any],\n        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void\n    )",
+      "swiftDelegateBody": "GenericUiIosAppDelegateBridge.shared.didReceiveRemoteNotification(userInfo: userInfo) { hasNewData in\n            completionHandler(hasNewData.boolValue ? .newData : .noData)\n        }"
+    }
+  ]
+}

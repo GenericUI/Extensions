@@ -18,7 +18,6 @@ import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UiTimerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import com.nexustools.genericui.resources.ResourceResolverNativeImpl
-import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
 import com.nexustools.knode.loop.KNodeEventLoop
 
@@ -28,7 +27,7 @@ actual object WorkerPlatformServices {
     actual val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     actual fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
-        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+        WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
     }
 
     actual fun createImageCodec(): ImageCodecNativeImpl? = AppleImageIoCodecNativeImpl()
@@ -49,8 +48,8 @@ actual object WorkerPlatformServices {
     actual fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         AppleDatabaseNativeImpl(databaseName = databaseName, filePath = filePath ?: "$databaseName.db", version = version)
     actual fun createResourceResolver(): ResourceResolverNativeImpl = MacosResourceResolverImpl()
-    actual fun createWebSocket(): KNodeWebSocketNativeAdapter = KNodeWebSocketNativeAdapter()
     actual fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl = AppleUiThreadDispatcherNativeImpl()
     actual fun createUiTimerScheduler(): UiTimerNativeImpl = AppleUiTimerNativeImpl()
     actual fun createAnimationScheduler(): AnimationNativeImpl = MacosAnimationNativeImpl()
+    actual fun startLoadWatchdog(timeoutMs: Long, onTimeout: (stackSummary: String) -> Unit): () -> Unit = {}
 }

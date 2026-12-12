@@ -1,0 +1,10 @@
+{
+  "id": "extensions.media.media.dsl",
+  "modulePath": ":extensions:media:media:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:media:media",
+    ":extensions:media:media:overlay",
+    ":extensions:ui:overlay"
+  ]
+}

@@ -33,7 +33,7 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 /**
  * In-place `<h1..h6>` [Heading] builder.
  */
-inline fun AbstractContainer.heading(
+fun AbstractContainer.heading(
     level: Int = 1,
     text: String = "",
     classes: String? = null,
@@ -44,7 +44,7 @@ inline fun AbstractContainer.heading(
 /**
  * In-place `<h1>` [H1] builder matching `kotlinx.html`'s `h1`.
  */
-inline fun AbstractContainer.h1(
+fun AbstractContainer.h1(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -54,7 +54,7 @@ inline fun AbstractContainer.h1(
 /**
  * In-place `<h2>` [H2] builder matching `kotlinx.html`'s `h2`.
  */
-inline fun AbstractContainer.h2(
+fun AbstractContainer.h2(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -64,7 +64,7 @@ inline fun AbstractContainer.h2(
 /**
  * In-place `<h3>` [H3] builder matching `kotlinx.html`'s `h3`.
  */
-inline fun AbstractContainer.h3(
+fun AbstractContainer.h3(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -74,7 +74,7 @@ inline fun AbstractContainer.h3(
 /**
  * In-place `<h4>` [H4] builder matching `kotlinx.html`'s `h4`.
  */
-inline fun AbstractContainer.h4(
+fun AbstractContainer.h4(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -84,7 +84,7 @@ inline fun AbstractContainer.h4(
 /**
  * In-place `<h5>` [H5] builder matching `kotlinx.html`'s `h5`.
  */
-inline fun AbstractContainer.h5(
+fun AbstractContainer.h5(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -94,7 +94,7 @@ inline fun AbstractContainer.h5(
 /**
  * In-place `<h6>` [H6] builder matching `kotlinx.html`'s `h6`.
  */
-inline fun AbstractContainer.h6(
+fun AbstractContainer.h6(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -104,7 +104,7 @@ inline fun AbstractContainer.h6(
 /**
  * In-place `<p>` [P] paragraph builder matching `kotlinx.html`'s `p`.
  */
-inline fun AbstractContainer.p(
+fun AbstractContainer.p(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -114,7 +114,7 @@ inline fun AbstractContainer.p(
 /**
  * Alias for [p].
  */
-inline fun AbstractContainer.paragraph(
+fun AbstractContainer.paragraph(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -124,7 +124,7 @@ inline fun AbstractContainer.paragraph(
 /**
  * In-place `<span>` [Span] inline builder matching `kotlinx.html`'s `span`.
  */
-inline fun AbstractContainer.span(
+fun AbstractContainer.span(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -134,7 +134,7 @@ inline fun AbstractContainer.span(
 /**
  * In-place `<label>` [Label] builder matching `kotlinx.html`'s `label`.
  */
-inline fun AbstractContainer.label(
+fun AbstractContainer.label(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -151,7 +151,7 @@ inline fun AbstractContainer.label(
 /**
  * In-place `<sup>` superscript [Sup] builder matching `kotlinx.html`'s `sup`.
  */
-inline fun AbstractContainer.sup(
+fun AbstractContainer.sup(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -161,7 +161,7 @@ inline fun AbstractContainer.sup(
 /**
  * In-place `<sub>` subscript [Sub] builder matching `kotlinx.html`'s `sub`.
  */
-inline fun AbstractContainer.sub(
+fun AbstractContainer.sub(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -171,7 +171,7 @@ inline fun AbstractContainer.sub(
 /**
  * In-place `<small>` [Small] builder matching `kotlinx.html`'s `small`.
  */
-inline fun AbstractContainer.small(
+fun AbstractContainer.small(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -181,7 +181,7 @@ inline fun AbstractContainer.small(
 /**
  * In-place `<strong>` bold [Strong] builder matching `kotlinx.html`'s `strong`.
  */
-inline fun AbstractContainer.strong(
+fun AbstractContainer.strong(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -191,7 +191,7 @@ inline fun AbstractContainer.strong(
 /**
  * In-place `<b>` bold [B] builder matching `kotlinx.html`'s `b`.
  */
-inline fun AbstractContainer.b(
+fun AbstractContainer.b(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -201,7 +201,7 @@ inline fun AbstractContainer.b(
 /**
  * In-place `<em>` italic [Em] builder matching `kotlinx.html`'s `em`.
  */
-inline fun AbstractContainer.em(
+fun AbstractContainer.em(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -211,7 +211,7 @@ inline fun AbstractContainer.em(
 /**
  * In-place `<i>` italic/icon [I] builder matching `kotlinx.html`'s `i`.
  */
-inline fun AbstractContainer.i(
+fun AbstractContainer.i(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -221,12 +221,12 @@ inline fun AbstractContainer.i(
 /**
  * In-place `<a>` link [A] builder matching `kotlinx.html`'s `a`.
  */
-inline fun AbstractContainer.a(
+fun AbstractContainer.a(
     text: String = "",
     href: String? = null,
     classes: String? = null,
     id: String? = null,
-    noinline onClick: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     block: (@GenericUiDslMarker A).() -> Unit = {}
 ): A = mountDslComponent(this, A(text = text, href = href), classes, id) {
     if (onClick != null) {
@@ -238,7 +238,7 @@ inline fun AbstractContainer.a(
 /**
  * In-place `<figcaption>` [Figcaption] builder.
  */
-inline fun AbstractContainer.figcaption(
+fun AbstractContainer.figcaption(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -248,7 +248,7 @@ inline fun AbstractContainer.figcaption(
 /**
  * In-place `<summary>` [Summary] builder.
  */
-inline fun AbstractContainer.summary(
+fun AbstractContainer.summary(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -258,7 +258,7 @@ inline fun AbstractContainer.summary(
 /**
  * In-place Bootstrap [Badge] builder.
  */
-inline fun AbstractContainer.badge(
+fun AbstractContainer.badge(
     text: String = "",
     type: BootstrapType = BootstrapType.PRIMARY,
     pill: Boolean = false,
@@ -270,7 +270,7 @@ inline fun AbstractContainer.badge(
 /**
  * In-place `<pre><code>` [CodeBlock] builder.
  */
-inline fun AbstractContainer.codeBlock(
+fun AbstractContainer.codeBlock(
     code: String = "",
     languageHint: String = "text",
     classes: String? = null,
@@ -281,7 +281,7 @@ inline fun AbstractContainer.codeBlock(
 /**
  * In-place `<pre>` [Pre] builder.
  */
-inline fun AbstractContainer.pre(
+fun AbstractContainer.pre(
     code: String = "",
     classes: String? = null,
     id: String? = null,
@@ -291,7 +291,7 @@ inline fun AbstractContainer.pre(
 /**
  * In-place `<code>` [Code] builder.
  */
-inline fun AbstractContainer.code(
+fun AbstractContainer.code(
     code: String = "",
     classes: String? = null,
     id: String? = null,
@@ -301,7 +301,7 @@ inline fun AbstractContainer.code(
 /**
  * In-place `<blockquote>` [Blockquote] builder.
  */
-inline fun AbstractContainer.blockquote(
+fun AbstractContainer.blockquote(
     quote: String = "",
     footerCitation: String? = null,
     classes: String? = null,
@@ -318,7 +318,7 @@ inline fun AbstractContainer.blockquote(
 /**
  * In-place [MarkdownView] builder.
  */
-inline fun AbstractContainer.markdownView(
+fun AbstractContainer.markdownView(
     markdown: String = "",
     classes: String? = null,
     id: String? = null,

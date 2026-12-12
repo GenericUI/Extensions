@@ -49,12 +49,14 @@ kotlin {
         commonMain.dependencies {
             api(project(":extensions:ui:dsl"))
             api(project(":extensions:media:media"))
+            api(project(":extensions:media:media:overlay"))
             api(project(":extensions:ui:overlay"))
-            api(project(":extensions:ui:overlay:dsl"))
-            api(project(":extensions:data:schema:dsl"))
         }
-        commonTest.dependencies {
-            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+        val commonJest = maybeCreate("commonJest").apply {
+            dependencies {
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+
+            }
         }
     }
 }

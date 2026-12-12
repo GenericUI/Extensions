@@ -1,8 +1,8 @@
 package com.nexustools.genericui.ext.media.vlc
 
-import com.nexustools.genericui.ext.schema.SchemaData
-import com.nexustools.genericui.ext.schema.SchemaField
-import com.nexustools.genericui.ext.schema.SchemaWidgetHint
+import com.nexustools.knode.schema.SchemaData
+import com.nexustools.knode.schema.SchemaField
+import com.nexustools.knode.schema.SchemaWidgetHint
 
 /**
  * Runtime VLC / LibVLC playback configuration shared across both desktop (`libvlc`) and Swing (`vlcj`)

@@ -2,34 +2,61 @@ package com.nexustools.genericui.ext.overlay
 
 /**
  * Domain-agnostic action callbacks invoked by an [AbstractOverlay], its [OverlayElement]s,
- * and [OverlayInputRouter].
+ * and [OverlayInputRouter]. Domain-specific callbacks (such as [MediaOverlayActions]) live in
+ * typed action facets accessed via [getFacet] and [withFacet].
  */
 data class OverlayActions(
-    val onPlayPause: (() -> Unit)? = null,
-    val onPlay: (() -> Unit)? = null,
-    val onPause: (() -> Unit)? = null,
-    val onSeekToSec: ((Double) -> Unit)? = null,
-    val onSkipDeltaSec: ((Double) -> Unit)? = null,
-    val onNext: (() -> Unit)? = null,
-    val onPrevious: (() -> Unit)? = null,
-    val onVolumeChange: ((Int) -> Unit)? = null,
-    val onMuteToggle: (() -> Unit)? = null,
-    val onSpeedChange: ((Double) -> Unit)? = null,
-    val onSelectAudioTrack: ((String) -> Unit)? = null,
-    val onSelectSubtitleTrack: ((String?) -> Unit)? = null,
+    val onPrimaryAction: (() -> Unit)? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
     val onToggleFullscreen: (() -> Unit)? = null,
-    val onBadgeClick: ((String) -> Unit)? = null,
-    val onCustomAction: ((actionId: String, payload: Any?) -> Unit)? = null
+    val onAction: ((actionId: String, payload: Any?) -> Unit)? = null,
+    val facets: Map<OverlayActionFacetKey<*>, Any> = emptyMap()
 ) {
     /**
-     * Triggers play/pause based on [isPlaying], preferring [onPlayPause] and falling back
-     * to [onPause] or [onPlay].
+     * Retrieves the typed action facet associated with [key], or `null` if absent.
      */
-    fun triggerPlayPause(isPlaying: Boolean) {
-        when {
-            onPlayPause != null -> onPlayPause.invoke()
-            isPlaying -> onPause?.invoke()
-            else -> onPlay?.invoke()
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> getFacet(key: OverlayActionFacetKey<T>): T? = facets[key] as? T
+
+    /**
+     * Returns a copy of these actions with [key] mapped to [value].
+     */
+    fun <T : Any> withFacet(key: OverlayActionFacetKey<T>, value: T): OverlayActions =
+        copy(facets = facets + (key to value))
+
+    /**
+     * Returns a copy of these actions with any facet for [key] removed.
+     */
+    fun withoutFacet(key: OverlayActionFacetKey<*>): OverlayActions =
+        if (facets.containsKey(key)) copy(facets = facets - key) else this
+
+    /**
+     * Merges callbacks and typed action facets from [incoming], falling back to callbacks in `this`.
+     */
+    @Suppress("UNCHECKED_CAST")
+    internal fun mergeWith(incoming: OverlayActions): OverlayActions {
+        val mergedFacets = if (facets.isEmpty()) {
+            incoming.facets
+        } else if (incoming.facets.isEmpty()) {
+            facets
+        } else {
+            val combined = facets.toMutableMap()
+            for ((rawKey, rawIncoming) in incoming.facets) {
+                val existing = combined[rawKey]
+                combined[rawKey] = if (existing != null) {
+                    (rawKey as OverlayActionFacetKey<Any>).merge(existing, rawIncoming)
+                } else {
+                    rawIncoming
+                }
+            }
+            combined.toMap()
         }
+        return OverlayActions(
+            onPrimaryAction = incoming.onPrimaryAction ?: onPrimaryAction,
+            onSecondaryAction = incoming.onSecondaryAction ?: onSecondaryAction,
+            onToggleFullscreen = incoming.onToggleFullscreen ?: onToggleFullscreen,
+            onAction = incoming.onAction ?: onAction,
+            facets = mergedFacets
+        )
     }
 }

@@ -30,6 +30,7 @@ import com.nexustools.genericui.component.media.GLUniformLocation
 import com.nexustools.genericui.component.media.GLVertexAttribLayout
 import com.nexustools.genericui.component.media.GLWinding
 import com.nexustools.genericui.enums.media.ShaderType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.remote.protocol.RemoteBinaryCodecHelpers
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
@@ -46,6 +47,7 @@ class RemoteGLContext(
 
     private val handleSeq = AtomicInt(1)
     private val encoder = Canvas3DRemoteCommandEncoder()
+    private val attribLocationsByProgram = linkedMapOf<Int, LinkedHashMap<String, Int>>()
 
     override val contextInfo: GLContextInfo = GLContextInfo(
         backend = GLBackendKind.WEBGL2,
@@ -165,10 +167,22 @@ class RemoteGLContext(
     }
 
     override fun deleteProgram(program: GLProgram) {
+        attribLocationsByProgram.remove(program.id)
         encoder.writeOp(Canvas3DRemoteCommandOp.DELETE_PROGRAM) { it.writeInt(program.id) }
     }
 
-    override fun getAttribLocation(program: GLProgram, name: String): Int = 0
+    override fun getAttribLocation(program: GLProgram, name: String): Int {
+        val programAttribs = attribLocationsByProgram.getOrPut(program.id) { linkedMapOf() }
+        programAttribs[name]?.let { return it }
+        val location = programAttribs.size
+        programAttribs[name] = location
+        encoder.writeOp(Canvas3DRemoteCommandOp.REGISTER_ATTRIB) {
+            it.writeInt(location)
+            it.writeInt(program.id)
+            RemoteBinaryCodecHelpers.writeUtf8(it, name)
+        }
+        return location
+    }
 
     override fun getUniformLocation(program: GLProgram, name: String): GLUniformLocation {
         val id = handleSeq.fetchAndAdd(1)
@@ -337,8 +351,19 @@ class RemoteGLContext(
         encoder.writeOp(Canvas3DRemoteCommandOp.DELETE_TEXTURE) { it.writeInt(texture.id) }
     }
 
-    override fun createFramebuffer(): GLFramebuffer = GLFramebuffer(id = handleSeq.fetchAndAdd(1))
-    override fun bindFramebuffer(target: GLFramebufferTarget, framebuffer: GLFramebuffer?) {}
+    override fun createFramebuffer(): GLFramebuffer {
+        val id = handleSeq.fetchAndAdd(1)
+        encoder.writeOp(Canvas3DRemoteCommandOp.CREATE_FRAMEBUFFER) { it.writeInt(id) }
+        return GLFramebuffer(id = id)
+    }
+
+    override fun bindFramebuffer(target: GLFramebufferTarget, framebuffer: GLFramebuffer?) {
+        encoder.writeOp(Canvas3DRemoteCommandOp.BIND_FRAMEBUFFER) {
+            RemoteBinaryCodecHelpers.writeUtf8(it, target.name)
+            it.writeInt(framebuffer?.id ?: -1)
+        }
+    }
+
     override fun framebufferTexture2D(
         target: GLFramebufferTarget,
         attachment: GLFramebufferAttachment,
@@ -346,8 +371,18 @@ class RemoteGLContext(
         texture: GLTexture,
         level: Int
     ) {
+        encoder.writeOp(Canvas3DRemoteCommandOp.FRAMEBUFFER_TEXTURE_2D) {
+            RemoteBinaryCodecHelpers.writeUtf8(it, target.name)
+            RemoteBinaryCodecHelpers.writeUtf8(it, attachment.name)
+            RemoteBinaryCodecHelpers.writeUtf8(it, textarget.name)
+            it.writeInt(texture.id)
+            it.writeInt(level)
+        }
     }
-    override fun deleteFramebuffer(framebuffer: GLFramebuffer) {}
+
+    override fun deleteFramebuffer(framebuffer: GLFramebuffer) {
+        encoder.writeOp(Canvas3DRemoteCommandOp.DELETE_FRAMEBUFFER) { it.writeInt(framebuffer.id) }
+    }
 
     override fun drawArrays(mode: GLPrimitive, first: Int, count: Int) {
         encoder.writeOp(Canvas3DRemoteCommandOp.DRAW_ARRAYS) {
@@ -375,7 +410,9 @@ class RemoteGLContext(
         }
     }
 
-    override fun readPixels(x: Int, y: Int, width: Int, height: Int, format: GLReadFormat): ByteArray = ByteArray(0)
+    override fun readPixels(x: Int, y: Int, width: Int, height: Int, format: GLReadFormat): ByteArray {
+        throw UnsupportedBackendCapabilityException("canvas3d.readPixels", "Remote")
+    }
 
     override fun finish() {
         encoder.writeOp(Canvas3DRemoteCommandOp.FINISH)

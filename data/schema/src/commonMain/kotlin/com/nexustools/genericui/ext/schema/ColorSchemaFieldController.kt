@@ -12,6 +12,7 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.knode.schema.ColorFieldSpec
 
 internal class ColorSchemaFieldController(
     private val colorSpec: ColorFieldSpec,
@@ -27,6 +28,7 @@ internal class ColorSchemaFieldController(
     private val chipButtons = mutableListOf<Button>()
 
     init {
+        SchemaExtension.install()
         colorPicker = ColorPicker(initialColor = currentColor).apply {
             onColorChanged = { chosen ->
                 if (!suppressUiSync) {
@@ -81,7 +83,7 @@ internal class ColorSchemaFieldController(
 
     private fun exportValue(c: RgbaColor): Any {
         val norm = normalizeColor(c)
-        return if (colorSpec.returnRgbaColorValue) norm else norm.toHex(includeAlpha = colorSpec.allowAlpha && norm.a < 255)
+        return if (colorSpec.returnExternalColorValue) norm else norm.toHex(includeAlpha = colorSpec.allowAlpha && norm.a < 255)
     }
 
     private fun applyColor(raw: RgbaColor, syncPicker: Boolean, syncHex: Boolean) {

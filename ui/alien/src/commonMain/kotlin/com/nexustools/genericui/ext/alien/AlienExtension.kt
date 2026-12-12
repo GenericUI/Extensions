@@ -7,6 +7,7 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.ext.alien.impl.AlienHostCanvasContainerAlienImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.util.WeakReference
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -56,7 +57,14 @@ object AlienExtension {
      */
     var platformBridge: AlienPlatformBridge = defaultSystemBridge
 
-    private val componentLayerModes = mutableMapOf<AbstractComponent, AlienExtensionLayerMode>()
+    private const val LAYER_MODE_ATTRIBUTE: String = "data-alien-layer-mode"
+
+    private class WeakLayerModeEntry(
+        val componentRef: WeakReference<AbstractComponent>,
+        var mode: AlienExtensionLayerMode
+    )
+
+    private val componentLayerModes = mutableListOf<WeakLayerModeEntry>()
     private val extensionImplProvidersRef =
         AtomicReference<List<AlienExtensionImplProvider>>(emptyList())
 
@@ -118,8 +126,14 @@ object AlienExtension {
      * [AlienContainer] / [AlienFragment] `Canvas2D` (`CUT_TRANSPARENT_HOLE` by default).
      */
     fun setExtensionLayerMode(component: AbstractComponent, mode: AlienExtensionLayerMode) {
-        componentLayerModes[component] = mode
-        component.setAttribute("data-alien-layer-mode", mode.name)
+        component.setAttribute(LAYER_MODE_ATTRIBUTE, mode.name)
+        componentLayerModes.removeAll { it.componentRef.get() == null }
+        val existing = componentLayerModes.firstOrNull { it.componentRef.get() === component }
+        if (existing != null) {
+            existing.mode = mode
+        } else {
+            componentLayerModes.add(WeakLayerModeEntry(WeakReference(component), mode))
+        }
     }
 
     /**
@@ -127,7 +141,14 @@ object AlienExtension {
      */
     fun getExtensionLayerMode(component: AbstractComponent?): AlienExtensionLayerMode {
         if (component == null) return AlienExtensionLayerMode.CUT_TRANSPARENT_HOLE
-        componentLayerModes[component]?.let { return it }
+        val attr = component.getAttribute(LAYER_MODE_ATTRIBUTE)
+        if (!attr.isNullOrBlank()) {
+            AlienExtensionLayerMode.entries.firstOrNull {
+                it.name.equals(attr.trim(), ignoreCase = true)
+            }?.let { return it }
+        }
+        componentLayerModes.removeAll { it.componentRef.get() == null }
+        componentLayerModes.firstOrNull { it.componentRef.get() === component }?.let { return it.mode }
         return AlienExtensionLayerMode.CUT_TRANSPARENT_HOLE
     }
 

@@ -22,8 +22,8 @@ internal object AlienStackingContext {
         BLOCK,
         FLOAT,
         INLINE,
-        POSITIONED_AUTO,
-        NON_NEGATIVE_Z
+        POSITIONED_OR_ZERO_Z,
+        POSITIVE_Z
     }
 
     data class PaintEntry(
@@ -72,18 +72,18 @@ internal object AlienStackingContext {
         val blocks = mutableListOf<PaintEntry>()
         val floats = mutableListOf<PaintEntry>()
         val inlines = mutableListOf<PaintEntry>()
-        val posAuto = mutableListOf<PaintEntry>()
-        val nonNegZ = mutableListOf<PaintEntry>()
+        val posOrZeroZ = mutableListOf<PaintEntry>()
+        val posZ = mutableListOf<PaintEntry>()
 
         for ((idx, child) in children.withIndex()) {
-            if (!child.visible) continue
+            if (!child.visible || child.suppressVisualPaintForZeroClip) continue
             val cs = child.resolveVisualStyle()
             if (cs.display == "none") continue
             val isSc = createsStackingContext(child, cs)
             val bucket = when {
                 isSc && cs.zIndex < 0 -> PaintBucket.NEGATIVE_Z
-                isSc -> PaintBucket.NON_NEGATIVE_Z
-                cs.position == "absolute" || cs.position == "relative" -> PaintBucket.POSITIONED_AUTO
+                isSc && cs.zIndex > 0 -> PaintBucket.POSITIVE_Z
+                isSc || cs.position == "absolute" || cs.position == "relative" -> PaintBucket.POSITIONED_OR_ZERO_Z
                 cs.floatMode == "left" || cs.floatMode == "right" -> PaintBucket.FLOAT
                 cs.display == "inline" || cs.display == "inline-block" || cs.display == "inline-flex" || cs.display == "inline-grid" ->
                     PaintBucket.INLINE
@@ -95,21 +95,21 @@ internal object AlienStackingContext {
                 PaintBucket.BLOCK -> blocks.add(entry)
                 PaintBucket.FLOAT -> floats.add(entry)
                 PaintBucket.INLINE -> inlines.add(entry)
-                PaintBucket.POSITIONED_AUTO -> posAuto.add(entry)
-                PaintBucket.NON_NEGATIVE_Z -> nonNegZ.add(entry)
+                PaintBucket.POSITIONED_OR_ZERO_Z -> posOrZeroZ.add(entry)
+                PaintBucket.POSITIVE_Z -> posZ.add(entry)
             }
         }
 
         negZ.sortWith(compareBy<PaintEntry> { it.style.zIndex }.thenBy { it.orderIndex })
-        nonNegZ.sortWith(compareBy<PaintEntry> { it.style.zIndex }.thenBy { it.orderIndex })
+        posZ.sortWith(compareBy<PaintEntry> { it.style.zIndex }.thenBy { it.orderIndex })
 
-        val ordered = ArrayList<PaintEntry>(negZ.size + blocks.size + floats.size + inlines.size + posAuto.size + nonNegZ.size)
+        val ordered = ArrayList<PaintEntry>(negZ.size + blocks.size + floats.size + inlines.size + posOrZeroZ.size + posZ.size)
         ordered.addAll(negZ)
         ordered.addAll(blocks)
         ordered.addAll(floats)
         ordered.addAll(inlines)
-        ordered.addAll(posAuto)
-        ordered.addAll(nonNegZ)
+        ordered.addAll(posOrZeroZ)
+        ordered.addAll(posZ)
         return ordered
     }
 }

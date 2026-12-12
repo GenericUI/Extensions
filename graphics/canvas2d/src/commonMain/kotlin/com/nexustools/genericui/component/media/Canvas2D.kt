@@ -1,14 +1,15 @@
 package com.nexustools.genericui.component.media
 
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.FramePresentTarget
+import com.nexustools.genericui.core.IntrinsicSizeProvider
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.core.ViewportSurfaceProvider
 import com.nexustools.genericui.ext.canvas2d.Canvas2DExtension
-import com.nexustools.genericui.ext.canvas2d.overlay.Canvas2DOverlayHost
 import com.nexustools.genericui.ext.gpu.VBlankWatcher
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferDirtyListener
-import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
 import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.roundToInt
@@ -34,13 +35,73 @@ open class Canvas2D(
     height: Int = 600,
     val doubleBuffer: Boolean = true,
     initialAntialias: Boolean = true
-) : AbstractCanvas<ImageBuffer2DContext>(), FramePresentTarget {
+) : AbstractCanvas<ImageBuffer2DContext>(), FramePresentTarget, ViewportSurfaceProvider, IntrinsicSizeProvider {
+
+    val initialWidth: Int = width.coerceAtLeast(1)
+    val initialHeight: Int = height.coerceAtLeast(1)
+    internal var targetPixelWidth: Int = initialWidth
+    internal var targetPixelHeight: Int = initialHeight
 
     private var backingImageBuffer: ImageBuffer? = null
     private var attachedDirtyBuffer: ImageBuffer? = null
     private var pendingPresentationScheduled: Boolean = false
     private val beforeFramePresentListeners = mutableListOf<(Long, Double) -> Unit>()
+    private val viewportSizeListeners = mutableListOf<(Int, Int) -> Unit>()
     private var lastNotifiedBeforePresentFrame: Long = -1L
+    private var lastNotifiedViewportW: Int = initialWidth
+    private var lastNotifiedViewportH: Int = initialHeight
+
+    override val intrinsicWidth: Int
+        get() = (explicitWidthPx() ?: backingImageBuffer?.width ?: targetPixelWidth).coerceAtLeast(1)
+
+    override val intrinsicHeight: Int
+        get() = (explicitHeightPx() ?: backingImageBuffer?.height ?: targetPixelHeight).coerceAtLeast(1)
+
+    override val viewportWidth: Int
+        get() = (
+            explicitWidthPx()
+                ?: surfaceWidth.takeIf { it > 0 }
+                ?: bounds.width.takeIf { it > 0 }
+                ?: targetPixelWidth
+            ).coerceAtLeast(1)
+
+    override val viewportHeight: Int
+        get() = (
+            explicitHeightPx()
+                ?: surfaceHeight.takeIf { it > 0 }
+                ?: bounds.height.takeIf { it > 0 }
+                ?: targetPixelHeight
+            ).coerceAtLeast(1)
+
+    override val viewportExcludesScrollbars: Boolean
+        get() = false
+
+    override fun addViewportSizeListener(listener: (width: Int, height: Int) -> Unit): Disposable {
+        if (listener !in viewportSizeListeners) {
+            viewportSizeListeners.add(listener)
+        }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                viewportSizeListeners.remove(listener)
+            }
+        }
+    }
+
+    private fun notifyViewportSizeChangedIfNeeded() {
+        val w = viewportWidth
+        val h = viewportHeight
+        if (w == lastNotifiedViewportW && h == lastNotifiedViewportH) return
+        lastNotifiedViewportW = w
+        lastNotifiedViewportH = h
+        if (viewportSizeListeners.isNotEmpty()) {
+            for (listener in viewportSizeListeners.toList()) {
+                listener(w, h)
+            }
+        }
+    }
 
     /**
      * Optional hook invoked whenever the double-buffered surface is swapped and presented.
@@ -111,8 +172,8 @@ open class Canvas2D(
                 ensureDirtyListenerAttached(nativeBuf)
                 return nativeBuf
             }
-            val safeW = (explicitWidthPx() ?: 800).coerceAtLeast(1)
-            val safeH = (explicitHeightPx() ?: 600).coerceAtLeast(1)
+            val safeW = (explicitWidthPx() ?: targetPixelWidth).coerceAtLeast(1)
+            val safeH = (explicitHeightPx() ?: targetPixelHeight).coerceAtLeast(1)
             val existing = backingImageBuffer
             if (existing != null) {
                 if (existing.width != safeW || existing.height != safeH) {
@@ -145,12 +206,14 @@ open class Canvas2D(
     }
 
     private fun presentDirtySurface() {
-        val buf = attachedDirtyBuffer ?: backingImageBuffer ?: super.resolveRenderingContext()?.imageBuffer ?: return
-        val nextFrame = presentedFrameCount + 1L
-        presentedFrameCount = nextFrame
-        notifyBeforeFramePresent(nextFrame, 0.0)
-        buf.swapBuffers()
-        onSurfacePresented?.invoke()
+        canvasRenderLock.withLock {
+            val buf = attachedDirtyBuffer ?: backingImageBuffer ?: super.resolveRenderingContext()?.imageBuffer ?: return@withLock
+            val nextFrame = presentedFrameCount + 1L
+            presentedFrameCount = nextFrame
+            notifyBeforeFramePresent(nextFrame, 0.0)
+            buf.swapBuffers()
+            onSurfacePresented?.invoke()
+        }
     }
 
     /**
@@ -163,29 +226,33 @@ open class Canvas2D(
      * Flushes / swaps the underlying [imageBuffer] surface.
      */
     fun swapBuffers() {
-        pendingPresentationScheduled = false
-        val nextFrame = presentedFrameCount + 1L
-        presentedFrameCount = nextFrame
-        notifyBeforeFramePresent(nextFrame, 0.0)
-        imageBuffer.swapBuffers()
-        onSurfacePresented?.invoke()
+        canvasRenderLock.withLock {
+            pendingPresentationScheduled = false
+            val nextFrame = presentedFrameCount + 1L
+            presentedFrameCount = nextFrame
+            notifyBeforeFramePresent(nextFrame, 0.0)
+            imageBuffer.swapBuffers()
+            onSurfacePresented?.invoke()
+        }
     }
 
     /**
      * Draws an [com.nexustools.genericui.image.ImageBuffer] directly onto this 2D canvas surface at `(dx, dy)` using `:extensions:graphics:imageprocessing`.
      */
     fun drawImage(buffer: com.nexustools.genericui.image.ImageBuffer, dx: Float = 0f, dy: Float = 0f) {
-        val ctx = resolveRenderingContext() ?: return
-        Canvas2DExtension.drawImage(ctx, buffer, dx, dy)
+        canvasRenderLock.withLock {
+            val ctx = resolveRenderingContext() ?: return@withLock
+            Canvas2DExtension.drawImage(ctx, buffer, dx, dy)
+        }
     }
 
     /**
      * Extracts the current 2D canvas framebuffer as an [com.nexustools.genericui.image.ImageBuffer] via `:extensions:graphics:imageprocessing`.
      */
-    fun toImageBuffer(): com.nexustools.genericui.image.ImageBuffer {
+    fun toImageBuffer(): com.nexustools.genericui.image.ImageBuffer = canvasRenderLock.withLock {
         val ctx = resolveRenderingContext()
-            ?: return com.nexustools.genericui.image.ImageBuffer(surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
-        return Canvas2DExtension.extractImageBuffer(ctx, 0, 0, ctx.width, ctx.height)
+            ?: return@withLock com.nexustools.genericui.image.ImageBuffer(surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+        return@withLock Canvas2DExtension.extractImageBuffer(ctx, 0, 0, ctx.width, ctx.height)
     }
 
     /**
@@ -197,29 +264,22 @@ open class Canvas2D(
      * Synchronizes both the logical CSS `style.width`/`style.height` and the underlying [imageBuffer] surface dimensions.
      */
     fun syncSurfaceSize(width: Int, height: Int) {
-        val safeW = width.coerceAtLeast(1)
-        val safeH = height.coerceAtLeast(1)
-        if (explicitWidthPx() != safeW || explicitHeightPx() != safeH) {
-            style.width = CssLength.px(safeW)
-            style.height = CssLength.px(safeH)
-        }
-        val ctx = resolveRenderingContext()
-        if (ctx != null && (ctx.width != safeW || ctx.height != safeH)) {
-            ctx.resizeSurface(safeW, safeH)
+        canvasRenderLock.withLock {
+            val safeW = width.coerceAtLeast(1)
+            val safeH = height.coerceAtLeast(1)
+            targetPixelWidth = safeW
+            targetPixelHeight = safeH
+            if (explicitWidthPx() != safeW || explicitHeightPx() != safeH) {
+                style.width = CssLength.px(safeW)
+                style.height = CssLength.px(safeH)
+            }
+            val ctx = resolveRenderingContext()
+            if (ctx != null && (ctx.width != safeW || ctx.height != safeH)) {
+                ctx.resizeSurface(safeW, safeH)
+            }
+            notifyViewportSizeChangedIfNeeded()
         }
     }
-
-    /**
-     * Wraps this [Canvas2D] in a [Canvas2DOverlayHost] with the given [overlay] attached.
-     */
-    fun attachOverlay(overlay: AbstractOverlay): Canvas2DOverlayHost =
-        Canvas2DOverlayHost(canvas = this, initialOverlay = overlay)
-
-    /**
-     * Wraps this [Canvas2D] in a [Canvas2DOverlayHost] with an optional [overlay] (`null` by default).
-     */
-    fun withOverlay(overlay: AbstractOverlay? = null): Canvas2DOverlayHost =
-        Canvas2DOverlayHost(canvas = this, initialOverlay = overlay)
 
     public override fun resolveRenderingContext(): ImageBuffer2DContext? {
         super.resolveRenderingContext()?.let {
@@ -245,6 +305,12 @@ open class Canvas2D(
         impl.setOnBeforeFramePresentListener { frameIdx, tsMs ->
             notifyBeforeFramePresent(frameIdx, tsMs)
         }
+        impl.setOnSurfaceResizedListener { w, h ->
+            targetPixelWidth = w.coerceAtLeast(1)
+            targetPixelHeight = h.coerceAtLeast(1)
+            notifyViewportSizeChangedIfNeeded()
+        }
+        notifyViewportSizeChangedIfNeeded()
         val nativeCtx = impl.getRenderingContext()
         val preAttachBuf = backingImageBuffer
         if (preAttachBuf != null && preAttachBuf !== nativeCtx.imageBuffer) {

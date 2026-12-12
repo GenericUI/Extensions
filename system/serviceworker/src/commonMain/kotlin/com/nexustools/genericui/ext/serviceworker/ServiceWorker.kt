@@ -15,14 +15,17 @@ import com.nexustools.genericui.exception.MultipleWindowsUnsupportedException
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,12 +96,22 @@ open class ServiceWorker {
     private var workerJob: Job = SupervisorJob()
     protected var workerScope: CoroutineScope = CoroutineScope(workerJob + Dispatchers.Default)
         private set
+    internal val moduleWorkerScope: CoroutineScope
+        get() = workerScope
 
     private val stateLock = AtomicBoolean(false)
     private val nextFragmentCorrSeq = AtomicLong(2_000_000L)
 
     private var host: ServiceWorkerRuntimeHost? = null
+    internal var attachedOptions: ServiceWorkerOptions = ServiceWorkerOptions()
+        private set
     private val clientsById = linkedMapOf<String, ServiceWorkerClient>()
+    private val attachedModules = mutableListOf<ServiceWorkerModule>()
+    private val moduleHandlerDisposables = mutableListOf<Disposable>()
+    private var moduleContext: ServiceWorkerModuleContext? = null
+    private var moduleLifecycleQueue: Channel<suspend () -> Unit>? = null
+    private var modulesReadyDeferred: CompletableDeferred<Unit> = CompletableDeferred<Unit>().apply { complete(Unit) }
+    private val moduleStopScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val messageHandlers = mutableListOf<WorkerMessageHandler>()
     private val requestHandlers = mutableListOf<WorkerRequestHandler>()
     private val fragmentMessageHandlers = mutableListOf<WorkerFragmentMessageHandler>()
@@ -239,6 +252,40 @@ open class ServiceWorker {
     open fun onMainAppLaunchedWhileRunning(): Boolean = false
 
     /**
+     * Invoked when the hosting platform triggers a periodic background wake on this [ServiceWorker].
+     */
+    open fun onPeriodicWake() {}
+
+    /**
+     * Dispatches a periodic background wake to [onPeriodicWake] and all attached [ServiceWorkerModule]s.
+     */
+    fun notifyPeriodicWake() {
+        onPeriodicWake()
+        val ctx = moduleContext ?: return
+        val modules = withStateLock { attachedModules.toList() }
+        if (modules.isEmpty()) return
+        enqueueModuleLifecycleEvent {
+            for (module in modules) {
+                module.onPeriodicWake(ctx)
+            }
+        }
+    }
+
+    /**
+     * Returns an immutable snapshot of all [ServiceWorkerModule]s attached to this worker.
+     */
+    fun attachedModules(): List<ServiceWorkerModule> = withStateLock {
+        attachedModules.toList()
+    }
+
+    /**
+     * Finds an attached [ServiceWorkerModule] by its [moduleId], or `null` if absent.
+     */
+    fun findModule(moduleId: String): ServiceWorkerModule? = withStateLock {
+        attachedModules.firstOrNull { it.moduleId == moduleId }
+    }
+
+    /**
      * Launches a coroutine scoped to the lifetime of this [ServiceWorker] (automatically cancelled on stop).
      */
     protected fun launch(block: suspend CoroutineScope.() -> Unit): Job =
@@ -331,7 +378,7 @@ open class ServiceWorker {
     fun setTrayIcon(icon: ResourceID) {
         requireSystemTraySupport()
         trayIconResource = icon
-        trayIconPathOrUrl = icon.toResourceUri()
+        trayIconPathOrUrl = ResourceResolver.getUrl(icon).ifBlank { icon.canonicalRelativePath }
         syncTrayIfAttached()
     }
 
@@ -350,7 +397,7 @@ open class ServiceWorker {
      */
     fun setMacosTrayIcon(icon: ResourceID) {
         requireSystemTraySupport()
-        macosTrayIconPathOrUrl = icon.toResourceUri()
+        macosTrayIconPathOrUrl = ResourceResolver.getUrl(icon).ifBlank { icon.canonicalRelativePath }
         syncTrayIfAttached()
     }
 
@@ -599,7 +646,7 @@ open class ServiceWorker {
         val fragmentId = FragmentRegistry.resolveFragmentId(fragmentClass)
         return withStateLock {
             fragmentHandles.values.filter { handle ->
-                handle.client.isConnected && matchesFragmentId(handle.fragmentId, fragmentId, fragmentClass)
+                handle.client.isConnected && matchesHandle(handle, fragmentId, fragmentClass)
             }
         }
     }
@@ -1014,12 +1061,51 @@ open class ServiceWorker {
             }
         }
         host = runtimeHost
+        attachedOptions = options
         if (!workerJob.isActive) {
             workerJob = SupervisorJob()
             workerScope = CoroutineScope(workerJob + Dispatchers.Default)
         }
+        val context = ServiceWorkerModuleContext(this)
+        val modules = ServiceWorkerModuleRegistry.createModules()
+        val ready = CompletableDeferred<Unit>()
+        val lifecycleChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+        withStateLock {
+            attachedModules.clear()
+            attachedModules.addAll(modules)
+            moduleContext = context
+            modulesReadyDeferred = ready
+            moduleLifecycleQueue = lifecycleChannel
+        }
         isRunning = true
         onStart()
+        if (modules.isNotEmpty()) {
+            var syncStartupError: Throwable? = null
+            workerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    for (module in modules) {
+                        module.onAttach(context)
+                    }
+                    for (module in modules) {
+                        module.onStart(context)
+                    }
+                    ready.complete(Unit)
+                } catch (t: Throwable) {
+                    syncStartupError = t
+                    ready.completeExceptionally(t)
+                    return@launch
+                }
+                for (op in lifecycleChannel) {
+                    op()
+                }
+            }
+            syncStartupError?.let { err ->
+                performStop()
+                throw err
+            }
+        } else {
+            ready.complete(Unit)
+        }
         if (runtimeHost.supportsOngoingNotification) {
             syncNotificationIfAttached()
         }
@@ -1042,6 +1128,23 @@ open class ServiceWorker {
             pendingMountWaitersByFragment.clear()
             Quad(clients, handles, pendingItems, waiters)
         }
+        val modulesSnapshot = withStateLock {
+            val copy = attachedModules.toList()
+            attachedModules.clear()
+            copy
+        }
+        val disposablesSnapshot = withStateLock {
+            val copy = moduleHandlerDisposables.toList()
+            moduleHandlerDisposables.clear()
+            copy
+        }
+        val stopContext = moduleContext
+        moduleContext = null
+        moduleLifecycleQueue?.close()
+        moduleLifecycleQueue = null
+        if (!modulesReadyDeferred.isCompleted) {
+            modulesReadyDeferred.complete(Unit)
+        }
         try {
             onStop()
         } finally {
@@ -1058,6 +1161,29 @@ open class ServiceWorker {
                 waiter.cancel()
             }
             workerScope.cancel()
+            if (stopContext != null && modulesSnapshot.isNotEmpty()) {
+                moduleStopScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    var firstError: Throwable? = null
+                    try {
+                        for (module in modulesSnapshot.asReversed()) {
+                            try {
+                                module.onStop(stopContext)
+                            } catch (t: Throwable) {
+                                if (firstError == null) firstError = t
+                            }
+                        }
+                    } finally {
+                        for (disposable in disposablesSnapshot) {
+                            disposable.dispose()
+                        }
+                    }
+                    firstError?.let { throw it }
+                }
+            } else {
+                for (disposable in disposablesSnapshot) {
+                    disposable.dispose()
+                }
+            }
         }
     }
 
@@ -1075,6 +1201,15 @@ open class ServiceWorker {
         }
         if (newlyCreated) {
             onClientConnected(client)
+            val ctx = moduleContext
+            val modules = withStateLock { attachedModules.toList() }
+            if (ctx != null && modules.isNotEmpty()) {
+                enqueueModuleLifecycleEvent {
+                    for (module in modules) {
+                        module.onClientConnected(ctx, client)
+                    }
+                }
+            }
         }
         return client
     }
@@ -1100,12 +1235,57 @@ open class ServiceWorker {
         }
         if (client != null) {
             onClientDisconnected(client)
+            val ctx = moduleContext
+            val modules = withStateLock { attachedModules.toList() }
+            if (ctx != null && modules.isNotEmpty()) {
+                enqueueModuleLifecycleEvent {
+                    for (module in modules) {
+                        module.onClientDisconnected(ctx, client)
+                    }
+                }
+            }
         }
     }
 
     internal fun dispatchIncomingEnvelope(clientId: String, envelope: ServiceWorkerEnvelope) {
         val currentHost = host ?: return
         val client = withStateLock { clientsById[clientId] } ?: dispatchClientConnected(clientId)
+        val readyDeferred = modulesReadyDeferred
+        if (!readyDeferred.isCompleted &&
+            (envelope.kind == ServiceWorkerEnvelope.KIND_MESSAGE || envelope.kind == ServiceWorkerEnvelope.KIND_REQUEST)
+        ) {
+            workerScope.launch {
+                try {
+                    readyDeferred.await()
+                } catch (t: Throwable) {
+                    if (envelope.kind == ServiceWorkerEnvelope.KIND_REQUEST) {
+                        currentHost.sendToClient(
+                            clientId,
+                            ServiceWorkerEnvelope(
+                                kind = ServiceWorkerEnvelope.KIND_RESPONSE_ERR,
+                                correlationId = envelope.correlationId,
+                                clientId = clientId,
+                                error = t.message ?: t::class.simpleName ?: "ServiceWorker module initialization failed",
+                                targetFragmentId = envelope.sourceFragmentId,
+                                sourceFragmentId = envelope.targetFragmentId
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                dispatchIncomingEnvelopeReady(currentHost, client, clientId, envelope)
+            }
+            return
+        }
+        dispatchIncomingEnvelopeReady(currentHost, client, clientId, envelope)
+    }
+
+    private fun dispatchIncomingEnvelopeReady(
+        currentHost: ServiceWorkerRuntimeHost,
+        client: ServiceWorkerClient,
+        clientId: String,
+        envelope: ServiceWorkerEnvelope
+    ) {
         when (envelope.kind) {
             ServiceWorkerEnvelope.KIND_MESSAGE -> {
                 if (envelope.typeId == ServiceWorkerEnvelope.CONTROL_FRAGMENT_MOUNTED) {
@@ -1336,7 +1516,7 @@ open class ServiceWorker {
                 val entry = iterator.next()
                 val k = entry.key
                 if (k.clientId == client.clientId &&
-                    matchesFragmentId(k.fragmentId, fragmentId, targetClass) &&
+                    matchesHandle(entry.value, fragmentId, targetClass) &&
                     (instanceId == null || k.instanceId == instanceId)
                 ) {
                     removed.add(entry.value)
@@ -1419,7 +1599,7 @@ open class ServiceWorker {
         fragmentId: String
     ): ServiceWorkerFragmentHandle? = withStateLock {
         fragmentHandles.values.firstOrNull { handle ->
-            handle.client.isConnected && matchesFragmentId(handle.fragmentId, fragmentId, fragmentClass)
+            handle.client.isConnected && matchesHandle(handle, fragmentId, fragmentClass)
         }
     }
 
@@ -1431,7 +1611,7 @@ open class ServiceWorker {
         val existing = withStateLock {
             fragmentHandles.values.firstOrNull { handle ->
                 handle.client.clientId == client.clientId &&
-                    matchesFragmentId(handle.fragmentId, sourceFragmentId, targetClass)
+                    matchesHandle(handle, sourceFragmentId, targetClass)
             }
         }
         return existing ?: ServiceWorkerFragmentHandle(
@@ -1441,6 +1621,14 @@ open class ServiceWorker {
             route = targetClass?.let { FragmentRegistry.resolveRoute(it) }
         )
     }
+
+    private fun matchesHandle(
+        handle: ServiceWorkerFragmentHandle,
+        expectedId: String,
+        expectedClass: KClass<out Fragment>?
+    ): Boolean =
+        matchesFragmentId(handle.fragmentId, expectedId, expectedClass) ||
+            (handle.route != null && matchesFragmentId(handle.route, expectedId, expectedClass))
 
     private fun matchesFragmentId(
         candidateId: String,
@@ -1502,6 +1690,31 @@ open class ServiceWorker {
             clearTask = clearTask,
             bringToFront = bringToFront
         )
+    }
+
+    internal fun resolvedBackendNamePublic(): String = resolvedBackendName()
+
+    internal fun findConnectedClient(clientId: String): ServiceWorkerClient? = withStateLock {
+        clientsById[clientId]?.takeIf { it.isConnected }
+    }
+
+    internal fun trackModuleDisposable(disposable: Disposable): Disposable {
+        withStateLock {
+            moduleHandlerDisposables.add(disposable)
+        }
+        return disposable
+    }
+
+    private fun enqueueModuleLifecycleEvent(block: suspend () -> Unit) {
+        val queue = moduleLifecycleQueue
+        if (queue != null && queue.trySend(block).isSuccess) {
+            return
+        }
+        val ready = modulesReadyDeferred
+        workerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ready.await()
+            block()
+        }
     }
 
     private fun resolvedBackendName(): String =

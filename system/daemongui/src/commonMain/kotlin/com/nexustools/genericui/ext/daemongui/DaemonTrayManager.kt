@@ -2,7 +2,9 @@ package com.nexustools.genericui.ext.daemongui
 
 import com.nexustools.genericui.component.shell.ContextMenu
 import com.nexustools.genericui.component.shell.MenuItem
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
 import com.nexustools.genericui.ext.serviceworker.ServiceWorker
+import com.nexustools.knode.daemon.DaemonLifecycleState
 import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
@@ -15,7 +17,9 @@ class DaemonTrayManager(
     var onOpenDashboard: () -> Unit = {},
     var onOpenSettings: () -> Unit = {},
     var onViewLogs: () -> Unit = {},
-    var onQuit: () -> Unit = { supervisor.stop("Tray quit") }
+    var onQuit: () -> Unit = { supervisor.stop("Tray quit") },
+    var onStartRequested: (() -> Unit)? = null,
+    var onRestartRequested: (() -> Unit)? = null
 ) {
     private val lock = KNodePlatformLock()
     private val customActions = mutableListOf<DaemonTrayMenuAction>()
@@ -70,7 +74,7 @@ class DaemonTrayManager(
                     label = "Start",
                     order = 10,
                     enabled = canStart,
-                    onClick = { supervisor.start() }
+                    onClick = { onStartRequested?.invoke() ?: supervisor.start() }
                 )
             )
             add(
@@ -88,7 +92,7 @@ class DaemonTrayManager(
                     label = "Restart",
                     order = 30,
                     enabled = canRestart,
-                    onClick = { supervisor.restart() }
+                    onClick = { onRestartRequested?.invoke() ?: supervisor.restart() }
                 )
             )
             add(DaemonTrayMenuAction(id = "daemon.tray.sep1", label = "", order = 40, isSeparator = true))

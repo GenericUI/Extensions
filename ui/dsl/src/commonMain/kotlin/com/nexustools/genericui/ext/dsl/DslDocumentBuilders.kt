@@ -10,7 +10,7 @@ import com.nexustools.genericui.enums.document.PrintPageSize
  * In-place [BookContainer] builder for composing multi-page printable documents (defaulting to
  * [PrintPageSize.A4] portrait).
  */
-inline fun AbstractContainer.bookContainer(
+fun AbstractContainer.bookContainer(
     pageSize: PrintPageSize = PrintPageSize.A4,
     orientation: PrintPageOrientation = PrintPageOrientation.PORTRAIT,
     marginMm: Float = 12f,

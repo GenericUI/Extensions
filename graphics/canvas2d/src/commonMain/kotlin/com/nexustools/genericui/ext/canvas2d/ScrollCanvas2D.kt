@@ -5,13 +5,15 @@ import com.nexustools.genericui.component.media.Canvas2D
 import com.nexustools.genericui.component.media.VBlankRenderCallback
 import com.nexustools.genericui.component.media.VBlankSubscription
 import com.nexustools.genericui.core.AbstractContainer
+import com.nexustools.genericui.core.Disposable
+import com.nexustools.genericui.core.FramePresentTarget
+import com.nexustools.genericui.core.IntrinsicSizeProvider
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.core.ViewportSurfaceProvider
 import com.nexustools.genericui.event.WheelEvent
-import com.nexustools.genericui.ext.canvas2d.overlay.ScrollCanvas2DOverlayHost
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
-import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.nativeimpl.media.ScrollCanvas2DNativeImpl
 import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.roundToInt
@@ -37,7 +39,7 @@ open class ScrollCanvas2D(
     contentHeight: Int = viewportHeight,
     val doubleBuffer: Boolean = true,
     initialAntialias: Boolean = true
-) : AbstractContainer("scroll-canvas-2d") {
+) : AbstractContainer("scroll-canvas-2d"), FramePresentTarget, ViewportSurfaceProvider, IntrinsicSizeProvider {
 
     private var currentViewportWidth: Int = viewportWidth.coerceAtLeast(1)
     private var currentViewportHeight: Int = viewportHeight.coerceAtLeast(1)
@@ -85,17 +87,26 @@ open class ScrollCanvas2D(
         it.isEnabled = (currentContentWidth - currentViewportWidth) > 0
     }
 
-    var viewportWidth: Int
+    override var viewportWidth: Int
         get() = currentViewportWidth
         set(value) {
             setViewportSize(value, currentViewportHeight)
         }
 
-    var viewportHeight: Int
+    override var viewportHeight: Int
         get() = currentViewportHeight
         set(value) {
             setViewportSize(currentViewportWidth, value)
         }
+
+    override val viewportExcludesScrollbars: Boolean
+        get() = true
+
+    override val intrinsicWidth: Int
+        get() = currentViewportWidth
+
+    override val intrinsicHeight: Int
+        get() = currentViewportHeight
 
     var contentWidth: Int
         get() = currentContentWidth
@@ -139,12 +150,45 @@ open class ScrollCanvas2D(
     val surfaceHeight: Int
         get() = currentViewportHeight
 
-    val presentedFrameCount: Long
+    override val presentedFrameCount: Long
         get() = viewportCanvas.presentedFrameCount
 
     private val scrollListeners = mutableListOf<ScrollCanvas2DListener>()
+    private val viewportSizeListeners = mutableListOf<(Int, Int) -> Unit>()
     private var isSyncingScrollBars: Boolean = false
     private var explicitScrollNative: ScrollCanvas2DNativeImpl<*>? = null
+
+    override fun addBeforeFramePresentListener(listener: (frameIndex: Long, timestampMs: Double) -> Unit) {
+        viewportCanvas.addBeforeFramePresentListener(listener)
+    }
+
+    override fun removeBeforeFramePresentListener(listener: (frameIndex: Long, timestampMs: Double) -> Unit) {
+        viewportCanvas.removeBeforeFramePresentListener(listener)
+    }
+
+    override fun addViewportSizeListener(listener: (width: Int, height: Int) -> Unit): Disposable {
+        if (listener !in viewportSizeListeners) {
+            viewportSizeListeners.add(listener)
+        }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                viewportSizeListeners.remove(listener)
+            }
+        }
+    }
+
+    private fun notifyViewportSizeChanged() {
+        if (viewportSizeListeners.isNotEmpty()) {
+            val w = currentViewportWidth
+            val h = currentViewportHeight
+            for (listener in viewportSizeListeners.toList()) {
+                listener(w, h)
+            }
+        }
+    }
 
     init {
         htmlTag = "genericui:scrollcanvas2d"
@@ -225,6 +269,9 @@ open class ScrollCanvas2D(
         activeScrollNative()?.let { impl ->
             impl.setViewportSize(currentViewportWidth, currentViewportHeight)
             impl.setScrollPosition(scrollX, scrollY)
+        }
+        if (changed) {
+            notifyViewportSizeChanged()
         }
         if (changed || scrollChanged) {
             dispatchScrollChanged()
@@ -342,20 +389,6 @@ open class ScrollCanvas2D(
         val ctx = getContext()
         return Canvas2DExtension.extractImageBuffer(ctx, 0, 0, ctx.width, ctx.height)
     }
-
-    /**
-     * Wraps this [ScrollCanvas2D] in a [ScrollCanvas2DOverlayHost] with the given [overlay] attached
-     * over the viewport area only (excluding the horizontal and vertical scrollbars).
-     */
-    fun attachOverlay(overlay: AbstractOverlay): ScrollCanvas2DOverlayHost =
-        ScrollCanvas2DOverlayHost(scrollCanvas = this, initialOverlay = overlay)
-
-    /**
-     * Wraps this [ScrollCanvas2D] in a [ScrollCanvas2DOverlayHost] with an optional [overlay] (`null` by default)
-     * positioned over the viewport area only (excluding scrollbars).
-     */
-    fun withOverlay(overlay: AbstractOverlay? = null): ScrollCanvas2DOverlayHost =
-        ScrollCanvas2DOverlayHost(scrollCanvas = this, initialOverlay = overlay)
 
     /**
      * Binds a [ScrollCanvas2DNativeImpl] peer directly (used by `:web` or tests) and synchronizes

@@ -6,6 +6,7 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.canvas2d.res.GeneratedResourceRegistry
 import com.nexustools.genericui.ext.canvas2d.res.R
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
@@ -15,7 +16,7 @@ import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
 import com.nexustools.genericui.nativeimpl.media.ScrollCanvas2DNativeImpl
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
-import com.nexustools.genericui.style.sass.SassCompiler
+import com.nexustools.genericui.style.css.StyleSheetRegistry
 import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
 import kotlin.math.max
 
@@ -38,16 +39,23 @@ object Canvas2DExtension {
 
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
-        GeneratedResourceRegistry.ensureInitialized()
-        val rawScss = Resources.getRawText(R.style.style).orEmpty()
-        return SassCompiler.compileToStyleSheet(rawScss).also { sheet ->
-            cachedDefaultStyleSheet = sheet
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
+            ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
+            ?: Resources.activeTable.getStyleSheet(R.style.style)
+        val resolved = precompiled?.styleSheet ?: CssStyleSheet.empty()
+        if (resolved.rules.isNotEmpty() || resolved.keyframes.isNotEmpty()) {
+            cachedDefaultStyleSheet = resolved
         }
+        return resolved
     }
 
     fun ensureStyleSheetRegistered(): CssStyleSheet {
         val sheet = defaultStyleSheet()
-        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
+        val isWeb = GenericUI.activeFactory?.backendTarget == BackendTarget.Web
+        if (!isWeb && (sheet.rules.isNotEmpty() || sheet.keyframes.isNotEmpty()) &&
+            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+        ) {
             ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, sheet)
         }
         if (!lifecycleHookInstalled) {
@@ -55,8 +63,15 @@ object Canvas2DExtension {
             GenericUiExtensionRegistry.registerLifecycleHook(
                 object : ApplicationLifecycleExtensionHook {
                     override fun onAppPrepared(app: IApplication, descriptor: GenericUiAppDescriptor) {
-                        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
-                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, defaultStyleSheet())
+                        if (GenericUI.activeFactory?.backendTarget == BackendTarget.Web) {
+                            ThemeStyleSheetRegistry.unregisterCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID)
+                            return
+                        }
+                        val preparedSheet = defaultStyleSheet()
+                        if ((preparedSheet.rules.isNotEmpty() || preparedSheet.keyframes.isNotEmpty()) &&
+                            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+                        ) {
+                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, preparedSheet)
                         }
                     }
                 }

@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.gamepad.ui
 
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
-import com.nexustools.genericui.ext.gamepad.GamepadFrameSnapshot
+import com.nexustools.knode.gamepad.GamepadFrameSnapshot
 
 /**
  * Pluggable strategy controlling how [GamepadUiNavigator] discovers interactive widgets, selects

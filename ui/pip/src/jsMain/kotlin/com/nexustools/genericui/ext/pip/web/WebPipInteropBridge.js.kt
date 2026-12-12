@@ -50,6 +50,7 @@ internal actual object WebPipInteropBridge {
         heightPx: Int,
         title: String,
         rootPeer: Any?,
+        onBeforeAttach: () -> Unit,
         onEntered: () -> Unit,
         onClosed: () -> Unit,
         onFailed: () -> Unit
@@ -71,23 +72,74 @@ internal actual object WebPipInteropBridge {
                         if (title.isNotBlank()) {
                             pipDoc.title = title
                         }
+                        val srcRoot: dynamic = js("document.documentElement")
+                        val bsTheme = srcRoot?.getAttribute("data-bs-theme") as? String
+                        if (!bsTheme.isNullOrBlank()) {
+                            pipDoc.documentElement.setAttribute("data-bs-theme", bsTheme)
+                        }
+                        pipDoc.documentElement.style.width = "100%"
+                        pipDoc.documentElement.style.height = "100%"
+                        pipDoc.documentElement.style.margin = "0"
+                        pipDoc.documentElement.style.padding = "0"
+                        pipDoc.documentElement.style.overflow = "hidden"
+                        pipDoc.documentElement.style.background = "#000"
+
+                        pipDoc.body.style.width = "100%"
+                        pipDoc.body.style.height = "100%"
                         pipDoc.body.style.margin = "0"
                         pipDoc.body.style.padding = "0"
                         pipDoc.body.style.overflow = "hidden"
                         pipDoc.body.style.background = "#000"
+
+                        val seenHrefs = HashSet<String>()
+                        val headNodes: dynamic = js("Array.from(document.querySelectorAll('link[rel~=\"stylesheet\"], style'))")
+                        val headLen = (headNodes.length as? Int) ?: 0
+                        for (i in 0 until headLen) {
+                            val node = headNodes[i] ?: continue
+                            val tag = (node.tagName as? String)?.lowercase()
+                            if (tag == "link") {
+                                val href = node.href as? String
+                                if (!href.isNullOrBlank() && seenHrefs.add(href)) {
+                                    val link = pipDoc.createElement("link")
+                                    link.rel = "stylesheet"
+                                    link.href = href
+                                    pipDoc.head.appendChild(link)
+                                }
+                            } else if (tag == "style") {
+                                val styleEl = pipDoc.createElement("style")
+                                styleEl.textContent = node.textContent ?: ""
+                                pipDoc.head.appendChild(styleEl)
+                            }
+                        }
                         val srcSheets: dynamic = js("Array.from(document.styleSheets)")
                         val len = (srcSheets.length as? Int) ?: 0
                         for (i in 0 until len) {
                             val sheet = srcSheets[i]
                             val href = sheet?.href as? String
-                            if (!href.isNullOrBlank()) {
+                            if (!href.isNullOrBlank() && seenHrefs.add(href)) {
                                 val link = pipDoc.createElement("link")
                                 link.rel = "stylesheet"
                                 link.href = href
                                 pipDoc.head.appendChild(link)
                             }
                         }
+
+                        val playingVideos: dynamic = js("Array.from(document.querySelectorAll('video')).filter(function(v) { return !v.paused && !v.ended; })")
+                        onBeforeAttach()
                         pipDoc.body.appendChild(rootPeer.asDynamic())
+                        val pvLen = (playingVideos.length as? Int) ?: 0
+                        for (i in 0 until pvLen) {
+                            val v = playingVideos[i]
+                            if (v != null && v.isConnected == true && v.paused == true) {
+                                try {
+                                    val playPromise = v.play()
+                                    if (playPromise != null && playPromise.catch != null) {
+                                        playPromise.catch { _: dynamic -> }
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
                         pipWin.addEventListener("pagehide") { _: dynamic ->
                             val cb = activeDocumentPipCloseCallback
                             activeDocumentPipWin = null
@@ -109,6 +161,45 @@ internal actual object WebPipInteropBridge {
             activeDocumentPipWin = null
             activeDocumentPipCloseCallback = null
             false
+        }
+    }
+
+    actual fun runWithVideoPlaybackPreserved(rootPeer: Any?, block: () -> Unit) {
+        if (!hasDomWindow() || rootPeer == null) {
+            block()
+            return
+        }
+        val playingVideos = try {
+            val rootDyn = rootPeer.asDynamic()
+            if (rootDyn.querySelectorAll != null) {
+                rootDyn.querySelectorAll("video")
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        val toResume = mutableListOf<dynamic>()
+        if (playingVideos != null) {
+            val len = (playingVideos.length as? Int) ?: 0
+            for (i in 0 until len) {
+                val v = playingVideos[i]
+                if (v != null && v.paused == false && v.ended == false) {
+                    toResume.add(v)
+                }
+            }
+        }
+        block()
+        for (v in toResume) {
+            try {
+                if (v.isConnected == true && v.paused == true) {
+                    val playPromise = v.play()
+                    if (playPromise != null && playPromise.catch != null) {
+                        playPromise.catch { _: dynamic -> }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 

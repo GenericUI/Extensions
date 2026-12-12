@@ -8,7 +8,7 @@ import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.ext.media.CachingMediaCodecSupportProvider
 
 /**
- * Web [CachingMediaCodecSupportProvider] probing [WebBrowserDomBridge.mediaCanPlayType] on a
+ * Web [CachingMediaCodecSupportProvider] probing [WebMediaElementBridge.mediaCanPlayType] on a
  * single lazy detached `<video>` / `<audio>` element without instantiating [WebVideoPlayerImpl]
  * or [WebAudioPlayerImpl].
  */
@@ -17,12 +17,12 @@ class WebMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
     private val probeAudioElement: WebDomElement by lazy { WebDomElement("audio") }
 
     private fun canPlayVideoMime(mimes: List<String>): Boolean =
-        mimes.any { WebBrowserDomBridge.mediaCanPlayType(probeVideoElement, it) }
+        mimes.any { WebMediaElementBridge.mediaCanPlayType(probeVideoElement, it) }
 
     private fun canPlayAudioMime(mimes: List<String>): Boolean =
         mimes.any {
-            WebBrowserDomBridge.mediaCanPlayType(probeAudioElement, it) ||
-                WebBrowserDomBridge.mediaCanPlayType(probeVideoElement, it)
+            WebMediaElementBridge.mediaCanPlayType(probeAudioElement, it) ||
+                WebMediaElementBridge.mediaCanPlayType(probeVideoElement, it)
         }
 
     override fun probeVideoCodecSupported(codec: VideoCodec): Boolean =

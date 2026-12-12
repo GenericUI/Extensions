@@ -4,9 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import android.view.Choreographer
 import android.view.View
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageEncodeOptions
 import com.nexustools.genericui.image.ImageFormat
@@ -15,8 +14,8 @@ import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.AbstractCanvasNativeImpl
 
 /**
- * Shared Android `android.view.Choreographer` VBlank base implementation for `AndroidCanvas2DImpl`,
- * `AndroidGLCanvasImpl`, and `AndroidVKCanvasImpl`.
+ * Shared Android [AndroidFrameClock] VBlank base implementation for `AndroidCanvas2DImpl`,
+ * `AndroidCanvas3DImpl`, `AndroidGLCanvasImpl`, and `AndroidVKCanvasImpl`.
  */
 abstract class AndroidAbstractCanvasImpl<C>(
     viewClassName: String = "android.view.View"
@@ -27,8 +26,9 @@ abstract class AndroidAbstractCanvasImpl<C>(
     protected var vblankLoopActive: Boolean = false
     protected var vblankCallback: ((Double?) -> Unit)? = null
     protected var pointerPassThrough: Boolean = false
-    private var choreographerCallback: Choreographer.FrameCallback? = null
-    private var robolectricFrameRunnable: Runnable? = null
+    private var activeFrameRegistration: Disposable? = null
+    private var frameLoopGeneration: Long = 0L
+    private var pendingDeferredRetry: Runnable? = null
 
     override fun getSurfaceWidth(): Int =
         if (nativeWidget.bounds.width > 0) nativeWidget.bounds.width else surfaceW
@@ -43,9 +43,9 @@ abstract class AndroidAbstractCanvasImpl<C>(
         vblankLoopActive = active
         vblankCallback = if (active) onVBlankFrame else null
         if (active) {
-            scheduleChoreographerLoop()
+            scheduleFrameLoop()
         } else {
-            cancelChoreographerLoop()
+            cancelFrameLoop()
         }
     }
 
@@ -59,87 +59,76 @@ abstract class AndroidAbstractCanvasImpl<C>(
     protected fun isMainLooperAvailable(): Boolean = try {
         val looper = Looper.getMainLooper()
         looper != null && looper.thread != null
-    } catch (_: Throwable) {
-        false
+    } catch (e: RuntimeException) {
+        if (e.message?.contains("not mocked", ignoreCase = true) == true) {
+            false
+        } else {
+            throw e
+        }
     }
 
     protected fun runOnMainThread(block: () -> Unit) {
-        val looper = try { Looper.getMainLooper() } catch (_: Throwable) { null } ?: return
-        val thread = try { looper.thread } catch (_: Throwable) { null } ?: return
+        val looper = if (isMainLooperAvailable()) Looper.getMainLooper() else null
+        val thread = looper?.thread ?: return
         if (Thread.currentThread() === thread) {
-            try { block() } catch (_: Throwable) {}
+            block()
         } else {
-            try {
-                Handler(looper).post {
-                    try { block() } catch (_: Throwable) {}
-                }
-            } catch (_: Throwable) {
-            }
+            Handler(looper).post(block)
         }
     }
 
-    private fun scheduleChoreographerLoop() {
-        if (!isMainLooperAvailable()) return
-        runOnMainThread {
-            if (!vblankLoopActive) return@runOnMainThread
-            try {
-                val looper = Looper.getMainLooper() ?: return@runOnMainThread
-                val handler = Handler(looper)
-                if (IS_ROBOLECTRIC) {
-                    val runnable = robolectricFrameRunnable ?: object : Runnable {
-                        override fun run() {
-                            if (!vblankLoopActive) return
-                            val timestampMs = SystemClock.uptimeMillis().toDouble()
-                            vblankCallback?.invoke(timestampMs)
-                            onAfterVBlankFrame()
-                            if (vblankLoopActive) {
-                                try {
-                                    handler.postDelayed(this, 16L)
-                                } catch (_: Throwable) {
-                                }
-                            }
-                        }
-                    }.also { robolectricFrameRunnable = it }
-                    handler.removeCallbacks(runnable)
-                    handler.postDelayed(runnable, 16L)
-                    return@runOnMainThread
-                }
-                val cb = choreographerCallback ?: Choreographer.FrameCallback { frameTimeNanos ->
-                    if (!vblankLoopActive) return@FrameCallback
-                    val timestampMs = frameTimeNanos / 1_000_000.0
-                    vblankCallback?.invoke(timestampMs)
-                    onAfterVBlankFrame()
-                    if (vblankLoopActive) {
+    private fun scheduleFrameLoop() {
+        cancelFrameLoop()
+        if (!vblankLoopActive) return
+        if (!AndroidFrameClockProvider.hasCustomClock() && !isMainLooperAvailable()) {
+            return
+        }
+        val generation = frameLoopGeneration
+        requestNextFrame(generation)
+    }
+
+    private fun requestNextFrame(generation: Long) {
+        if (!vblankLoopActive || generation != frameLoopGeneration) return
+        activeFrameRegistration = AndroidFrameClockProvider.getClock().scheduleFrame { timestampMs ->
+            if (!vblankLoopActive || generation != frameLoopGeneration) return@scheduleFrame
+            vblankCallback?.invoke(timestampMs)
+            onAfterVBlankFrame()
+            if (vblankLoopActive && generation == frameLoopGeneration) {
+                if (!AndroidFrameClockProvider.hasCustomClock() &&
+                    (AndroidFrameClockProvider.syntheticImmediateVsyncDetected || AndroidFrameClockProvider.isRobolectricRuntime) &&
+                    isMainLooperAvailable()
+                ) {
+                    val prevRetry = pendingDeferredRetry
+                    if (prevRetry != null) {
                         try {
-                            Choreographer.getInstance().postFrameCallback(choreographerCallback)
+                            Handler(Looper.getMainLooper()).removeCallbacks(prevRetry)
                         } catch (_: Throwable) {
                         }
                     }
-                }.also { choreographerCallback = it }
-                Choreographer.getInstance().removeFrameCallback(cb)
-                Choreographer.getInstance().postFrameCallback(cb)
-            } catch (_: Throwable) {
+                    val retry = Runnable {
+                        pendingDeferredRetry = null
+                        if (vblankLoopActive && generation == frameLoopGeneration) {
+                            requestNextFrame(generation)
+                        }
+                    }
+                    pendingDeferredRetry = retry
+                    Handler(Looper.getMainLooper()).postDelayed(retry, 17L)
+                } else {
+                    requestNextFrame(generation)
+                }
             }
         }
     }
 
-    private fun cancelChoreographerLoop() {
-        val cb = choreographerCallback
-        val runnable = robolectricFrameRunnable
-        if (!isMainLooperAvailable()) {
-            choreographerCallback = null
-            robolectricFrameRunnable = null
-            return
-        }
-        runOnMainThread {
+    private fun cancelFrameLoop() {
+        frameLoopGeneration++
+        activeFrameRegistration?.dispose()
+        activeFrameRegistration = null
+        val retry = pendingDeferredRetry
+        pendingDeferredRetry = null
+        if (retry != null && isMainLooperAvailable()) {
             try {
-                if (runnable != null) {
-                    Looper.getMainLooper()?.let { Handler(it).removeCallbacks(runnable) }
-                }
-                robolectricFrameRunnable = null
-                if (cb != null) {
-                    Choreographer.getInstance().removeFrameCallback(cb)
-                }
+                Handler(Looper.getMainLooper()).removeCallbacks(retry)
             } catch (_: Throwable) {
             }
         }
@@ -202,16 +191,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
     override fun dispose() {
         vblankLoopActive = false
         vblankCallback = null
-        cancelChoreographerLoop()
+        cancelFrameLoop()
         super.dispose()
-    }
-
-    companion object {
-        private val IS_ROBOLECTRIC: Boolean = try {
-            Class.forName("org.robolectric.Robolectric")
-            true
-        } catch (_: Throwable) {
-            false
-        }
     }
 }

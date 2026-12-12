@@ -581,7 +581,7 @@ class VulkanComputeBox3DBackend(
         for (b in bodies) {
             b.forceAccumulator.set(0f, 0f, 0f)
             b.torqueAccumulator.set(0f, 0f, 0f)
-            b.boundObject3D?.let { b.syncToThreeObject3D(it) }
+            b.notifyTransformUpdated()
         }
 
         val manifoldsOut = world.internalManifoldsMutable()

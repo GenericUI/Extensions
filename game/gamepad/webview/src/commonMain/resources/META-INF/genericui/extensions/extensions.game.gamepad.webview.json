@@ -1,0 +1,16 @@
+{
+  "id": "extensions.game.gamepad.webview",
+  "modulePath": ":extensions:game:gamepad:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:game:gamepad"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.gamepad.webview.GamepadWebViewExtension.register()"
+    ]
+  }
+}

@@ -407,6 +407,7 @@ class GpuServiceEngine(
             GpuCommandOp.DESTROY_TEXTURE -> {
                 ns.textures.remove(cmd.resourceId)?.let { vkContext.destroyTexture(it) }
                 ns.textureDimensions.remove(cmd.resourceId)
+                ns.texturePlanes.keys.removeAll { it.first == cmd.resourceId }
             }
             GpuCommandOp.CREATE_SHADER_SPIRV -> {
                 ns.shaders.remove(cmd.resourceId)?.let { vkContext.destroyShaderModule(it) }
@@ -433,10 +434,23 @@ class GpuServiceEngine(
                 )
                 ns.pipelines[cmd.resourceId] = pipe
             }
-            GpuCommandOp.CANVAS2D_BATCH -> {
-                val entry = ns.surfaces[cmd.resourceId]
-                if (entry != null && cmd.payload.isNotEmpty()) {
-                    entry.ring.writeBackSlotAndPresent(cmd.payload, emptyList(), epochId)
+            GpuCommandOp.PRESENT_SURFACE_BYTES -> {
+                val entry = ns.requireSurface(cmd.resourceId)
+                val w = cmd.arg0
+                val h = cmd.arg1
+                val strideBytes = cmd.arg2
+                if (cmd.payload.isNotEmpty()) {
+                    val rowBytes = w * 4
+                    val packed = if (w > 0 && h > 0 && strideBytes > rowBytes && cmd.payload.size >= strideBytes * h) {
+                        ByteArray(rowBytes * h).also { dst ->
+                            for (row in 0 until h) {
+                                cmd.payload.copyInto(dst, row * rowBytes, row * strideBytes, row * strideBytes + rowBytes)
+                            }
+                        }
+                    } else {
+                        cmd.payload
+                    }
+                    entry.ring.writeBackSlotAndPresent(packed, emptyList(), epochId)
                     recordFramePresentedLocked()
                 }
             }
@@ -471,13 +485,46 @@ class GpuServiceEngine(
                     ?: VKMemoryBarrierScope.SHADER_WRITE_TO_SHADER_READ
                 vkContext.computeMemoryBarrier(scope)
             }
-            GpuCommandOp.VIDEO_UPLOAD_YUV_PLANE -> {
+            GpuCommandOp.UPLOAD_TEXTURE_PLANE -> {
                 val tex = ns.requireTexture(cmd.resourceId)
-                val w = cmd.arg1.coerceAtLeast(1)
-                val h = cmd.arg2.coerceAtLeast(1)
-                vkContext.writeTexture(tex, w, h, cmd.payload)
+                val planeIndex = cmd.arg0
+                val w = cmd.arg1
+                val h = cmd.arg2
+                val strideBytes = cmd.arg3
+                require(planeIndex >= 0) { "UPLOAD_TEXTURE_PLANE requires planeIndex >= 0 (got $planeIndex)" }
+                require(w > 0 && h > 0) { "UPLOAD_TEXTURE_PLANE requires positive dimensions (${w}x$h)" }
+                require(strideBytes >= w) { "UPLOAD_TEXTURE_PLANE strideBytes ($strideBytes) must be >= width ($w)" }
+                val packed = unpackStridedPlaneBytes(cmd.payload, w, h, strideBytes)
+                ns.texturePlanes[cmd.resourceId to planeIndex] = packed
+                if (planeIndex == 0) {
+                    vkContext.writeTexture(tex, w, h, packed)
+                }
             }
         }
+    }
+
+    private fun unpackStridedPlaneBytes(
+        payload: ByteArray,
+        width: Int,
+        height: Int,
+        strideBytes: Int
+    ): ByteArray {
+        val rgbaRowBytes = width * 4
+        if (strideBytes > rgbaRowBytes && payload.size >= strideBytes * height) {
+            return ByteArray(rgbaRowBytes * height).also { dst ->
+                for (row in 0 until height) {
+                    payload.copyInto(dst, row * rgbaRowBytes, row * strideBytes, row * strideBytes + rgbaRowBytes)
+                }
+            }
+        }
+        if (strideBytes in (width + 1) until rgbaRowBytes && payload.size >= strideBytes * height) {
+            return ByteArray(width * height).also { dst ->
+                for (row in 0 until height) {
+                    payload.copyInto(dst, row * width, row * strideBytes, row * strideBytes + width)
+                }
+            }
+        }
+        return payload
     }
 
     private fun dispatchBoundComputeLocked(

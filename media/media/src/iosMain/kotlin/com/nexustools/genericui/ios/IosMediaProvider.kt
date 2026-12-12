@@ -6,8 +6,7 @@ import com.nexustools.genericui.ext.media.mobile.MobileMediaExtensionProvider
 /**
  * Wires Apple iOS & iPadOS ([BackendTarget.IOS] and [BackendTarget.IPadOS]) media playback and
  * session implementations ([IosVideoPlayerImpl], [IosAudioPlayerImpl], [IosAudioAnalyzerImpl],
- * [IosMediaSessionManagerImpl], and [IosScreenWakeLockImpl]) into
- * [MobileMediaExtensionProvider].
+ * and [IosMediaSessionManagerImpl]) into [MobileMediaExtensionProvider].
  */
 object IosMediaProvider {
     fun supportsTarget(target: BackendTarget): Boolean = target.isIosFamily
@@ -25,7 +24,6 @@ object IosMediaProvider {
             audioPlayerFactory = { IosAudioPlayerImpl() },
             audioAnalyzerFactory = { IosAudioAnalyzerImpl() },
             mediaSessionManagerFactory = { IosMediaSessionManagerImpl() },
-            screenWakeLockFactory = { IosScreenWakeLockImpl() },
             codecSupportProvider = IosMediaCodecSupportProvider()
         )
     }

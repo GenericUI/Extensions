@@ -23,6 +23,5 @@ interface MediaNotificationNativeImpl : Disposable {
         onAction: ((String) -> Unit)?
     )
     fun show(notificationId: Int)
-    fun bindForegroundService(service: Any, notificationId: Int)
     fun cancel(notificationId: Int)
 }

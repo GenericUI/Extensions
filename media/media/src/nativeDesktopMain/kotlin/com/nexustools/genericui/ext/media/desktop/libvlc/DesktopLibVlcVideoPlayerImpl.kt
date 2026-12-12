@@ -8,6 +8,7 @@ package com.nexustools.genericui.ext.media.desktop.libvlc
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
@@ -22,7 +23,6 @@ import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
 import com.nexustools.genericui.ext.media.system.SystemMediaFrameRingBuffer
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
@@ -32,7 +32,10 @@ import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageColorSpace
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
@@ -57,6 +60,8 @@ import platform.posix.memset
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.math.abs
+import kotlin.native.OsFamily
+import kotlin.native.Platform
 
 /**
  * Shared desktop [VideoPlayerNativeImpl] backed directly by native `libvlc` ([LibVlcBindings]),
@@ -95,7 +100,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
     private var nativePlayerDisposed: Boolean = false
     private var mediaReadyFlag: Boolean = false
     private var onMediaReadyListener: (() -> Unit)? = null
@@ -125,13 +129,31 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         nativeWidget.isIsolatedStageSubtreeRoot = true
     }
     private var lastVBlankDispatchedSwapCount: Long = 0L
+    @kotlin.concurrent.Volatile
     private var isPrerollingFirstFrame: Boolean = false
+    @kotlin.concurrent.Volatile
     private var prerollTargetSwapCount: Long = 0L
+    private val playbackControlLock = AtomicInt(0)
+    private inline fun <T> withPlaybackControlLock(block: () -> T): T {
+        while (!playbackControlLock.compareAndSet(0, 1)) {
+            // brief spin
+        }
+        return try {
+            block()
+        } finally {
+            playbackControlLock.store(0)
+        }
+    }
     private var preloadModeState: MediaPreloadMode = MediaPreloadMode.AUTO
     private var adaptivePreloadBufferingEnabledState: Boolean = true
     private var vblankTickCounter: Int = 0
 
+    private var currentRawSourceUrl: String = ""
     private var currentSourceUrl: String = ""
+    private var currentTimelineOriginIsSeekOffset: Boolean = false
+    private var currentByteRangeSeekable: Boolean = true
+    private val usesOffsetOrUnseekableStream: Boolean
+        get() = currentTimelineOriginIsSeekOffset || !currentByteRangeSeekable
     private var endedFiredForCurrentMedia: Boolean = false
     private var lastReportedTimeSec: Double = -1.0
     private var lastReportedDurationSec: Double = -1.0
@@ -163,6 +185,10 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private var analyzerVlcMediaPlayer: COpaquePointer? = null
     private var currentAnalyzerVlcMedia: COpaquePointer? = null
     private var analyzerLoadedUrl: String? = null
+    private var activeReadableBridge: NativeVlcReadableBridge? = null
+    private val isCallbackStreamActive: Boolean
+        get() = activeReadableBridge != null
+    private var sourceGeneration: Long = 0L
     private var clockAnchorVlcMs: Long = -1L
     private var clockAnchorTimeSec: Double = 0.0
     private var clockAnchorMark: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
@@ -180,7 +206,9 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private var audioOutputSyncedForCurrentPlay: Boolean = false
     private var unpauseRecoveryIssuedForCurrentPlay: Boolean = false
     private var playIssuedForLoadSeq: Long = -1L
+    @kotlin.concurrent.Volatile
     private var prerollPauseIssuedForLoadSeq: Long = -1L
+    @kotlin.concurrent.Volatile
     private var pausedAfterStartPreroll: Boolean = false
     private var playRequestedVBlankFrame: Long = -1000L
     private var playRequestedMark: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
@@ -229,8 +257,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             preferHardwareStretchBlit = false,
             suppressDefaultBorder = true,
             defaultAspectRatio = 16f / 9f,
-            isActiveStream = { isPlaying() },
-            activeCaptionText = { (nativeWidget.attributes["activeSubtitleCueText"] as? String)?.trim()?.takeIf { it.isNotEmpty() } },
+            isActivelyPresenting = { isPlaying() },
             onBeforePresentFrame = { sc, ts ->
                 onBeforeFramePresentListener?.invoke(sc, ts ?: (cachedTimeSec * 1000.0).coerceAtLeast(0.0))
             },
@@ -280,7 +307,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             setAntialiasing(antialiasingEnabled)
             setInternalSubtitlesEnabled(internalSubtitlesEnabledState)
             setKeepScreenOn(keepScreenOnState)
-            bindScreenWakeToken(screenWakeToken)
             enableOffscreenFrameCapture(offscreenFrameCaptureEnabled)
             attachAudioAnalyzer(attachedAnalyzer)
             setOnTimeUpdate { onTimeUpdateListener?.invoke(it) }
@@ -289,7 +315,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 playingFallback = false
                 cachedPlayingState = false
                 cachedIsPlaying = false
-                syncWakeLockState()
                 onEndedListener?.invoke()
             }
             setOnBufferingChanged { onBufferingChangedListener?.invoke(it) }
@@ -298,7 +323,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 playingFallback = playing
                 cachedPlayingState = playing
                 cachedIsPlaying = playing
-                syncWakeLockState()
                 onPlayingStateChangedListener?.invoke(playing)
             }
             setOnBufferingStateChanged { onBufferingStateChangedListener?.invoke(it) }
@@ -417,13 +441,18 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             val dst = offscreenRgbaRing.acquireWriteSlot()
             val dstBytes = dst.bytes
             val limit = minOf(byteCount, dstBytes.size)
-            var i = 0
-            while (i + 3 < limit) {
-                dstBytes[i] = bgraPtr[i + 2]
-                dstBytes[i + 1] = bgraPtr[i + 1]
-                dstBytes[i + 2] = bgraPtr[i]
-                dstBytes[i + 3] = 0xFF.toByte()
-                i += 4
+            if (limit > 0) {
+                dstBytes.usePinned { dstPin ->
+                    memcpy(dstPin.addressOf(0), bgraPtr, limit.toULong())
+                }
+                var i = 0
+                while (i + 3 < limit) {
+                    val b = dstBytes[i]
+                    dstBytes[i] = dstBytes[i + 2]
+                    dstBytes[i + 2] = b
+                    dstBytes[i + 3] = 0xFF.toByte()
+                    i += 4
+                }
             }
             offscreenRgbaVersion.addAndFetch(1L)
         } finally {
@@ -474,7 +503,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     }
 
     private fun syncAnalyzerMedia(url: String, seekOffsetSeconds: Double) {
-        if (attachedAnalyzer == null || url.isBlank() || useHeadlessFallbackForCurrentSource) return
+        if (attachedAnalyzer == null || isCallbackStreamActive || url.isBlank() || useHeadlessFallbackForCurrentSource) return
         val tapPlayer = ensureAnalyzerVlcPlayer() ?: return
         LibVlcBindings.libvlc_media_release(currentAnalyzerVlcMedia)
         val media = if (url.contains("://")) {
@@ -520,11 +549,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             currentSourceUrl.isBlank() -> 0.0
             else -> null
         }
-    }
-
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && !isPrerollingFirstFrame && isPlaying()
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
     }
 
     private inline fun <T> withBufferPoolLock(block: () -> T): T {
@@ -743,33 +767,39 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             if (needsPrerollCompletion || needsMediaReady) {
                 val capturedLoadSeq = mediaLoadSequence
                 GenericUiThreading.runOnLogic {
-                    if (mediaLoadSequence != capturedLoadSeq) return@runOnLogic
                     var stateChanged = false
-                    if (isPrerollingFirstFrame && pendingInitialSeekMs < 0L && frameSwapCounter >= prerollTargetSwapCount) {
-                        val player = vlcMediaPlayer
-                        val curState = if (player != null && LibVlcBindings.isAvailable) {
-                            LibVlcBindings.libvlc_media_player_get_state(player)
-                        } else {
-                            3
-                        }
-                        // Wait until LibVLC reaches `Playing` (`state == 3`, post-buffering) before pausing preroll:
-                        // pausing during `Opening`/`Buffering` (`state == 1..2`) causes VLC's HTTP `prefetch` filter
-                        // to return 0 bytes (`reading while paused`) and interrupts E-AC3 5.1 `input format change` init.
-                        if (curState == 3) {
-                            isPrerollingFirstFrame = false
-                            stateChanged = true
-                            if (!playingFallback && player != null) {
-                                LibVlcBindings.libvlc_media_player_set_pause(player, 1)
-                                prerollPauseIssuedForLoadSeq = mediaLoadSequence
-                                pausedAfterStartPreroll = currentSecFallback < 0.5
-                                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-                                LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                    var shouldNotifyReady = false
+                    withPlaybackControlLock {
+                        if (mediaLoadSequence != capturedLoadSeq) return@withPlaybackControlLock
+                        if (isPrerollingFirstFrame && !playingFallback && pendingInitialSeekMs < 0L && frameSwapCounter >= prerollTargetSwapCount) {
+                            val player = vlcMediaPlayer
+                            val curState = if (player != null && LibVlcBindings.isAvailable) {
+                                LibVlcBindings.libvlc_media_player_get_state(player)
+                            } else {
+                                3
+                            }
+                            // Wait until LibVLC reaches `Playing` (`state == 3`, post-buffering) before pausing preroll:
+                            // pausing during `Opening`/`Buffering` (`state == 1..2`) causes VLC's HTTP `prefetch` filter
+                            // to return 0 bytes (`reading while paused`) and interrupts E-AC3 5.1 `input format change` init.
+                            if (curState == 3) {
+                                isPrerollingFirstFrame = false
+                                stateChanged = true
+                                if (player != null) {
+                                    LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                                    prerollPauseIssuedForLoadSeq = mediaLoadSequence
+                                    pausedAfterStartPreroll = currentSecFallback < 0.5
+                                    LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                                    LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                                }
                             }
                         }
+                        if (!mediaReadyFlag && pendingInitialSeekMs < 0L) {
+                            mediaReadyFlag = true
+                            stateChanged = true
+                            shouldNotifyReady = true
+                        }
                     }
-                    if (!mediaReadyFlag && pendingInitialSeekMs < 0L) {
-                        mediaReadyFlag = true
-                        stateChanged = true
+                    if (shouldNotifyReady) {
                         onMediaReadyListener?.invoke()
                     }
                     if (stateChanged) {
@@ -873,6 +903,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     private var currentSecFallback: Double = 0.0
     private var durationSecOverride: Double? = null
+    @kotlin.concurrent.Volatile
     private var playingFallback: Boolean = false
     private var playbackRate: Float = 1.0f
     private var volumeLevel: Float = 1.0f
@@ -928,28 +959,44 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
     }
 
+    @kotlin.concurrent.Volatile
     private var mediaLoadSequence: Long = 0L
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
-        val existingPlayer = vlcMediaPlayer
-        val existingState = if (existingPlayer != null && LibVlcBindings.isAvailable) {
-            LibVlcBindings.libvlc_media_player_get_state(existingPlayer)
-        } else {
-            -1
+    private fun releaseActiveReadableBridge(player: COpaquePointer? = vlcMediaPlayer) {
+        val bridge = activeReadableBridge
+        bridge?.markClosing()
+        if (player != null && LibVlcBindings.isAvailable) {
+            LibVlcBindings.libvlc_media_player_stop(player)
+            LibVlcBindings.libvlc_media_player_set_media(player, null)
         }
-        val existingMediaActive = existingState in 1..4
-        if (url.isNotBlank() && url == currentSourceUrl && currentVlcMedia != null && existingPlayer != null &&
-            existingMediaActive && abs(seekOffsetSeconds - currentSecFallback) < 1.0
-        ) {
-            durationSecOverride = durationOverrideSeconds
-            if (durationOverrideSeconds != null && durationOverrideSeconds > 0.0) {
-                cachedDurationSec = durationOverrideSeconds
-                lastReportedDurationSec = durationOverrideSeconds
-                onDurationChangedListener?.invoke(durationOverrideSeconds)
-            }
-            return
+        LibVlcBindings.libvlc_media_release(currentVlcMedia)
+        currentVlcMedia = null
+        if (bridge != null) {
+            activeReadableBridge = null
+            bridge.dispose()
         }
-        currentSourceUrl = url
+    }
+
+    private fun isDirectFileUrlOrPath(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("file://", ignoreCase = true)) return true
+        if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true
+        if (trimmed.length >= 3 && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) return true
+        return false
+    }
+
+    private fun resetStateForNewSource(
+        rawUrl: String,
+        effectiveUrl: String,
+        effectiveOptions: MediaSourceOptions
+    ) {
+        val seekOffsetSeconds = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
+        val durationOverrideSeconds = effectiveOptions.durationOverrideSeconds
+        currentRawSourceUrl = rawUrl
+        currentSourceUrl = effectiveUrl
+        currentTimelineOriginIsSeekOffset = effectiveOptions.timelineOriginIsSeekOffset
+        currentByteRangeSeekable = effectiveOptions.byteRangeSeekable
         mediaReadyFlag = false
         isPrerollingFirstFrame = false
         prerollTargetSwapCount = 0L
@@ -972,6 +1019,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 }
             }
         }
+        DesktopNativeWidget.notifyInteractiveSurfaceReset(nativeWidget)
         endedFiredForCurrentMedia = false
         spuDisabledAppliedForMedia = false
         audioTracksList.clear()
@@ -981,9 +1029,9 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         lastNotifiedBufferedEndSec = -1.0
         lastVlcPollMark = null
         pendingInitialSeekMs = -1L
-        nativeWidget.attributes["videoSource"] = url
-        nativeWidget.attributes["src"] = url
-        currentSecFallback = seekOffsetSeconds.coerceAtLeast(0.0)
+        nativeWidget.attributes["videoSource"] = rawUrl
+        nativeWidget.attributes["src"] = rawUrl
+        currentSecFallback = seekOffsetSeconds
         cachedTimeSec = currentSecFallback
         clockAnchorVlcMs = -1L
         clockAnchorTimeSec = currentSecFallback
@@ -994,27 +1042,192 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         cachedDurationSec = durationOverrideSeconds ?: 0.0
         naturalVideoWidthCached = 0
         naturalVideoHeightCached = 0
-        useHeadlessFallbackForCurrentSource = url.isNotBlank() &&
-            (!LibVlcBindings.isAvailable || url.startsWith("data:", ignoreCase = true))
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        val effectiveOptions = resolved.options
+        val seekOffsetSeconds = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
+        val durationOverrideSeconds = effectiveOptions.durationOverrideSeconds
+        val existingPlayer = vlcMediaPlayer
+        val existingState = if (existingPlayer != null && LibVlcBindings.isAvailable) {
+            LibVlcBindings.libvlc_media_player_get_state(existingPlayer)
+        } else {
+            -1
+        }
+        val existingMediaActive = existingState in 1..4
+        if (!isCallbackStreamActive &&
+            url.isNotBlank() &&
+            url == currentRawSourceUrl &&
+            effectiveUrl == currentSourceUrl &&
+            currentTimelineOriginIsSeekOffset == effectiveOptions.timelineOriginIsSeekOffset &&
+            currentByteRangeSeekable == effectiveOptions.byteRangeSeekable &&
+            currentVlcMedia != null &&
+            existingPlayer != null &&
+            existingMediaActive &&
+            abs(seekOffsetSeconds - currentSecFallback) < 1.0
+        ) {
+            durationSecOverride = durationOverrideSeconds
+            if (durationOverrideSeconds != null && durationOverrideSeconds > 0.0) {
+                cachedDurationSec = durationOverrideSeconds
+                lastReportedDurationSec = durationOverrideSeconds
+                onDurationChangedListener?.invoke(durationOverrideSeconds)
+            }
+            return
+        }
+        sourceGeneration += 1L
+        releaseActiveReadableBridge(existingPlayer)
+        resetStateForNewSource(url, effectiveUrl, effectiveOptions)
+        useHeadlessFallbackForCurrentSource = effectiveUrl.isNotBlank() &&
+            (!LibVlcBindings.isAvailable || effectiveUrl.startsWith("data:", ignoreCase = true))
 
         if (useHeadlessFallbackForCurrentSource) {
             vlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
             analyzerVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
-            ensureHeadlessFallbackPlayer().setSource(url, seekOffsetSeconds, durationOverrideSeconds)
-            syncWakeLockState()
+            ensureHeadlessFallbackPlayer().setSource(effectiveUrl, effectiveOptions)
             DesktopNativeWidget.notifyVBlankWidgetsChanged()
             return
         }
 
         headlessFallbackPlayer?.pause()
 
-        if (url.isNotBlank()) {
+        if (effectiveUrl.isNotBlank()) {
             val player = ensureVlcPlayer()
-            loadMediaIntoPlayer(player, url, seekOffsetSeconds)
+            loadMediaIntoPlayer(player, effectiveUrl, seekOffsetSeconds)
             if (attachedAnalyzer != null) {
-                syncAnalyzerMedia(url, seekOffsetSeconds)
+                syncAnalyzerMedia(effectiveUrl, seekOffsetSeconds)
             }
             if (LibVlcBindings.isAvailable && player != null) {
+                withPlaybackControlLock {
+                    if (playingFallback) {
+                        isPrerollingFirstFrame = false
+                        if (pendingInitialSeekMs >= 0L) {
+                            LibVlcBindings.libvlc_audio_set_mute(player, 1)
+                        } else {
+                            LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                            LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                        }
+                        LibVlcBindings.libvlc_media_player_play(player)
+                        if (attachedAnalyzer != null) {
+                            analyzerVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_play(it) }
+                        }
+                        playIssuedForLoadSeq = mediaLoadSequence
+                        playRequestedVBlankFrame = vblankFrameCounter
+                        playRequestedMark = kotlin.time.TimeSource.Monotonic.markNow()
+                        swapCountAtPlayRequest = frameSwapCounter
+                        cachedPlayingState = true
+                        cachedIsPlaying = true
+                        nativeWidget.attributes["playing"] = true
+                        nativeWidget.attributes["isPlaying"] = true
+                    } else if (preloadModeState != MediaPreloadMode.NONE) {
+                        isPrerollingFirstFrame = true
+                        prerollTargetSwapCount = 1L
+                        LibVlcBindings.libvlc_audio_set_mute(player, 1)
+                        LibVlcBindings.libvlc_media_player_play(player)
+                        playIssuedForLoadSeq = mediaLoadSequence
+                        cachedPlayingState = false
+                        cachedIsPlaying = false
+                        nativeWidget.attributes["playing"] = false
+                        nativeWidget.attributes["isPlaying"] = false
+                    }
+                }
+            } else {
+                mediaReadyFlag = true
+                onMediaReadyListener?.invoke()
+            }
+        } else if (url.isNotBlank() && resolved.resolvedUrl == null) {
+            mediaReadyFlag = true
+            onMediaReadyListener?.invoke()
+        }
+
+        if (durationOverrideSeconds != null) {
+            onDurationChangedListener?.invoke(durationOverrideSeconds)
+        }
+        DesktopNativeWidget.notifyVBlankWidgetsChanged()
+        updateAndNotifyBufferedHorizon(currentSecFallback)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        if (isDirectFileUrlOrPath(resolvedUrl)) {
+            setSource(resolvedUrl, options)
+            return
+        }
+        val sourceLabel = resolvedUrl.ifBlank { "genericui-res://${resId.canonicalRelativePath}" }
+        val embeddedBytes = if (resId.type.isReadable) ResourceResolver.getBytes(resId) else null
+        if (embeddedBytes != null) {
+            if (!LibVlcBindings.isAvailable) {
+                sourceGeneration += 1L
+                releaseActiveReadableBridge(vlcMediaPlayer)
+                resetStateForNewSource(sourceLabel, sourceLabel, options)
+                useHeadlessFallbackForCurrentSource = true
+                ensureHeadlessFallbackPlayer().setSourceResource(resId, options)
+                DesktopNativeWidget.notifyVBlankWidgetsChanged()
+                return
+            }
+            val bridge = NativeVlcReadableBridge.fromBytes(embeddedBytes)
+            openBridgeMedia(bridge, sourceLabel, options)
+            return
+        }
+        val gen = ++sourceGeneration
+        GenericUiThreading.runOnLogicAsync {
+            if (nativePlayerDisposed || gen != sourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (nativePlayerDisposed || gen != sourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else if (resolvedUrl.isNotBlank()) {
+                setSource(resolvedUrl, options)
+            } else {
+                onErrorListener?.invoke("Resource media unavailable: ${resId.canonicalRelativePath}")
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        if (!LibVlcBindings.isAvailable) {
+            sourceGeneration += 1L
+            releaseActiveReadableBridge(vlcMediaPlayer)
+            val syntheticUrl = "genericui-stream://knode/$sourceGeneration"
+            resetStateForNewSource(syntheticUrl, syntheticUrl, options)
+            useHeadlessFallbackForCurrentSource = true
+            ensureHeadlessFallbackPlayer().setSourceReadable(readable, mimeType, contentLength, options)
+            DesktopNativeWidget.notifyVBlankWidgetsChanged()
+            return
+        }
+        val bridge = NativeVlcReadableBridge.fromReadable(readable, contentLength)
+        openBridgeMedia(bridge, bridge.syntheticUrl, options)
+    }
+
+    private fun openBridgeMedia(
+        bridge: NativeVlcReadableBridge,
+        logicalLabel: String,
+        options: MediaSourceOptions
+    ) {
+        sourceGeneration += 1L
+        val existingPlayer = vlcMediaPlayer
+        releaseActiveReadableBridge(existingPlayer)
+        analyzerVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
+        val normalizedOptions = options.copy(byteRangeSeekable = bridge.isSeekable)
+        resetStateForNewSource(logicalLabel, bridge.syntheticUrl, normalizedOptions)
+        useHeadlessFallbackForCurrentSource = false
+        headlessFallbackPlayer?.pause()
+
+        val player = ensureVlcPlayer()
+        activeReadableBridge = bridge
+        loadBridgeMediaIntoPlayer(player, bridge, normalizedOptions.seekOffsetSeconds.coerceAtLeast(0.0))
+
+        if (player != null) {
+            withPlaybackControlLock {
                 if (playingFallback) {
                     isPrerollingFirstFrame = false
                     if (pendingInitialSeekMs >= 0L) {
@@ -1024,9 +1237,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                         LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
                     }
                     LibVlcBindings.libvlc_media_player_play(player)
-                    if (attachedAnalyzer != null) {
-                        analyzerVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_play(it) }
-                    }
                     playIssuedForLoadSeq = mediaLoadSequence
                     playRequestedVBlankFrame = vblankFrameCounter
                     playRequestedMark = kotlin.time.TimeSource.Monotonic.markNow()
@@ -1046,32 +1256,67 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     nativeWidget.attributes["playing"] = false
                     nativeWidget.attributes["isPlaying"] = false
                 }
-            } else {
-                mediaReadyFlag = true
-                onMediaReadyListener?.invoke()
             }
         }
-
-        if (durationOverrideSeconds != null) {
-            onDurationChangedListener?.invoke(durationOverrideSeconds)
+        options.durationOverrideSeconds?.let { dur ->
+            onDurationChangedListener?.invoke(dur)
         }
-        syncWakeLockState()
+        mediaReadyFlag = true
+        onMediaReadyListener?.invoke()
         DesktopNativeWidget.notifyVBlankWidgetsChanged()
         updateAndNotifyBufferedHorizon(currentSecFallback)
     }
 
-    internal fun isServerTranscodeUrl(url: String): Boolean =
-        url.contains("mode=transcode", ignoreCase = true) ||
-            url.contains("/transcode/", ignoreCase = true) ||
-            url.contains("?tv=", ignoreCase = true) ||
-            url.contains("&tv=", ignoreCase = true) ||
-            url.contains("?ta=", ignoreCase = true) ||
-            url.contains("&ta=", ignoreCase = true) ||
-            url.contains("?tc=", ignoreCase = true) ||
-            url.contains("&tc=", ignoreCase = true) ||
-            url.contains("?start=", ignoreCase = true) ||
-            url.contains("&start=", ignoreCase = true) ||
-            url.contains("start_seconds=", ignoreCase = true)
+    private fun loadBridgeMediaIntoPlayer(
+        player: COpaquePointer?,
+        bridge: NativeVlcReadableBridge,
+        startSec: Double
+    ) {
+        mediaLoadSequence += 1L
+        mediaLoadVBlankFrame = vblankFrameCounter
+        mediaLoadMark = kotlin.time.TimeSource.Monotonic.markNow()
+        pendingInitialSeekMs = -1L
+        awaitingPostInitialSeekTargetMs = -1L
+        postInitialSeekIssuedFrame = 0L
+        postInitialSeekMark = null
+        audioOutputSyncedForCurrentPlay = false
+        unpauseRecoveryIssuedForCurrentPlay = false
+        playIssuedForLoadSeq = -1L
+        prerollPauseIssuedForLoadSeq = -1L
+        pausedAfterStartPreroll = false
+        cachedPlayingState = false
+        cachedIsPlaying = false
+        clockAnchorVlcMs = -1L
+        clockAnchorTimeSec = startSec.coerceAtLeast(0.0)
+        clockAnchorMark = null
+        LibVlcBindings.libvlc_media_release(currentVlcMedia)
+        val media = bridge.createVlcMedia(vlcInstance)
+        val config = MediaExtension.vlcConfiguration
+        val usesNativeHandle = !offscreenFrameCaptureEnabled &&
+            (pendingWin32Hwnd != 0L || pendingMacosNsView != 0L || pendingXWindowId != 0u)
+        for (option in VlcPlatformCapabilities.buildMediaOptions(
+            config = config,
+            seekOffsetSeconds = 0.0,
+            includeVideoOptions = true,
+            allowWindowVoutOption = usesNativeHandle,
+            includeHttpReconnect = false
+        )) {
+            LibVlcBindings.libvlc_media_add_option(media, option)
+        }
+        if (startSec > 0.0 && bridge.isSeekable && !usesOffsetOrUnseekableStream) {
+            pendingInitialSeekMs = (startSec * 1000.0).toLong()
+            if (player != null && LibVlcBindings.isAvailable) {
+                LibVlcBindings.libvlc_audio_set_mute(player, 1)
+            }
+        }
+        if (disableSpuByDefault) {
+            LibVlcBindings.libvlc_media_add_option(media, ":no-spu")
+            spuDisabledAppliedForMedia = true
+        }
+        currentVlcMedia = media
+        applyVlcConfiguration(config)
+        LibVlcBindings.libvlc_media_player_set_media(player, media)
+    }
 
     private fun loadMediaIntoPlayer(player: COpaquePointer?, resolvedUri: String, startSec: Double) {
         mediaLoadSequence += 1L
@@ -1106,7 +1351,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 resolvedUri
             }
             val normalizedPath = if (
-                platformName.contains("Windows", ignoreCase = true) ||
+                Platform.osFamily == OsFamily.WINDOWS ||
                 (strippedUri.length >= 2 && strippedUri[1] == ':')
             ) {
                 strippedUri.replace('/', '\\')
@@ -1129,7 +1374,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         )) {
             LibVlcBindings.libvlc_media_add_option(media, option)
         }
-        if (startSec > 0.0 && !isServerTranscodeUrl(resolvedUri)) {
+        if (startSec > 0.0 && !usesOffsetOrUnseekableStream) {
             if (isRemoteOrUri) {
                 // Avoid `:start-time` on remote HTTP/MKV/WebM streams: LibVLC 3.x `mkv` demux `SET_TIME`
                 // during initial ES preroll deadlocks audio decoder buffer setup (`buffer deadlock prevented`),
@@ -1157,101 +1402,120 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             cachedPlayingState = true
             cachedIsPlaying = true
             ensureHeadlessFallbackPlayer().play()
-            syncWakeLockState()
             DesktopNativeWidget.notifyVBlankWidgetsChanged()
             return
         }
         endedFiredForCurrentMedia = false
         lastReportedTimeSec = -1.0
         lastReportedDurationSec = -1.0
-        val wasPrerollPausedAtStart = pausedAfterStartPreroll
-        val hadPrerollPause = prerollPauseIssuedForLoadSeq == mediaLoadSequence
-        pausedAfterStartPreroll = false
-        isPrerollingFirstFrame = false
-        audioOutputSyncedForCurrentPlay = false
-        unpauseRecoveryIssuedForCurrentPlay = false
-        playRequestedVBlankFrame = vblankFrameCounter
-        playRequestedMark = kotlin.time.TimeSource.Monotonic.markNow()
-        swapCountAtPlayRequest = frameSwapCounter
-        playingFallback = true
-        cachedPlayingState = true
-        cachedIsPlaying = true
-        clockAnchorVlcMs = -1L
-        clockAnchorTimeSec = cachedTimeSec.coerceAtLeast(0.0)
-        clockAnchorMark = null
-        val player = vlcMediaPlayer ?: if (currentSourceUrl.isNotBlank()) ensureVlcPlayer() else null
-        if (player != null) {
-            if (currentVlcMedia == null && currentSourceUrl.isNotBlank()) {
-                loadMediaIntoPlayer(player, currentSourceUrl, currentSecFallback)
-                cachedPlayingState = true
-                cachedIsPlaying = true
-            }
-            if (LibVlcBindings.isAvailable) {
-                val state = LibVlcBindings.libvlc_media_player_get_state(player)
-                if (pendingInitialSeekMs >= 0L) {
-                    LibVlcBindings.libvlc_audio_set_mute(player, 1)
-                } else {
-                    // Always unmute/sync volume immediately — even if `setSource` just started preroll (`state == 0..2`)!
-                    LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-                    LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+        var startFailed = false
+        withPlaybackControlLock {
+            val wasPrerollPausedAtStart = pausedAfterStartPreroll
+            val hadPrerollPause = prerollPauseIssuedForLoadSeq == mediaLoadSequence
+            pausedAfterStartPreroll = false
+            isPrerollingFirstFrame = false
+            audioOutputSyncedForCurrentPlay = false
+            unpauseRecoveryIssuedForCurrentPlay = false
+            playRequestedVBlankFrame = vblankFrameCounter
+            playRequestedMark = kotlin.time.TimeSource.Monotonic.markNow()
+            swapCountAtPlayRequest = frameSwapCounter
+            playingFallback = true
+            cachedPlayingState = true
+            cachedIsPlaying = true
+            clockAnchorVlcMs = -1L
+            clockAnchorTimeSec = cachedTimeSec.coerceAtLeast(0.0)
+            clockAnchorMark = null
+            val player = vlcMediaPlayer ?: if (currentSourceUrl.isNotBlank()) ensureVlcPlayer() else null
+            if (player != null) {
+                if (currentVlcMedia == null && currentSourceUrl.isNotBlank()) {
+                    loadMediaIntoPlayer(player, currentSourceUrl, currentSecFallback)
+                    cachedPlayingState = true
+                    cachedIsPlaying = true
                 }
-                when {
-                    state in 5..7 && currentSourceUrl.isNotBlank() -> {
-                        if (!isServerTranscodeUrl(currentSourceUrl)) {
-                            loadMediaIntoPlayer(player, currentSourceUrl, currentSecFallback)
-                        } else {
-                            LibVlcBindings.libvlc_media_player_stop(player)
-                        }
-                        cachedPlayingState = true
-                        cachedIsPlaying = true
-                        if (pendingInitialSeekMs >= 0L) {
-                            LibVlcBindings.libvlc_audio_set_mute(player, 1)
-                        } else {
-                            LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-                            LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
-                        }
-                        val res = LibVlcBindings.libvlc_media_player_play(player)
-                        if (res < 0) {
-                            handlePlayStartFailure()
-                            return
-                        }
-                        playIssuedForLoadSeq = mediaLoadSequence
+                if (LibVlcBindings.isAvailable) {
+                    val state = LibVlcBindings.libvlc_media_player_get_state(player)
+                    if (pendingInitialSeekMs >= 0L) {
+                        LibVlcBindings.libvlc_audio_set_mute(player, 1)
+                    } else {
+                        // Always unmute/sync volume immediately — even if `setSource` just started preroll (`state == 0..2`)!
+                        LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                        LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
                     }
-                    playIssuedForLoadSeq == mediaLoadSequence && state in 0..4 -> {
-                        if (state == 4 || state == 3 || (state == 2 && hadPrerollPause)) {
-                            LibVlcBindings.libvlc_media_player_set_pause(player, 0)
-                            if (!isServerTranscodeUrl(currentSourceUrl)) {
-                                if ((wasPrerollPausedAtStart || state == 4) && currentSecFallback < 0.5) {
-                                    // Cleanly resync `prefetch`, `mkv`, VideoToolbox, and E-AC3 5.1 master clock from 0:00
-                                    LibVlcBindings.libvlc_media_player_set_time(player, 0L)
-                                } else if (currentSecFallback >= 0.5) {
-                                    val targetMs = (currentSecFallback * 1000.0).toLong()
-                                    val actualMs = LibVlcBindings.libvlc_media_player_get_time(player)
-                                    if (actualMs >= 0L && abs(actualMs - targetMs) > 3_000L) {
-                                        LibVlcBindings.libvlc_media_player_set_time(player, targetMs)
+                    when {
+                        state in 5..7 && currentSourceUrl.isNotBlank() -> {
+                            val bridge = activeReadableBridge
+                            if (bridge != null) {
+                                if (bridge.isSeekable) {
+                                    loadBridgeMediaIntoPlayer(player, bridge, currentSecFallback)
+                                } else {
+                                    LibVlcBindings.libvlc_media_player_stop(player)
+                                }
+                            } else if (!usesOffsetOrUnseekableStream) {
+                                loadMediaIntoPlayer(player, currentSourceUrl, currentSecFallback)
+                            } else {
+                                LibVlcBindings.libvlc_media_player_stop(player)
+                            }
+                            cachedPlayingState = true
+                            cachedIsPlaying = true
+                            if (pendingInitialSeekMs >= 0L) {
+                                LibVlcBindings.libvlc_audio_set_mute(player, 1)
+                            } else {
+                                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                                LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                            }
+                            val res = LibVlcBindings.libvlc_media_player_play(player)
+                            if (res < 0) {
+                                startFailed = true
+                            } else {
+                                playIssuedForLoadSeq = mediaLoadSequence
+                            }
+                        }
+                        playIssuedForLoadSeq == mediaLoadSequence && state in 0..4 -> {
+                            if (state == 4 || state == 3 || (state == 2 && hadPrerollPause)) {
+                                if (!usesOffsetOrUnseekableStream) {
+                                    if ((wasPrerollPausedAtStart || state == 4) && currentSecFallback < 0.5) {
+                                        // Cleanly resync `prefetch`, `mkv`, VideoToolbox, and E-AC3 5.1 master clock from 0:00
+                                        LibVlcBindings.libvlc_media_player_set_time(player, 0L)
+                                    } else if (currentSecFallback >= 0.5) {
+                                        val targetMs = (currentSecFallback * 1000.0).toLong()
+                                        val actualMs = LibVlcBindings.libvlc_media_player_get_time(player)
+                                        if (actualMs >= 0L && abs(actualMs - targetMs) > 3_000L) {
+                                            LibVlcBindings.libvlc_media_player_set_time(player, targetMs)
+                                        }
                                     }
+                                }
+                                LibVlcBindings.libvlc_media_player_set_pause(player, 0)
+                                if (state == 4 || hadPrerollPause) {
+                                    LibVlcBindings.libvlc_media_player_play(player)
                                 }
                             }
                         }
-                    }
-                    state == 4 || state == 3 -> {
-                        LibVlcBindings.libvlc_media_player_set_pause(player, 0)
-                    }
-                    state !in 1..3 -> {
-                        val res = LibVlcBindings.libvlc_media_player_play(player)
-                        if (res < 0) {
-                            handlePlayStartFailure()
-                            return
+                        state == 4 || state == 3 -> {
+                            LibVlcBindings.libvlc_media_player_set_pause(player, 0)
+                            if (state == 4) {
+                                LibVlcBindings.libvlc_media_player_play(player)
+                            }
                         }
-                        playIssuedForLoadSeq = mediaLoadSequence
+                        state !in 1..3 -> {
+                            val res = LibVlcBindings.libvlc_media_player_play(player)
+                            if (res < 0) {
+                                startFailed = true
+                            } else {
+                                playIssuedForLoadSeq = mediaLoadSequence
+                            }
+                        }
                     }
+                } else {
+                    LibVlcBindings.libvlc_media_player_play(player)
+                    playIssuedForLoadSeq = mediaLoadSequence
                 }
-            } else {
-                LibVlcBindings.libvlc_media_player_play(player)
-                playIssuedForLoadSeq = mediaLoadSequence
             }
         }
-        if (attachedAnalyzer != null && currentSourceUrl.isNotBlank()) {
+        if (startFailed) {
+            handlePlayStartFailure()
+            return
+        }
+        if (attachedAnalyzer != null && !isCallbackStreamActive && currentSourceUrl.isNotBlank()) {
             if (analyzerLoadedUrl != currentSourceUrl || analyzerVlcMediaPlayer == null) {
                 syncAnalyzerMedia(currentSourceUrl, currentSecFallback)
             }
@@ -1261,7 +1525,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
         nativeWidget.attributes["playing"] = true
         nativeWidget.attributes["isPlaying"] = true
-        syncWakeLockState()
         DesktopNativeWidget.notifyVBlankWidgetsChanged()
         nativeWidget.notifyTreeInvalidated(visualOnly = true)
         onPlayingStateChangedListener?.invoke(true)
@@ -1273,7 +1536,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         cachedIsPlaying = false
         nativeWidget.attributes["playing"] = false
         nativeWidget.attributes["isPlaying"] = false
-        syncWakeLockState()
         DesktopNativeWidget.notifyVBlankWidgetsChanged()
         nativeWidget.notifyTreeInvalidated(visualOnly = true)
         onPlayingStateChangedListener?.invoke(false)
@@ -1286,37 +1548,37 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             cachedPlayingState = false
             cachedIsPlaying = false
             headlessFallbackPlayer?.pause()
-            syncWakeLockState()
             DesktopNativeWidget.notifyVBlankWidgetsChanged()
             return
         }
         val frozenSec = resolveInterpolatedTimeSec()
-        playingFallback = false
-        cachedPlayingState = false
-        cachedIsPlaying = false
-        clockAnchorTimeSec = frozenSec
-        cachedTimeSec = frozenSec
-        currentSecFallback = frozenSec
-        clockAnchorMark = null
-        val player = vlcMediaPlayer
-        if (player != null && LibVlcBindings.isAvailable) {
-            val state = LibVlcBindings.libvlc_media_player_get_state(player)
-            if (state in 0..2 && frameSwapCounter == 0L && preloadModeState != MediaPreloadMode.NONE) {
-                isPrerollingFirstFrame = true
-                prerollTargetSwapCount = 1L
-                LibVlcBindings.libvlc_audio_set_mute(player, 1)
+        withPlaybackControlLock {
+            playingFallback = false
+            cachedPlayingState = false
+            cachedIsPlaying = false
+            clockAnchorTimeSec = frozenSec
+            cachedTimeSec = frozenSec
+            currentSecFallback = frozenSec
+            clockAnchorMark = null
+            val player = vlcMediaPlayer
+            if (player != null && LibVlcBindings.isAvailable) {
+                val state = LibVlcBindings.libvlc_media_player_get_state(player)
+                if (state in 0..2 && frameSwapCounter == 0L && preloadModeState != MediaPreloadMode.NONE) {
+                    isPrerollingFirstFrame = true
+                    prerollTargetSwapCount = 1L
+                    LibVlcBindings.libvlc_audio_set_mute(player, 1)
+                } else if (!isPrerollingFirstFrame) {
+                    LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                }
             } else if (!isPrerollingFirstFrame) {
                 LibVlcBindings.libvlc_media_player_set_pause(player, 1)
             }
-        } else if (!isPrerollingFirstFrame) {
-            LibVlcBindings.libvlc_media_player_set_pause(player, 1)
         }
         analyzerVlcMediaPlayer?.let { tapPlayer ->
             LibVlcBindings.libvlc_media_player_set_pause(tapPlayer, 1)
         }
         nativeWidget.attributes["playing"] = false
         nativeWidget.attributes["isPlaying"] = false
-        syncWakeLockState()
         DesktopNativeWidget.notifyVBlankWidgetsChanged()
         nativeWidget.notifyTreeInvalidated(visualOnly = true)
         onPlayingStateChangedListener?.invoke(false)
@@ -1328,33 +1590,33 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             cachedPlayingState = false
             cachedIsPlaying = false
             headlessFallbackPlayer?.stop()
-            syncWakeLockState()
             DesktopNativeWidget.notifyVBlankWidgetsChanged()
             return
         }
-        isPrerollingFirstFrame = false
-        pendingInitialSeekMs = -1L
-        awaitingPostInitialSeekTargetMs = -1L
-        postInitialSeekMark = null
-        playRequestedMark = null
-        playingFallback = false
-        cachedPlayingState = false
-        cachedIsPlaying = false
-        currentSecFallback = 0.0
-        cachedTimeSec = 0.0
-        clockAnchorVlcMs = -1L
-        clockAnchorTimeSec = 0.0
-        clockAnchorMark = null
-        vlcMediaPlayer?.let { player ->
-            LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-            LibVlcBindings.libvlc_media_player_stop(player)
+        withPlaybackControlLock {
+            isPrerollingFirstFrame = false
+            pendingInitialSeekMs = -1L
+            awaitingPostInitialSeekTargetMs = -1L
+            postInitialSeekMark = null
+            playRequestedMark = null
+            playingFallback = false
+            cachedPlayingState = false
+            cachedIsPlaying = false
+            currentSecFallback = 0.0
+            cachedTimeSec = 0.0
+            clockAnchorVlcMs = -1L
+            clockAnchorTimeSec = 0.0
+            clockAnchorMark = null
+            vlcMediaPlayer?.let { player ->
+                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                LibVlcBindings.libvlc_media_player_stop(player)
+            }
         }
         analyzerVlcMediaPlayer?.let { tapPlayer ->
             LibVlcBindings.libvlc_media_player_stop(tapPlayer)
         }
         nativeWidget.attributes["playing"] = false
         nativeWidget.attributes["isPlaying"] = false
-        syncWakeLockState()
         DesktopNativeWidget.notifyVBlankWidgetsChanged()
         nativeWidget.notifyTreeInvalidated(visualOnly = true)
         onPlayingStateChangedListener?.invoke(false)
@@ -1382,8 +1644,8 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val player = vlcMediaPlayer ?: if (currentSourceUrl.isNotBlank()) ensureVlcPlayer() else null
         if (player != null && LibVlcBindings.isAvailable) {
             val state = LibVlcBindings.libvlc_media_player_get_state(player)
-            val isTranscodeStream = isServerTranscodeUrl(currentSourceUrl)
-            if (!isTranscodeStream && state in 5..7 && currentSourceUrl.isNotBlank()) {
+            val nonSeekableOrOffsetOrigin = usesOffsetOrUnseekableStream
+            if (!isCallbackStreamActive && !nonSeekableOrOffsetOrigin && state in 5..7 && currentSourceUrl.isNotBlank()) {
                 endedFiredForCurrentMedia = false
                 loadMediaIntoPlayer(player, currentSourceUrl, clamped)
                 if (playingFallback) {
@@ -1403,7 +1665,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     isPrerollingFirstFrame = true
                     prerollTargetSwapCount = frameSwapCounter + 1L
                     LibVlcBindings.libvlc_audio_set_mute(player, 1)
-                    if (!isTranscodeStream && currentSourceUrl.contains("://")) {
+                    if (!nonSeekableOrOffsetOrigin && currentSourceUrl.contains("://")) {
                         pendingInitialSeekMs = targetMs
                         LibVlcBindings.libvlc_media_player_play(player)
                         playIssuedForLoadSeq = mediaLoadSequence
@@ -1419,7 +1681,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     LibVlcBindings.libvlc_media_player_set_time(player, targetMs)
                 }
             } else {
-                if (state in 0..2 && !isTranscodeStream && currentSourceUrl.contains("://")) {
+                if (state in 0..2 && !nonSeekableOrOffsetOrigin && currentSourceUrl.contains("://")) {
                     pendingInitialSeekMs = targetMs
                     LibVlcBindings.libvlc_audio_set_mute(player, 1)
                 } else {
@@ -1540,16 +1802,24 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 awaitingPostInitialSeekTargetMs < 0L &&
                 swapCount >= prerollTargetSwapCount
             ) {
-                val curState = if (vlcLive) LibVlcBindings.libvlc_media_player_get_state(player) else 3
-                if (curState == 3) {
-                    isPrerollingFirstFrame = false
-                    vblankRateStateChanged = true
-                    if (!playingFallback && player != null) {
-                        LibVlcBindings.libvlc_media_player_set_pause(player, 1)
-                        prerollPauseIssuedForLoadSeq = mediaLoadSequence
-                        pausedAfterStartPreroll = currentSecFallback < 0.5
-                        LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-                        LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                withPlaybackControlLock {
+                    if (isPrerollingFirstFrame &&
+                        pendingInitialSeekMs < 0L &&
+                        awaitingPostInitialSeekTargetMs < 0L &&
+                        frameSwapCounter >= prerollTargetSwapCount
+                    ) {
+                        val curState = if (vlcLive) LibVlcBindings.libvlc_media_player_get_state(player) else 3
+                        if (curState == 3) {
+                            isPrerollingFirstFrame = false
+                            vblankRateStateChanged = true
+                            if (!playingFallback && player != null) {
+                                LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                                prerollPauseIssuedForLoadSeq = mediaLoadSequence
+                                pausedAfterStartPreroll = currentSecFallback < 0.5
+                                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                                LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                            }
+                        }
                     }
                 }
             }
@@ -1644,14 +1914,22 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             swapCount >= prerollTargetSwapCount &&
             state == 3
         ) {
-            isPrerollingFirstFrame = false
-            vblankRateStateChanged = true
-            if (!playingFallback) {
-                LibVlcBindings.libvlc_media_player_set_pause(player, 1)
-                prerollPauseIssuedForLoadSeq = mediaLoadSequence
-                pausedAfterStartPreroll = currentSecFallback < 0.5
-                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-                LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+            withPlaybackControlLock {
+                if (isPrerollingFirstFrame &&
+                    pendingInitialSeekMs < 0L &&
+                    awaitingPostInitialSeekTargetMs < 0L &&
+                    frameSwapCounter >= prerollTargetSwapCount
+                ) {
+                    isPrerollingFirstFrame = false
+                    vblankRateStateChanged = true
+                    if (!playingFallback) {
+                        LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                        prerollPauseIssuedForLoadSeq = mediaLoadSequence
+                        pausedAfterStartPreroll = currentSecFallback < 0.5
+                        LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                        LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                    }
+                }
             }
         }
         if (pendingInitialSeekMs >= 0L) {
@@ -1700,7 +1978,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 if (curMs in 0L..5L) {
                     unpauseRecoveryIssuedForCurrentPlay = true
                     LibVlcBindings.libvlc_media_player_set_pause(player, 0)
-                    if (!isServerTranscodeUrl(currentSourceUrl)) {
+                    if (!usesOffsetOrUnseekableStream) {
                         LibVlcBindings.libvlc_media_player_set_time(player, 0L)
                     }
                     LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
@@ -1710,7 +1988,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         } else if (playingFallback && !isPrerollingFirstFrame && state == 4 && !unpauseRecoveryIssuedForCurrentPlay) {
             unpauseRecoveryIssuedForCurrentPlay = true
             LibVlcBindings.libvlc_media_player_set_pause(player, 0)
-            if (currentSecFallback < 0.5 && !isServerTranscodeUrl(currentSourceUrl)) {
+            if (currentSecFallback < 0.5 && !usesOffsetOrUnseekableStream) {
                 LibVlcBindings.libvlc_media_player_set_time(player, 0L)
             }
             LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
@@ -1729,9 +2007,18 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             state == 3 &&
             swapCount > 0L
         ) {
-            LibVlcBindings.libvlc_media_player_set_pause(player, 1)
-            LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
-            LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+            withPlaybackControlLock {
+                if (!playingFallback &&
+                    !isPrerollingFirstFrame &&
+                    pendingInitialSeekMs < 0L &&
+                    awaitingPostInitialSeekTargetMs < 0L &&
+                    frameSwapCounter > 0L
+                ) {
+                    LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                    LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
+                    LibVlcBindings.libvlc_audio_set_volume(player, (volumeLevel * 100f).toInt())
+                }
+            }
         }
         val playing = if (isPrerollingFirstFrame || !playingFallback) {
             false
@@ -1748,7 +2035,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         cachedIsPlaying = playing
         nativeWidget.attributes["playing"] = playing
         nativeWidget.attributes["isPlaying"] = playing
-        syncWakeLockState()
 
         if (playing || player != null) {
             val withinTrackDiscoveryWindow =
@@ -1843,7 +2129,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                         )
                     )
                 val msSinceLastReconnect = lastReconnectAttemptMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
-                if (isPrematureDrop && streamReconnectAttempts < 3 && msSinceLastReconnect >= 2_000L) {
+                if (!isCallbackStreamActive && isPrematureDrop && streamReconnectAttempts < 3 && msSinceLastReconnect >= 2_000L) {
                     streamReconnectAttempts += 1
                     lastReconnectAttemptFrame = vblankFrameCounter
                     lastReconnectAttemptMark = kotlin.time.TimeSource.Monotonic.markNow()
@@ -1857,7 +2143,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     }
                     return
                 }
-                if (state == 6 && loopEnabled && currentSourceUrl.isNotBlank()) {
+                if (state == 6 && loopEnabled && !isCallbackStreamActive && currentSourceUrl.isNotBlank()) {
                     endedFiredForCurrentMedia = false
                     loadMediaIntoPlayer(player, currentSourceUrl, 0.0)
                     LibVlcBindings.libvlc_audio_set_mute(player, if (mutedState) 1 else 0)
@@ -1886,7 +2172,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     }
                     nativeWidget.attributes["playing"] = false
                     nativeWidget.attributes["isPlaying"] = false
-                    syncWakeLockState()
                     onPlayingStateChangedListener?.invoke(false)
                     if (state == 7) {
                         onErrorListener?.invoke("Playback error")
@@ -2182,7 +2467,7 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {
         attachedAnalyzer = analyzer
         headlessFallbackPlayer?.attachAudioAnalyzer(analyzer)
-        if (!useHeadlessFallbackForCurrentSource && LibVlcBindings.isAvailable) {
+        if (!useHeadlessFallbackForCurrentSource && !isCallbackStreamActive && LibVlcBindings.isAvailable) {
             if (analyzer != null && currentSourceUrl.isNotBlank()) {
                 syncAnalyzerMedia(currentSourceUrl, getCurrentTimeSeconds())
                 if (isPlaying()) {
@@ -2228,19 +2513,9 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     override fun setKeepScreenOn(keepScreenOn: Boolean) {
         keepScreenOnState = keepScreenOn
         nativeWidget.attributes["keepScreenOn"] = keepScreenOn
-        syncWakeLockState()
     }
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
-
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
 
     override fun setPreloadMode(mode: MediaPreloadMode) {
         preloadModeState = mode
@@ -2394,7 +2669,6 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         playingFallback = false
         cachedPlayingState = false
         cachedIsPlaying = false
-        MediaScreenWakeController.releaseToken(screenWakeToken)
         headlessFallbackPlayer?.dispose()
         headlessFallbackPlayer = null
         analyzerVlcMediaPlayer?.let { tapPlayer ->
@@ -2406,7 +2680,9 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         LibVlcBindings.libvlc_media_release(currentAnalyzerVlcMedia)
         currentAnalyzerVlcMedia = null
         vlcMediaPlayer?.let { player ->
+            activeReadableBridge?.markClosing()
             LibVlcBindings.libvlc_media_player_stop(player)
+            LibVlcBindings.libvlc_media_player_set_media(player, null)
             LibVlcBindings.libvlc_video_set_callbacks(player, null)
             if (offscreenCallbacksAttachedOnPlayer) {
                 LibVlcBindings.libvlc_video_set_format_callbacks(player, null, null)
@@ -2415,6 +2691,8 @@ open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
         LibVlcBindings.libvlc_media_release(currentVlcMedia)
         currentVlcMedia = null
+        activeReadableBridge?.dispose()
+        activeReadableBridge = null
         LibVlcBindings.libvlc_release(vlcInstance)
         cleanupOffscreenNativeBuffers()
         selfStableRef?.dispose()

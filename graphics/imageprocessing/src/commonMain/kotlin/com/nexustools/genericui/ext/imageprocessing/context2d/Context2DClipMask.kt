@@ -162,6 +162,9 @@ internal class Context2DClipMask private constructor(
         val iy0 = max(minY, ny0)
         val ix1 = min(maxX, nx1)
         val iy1 = min(maxY, ny1)
+        if (ix1 <= ix0 || iy1 <= iy0) {
+            return Context2DClipMask(0, 0, 0, 0, region)
+        }
         return Context2DClipMask(ix0, iy0, ix1, iy1, region)
     }
 

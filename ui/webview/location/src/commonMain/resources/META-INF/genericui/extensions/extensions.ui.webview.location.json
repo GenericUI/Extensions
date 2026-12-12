@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.location",
+  "modulePath": ":extensions:ui:webview:location",
+  "dslAlias": "webView",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "location"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.location.LocationWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableLocation",
+    "specProperty": "enableLocation",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:location",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.location.LocationWebViewExtension",
+    "triggerModulePath": "knode:location",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

@@ -24,6 +24,9 @@ class WysiwygDocument(
     var selection: WysiwygSelection = WysiwygSelection.ZERO
         private set
 
+    internal var suppressSelectionViewportRefreshHint: Boolean = false
+        private set
+
     val blockCount: Int
         get() = blocks.size
 
@@ -163,7 +166,12 @@ class WysiwygDocument(
         ensureNonEmptyDocument()
         selection = clampSelection(selection)
         notifyDocumentChanged(affected, prevCount, tx)
-        notifySelectionChanged(selection)
+        suppressSelectionViewportRefreshHint = true
+        try {
+            notifySelectionChanged(selection)
+        } finally {
+            suppressSelectionViewportRefreshHint = false
+        }
         return selection
     }
 
@@ -179,7 +187,12 @@ class WysiwygDocument(
         blocks.addAll(restored.blocks.ifEmpty { listOf(WysiwygParagraphBlock(id = nextId("block"))) })
         selection = clampSelection(restored.selection)
         notifyDocumentChanged(0 until blocks.size, prevCount, null)
-        notifySelectionChanged(selection)
+        suppressSelectionViewportRefreshHint = true
+        try {
+            notifySelectionChanged(selection)
+        } finally {
+            suppressSelectionViewportRefreshHint = false
+        }
         return true
     }
 
@@ -195,7 +208,12 @@ class WysiwygDocument(
         blocks.addAll(restored.blocks.ifEmpty { listOf(WysiwygParagraphBlock(id = nextId("block"))) })
         selection = clampSelection(restored.selection)
         notifyDocumentChanged(0 until blocks.size, prevCount, null)
-        notifySelectionChanged(selection)
+        suppressSelectionViewportRefreshHint = true
+        try {
+            notifySelectionChanged(selection)
+        } finally {
+            suppressSelectionViewportRefreshHint = false
+        }
         return true
     }
 

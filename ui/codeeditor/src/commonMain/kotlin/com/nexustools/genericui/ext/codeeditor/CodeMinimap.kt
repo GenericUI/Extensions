@@ -1,14 +1,12 @@
 package com.nexustools.genericui.ext.codeeditor
 
 import com.nexustools.genericui.component.composite.Composite
-import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.layout.LayerAlignment
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.surface.styled.StyledComponent
-import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.style.css.CssEdgeLengths
@@ -25,7 +23,8 @@ class CodeMinimap(
     tokenizer: SyntaxTokenizer = SyntaxTokenizer(),
     theme: CodeEditorTheme = CodeEditorTheme.DARK_IDE,
     width: Int = 96,
-    height: Int = 600
+    height: Int = 600,
+    deferInitialRender: Boolean = false
 ) : Composite(
     classPrefix = "code-minimap",
     tagName = "genericui:code-minimap"
@@ -80,6 +79,7 @@ class CodeMinimap(
 
     var theme: CodeEditorTheme = theme
         set(value) {
+            if (field == value) return
             field = value
             refreshMinimap()
         }
@@ -98,6 +98,7 @@ class CodeMinimap(
 
     var diagnostics: List<CodeDiagnostic> = emptyList()
         set(value) {
+            if (field == value) return
             field = value
             refreshMinimap()
         }
@@ -127,19 +128,20 @@ class CodeMinimap(
             }
         }
 
-        refreshMinimap()
+        if (!deferInitialRender) {
+            refreshMinimap()
+        }
     }
 
     fun requestRender() {
         refreshMinimap()
     }
 
-    fun refreshMinimap() {
+    fun refreshMinimap(pretokenized: List<List<SyntaxToken>>? = null) {
         linesStack.clearChildren()
         layerHost.style.backgroundColor = theme.gutterBackground
 
-        val lines = document.getLines()
-        val tokenized = tokenizer.tokenizeDocument(lines)
+        val tokenized = pretokenized ?: tokenizer.tokenizeDocument(document.getLines())
         val rowPitchPx = ROW_HEIGHT_PX + ROW_GAP_PX
         val maxRows = (minimapHeightPx / rowPitchPx).coerceAtLeast(1).coerceAtMost(tokenized.size)
         val availableBarWidth = (minimapWidthPx - 14).coerceAtLeast(24).toFloat()
@@ -154,49 +156,42 @@ class CodeMinimap(
         }
 
         for (lineIdx in 0 until maxRows) {
-            val row = HStack(gapPx = 0).apply {
-                addClass("code-minimap-line")
-                bootstrap.alignItems = AlignItems.CENTER
-                style.width = CssLength.PERCENT_100
-                style.height = CssLength.px(ROW_HEIGHT_PX)
-                style.minHeight = CssLength.px(ROW_HEIGHT_PX)
-            }
-
             val tokens = tokenized[lineIdx]
-            var usedWidth = 0f
-            for (token in tokens) {
-                val segWidth = (token.length * CHAR_SCALE_PX).coerceAtMost(availableBarWidth - usedWidth)
-                if (segWidth <= 0f) break
-                if (token.type == SyntaxTokenType.WHITESPACE) {
-                    val indentSpacer = StyledComponent(classPrefix = "code-minimap-ws").apply {
-                        style.width = CssLength.px(segWidth.coerceAtLeast(1f))
-                        style.height = CssLength.px(1)
-                    }
-                    row.addChild(indentSpacer)
-                } else {
-                    val bar = StyledComponent(classPrefix = "code-minimap-token").apply {
-                        addClass("code-minimap-token")
-                        style.width = CssLength.px(segWidth.coerceAtLeast(2f))
-                        style.height = CssLength.px(ROW_HEIGHT_PX)
-                        style.backgroundColor = theme.colorForToken(token.type)
-                    }
-                    row.addChild(bar)
-                }
-                usedWidth += segWidth
+            var indentPx = 0f
+            var tokenIdx = 0
+            while (tokenIdx < tokens.size && tokens[tokenIdx].type == SyntaxTokenType.WHITESPACE) {
+                indentPx = (indentPx + tokens[tokenIdx].length * CHAR_SCALE_PX).coerceAtMost(availableBarWidth * 0.6f)
+                tokenIdx++
             }
-
+            var contentPx = 0f
+            var firstColor = null as com.nexustools.genericui.style.color.RgbaColor?
+            val maxContentWidth = (availableBarWidth - indentPx).coerceAtLeast(2f)
+            while (tokenIdx < tokens.size && contentPx < maxContentWidth) {
+                val tok = tokens[tokenIdx]
+                if (firstColor == null && tok.type != SyntaxTokenType.WHITESPACE) {
+                    firstColor = theme.colorForToken(tok.type)
+                }
+                contentPx = (contentPx + tok.length * CHAR_SCALE_PX).coerceAtMost(maxContentWidth)
+                tokenIdx++
+            }
             val lineDiag = diagsByLine[lineIdx]
-            if (lineDiag != null) {
-                val diagTick = StyledComponent(classPrefix = "code-minimap-diag").apply {
-                    addClass("code-minimap-diag")
-                    style.width = CssLength.px(5)
-                    style.height = CssLength.px(ROW_HEIGHT_PX)
-                    style.backgroundColor = theme.colorForDiagnostic(lineDiag.severity)
+            val primaryColor = lineDiag?.let { theme.colorForDiagnostic(it.severity) } ?: firstColor
+            val lineBar = StyledComponent(classPrefix = "code-minimap-line").apply {
+                addClass("code-minimap-line")
+                if (lineDiag != null) addClass("code-minimap-diag")
+                style.update {
+                    width = CssLength.px(if (contentPx > 0f) contentPx.coerceAtLeast(2f) else 1f)
+                    height = CssLength.px(ROW_HEIGHT_PX)
+                    minHeight = CssLength.px(ROW_HEIGHT_PX)
+                    if (indentPx > 0f) {
+                        marginLeft = CssLength.px(indentPx)
+                    }
+                    if (primaryColor != null) {
+                        backgroundColor = primaryColor
+                    }
                 }
-                row.addChild(diagTick)
             }
-
-            linesStack.addChild(row)
+            linesStack.addChild(lineBar)
         }
 
         updateViewportIndicator()

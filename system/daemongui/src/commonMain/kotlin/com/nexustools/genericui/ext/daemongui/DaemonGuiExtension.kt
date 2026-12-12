@@ -6,6 +6,7 @@ import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.ext.serviceworker.ServiceWorkerExtension
 import com.nexustools.knode.runtime.KNodePlatformLock
+import com.nexustools.knode.schema.ObjectSchema
 import kotlin.concurrent.Volatile
 
 /**
@@ -21,6 +22,9 @@ object DaemonGuiExtension : ApplicationLifecycleExtensionHook {
         private set
 
     @Volatile
+    var settingsSchema: ObjectSchema? = null
+
+    @Volatile
     private var lifecycleHookRegistered: Boolean = false
 
     val isSupported: Boolean
@@ -28,11 +32,16 @@ object DaemonGuiExtension : ApplicationLifecycleExtensionHook {
 
     fun install(configuredOptions: DaemonGuiOptions = DaemonGuiOptions()) {
         options = configuredOptions
+        if (configuredOptions.settingsSchema != null) {
+            settingsSchema = configuredOptions.settingsSchema
+        }
         if (!lifecycleHookRegistered || this !in GenericUiExtensionRegistry.registeredLifecycleHooks()) {
             lifecycleHookRegistered = true
             GenericUiExtensionRegistry.registerLifecycleHook(this)
         }
     }
+
+    fun resolveSettingsSchema(): ObjectSchema? = settingsSchema ?: options.settingsSchema
 
     fun registerFragmentDescriptor(descriptor: DaemonGuiFragmentDescriptor) {
         lock.withLock {
@@ -56,6 +65,7 @@ object DaemonGuiExtension : ApplicationLifecycleExtensionHook {
 
     fun resetForTests() {
         options = DaemonGuiOptions()
+        settingsSchema = null
         lifecycleHookRegistered = false
         lock.withLock {
             fragmentDescriptors.clear()

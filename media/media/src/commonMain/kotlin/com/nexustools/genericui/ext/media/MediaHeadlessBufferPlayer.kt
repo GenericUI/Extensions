@@ -3,6 +3,7 @@
 package com.nexustools.genericui.ext.media
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleCue
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
@@ -21,7 +22,12 @@ import com.nexustools.genericui.image.ImageColorSpace
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
 import com.nexustools.genericui.res.DataUrlCodec
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.css.ComputedStyle
+import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeDisposable
+import com.nexustools.knode.io.KNodeReadable
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.math.abs
@@ -111,7 +117,6 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     private var antialiasing: Boolean = true
     private var internalSubtitlesEnabled: Boolean = true
     private var keepScreenOn: Boolean = true
-    private var screenWakeToken: Long = 0L
     private var mediaReady: Boolean = false
     private var offscreenFrameCaptureEnabled: Boolean = false
 
@@ -127,7 +132,12 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     private val subtitleCuesByTrackId = linkedMapOf<String, List<SubtitleCue>>()
 
     private var attachedAnalyzer: AudioAnalyzer? = null
+    private var activeReadable: KNodeReadable? = null
+    private val activeReadableDisposables = mutableListOf<KNodeDisposable>()
+    private var readableSourceGeneration: Long = 0L
     private var lastClockMark = TimeSource.Monotonic.markNow()
+    private var advancingClock: Boolean = false
+    private var lastTimeUpdateEmittedSec: Double = -1.0
 
     private var onTimeUpdateListener: ((Double) -> Unit)? = null
     private var onDurationChangedListener: ((Double) -> Unit)? = null
@@ -141,8 +151,21 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     private var onMediaReadyListener: (() -> Unit)? = null
     private var onBeforeFramePresentListener: ((Long, Double) -> Unit)? = null
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
-        sourceUrl = url
+    private fun cancelActiveReadableStream() {
+        readableSourceGeneration += 1L
+        for (disp in activeReadableDisposables) {
+            try { disp.dispose() } catch (_: Throwable) {}
+        }
+        activeReadableDisposables.clear()
+        val prev = activeReadable
+        activeReadable = null
+        if (prev != null) {
+            try { prev.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun resetSourceState(sourceLabel: String, seekOffsetSeconds: Double) {
+        sourceUrl = sourceLabel
         playing = false
         mediaReady = false
         wavData = null
@@ -152,6 +175,7 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         durationSeconds = 0.0
         currentTimeSeconds = seekOffsetSeconds.coerceAtLeast(0.0)
         lastAnalyzerPushedSampleIndex = 0
+        lastTimeUpdateEmittedSec = -1.0
         audioTracks.clear()
         selectedAudioTrackId = null
         subtitleTracks.clear()
@@ -159,23 +183,15 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         subtitleCuesByTrackId.clear()
         clearFrameRing()
         lastClockMark = TimeSource.Monotonic.markNow()
+    }
 
-        if (url.isBlank()) {
-            onDurationChangedListener?.invoke(0.0)
-            onTimeUpdateListener?.invoke(0.0)
-            return
-        }
-
-        val resolvedBytes: ByteArray? = if (url.startsWith("data:", ignoreCase = true)) {
-            DataUrlCodec.decodeBytes(url).also { decoded ->
-                if (decoded == null) {
-                    onErrorListener?.invoke("Failed to decode media data URL")
-                }
-            }
-        } else {
-            readLocalMediaFileBytes(url)
-        }
-
+    private fun finalizeResolvedSourceBytes(
+        sourceLabel: String,
+        resolvedBytes: ByteArray?,
+        effectiveOptions: MediaSourceOptions,
+        reportUnsupportedDataUrl: Boolean
+    ) {
+        val durationOverrideSeconds = effectiveOptions.durationOverrideSeconds
         if (resolvedBytes != null) {
             val parsedWav = MediaWavDecoder.decode(resolvedBytes)
             if (parsedWav != null) {
@@ -210,7 +226,7 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
                     if (durationOverrideSeconds != null) {
                         durationSeconds = durationOverrideSeconds
                         mediaReady = true
-                    } else if (url.startsWith("data:", ignoreCase = true)) {
+                    } else if (reportUnsupportedDataUrl) {
                         onErrorListener?.invoke("Unsupported data URL media container format")
                         return
                     }
@@ -219,8 +235,8 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         } else if (durationOverrideSeconds != null) {
             durationSeconds = durationOverrideSeconds
             mediaReady = true
-        } else if (normalizeLocalMediaPath(url) != null) {
-            onErrorListener?.invoke("Media source file not found or unreadable: $url")
+        } else if (normalizeLocalMediaPath(sourceLabel) != null) {
+            onErrorListener?.invoke("Media source file not found or unreadable: $sourceLabel")
             return
         }
 
@@ -242,18 +258,197 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         }
     }
 
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        cancelActiveReadableStream()
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        val effectiveOptions = resolved.options
+        resetSourceState(url, effectiveOptions.seekOffsetSeconds)
+
+        if (url.isBlank()) {
+            onDurationChangedListener?.invoke(0.0)
+            onTimeUpdateListener?.invoke(0.0)
+            return
+        }
+
+        val resolvedBytes: ByteArray? = if (effectiveUrl.startsWith("data:", ignoreCase = true)) {
+            DataUrlCodec.decodeBytes(effectiveUrl).also { decoded ->
+                if (decoded == null) {
+                    onErrorListener?.invoke("Failed to decode media data URL")
+                }
+            }
+        } else if (effectiveUrl.isNotBlank()) {
+            readLocalMediaFileBytes(effectiveUrl)
+        } else {
+            null
+        }
+
+        finalizeResolvedSourceBytes(
+            sourceLabel = url,
+            resolvedBytes = resolvedBytes,
+            effectiveOptions = effectiveOptions,
+            reportUnsupportedDataUrl = url.startsWith("data:", ignoreCase = true)
+        )
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        cancelActiveReadableStream()
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        val sourceLabel = resolvedUrl.ifBlank { resId.canonicalRelativePath }
+        val rawBytes = if (resId.type.isReadable) ResourceResolver.getBytes(resId) else null
+        if (rawBytes != null) {
+            resetSourceState(sourceLabel, options.seekOffsetSeconds)
+            finalizeResolvedSourceBytes(
+                sourceLabel = sourceLabel,
+                resolvedBytes = rawBytes,
+                effectiveOptions = options,
+                reportUnsupportedDataUrl = false
+            )
+            return
+        }
+        if (resolvedUrl.isNotBlank() && (DataUrlCodec.isDataUrl(resolvedUrl) || normalizeLocalMediaPath(resolvedUrl) != null)) {
+            setSource(resolvedUrl, options)
+            return
+        }
+        val generation = ++readableSourceGeneration
+        resetSourceState(sourceLabel, options.seekOffsetSeconds)
+        options.durationOverrideSeconds?.let { dur ->
+            durationSeconds = dur
+            mediaReady = true
+            onDurationChangedListener?.invoke(dur)
+            onMediaReadyListener?.invoke()
+        }
+        GenericUiThreading.runOnLogicAsync {
+            if (generation != readableSourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (generation != readableSourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                consumeReadableStream(readable, generation, sourceLabel, options)
+            } else if (resolvedUrl.isNotBlank()) {
+                setSource(resolvedUrl, options)
+            } else {
+                onErrorListener?.invoke("Resource media payload unavailable: ${resId.canonicalRelativePath}")
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        cancelActiveReadableStream()
+        val generation = readableSourceGeneration
+        val label = "genericui-stream://knode/$generation"
+        resetSourceState(label, options.seekOffsetSeconds)
+        options.durationOverrideSeconds?.let { dur ->
+            durationSeconds = dur
+            mediaReady = true
+            onDurationChangedListener?.invoke(dur)
+            onMediaReadyListener?.invoke()
+        }
+        consumeReadableStream(readable, generation, label, options)
+    }
+
+    private fun consumeReadableStream(
+        readable: KNodeReadable,
+        generation: Long,
+        label: String,
+        options: MediaSourceOptions
+    ) {
+        activeReadable = readable
+        val chunks = mutableListOf<ByteArray>()
+        var totalBytes = 0
+        var completed = false
+
+        fun finishWithBytes() {
+            if (completed || generation != readableSourceGeneration) return
+            completed = true
+            val combined = ByteArray(totalBytes)
+            var offset = 0
+            for (part in chunks) {
+                part.copyInto(combined, destinationOffset = offset)
+                offset += part.size
+            }
+            chunks.clear()
+            for (disp in activeReadableDisposables) {
+                try { disp.dispose() } catch (_: Throwable) {}
+            }
+            activeReadableDisposables.clear()
+            activeReadable = null
+            finalizeResolvedSourceBytes(
+                sourceLabel = label,
+                resolvedBytes = combined,
+                effectiveOptions = options,
+                reportUnsupportedDataUrl = false
+            )
+        }
+
+        activeReadableDisposables.add(
+            readable.onEnd {
+                finishWithBytes()
+            }
+        )
+        activeReadableDisposables.add(
+            readable.onClose {
+                if (!completed && totalBytes > 0) {
+                    finishWithBytes()
+                }
+            }
+        )
+        activeReadableDisposables.add(
+            readable.onError { err ->
+                if (completed || generation != readableSourceGeneration) return@onError
+                completed = true
+                chunks.clear()
+                onErrorListener?.invoke(err.message ?: "Stream read error")
+            }
+        )
+        activeReadableDisposables.add(
+            readable.onData { buf ->
+                if (completed || generation != readableSourceGeneration) return@onData
+                val bytes = buf.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    chunks.add(bytes)
+                    totalBytes += bytes.size
+                }
+            }
+        )
+        if (!completed && readable.isEnded) {
+            finishWithBytes()
+            return
+        }
+        try {
+            readable.resume()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun updateDurationOverride(durationSeconds: Double) {
+        if (durationSeconds.isFinite() && durationSeconds > 0.0 && this.durationSeconds != durationSeconds) {
+            this.durationSeconds = durationSeconds
+            onDurationChangedListener?.invoke(durationSeconds)
+            onBufferedRangesChangedListener?.invoke(getBufferedRanges())
+        }
+    }
+
     override fun play() {
         advanceFromClock()
         if (durationSeconds > 0.0 && currentTimeSeconds >= durationSeconds) {
             currentTimeSeconds = 0.0
             lastAnalyzerPushedSampleIndex = 0
+            lastTimeUpdateEmittedSec = -1.0
         }
         playing = true
-        lastClockMark = TimeSource.Monotonic.markNow()
         pushInitialWavWindowToAnalyzer()
         if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
             renderAndPushFrame(currentTimeSeconds)
         }
+        lastClockMark = TimeSource.Monotonic.markNow()
         onPlayingStateChangedListener?.invoke(true)
     }
 
@@ -268,6 +463,7 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         playing = false
         currentTimeSeconds = 0.0
         lastAnalyzerPushedSampleIndex = 0
+        lastTimeUpdateEmittedSec = -1.0
         lastClockMark = TimeSource.Monotonic.markNow()
         if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
             renderAndPushFrame(0.0)
@@ -283,12 +479,13 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
             seconds.coerceAtLeast(0.0)
         }
         currentTimeSeconds = clamped
-        lastClockMark = TimeSource.Monotonic.markNow()
         lastAnalyzerPushedSampleIndex = timeToSampleIndex(clamped)
+        lastTimeUpdateEmittedSec = -1.0
         pushInitialWavWindowToAnalyzer()
         if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
             renderAndPushFrame(currentTimeSeconds)
         }
+        lastClockMark = TimeSource.Monotonic.markNow()
         onTimeUpdateListener?.invoke(currentTimeSeconds)
     }
 
@@ -503,10 +700,6 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
 
     override fun isKeepScreenOn(): Boolean = keepScreenOn
 
-    override fun bindScreenWakeToken(token: Long) {
-        screenWakeToken = token
-    }
-
     override fun enableOffscreenFrameCapture(enabled: Boolean) {
         offscreenFrameCaptureEnabled = enabled
         if (enabled && mediaReady && naturalWidth > 0 && naturalHeight > 0 && latestSlotIndex < 0) {
@@ -538,18 +731,25 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     override fun getNaturalVideoHeight(): Int = naturalHeight
 
     override fun stepHeadlessPlaybackIfNeeded(deltaSeconds: Double) {
-        if (!playing || deltaSeconds <= 0.0) return
+        if (!playing || advancingClock || deltaSeconds <= 0.0) return
         val wallElapsed = lastClockMark.elapsedNow().inWholeNanoseconds / 1_000_000_000.0
-        if (wallElapsed >= 0.002) {
-            advancePlaybackByDelta(wallElapsed)
-        } else {
-            advancePlaybackByDelta(deltaSeconds)
-        }
         lastClockMark = TimeSource.Monotonic.markNow()
+        advancingClock = true
+        try {
+            if (wallElapsed >= 0.002) {
+                advancePlaybackByDelta(wallElapsed)
+            } else {
+                advancePlaybackByDelta(deltaSeconds)
+            }
+        } finally {
+            advancingClock = false
+        }
     }
 
     override fun dispose() {
+        cancelActiveReadableStream()
         playing = false
+        lastTimeUpdateEmittedSec = -1.0
         attachedAnalyzer = null
         clearFrameRing()
         onTimeUpdateListener = null
@@ -566,11 +766,16 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     }
 
     private fun advanceFromClock() {
-        if (!playing) return
+        if (!playing || advancingClock) return
         val elapsedSec = lastClockMark.elapsedNow().inWholeNanoseconds / 1_000_000_000.0
         if (elapsedSec <= 0.0001) return
         lastClockMark = TimeSource.Monotonic.markNow()
-        advancePlaybackByDelta(elapsedSec)
+        advancingClock = true
+        try {
+            advancePlaybackByDelta(elapsedSec)
+        } finally {
+            advancingClock = false
+        }
     }
 
     private fun advancePlaybackByDelta(deltaSeconds: Double) {
@@ -584,6 +789,7 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
                 if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
                     renderAndPushFrame(currentTimeSeconds)
                 }
+                lastTimeUpdateEmittedSec = currentTimeSeconds
                 onTimeUpdateListener?.invoke(currentTimeSeconds)
             } else {
                 currentTimeSeconds = durationSeconds
@@ -593,6 +799,7 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
                 if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
                     renderAndPushFrame(currentTimeSeconds)
                 }
+                lastTimeUpdateEmittedSec = currentTimeSeconds
                 onTimeUpdateListener?.invoke(currentTimeSeconds)
                 onPlayingStateChangedListener?.invoke(false)
                 onEndedListener?.invoke()
@@ -608,7 +815,10 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         if (offscreenFrameCaptureEnabled && naturalWidth > 0 && naturalHeight > 0) {
             renderAndPushFrame(currentTimeSeconds)
         }
-        onTimeUpdateListener?.invoke(currentTimeSeconds)
+        if (lastTimeUpdateEmittedSec < 0.0 || abs(currentTimeSeconds - lastTimeUpdateEmittedSec) >= 0.05) {
+            lastTimeUpdateEmittedSec = currentTimeSeconds
+            onTimeUpdateListener?.invoke(currentTimeSeconds)
+        }
     }
 
     private fun timeToSampleIndex(timeSec: Double): Int {

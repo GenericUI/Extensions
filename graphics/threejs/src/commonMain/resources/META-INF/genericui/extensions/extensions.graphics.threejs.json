@@ -1,0 +1,14 @@
+{
+  "id": "extensions.graphics.threejs",
+  "modulePath": ":extensions:graphics:threejs",
+  "dslAlias": "threeJs",
+  "dslAliases": [
+    "threeJs",
+    "threejs"
+  ],
+  "dslModulePath": ":extensions:graphics:threejs:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu",
+    ":extensions:graphics:canvas3d"
+  ]
+}

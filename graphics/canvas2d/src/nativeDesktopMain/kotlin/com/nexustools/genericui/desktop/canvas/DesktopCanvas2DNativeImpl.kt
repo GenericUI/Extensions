@@ -70,6 +70,7 @@ open class DesktopCanvas2DNativeImpl<out W : DesktopNativeWidget>(
             },
             preferHardwareStretchBlit = false,
             suppressDefaultBorder = false,
+            isActivelyPresenting = { vblankActive || contextImpl.swapCount > 0L },
             onBeforePresentFrame = { sc, ts ->
                 onBeforeFramePresentListener?.invoke(sc, ts ?: 0.0)
             }

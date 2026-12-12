@@ -4,6 +4,8 @@ import com.nexustools.genericui.component.media.Canvas3D
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.ext.box3d.BodyType3D
 import com.nexustools.genericui.ext.box3d.Vec3
+import com.nexustools.genericui.ext.box3d.World3D
+import com.nexustools.genericui.ext.box3d.dsl.Box3DWorldDslScope
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 import com.nexustools.genericui.ext.engine.dsl.EntityDslScope
 import com.nexustools.genericui.ext.engine.dsl.GameSceneDslScope
@@ -23,6 +25,7 @@ import com.nexustools.genericui.ext.engine3d.PointLight3DModule
 import com.nexustools.genericui.ext.engine3d.ProceduralHumanoidRig3D
 import com.nexustools.genericui.ext.engine3d.RigidBody3DModule
 import com.nexustools.genericui.ext.engine3d.SkeletalModel3DModule
+import com.nexustools.genericui.ext.engine3d.ThreeJsPhysicsDebugRenderer
 import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.threejs.cameras.PerspectiveCamera
@@ -84,6 +87,47 @@ fun AbstractContainer.game3DCanvas(
         host.start()
     }
     return host
+}
+
+/**
+ * In-place 3D physics debug canvas builder backed by [Canvas3D], [World3D], and [ThreeJsPhysicsDebugRenderer].
+ */
+fun AbstractContainer.box3dDebugCanvas(
+    world: World3D = World3D(),
+    scene: Scene = Scene(),
+    backend: GpuBackendType = GpuBackendType.OPENGL_ES,
+    acceleration: GpuAccelerationPolicy = GpuAccelerationPolicy.HARDWARE_PREFERRED,
+    width: Int = 800,
+    height: Int = 600,
+    id: String? = null,
+    classes: String? = null,
+    block: (@GenericUiDslMarker Box3DWorldDslScope.() -> Unit)? = null
+): Canvas3D {
+    val canvas = Canvas3D(
+        backend = backend,
+        acceleration = acceleration,
+        width = width,
+        height = height
+    )
+    if (!classes.isNullOrBlank()) {
+        canvas.addClass(classes)
+    }
+    if (!id.isNullOrBlank()) {
+        canvas.id = id
+    }
+    val debugRenderer = ThreeJsPhysicsDebugRenderer(world = world, scene = scene)
+    val scope = Box3DWorldDslScope(world = world, debugRenderer = debugRenderer)
+    if (block != null) {
+        scope.block()
+    }
+    val aspect = width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1).toFloat()
+    val camera = PerspectiveCamera(50f, aspect, 0.1f, 2000f).apply {
+        position.set(0f, 3f, 8f)
+    }
+    debugRenderer.update()
+    debugRenderer.bindToCanvas3D(camera = camera, canvas = canvas)
+    addChild(canvas)
+    return canvas
 }
 
 fun GameSceneDslScope.physics3D(

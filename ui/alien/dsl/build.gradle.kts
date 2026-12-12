@@ -47,10 +47,12 @@ kotlin {
         commonMain.dependencies {
             api(project(":extensions:ui:dsl"))
             api(project(":extensions:ui:alien"))
-            api(project(":extensions:graphics:canvas2d:dsl"))
         }
-        commonTest.dependencies {
-            implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+        val commonJest = maybeCreate("commonJest").apply {
+            dependencies {
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+
+            }
         }
     }
 }

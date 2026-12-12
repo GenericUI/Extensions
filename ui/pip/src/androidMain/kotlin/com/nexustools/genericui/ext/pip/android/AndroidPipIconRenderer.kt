@@ -19,6 +19,8 @@ import androidx.core.graphics.PathParser
 import com.nexustools.genericui.ext.pip.PipAction
 import com.nexustools.genericui.ext.pip.PipActionIcon
 import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.resources.ResourceType
 import java.io.File
 
 /**
@@ -155,41 +157,55 @@ object AndroidPipIconRenderer {
             }
         }
 
-        val drawableRes = Resources.getDrawable(uriString)
-            ?: Resources.getDrawable(cleanName)
-            ?: Resources.activeTable.getDrawableByName(cleanName)
+        val targetResId = Resources.activeTable.findResourceId(uriString)
+            ?: Resources.activeTable.findResourceId(ResourceType.DRAWABLE, cleanName)
+            ?: Resources.getDrawable(uriString)?.resId
+            ?: Resources.getDrawable(cleanName)?.resId
+            ?: Resources.activeTable.getDrawableByName(cleanName)?.resId
 
-        if (drawableRes != null) {
-            val b64 = drawableRes.base64Data
-            if (!b64.isNullOrBlank()) {
-                val bytes = Base64.decode(b64, Base64.DEFAULT)
+        if (targetResId != null) {
+            val bytes = ResourceResolver.getBytes(targetResId)?.takeIf { it.isNotEmpty() }
+            if (bytes != null) {
                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
-            }
-            if (drawableRes.svgPathDataList.isNotEmpty()) {
-                val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.FILL
-                    color = Color.WHITE
-                }
-                val vbW = drawableRes.viewBoxWidth.takeIf { it > 0f } ?: 24f
-                val vbH = drawableRes.viewBoxHeight.takeIf { it > 0f } ?: 24f
-                val matrix = Matrix().apply {
-                    setRectToRect(
-                        RectF(0f, 0f, vbW, vbH),
-                        RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()),
-                        Matrix.ScaleToFit.CENTER
-                    )
-                }
-                for (pathData in drawableRes.svgPathDataList) {
-                    val path = try { PathParser.createPathFromPathData(pathData) } catch (_: Throwable) { null }
-                    if (path != null) {
-                        path.transform(matrix)
-                        canvas.drawPath(path, paint)
+
+                val svgText = bytes.decodeToString()
+                val pathMatches = Regex("""<path\b[^>]*\bd\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(svgText)
+                    .map { it.groupValues[1] }
+                    .toList()
+                if (pathMatches.isNotEmpty()) {
+                    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.FILL
+                        color = Color.WHITE
                     }
+                    val drawableMeta = Resources.getDrawable(targetResId)
+                    val vbMatch = Regex("""viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']""", RegexOption.IGNORE_CASE)
+                        .find(svgText)
+                    val vbW = vbMatch?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it > 0f }
+                        ?: drawableMeta?.viewBoxWidth?.takeIf { it > 0f }
+                        ?: 24f
+                    val vbH = vbMatch?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it > 0f }
+                        ?: drawableMeta?.viewBoxHeight?.takeIf { it > 0f }
+                        ?: 24f
+                    val matrix = Matrix().apply {
+                        setRectToRect(
+                            RectF(0f, 0f, vbW, vbH),
+                            RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()),
+                            Matrix.ScaleToFit.CENTER
+                        )
+                    }
+                    for (pathData in pathMatches) {
+                        val path = try { PathParser.createPathFromPathData(pathData) } catch (_: Throwable) { null }
+                        if (path != null) {
+                            path.transform(matrix)
+                            canvas.drawPath(path, paint)
+                        }
+                    }
+                    return bmp
                 }
-                return bmp
             }
         }
         null

@@ -1,0 +1,16 @@
+{
+  "id": "extensions.game.engine3d",
+  "modulePath": ":extensions:game:engine3d",
+  "dslAlias": "engine3d",
+  "dslAliases": [
+    "engine3d",
+    "engine3D"
+  ],
+  "dslModulePath": ":extensions:game:engine3d:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:game:engine",
+    ":extensions:graphics:canvas3d",
+    ":extensions:graphics:threejs",
+    ":extensions:physics:box3d"
+  ]
+}

@@ -2,9 +2,11 @@ package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
@@ -41,6 +43,8 @@ class AlienImplProvider(
     private val activeStyleSheets: MutableList<PrecompiledStyleSheet> =
         mutableListOf(AlienPrecompiledBootstrapStyleSheet)
 
+    private val themeModeListeners = mutableListOf<(ThemeMode?) -> Unit>()
+
     private var isCreatingNativeImpl: Boolean = false
 
     var insertApplicationStyleSheets: Int = 1
@@ -53,6 +57,40 @@ class AlienImplProvider(
                 }
             }
         }
+
+    var themeMode: ThemeMode? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                renderSession?.let {
+                    it.themeMode = value
+                    it.requestLayoutAndRepaint()
+                }
+                for (listener in themeModeListeners.toList()) {
+                    listener(value)
+                }
+            }
+        }
+
+    fun addThemeModeListener(listener: (ThemeMode?) -> Unit): Disposable {
+        if (themeModeListeners.none { it === listener }) {
+            themeModeListeners.add(listener)
+        }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                removeThemeModeListener(listener)
+            }
+        }
+    }
+
+    fun removeThemeModeListener(listener: (ThemeMode?) -> Unit) {
+        themeModeListeners.removeAll { it === listener }
+    }
 
     init {
         AlienPrecompiledBootstrapStyleSheet.ensureRegistered()
@@ -200,9 +238,18 @@ class AlienImplProvider(
     }
 
     fun syncRootNodeState(session: AlienRenderSession) {
-        session.insertApplicationStyleSheets = insertApplicationStyleSheets
-        session.styleSheets.clear()
-        session.styleSheets.addAll(activeStyleSheets)
+        if (session.insertApplicationStyleSheets != insertApplicationStyleSheets) {
+            session.insertApplicationStyleSheets = insertApplicationStyleSheets
+            session.bumpStyleTreeVersion()
+        }
+        session.themeMode = themeMode
+        val sheetsDiffer = session.styleSheets.size != activeStyleSheets.size ||
+            session.styleSheets.indices.any { session.styleSheets[it] !== activeStyleSheets[it] }
+        if (sheetsDiffer) {
+            session.styleSheets.clear()
+            session.styleSheets.addAll(activeStyleSheets)
+            session.bumpStyleTreeVersion()
+        }
         session.rootNode.tagName = alienRoot.htmlTag
         val snap = alienRoot.bootstrap.toStyleSnapshot()
         session.rootNode.styleSnapshot = snap.copy(

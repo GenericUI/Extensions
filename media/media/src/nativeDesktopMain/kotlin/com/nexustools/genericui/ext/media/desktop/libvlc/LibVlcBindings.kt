@@ -125,6 +125,21 @@ object LibVlcBindings {
         }
     }
 
+    fun libvlc_media_new_callbacks(
+        instance: COpaquePointer?,
+        openCb: COpaquePointer?,
+        readCb: COpaquePointer?,
+        seekCb: COpaquePointer?,
+        closeCb: COpaquePointer?,
+        opaque: COpaquePointer?
+    ): COpaquePointer? {
+        if (instance == null || openCb == null || readCb == null || closeCb == null) return null
+        val fn = symbol("libvlc_media_new_callbacks")
+            ?.reinterpret<CFunction<(COpaquePointer, COpaquePointer, COpaquePointer, COpaquePointer?, COpaquePointer, COpaquePointer?) -> COpaquePointer?>>()
+            ?: return null
+        return fn.invoke(instance, openCb, readCb, seekCb, closeCb, opaque)
+    }
+
     fun libvlc_media_add_option(media: COpaquePointer?, option: String) {
         if (media == null) return
         val fn = symbol("libvlc_media_add_option")

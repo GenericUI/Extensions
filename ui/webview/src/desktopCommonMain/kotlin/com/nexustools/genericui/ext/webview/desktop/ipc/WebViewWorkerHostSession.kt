@@ -13,6 +13,9 @@ import com.nexustools.knode.ipc.IpcServer
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewContextMenuTarget
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.system.SystemWebViewBridgeDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +47,8 @@ class WebViewWorkerHostSession(
         private const val IPC_MAX_PACKET_BYTES: Int = 32 * 1024 * 1024
         private const val STARTUP_CONNECT_TIMEOUT_MS: Int = 20_000
         private const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L
-        private const val NAV_RPC_TIMEOUT_MS: Long = 25_000L
+        private const val EVAL_JS_RPC_TIMEOUT_MS: Long = 60_000L
+        private const val NAV_RPC_TIMEOUT_MS: Long = 120_000L
         private const val SHUTDOWN_GRACE_MS: Int = 500
         private const val MAX_TRACKED_PAGE_FINISHED_IDS: Int = 128
         private val nextSessionOrdinal = AtomicLong(1L)
@@ -63,6 +67,7 @@ class WebViewWorkerHostSession(
     private val pendingReplies = LinkedHashMap<Long, WebViewHostRpcWaiter>()
     private val nextRequestId = AtomicLong(1L)
     private val disposedFlag = AtomicBoolean(false)
+    private val hasStartedOnce = AtomicBoolean(false)
     private val restartingFlag = AtomicBoolean(false)
     private val loadingFlag = AtomicBoolean(false)
     private val sessionBoundToUiLoop = AtomicBoolean(false)
@@ -114,6 +119,7 @@ class WebViewWorkerHostSession(
     private var canGoForwardState: Boolean = false
 
     private val registeredBridgeFunctions = LinkedHashSet<String>()
+    private val userScripts = ArrayList<String>()
     private val handledPageFinishedCommandIds = LinkedHashSet<Long>()
 
     var workerCrashCount: Int = 0
@@ -133,9 +139,31 @@ class WebViewWorkerHostSession(
     var onWorkerRestarted: ((newPid: Long, restartCount: Int) -> Unit)? = null
     var onInspectNodeRequested: ((nodeId: Int, x: Float, y: Float) -> Unit)? = null
     var onWebViewContextMenuRequested: ((WebViewContextMenuTarget) -> Unit)? = null
+    var onFullscreenRequested: ((Boolean) -> Unit)? = null
+    var onPointerLockRequested: ((Boolean) -> Unit)? = null
 
     private val devToolsEventListeners = ArrayList<(method: String, paramsJson: String) -> Unit>()
     private var devToolsAttachedState: Boolean = webViewConfig.enableDevTools
+    private var prefersDarkColorSchemeState: Boolean =
+        com.nexustools.genericui.ext.webview.WebViewThemeResolver.isDark(configMode = webViewConfig.themeMode)
+    private val pluginSessionAttached = AtomicBoolean(false)
+    private val hostPluginContext: WebViewHostPluginContext = WebViewHostPluginContext(
+        webViewId = webViewId,
+        config = webViewConfig,
+        workerEventEmitter = { pluginId, eventName, payload ->
+            emitWorkerPluginEvent(pluginId, eventName, payload)
+        },
+        fullscreenRequester = { fs ->
+            postCallbackToUi(forceAsync = true) { onFullscreenRequested?.invoke(fs) }
+        },
+        pointerLockRequester = { locked ->
+            postCallbackToUi(forceAsync = true) { onPointerLockRequested?.invoke(locked) }
+        }
+    )
+
+    init {
+        WebViewCoreFeaturePlugins.ensureRegistered()
+    }
 
     private data class NavReplyOutcome(
         val resolvedUrl: String,
@@ -247,11 +275,15 @@ class WebViewWorkerHostSession(
         }
     }
 
-    private suspend fun ensureStartedLocked() {
+    private suspend fun ensureStartedLocked(replayDocumentOnRecovery: Boolean = true) {
         check(!disposedFlag.load()) { "WebViewWorkerHostSession($webViewId) is already disposed" }
         val conn = activeConnection
         val proc = workerProcess
         if (conn != null && !conn.isClosed && proc != null && proc.isAlive()) {
+            return
+        }
+        if (hasStartedOnce.load()) {
+            recoverWorkerIfDeadLocked(replayDocument = replayDocumentOnRecovery)
             return
         }
         cleanupTransportLocked()
@@ -346,6 +378,12 @@ class WebViewWorkerHostSession(
         }
 
         sendInitLocked(connection)
+        hasStartedOnce.store(true)
+        if (pluginSessionAttached.compareAndSet(false, true)) {
+            for (plugin in WebViewFeaturePluginRegistry.all()) {
+                plugin.onHostSessionAttached(hostPluginContext)
+            }
+        }
     }
 
     private suspend fun sendInitLocked(connection: IpcConnection) {
@@ -358,7 +396,17 @@ class WebViewWorkerHostSession(
                 "enableDevTools" to BinaryValue.ofBoolean(webViewConfig.enableDevTools),
                 "allowFileAccess" to BinaryValue.ofBoolean(webViewConfig.allowFileAccess),
                 "userAgentOverride" to (webViewConfig.userAgentOverride?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
-                "capabilities" to resolvedRuntimeConfig.capabilities.toBinaryValue()
+                "prefersDarkColorScheme" to BinaryValue.ofBoolean(prefersDarkColorSchemeState),
+                "capabilities" to resolvedRuntimeConfig.capabilities.toBinaryValue(),
+                "httpCacheEnabled" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.enabled),
+                "httpCacheDirectoryPath" to BinaryValue.ofString(resolvedRuntimeConfig.httpCacheDirectoryPath),
+                "httpCacheMaxTotalBytes" to BinaryValue.ofLong(resolvedRuntimeConfig.httpCache.maxTotalBytes),
+                "httpCacheMaxEntryBytes" to BinaryValue.ofLong(resolvedRuntimeConfig.httpCache.maxEntryBytes),
+                "httpCacheMaxEntries" to BinaryValue.ofInt(resolvedRuntimeConfig.httpCache.maxEntries),
+                "httpCacheHeuristicFreshnessPercent" to BinaryValue.ofInt(resolvedRuntimeConfig.httpCache.heuristicFreshnessPercent),
+                "httpCacheMaxHeuristicFreshnessSeconds" to BinaryValue.ofLong(resolvedRuntimeConfig.httpCache.maxHeuristicFreshnessSeconds),
+                "httpCacheStaleWhileRevalidate" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.staleWhileRevalidate),
+                "httpCacheStaleIfError" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.staleIfError)
             )
         )
         val reply = sendRequestOnConnectionBlocking(
@@ -380,6 +428,15 @@ class WebViewWorkerHostSession(
                 connection = connection,
                 type = WebViewIpcPacketTypes.CMD_REGISTER_BRIDGE_FN,
                 payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(bridgeName))),
+                timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+            )
+        }
+        val userScriptsSnapshot = withPendingLock { userScripts.toList() }
+        for (userScript in userScriptsSnapshot) {
+            sendRequestOnConnectionBlocking(
+                connection = connection,
+                type = WebViewIpcPacketTypes.CMD_ADD_USER_SCRIPT,
+                payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(userScript))),
                 timeoutMs = DEFAULT_RPC_TIMEOUT_MS
             )
         }
@@ -618,13 +675,42 @@ class WebViewWorkerHostSession(
                     )
                 }
             }
+            WebViewIpcPacketTypes.CMD_PLUGIN_REQUEST -> {
+                val pluginId = packet.payload["pluginId"]?.asString().orEmpty()
+                val requestId = packet.payload["command"]?.asString()
+                    ?: packet.payload["requestId"]?.asString()
+                    ?: ""
+                val reqPayload = packet.payload["payload"]?.takeIf { !it.isNull }
+                scope.launch(Dispatchers.Default) {
+                    var errorMessage: String? = null
+                    val result = try {
+                        WebViewCoreFeaturePlugins.ensureRegistered()
+                        val plugin = WebViewFeaturePluginRegistry.find(pluginId)
+                            ?: throw IllegalStateException("No WebViewFeaturePlugin registered for '$pluginId'")
+                        plugin.handleHostPluginRequest(requestId, reqPayload, hostPluginContext)
+                    } catch (t: Throwable) {
+                        errorMessage = t.message ?: t::class.simpleName ?: "PluginRequestError"
+                        null
+                    }
+                    connection.sendPacket(
+                        IpcPacket(
+                            id = nextRequestId.fetchAndAdd(1L),
+                            type = WebViewIpcPacketTypes.RES_PLUGIN_REQUEST,
+                            replyToId = packet.id,
+                            error = errorMessage,
+                            payload = BinaryValue.ofObject(
+                                mapOf("result" to (result ?: BinaryValue.Null))
+                            )
+                        )
+                    )
+                }
+            }
         }
     }
 
     private fun handleUnexpectedWorkerCrash() {
         if (disposedFlag.load()) return
         if (!restartingFlag.compareAndSet(false, true)) return
-        workerCrashCount++
         scope.launch {
             try {
                 restartWorkerInternal()
@@ -648,6 +734,7 @@ class WebViewWorkerHostSession(
     private suspend fun recoverWorkerIfDeadLocked(replayDocument: Boolean) {
         if (disposedFlag.load() || isWorkerAlive) return
         cleanupTransportLocked()
+        workerCrashCount++
         workerRestartCount++
         spawnAndInitializeLocked()
         if (replayDocument) {
@@ -935,7 +1022,8 @@ class WebViewWorkerHostSession(
         }
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_EVALUATE_JS,
-            payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
+            payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script))),
+            timeoutMs = EVAL_JS_RPC_TIMEOUT_MS
         )
         if (reply.error != null) {
             onJavaScriptError?.invoke(reply.error!!)
@@ -944,31 +1032,9 @@ class WebViewWorkerHostSession(
         }
         val hasResult = reply.payload["hasResult"]?.asBoolean(false) ?: false
         val value = if (hasResult) reply.payload["result"]?.asString() else null
+        val outcome = applyNavStateAndCollectEvents(reply)
         callback?.invoke(value)
-        if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
-            val outcome = applyNavStateAndCollectEvents(reply)
-            emitNavOutcomeCallbacks(outcome, forceMarshalToUi = shouldMarshalCallbacksToUi())
-        } else {
-            val favEl = reply.payload["faviconUrl"]
-            if (favEl != null) {
-                val faviconUrl = favEl.takeIf { !it.isNull }?.asString()?.takeIf { it.isNotEmpty() }
-                val favChanged = withPendingLock {
-                    if (faviconUrl != currentFaviconUrlState) {
-                        currentFaviconUrlState = faviconUrl
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (favChanged) {
-                    if (shouldMarshalCallbacksToUi()) {
-                        postCallbackToUi(forceAsync = true) { onFaviconChanged?.invoke(faviconUrl) }
-                    } else {
-                        onFaviconChanged?.invoke(faviconUrl)
-                    }
-                }
-            }
-        }
+        emitNavOutcomeCallbacks(outcome, forceMarshalToUi = shouldMarshalCallbacksToUi())
     }
 
     fun evaluateJavascriptSmart(script: String, callback: ((String?) -> Unit)? = null) {
@@ -984,7 +1050,8 @@ class WebViewWorkerHostSession(
             try {
                 val reply = sendRequestSuspend(
                     type = WebViewIpcPacketTypes.CMD_EVALUATE_JS,
-                    payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
+                    payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script))),
+                    timeoutMs = EVAL_JS_RPC_TIMEOUT_MS
                 )
                 if (reply.error != null) {
                     val err = reply.error!!
@@ -996,29 +1063,11 @@ class WebViewWorkerHostSession(
                 }
                 val hasResult = reply.payload["hasResult"]?.asBoolean(false) ?: false
                 val value = if (hasResult) reply.payload["result"]?.asString() else null
-                val favEl = reply.payload["faviconUrl"]
-                var favChanged = false
-                val faviconUrl = favEl?.takeIf { !it.isNull }?.asString()?.takeIf { it.isNotEmpty() }
-                if (favEl != null && reply.payload["pageFinished"]?.asBoolean(false) != true) {
-                    favChanged = withPendingLock {
-                        if (faviconUrl != currentFaviconUrlState) {
-                            currentFaviconUrlState = faviconUrl
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                }
+                val outcome = applyNavStateAndCollectEvents(reply)
                 postCallbackToUi(forceAsync = true) {
                     callback?.invoke(value)
-                    if (favChanged) {
-                        onFaviconChanged?.invoke(faviconUrl)
-                    }
                 }
-                if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
-                    val outcome = applyNavStateAndCollectEvents(reply)
-                    emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
-                }
+                emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
             } catch (t: Throwable) {
                 val err = t.message ?: t::class.simpleName ?: "JavaScriptEvaluationError"
                 postCallbackToUi(forceAsync = true) {
@@ -1030,6 +1079,7 @@ class WebViewWorkerHostSession(
     }
 
     fun postWebMessage(message: String) {
+        if (disposedFlag.load()) return
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_POST_MESSAGE,
             payload = BinaryValue.ofObject(mapOf("message" to BinaryValue.ofString(message)))
@@ -1041,6 +1091,7 @@ class WebViewWorkerHostSession(
     }
 
     fun postWebMessageSmart(message: String) {
+        if (disposedFlag.load()) return
         if (!shouldUseNonBlockingUiMode()) {
             postWebMessage(message)
             return
@@ -1118,6 +1169,75 @@ class WebViewWorkerHostSession(
                     payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString(trimmed)))
                 )
             }
+        }
+    }
+
+    fun addUserScript(script: String) {
+        if (script.isBlank()) return
+        withPendingLock { userScripts.add(script) }
+        if (isWorkerAlive) {
+            sendRequest(
+                type = WebViewIpcPacketTypes.CMD_ADD_USER_SCRIPT,
+                payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
+            )
+        }
+    }
+
+    fun addUserScriptSmart(script: String) {
+        if (script.isBlank()) return
+        if (!shouldUseNonBlockingUiMode()) {
+            addUserScript(script)
+            return
+        }
+        withPendingLock { userScripts.add(script) }
+        dispatchBackground {
+            if (isWorkerAlive) {
+                sendRequestSuspend(
+                    type = WebViewIpcPacketTypes.CMD_ADD_USER_SCRIPT,
+                    payload = BinaryValue.ofObject(mapOf("script" to BinaryValue.ofString(script)))
+                )
+            }
+        }
+    }
+
+    fun clearUserScripts() {
+        withPendingLock { userScripts.clear() }
+        if (isWorkerAlive) {
+            sendRequest(
+                type = WebViewIpcPacketTypes.CMD_CLEAR_USER_SCRIPTS,
+                payload = BinaryValue.Null
+            )
+        }
+    }
+
+    fun clearUserScriptsSmart() {
+        if (!shouldUseNonBlockingUiMode()) {
+            clearUserScripts()
+            return
+        }
+        withPendingLock { userScripts.clear() }
+        dispatchBackground {
+            if (isWorkerAlive) {
+                sendRequestSuspend(
+                    type = WebViewIpcPacketTypes.CMD_CLEAR_USER_SCRIPTS,
+                    payload = BinaryValue.Null
+                )
+            }
+        }
+    }
+
+    suspend fun clearHttpCache() {
+        val conn = activeConnection
+        if (isWorkerAlive && conn != null) {
+            sendRequestSuspend(
+                type = WebViewIpcPacketTypes.CMD_CLEAR_HTTP_CACHE,
+                payload = BinaryValue.Null
+            )
+        } else if (resolvedRuntimeConfig.httpCache.enabled) {
+            com.nexustools.genericui.util.CacheDirectory(
+                appName = com.nexustools.genericui.core.GenericUI.applicationName.ifBlank { "genericui-webview" },
+                subdirectory = resolvedRuntimeConfig.httpCache.subdirectory
+            ).clear()
         }
     }
 
@@ -1243,6 +1363,51 @@ class WebViewWorkerHostSession(
             )
             syncedResizeW.store(targetW)
             syncedResizeH.store(targetH)
+            framebuffer.applyDirtyTilesFromPacket(reply)
+            postCallbackToUi(forceAsync = true) {
+                onViewportRedraw?.invoke()
+            }
+        }
+    }
+
+    fun setColorScheme(prefersDark: Boolean) {
+        val prev = withPendingLock {
+            val old = prefersDarkColorSchemeState
+            prefersDarkColorSchemeState = prefersDark
+            old
+        }
+        if (prev == prefersDark) return
+        if (!isWorkerAlive) return
+        val reply = sendRequest(
+            type = WebViewIpcPacketTypes.CMD_SET_COLOR_SCHEME,
+            payload = BinaryValue.ofObject(
+                linkedMapOf("prefersDarkColorScheme" to BinaryValue.ofBoolean(prefersDark))
+            )
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
+    }
+
+    fun setColorSchemeSmart(prefersDark: Boolean) {
+        if (!shouldUseNonBlockingUiMode()) {
+            setColorScheme(prefersDark)
+            return
+        }
+        val prev = withPendingLock {
+            val old = prefersDarkColorSchemeState
+            prefersDarkColorSchemeState = prefersDark
+            old
+        }
+        if (prev == prefersDark) return
+        if (!isWorkerAlive && !startupScheduledFlag.load()) return
+        dispatchBackground {
+            if (!isWorkerAlive && !startupScheduledFlag.load()) return@dispatchBackground
+            val reply = sendRequestSuspend(
+                type = WebViewIpcPacketTypes.CMD_SET_COLOR_SCHEME,
+                payload = BinaryValue.ofObject(
+                    linkedMapOf("prefersDarkColorScheme" to BinaryValue.ofBoolean(prefersDark))
+                )
+            )
             framebuffer.applyDirtyTilesFromPacket(reply)
             postCallbackToUi(forceAsync = true) {
                 onViewportRedraw?.invoke()
@@ -1596,8 +1761,11 @@ class WebViewWorkerHostSession(
         timeoutMs: Long = DEFAULT_RPC_TIMEOUT_MS
     ): IpcPacket {
         check(!disposedFlag.load()) { "WebViewWorkerHostSession($webViewId) is disposed" }
+        val shouldReplay =
+            type != WebViewIpcPacketTypes.CMD_LOAD_URL &&
+                type != WebViewIpcPacketTypes.CMD_LOAD_HTML
         lifecycleMutex.withLock {
-            ensureStartedLocked()
+            ensureStartedLocked(replayDocumentOnRecovery = shouldReplay)
         }
         val conn = activeConnection
             ?: throw IllegalStateException("No active IPC connection for WebView($webViewId)")
@@ -1607,10 +1775,6 @@ class WebViewWorkerHostSession(
         // Connection may have died mid-call due to subprocess crash -> auto-recover once and retry.
         lifecycleMutex.withLock {
             if (!isWorkerAlive) {
-                workerCrashCount++
-                val shouldReplay =
-                    type != WebViewIpcPacketTypes.CMD_LOAD_URL &&
-                        type != WebViewIpcPacketTypes.CMD_LOAD_HTML
                 recoverWorkerIfDeadLocked(replayDocument = shouldReplay)
             }
         }
@@ -1684,7 +1848,35 @@ class WebViewWorkerHostSession(
         }
     }
 
+    fun emitWorkerPluginEvent(
+        pluginId: String,
+        eventName: String,
+        payload: BinaryValue? = null
+    ): Boolean {
+        if (disposedFlag.load()) return false
+        val conn = activeConnection ?: return false
+        if (conn.isClosed || workerProcess?.isAlive() != true) return false
+        return conn.sendPacket(
+            IpcPacket(
+                id = nextRequestId.fetchAndAdd(1L),
+                type = WebViewIpcPacketTypes.EVT_PLUGIN_EVENT,
+                payload = BinaryValue.ofObject(
+                    linkedMapOf(
+                        "pluginId" to BinaryValue.ofString(pluginId),
+                        "eventName" to BinaryValue.ofString(eventName),
+                        "payload" to (payload ?: BinaryValue.Null)
+                    )
+                )
+            )
+        )
+    }
+
     private fun cleanupTransportLocked() {
+        if (pluginSessionAttached.compareAndSet(true, false)) {
+            for (plugin in WebViewFeaturePluginRegistry.all()) {
+                plugin.onHostSessionDetached(hostPluginContext)
+            }
+        }
         readerJob?.cancel()
         readerJob = null
         activeConnection?.close()
@@ -1807,7 +1999,7 @@ class WebViewWorkerHostSession(
     }
 
     fun requestContextMenuHitTest(x: Float, y: Float): WebViewContextMenuTarget? {
-        if (disposedFlag.load()) return null
+        if (disposedFlag.load() || !isWorkerAlive) return null
         val reply = sendRequest(
             type = WebViewIpcPacketTypes.CMD_CONTEXT_MENU_HIT_TEST,
             payload = BinaryValue.ofObject(

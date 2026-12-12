@@ -1,0 +1,24 @@
+{
+  "id": "extensions.physics.box3d",
+  "modulePath": ":extensions:physics:box3d",
+  "dslAlias": "box3d",
+  "dslModulePath": ":extensions:physics:box3d:dsl",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.Box3dExtensionContributor",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu"
+  ],
+  "optionPropertyRules": [
+    {
+      "propertyName": "box3d.enableVulkan",
+      "optionKey": "box3d.enableVulkan",
+      "valueType": "boolean",
+      "defaultValue": "true"
+    },
+    {
+      "propertyName": "box3d.preferGpuProcess",
+      "optionKey": "box3d.preferGpuProcess",
+      "valueType": "boolean",
+      "defaultValue": "false"
+    }
+  ]
+}

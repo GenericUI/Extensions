@@ -2,22 +2,27 @@ package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.CodecSupportLevel
 import com.nexustools.genericui.enums.media.MediaContainer
+import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
 import com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider
 import com.nexustools.genericui.ext.media.system.SystemMediaFrameRingBuffer
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
 import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import com.sun.jna.Pointer
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.media.MediaSlaveType
@@ -38,8 +43,11 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
+import java.lang.ref.Cleaner
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -67,11 +75,59 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     },
     "vlcj-video-player"
 ), VideoPlayerNativeImpl<JComponent> {
+    private class NativeVlcResources : Runnable {
+        @Volatile var vlcjFactory: MediaPlayerFactory? = null
+        @Volatile var vlcjComponent: CallbackMediaPlayerComponent? = null
+        @Volatile var analyzerTapPlayer: MediaPlayer? = null
+        @Volatile var eventListener: MediaPlayerEventAdapter? = null
+        @Volatile var bufferFormatCallback: BufferFormatCallback? = null
+        @Volatile var renderCallback: RenderCallback? = null
+        @Volatile var analyzerAudioCallback: AudioCallbackAdapter? = null
+        @Volatile var activeCallbackMedia: KNodeReadableVlcCallbackMedia? = null
+        private val released = AtomicBoolean(false)
+
+        override fun run() {
+            if (!released.compareAndSet(false, true)) return
+            val tap = analyzerTapPlayer
+            analyzerTapPlayer = null
+            analyzerAudioCallback = null
+            try { tap?.controls()?.stop() } catch (_: Throwable) {}
+            try { tap?.release() } catch (_: Throwable) {}
+            val comp = vlcjComponent
+            val mp = try { comp?.mediaPlayer() } catch (_: Throwable) { null }
+            eventListener?.let { listener ->
+                try { mp?.events()?.removeMediaPlayerEventListener(listener) } catch (_: Throwable) {}
+            }
+            eventListener = null
+            val cbMedia = activeCallbackMedia
+            cbMedia?.signalAbort()
+            try { mp?.controls()?.stop() } catch (_: Throwable) {}
+            activeCallbackMedia = null
+            cbMedia?.closeStream()
+            vlcjComponent = null
+            try { comp?.release() } catch (_: Throwable) {}
+            bufferFormatCallback = null
+            renderCallback = null
+            val factory = vlcjFactory
+            vlcjFactory = null
+            try { factory?.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private companion object {
+        val cleaner: Cleaner = Cleaner.create()
+    }
+
+    private val selfRef = WeakReference(this)
+    private val nativeResources = NativeVlcResources()
+    private val cleanable: Cleaner.Cleanable = cleaner.register(this, nativeResources)
+    @Volatile
+    private var vlcjInitialized: Boolean = false
+
     override val nativeWidget: JPanel get() = super.nativeWidget as JPanel
 
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
     @Volatile
     private var nativePlayerDisposed: Boolean = false
     override val isDisposed: Boolean
@@ -95,9 +151,13 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     private var swingDisplayImage: BufferedImage? = null
     private var stagingIntPixels: IntArray = IntArray(0)
     private var loopEnabled: Boolean = false
+    private var preloadModeState: MediaPreloadMode = MediaPreloadMode.AUTO
+    private var adaptivePreloadBufferingEnabledState: Boolean = true
+    private var internalSubtitlesEnabledState: Boolean = true
     private var currentSourceUrl: String = ""
+    private var isSingleUseReadableStream: Boolean = false
+    private var sourceGeneration: Long = 0L
     private var attachedAnalyzer: AudioAnalyzer? = null
-    private var analyzerTapPlayer: MediaPlayer? = null
     private var analyzerLoadedUrl: String? = null
     private var headlessFallbackPlayer: MediaHeadlessBufferPlayer? = null
     private var useHeadlessFallbackForCurrentSource: Boolean = false
@@ -105,7 +165,8 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     private val swingVideoSurfaceComponent: JComponent = object : JComponent() {
         override fun paintComponent(g: Graphics) {
             super.paintComponent(g)
-            val img = swingDisplayImage ?: return
+            val self = selfRef.get() ?: return
+            val img = self.swingDisplayImage ?: return
             val g2d = g as? Graphics2D ?: return
             val w = width
             val h = height
@@ -114,7 +175,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             g2d.fillRect(0, 0, w, h)
             val iw = img.width.coerceAtLeast(1)
             val ih = img.height.coerceAtLeast(1)
-            when (resizeModeVal) {
+            when (self.resizeModeVal) {
                 VideoResizeMode.STRETCH -> g2d.drawImage(img, 0, 0, w, h, null)
                 VideoResizeMode.FILL -> {
                     val scale = maxOf(w.toFloat() / iw, h.toFloat() / ih)
@@ -136,107 +197,109 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
             val w = sourceWidth.coerceAtLeast(1)
             val h = sourceHeight.coerceAtLeast(1)
-            synchronized(frameRingLock) {
-                naturalVideoWidthCached = w
-                naturalVideoHeightCached = h
-                val latest = offscreenRgbaRing.latestPresentedSlot()
-                if (latest.width != w || latest.height != h) {
-                    offscreenRgbaRing = SystemMediaFrameRingBuffer(width = w, height = h, capacity = 3)
-                }
-                if (stagingIntPixels.size != w * h) {
-                    stagingIntPixels = IntArray(w * h)
-                }
-                val currentImg = swingDisplayImage
-                if (currentImg == null || currentImg.width != w || currentImg.height != h) {
-                    swingDisplayImage = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+            val self = selfRef.get()
+            if (self != null) {
+                synchronized(self.frameRingLock) {
+                    self.naturalVideoWidthCached = w
+                    self.naturalVideoHeightCached = h
+                    val latest = self.offscreenRgbaRing.latestPresentedSlot()
+                    if (latest.width != w || latest.height != h) {
+                        self.offscreenRgbaRing = SystemMediaFrameRingBuffer(width = w, height = h, capacity = 3)
+                    }
+                    if (self.stagingIntPixels.size != w * h) {
+                        self.stagingIntPixels = IntArray(w * h)
+                    }
+                    val currentImg = self.swingDisplayImage
+                    if (currentImg == null || currentImg.width != w || currentImg.height != h) {
+                        self.swingDisplayImage = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+                    }
                 }
             }
             return RV32BufferFormat(w, h)
         }
 
+        override fun newFormatSize(
+            bufferWidth: Int,
+            bufferHeight: Int,
+            displayWidth: Int,
+            displayHeight: Int
+        ) {}
+
         override fun allocatedBuffers(buffers: Array<out ByteBuffer>?) {}
     }
 
-    private val renderCallback = RenderCallback { mediaPlayer, nativeBuffers, bufferFormat ->
-        val buf = nativeBuffers?.firstOrNull() ?: return@RenderCallback
-        val w = bufferFormat.width.coerceAtLeast(1)
-        val h = bufferFormat.height.coerceAtLeast(1)
-        val pixelCount = w * h
-        val requiredBytes = pixelCount * 4
-        val dup = buf.duplicate()
-        dup.rewind()
-        val copyLen = minOf(requiredBytes, dup.remaining())
-        if (copyLen < 4) return@RenderCallback
-        val raw = ByteArray(copyLen)
-        dup.get(raw)
+    private val renderCallback = object : RenderCallback {
+        override fun lock(mediaPlayer: MediaPlayer?) {}
 
-        val frameIdx = presentedFrameCounter.incrementAndGet()
-        synchronized(frameRingLock) {
-            if (stagingIntPixels.size != pixelCount) {
-                stagingIntPixels = IntArray(pixelCount)
-            }
-            val latest = offscreenRgbaRing.latestPresentedSlot()
-            if (latest.width != w || latest.height != h) {
-                offscreenRgbaRing = SystemMediaFrameRingBuffer(width = w, height = h, capacity = 3)
-            }
-            val dstSlot = offscreenRgbaRing.acquireWriteSlot()
-            val dstBytes = dstSlot.bytes
-            val pxLimit = minOf(pixelCount, minOf(raw.size / 4, dstBytes.size / 4))
-            for (p in 0 until pxLimit) {
-                val base = p shl 2
-                val b = raw[base].toInt() and 0xFF
-                val g = raw[base + 1].toInt() and 0xFF
-                val r = raw[base + 2].toInt() and 0xFF
-                dstBytes[base] = r.toByte()
-                dstBytes[base + 1] = g.toByte()
-                dstBytes[base + 2] = b.toByte()
-                dstBytes[base + 3] = 0xFF.toByte()
-                stagingIntPixels[p] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            }
-            swingDisplayImage?.let { img ->
-                val dataBuffer = img.raster.dataBuffer as? DataBufferInt
-                if (dataBuffer != null && dataBuffer.data.size >= pxLimit) {
-                    System.arraycopy(stagingIntPixels, 0, dataBuffer.data, 0, pxLimit)
+        override fun display(
+            mediaPlayer: MediaPlayer?,
+            nativeBuffers: Array<out ByteBuffer>?,
+            bufferFormat: BufferFormat?,
+            displayWidth: Int,
+            displayHeight: Int
+        ) {
+            val self = selfRef.get() ?: return
+            val buf = nativeBuffers?.firstOrNull() ?: return
+            val w = (bufferFormat?.width ?: displayWidth).coerceAtLeast(1)
+            val h = (bufferFormat?.height ?: displayHeight).coerceAtLeast(1)
+            val pixelCount = w * h
+            val requiredBytes = pixelCount * 4
+            val dup = buf.duplicate()
+            dup.rewind()
+            val copyLen = minOf(requiredBytes, dup.remaining())
+            if (copyLen < 4) return
+            val raw = ByteArray(copyLen)
+            dup.get(raw)
+
+            val frameIdx = self.presentedFrameCounter.incrementAndGet()
+            synchronized(self.frameRingLock) {
+                if (self.stagingIntPixels.size != pixelCount) {
+                    self.stagingIntPixels = IntArray(pixelCount)
+                }
+                val latest = self.offscreenRgbaRing.latestPresentedSlot()
+                if (latest.width != w || latest.height != h) {
+                    self.offscreenRgbaRing = SystemMediaFrameRingBuffer(width = w, height = h, capacity = 3)
+                }
+                val dstSlot = self.offscreenRgbaRing.acquireWriteSlot()
+                val dstBytes = dstSlot.bytes
+                val pxLimit = minOf(pixelCount, minOf(raw.size / 4, dstBytes.size / 4))
+                for (p in 0 until pxLimit) {
+                    val base = p shl 2
+                    val b = raw[base].toInt() and 0xFF
+                    val g = raw[base + 1].toInt() and 0xFF
+                    val r = raw[base + 2].toInt() and 0xFF
+                    dstBytes[base] = r.toByte()
+                    dstBytes[base + 1] = g.toByte()
+                    dstBytes[base + 2] = b.toByte()
+                    dstBytes[base + 3] = 0xFF.toByte()
+                    self.stagingIntPixels[p] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                self.swingDisplayImage?.let { img ->
+                    val dataBuffer = img.raster.dataBuffer as? DataBufferInt
+                    if (dataBuffer != null && dataBuffer.data.size >= pxLimit) {
+                        System.arraycopy(self.stagingIntPixels, 0, dataBuffer.data, 0, pxLimit)
+                    }
                 }
             }
+            self.frameVersionCounter.incrementAndGet()
+            val tsMs = (self.currentSecFallback * 1000.0).coerceAtLeast(0.0)
+            self.onBeforeFramePresentListener?.invoke(frameIdx, tsMs)
+            if (!self.offscreenFrameCaptureEnabled) {
+                self.swingVideoSurfaceComponent.repaint()
+            }
         }
-        frameVersionCounter.incrementAndGet()
-        val tsMs = (currentSecFallback * 1000.0).coerceAtLeast(0.0)
-        onBeforeFramePresentListener?.invoke(frameIdx, tsMs)
-        if (!offscreenFrameCaptureEnabled) {
-            swingVideoSurfaceComponent.repaint()
-        }
+
+        override fun unlock(mediaPlayer: MediaPlayer?) {}
     }
 
-    private val initialConfig: VlcConfiguration = MediaExtension.vlcConfiguration
-    private val vlcjFactory: MediaPlayerFactory? = SwingMediaExtensionProvider.createMediaPlayerFactorySafely(
-        VlcPlatformCapabilities.mergeLibVlcArgs(
-            baseArgs = listOf(
-                "--video-title=vlcj video output",
-                "--no-snapshot-preview",
-                "--quiet",
-                "--intf=dummy"
-            ),
-            config = initialConfig,
-            includeVideoOptions = true,
-            allowWindowVoutFlag = false
-        )
-    )
-    private val vlcjComponent: CallbackMediaPlayerComponent? = vlcjFactory?.let { factory ->
-        try {
-            MediaPlayerSpecs.callbackMediaPlayerSpec()
-                .withFactory(factory)
-                .withBufferFormatCallback(bufferFormatCallback)
-                .withRenderCallback(renderCallback)
-                .withVideoSurfaceComponent(swingVideoSurfaceComponent)
-                .callbackMediaPlayer()
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    private val vlcjFactory: MediaPlayerFactory?
+        get() = nativeResources.vlcjFactory
+
+    private val vlcjComponent: CallbackMediaPlayerComponent?
+        get() = nativeResources.vlcjComponent
 
     private val vlcjPlayer: MediaPlayer?
-        get() = vlcjComponent?.mediaPlayer()
+        get() = nativeResources.vlcjComponent?.mediaPlayer()
 
     private var currentSecFallback: Double = 0.0
     private var durationSecOverride: Double? = null
@@ -258,94 +321,159 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     private var bufferedRangesChangedListener: ((List<Pair<Double, Double>>) -> Unit)? = null
     private var tracksChangedListener: (() -> Unit)? = null
 
+    private val mediaPlayerEventListener: MediaPlayerEventAdapter = object : MediaPlayerEventAdapter() {
+        override fun playing(mediaPlayer: MediaPlayer) { handleVlcjPlaying() }
+        override fun paused(mediaPlayer: MediaPlayer) { handleVlcjPaused() }
+        override fun stopped(mediaPlayer: MediaPlayer) { handleVlcjStopped() }
+        override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) { handleVlcjTimeChanged(newTime) }
+        override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) { handleVlcjLengthChanged(newLength) }
+        override fun finished(mediaPlayer: MediaPlayer) { handleVlcjFinished() }
+        override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) { handleVlcjBuffering(newCache) }
+        override fun error(mediaPlayer: MediaPlayer) { handleVlcjError() }
+    }
+
+    internal fun handleVlcjPlaying() {
+        playingFallback = true
+        if (!mediaReadyFlag) {
+            mediaReadyFlag = true
+            onMediaReadyListener?.invoke()
+        }
+        playingStateChangedListener?.invoke(true)
+    }
+
+    internal fun handleVlcjPaused() {
+        playingFallback = false
+        playingStateChangedListener?.invoke(false)
+    }
+
+    internal fun handleVlcjStopped() {
+        playingFallback = false
+        playingStateChangedListener?.invoke(false)
+    }
+
+    internal fun handleVlcjTimeChanged(newTime: Long) {
+        val sec = newTime / 1000.0
+        currentSecFallback = sec
+        timeUpdateListener?.invoke(sec)
+        updateBufferedHorizon(sec)
+    }
+
+    internal fun handleVlcjLengthChanged(newLength: Long) {
+        if (newLength > 0L && !mediaReadyFlag) {
+            mediaReadyFlag = true
+            onMediaReadyListener?.invoke()
+        }
+        if (durationSecOverride == null && newLength > 0L) {
+            durationChangedListener?.invoke(newLength / 1000.0)
+        }
+    }
+
+    internal fun handleVlcjFinished() {
+        if (loopEnabled && !isSingleUseReadableStream && currentSourceUrl.isNotBlank() && !nativePlayerDisposed) {
+            val weak = selfRef
+            val url = currentSourceUrl
+            CompletableFuture.runAsync {
+                val current = weak.get() ?: return@runAsync
+                if (!current.nativePlayerDisposed && current.loopEnabled) {
+                    current.vlcjPlayer?.controls()?.setTime(0L)
+                    current.vlcjPlayer?.media()?.play(url)
+                }
+            }
+            return
+        }
+        playingFallback = false
+        playingStateChangedListener?.invoke(false)
+        endedListener?.invoke()
+    }
+
+    internal fun handleVlcjBuffering(newCache: Float) {
+        val isBuf = newCache < 100f
+        bufferingListener?.invoke(isBuf)
+        bufferingStateChangedListener?.invoke(isBuf)
+        val dur = getDurationSeconds()
+        if (dur > 0.0) {
+            val endSec = dur * (newCache.coerceIn(0f, 100f) / 100.0)
+            bufferedRangesState = listOf(0.0 to endSec)
+            bufferedRangesChangedListener?.invoke(bufferedRangesState)
+        }
+    }
+
+    internal fun handleVlcjError() {
+        playingFallback = false
+        playingStateChangedListener?.invoke(false)
+        errorListener?.invoke("vlcj playback error")
+    }
+
+    internal fun simulateBufferAndRenderFrameForTests(width: Int, height: Int, bgraBytes: ByteArray) {
+        val fmt = bufferFormatCallback.getBufferFormat(width, height)
+        val buf = ByteBuffer.wrap(bgraBytes)
+        renderCallback.display(vlcjPlayer, arrayOf(buf), fmt, width, height)
+    }
+
+    internal fun paintVideoSurfaceForTests(g: Graphics, width: Int, height: Int) {
+        swingVideoSurfaceComponent.setSize(width, height)
+        swingVideoSurfaceComponent.paint(g)
+    }
+
+    internal fun handleAnalyzerPcmBytesForTests(bytes: ByteArray, sampleCount: Int) {
+        val analyzer = attachedAnalyzer ?: return
+        val byteCount = (sampleCount * 4).coerceIn(0, 65536).coerceAtMost(bytes.size)
+        if (byteCount > 0) {
+            val gain = if (mutedFlag) 0f else volumeVal.coerceIn(0f, 2f)
+            analyzer.pushPcmS16Le(
+                bytes = bytes,
+                byteCount = byteCount,
+                channels = 2,
+                volumeScale = gain
+            )
+        }
+    }
+
     init {
         nativeWidget.putClientProperty("antialiasing", true)
         nativeWidget.putClientProperty("keepScreenOn", true)
         SwingMediaExtensionProvider.registerVideoPlayer(this)
-        if (vlcjComponent != null) {
-            nativeWidget.add(vlcjComponent, BorderLayout.CENTER)
-            applyVlcConfiguration(initialConfig)
-            vlcjComponent.mediaPlayer().events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-                override fun playing(mediaPlayer: MediaPlayer) {
-                    playingFallback = true
-                    syncWakeLockState()
-                    if (!mediaReadyFlag) {
-                        mediaReadyFlag = true
-                        onMediaReadyListener?.invoke()
-                    }
-                    playingStateChangedListener?.invoke(true)
-                }
-
-                override fun paused(mediaPlayer: MediaPlayer) {
-                    playingFallback = false
-                    syncWakeLockState()
-                    playingStateChangedListener?.invoke(false)
-                }
-
-                override fun stopped(mediaPlayer: MediaPlayer) {
-                    playingFallback = false
-                    syncWakeLockState()
-                    playingStateChangedListener?.invoke(false)
-                }
-
-                override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) {
-                    val sec = newTime / 1000.0
-                    currentSecFallback = sec
-                    timeUpdateListener?.invoke(sec)
-                    updateBufferedHorizon(sec)
-                }
-
-                override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) {
-                    if (newLength > 0L && !mediaReadyFlag) {
-                        mediaReadyFlag = true
-                        onMediaReadyListener?.invoke()
-                    }
-                    if (durationSecOverride == null && newLength > 0L) {
-                        durationChangedListener?.invoke(newLength / 1000.0)
-                    }
-                }
-
-                override fun finished(mediaPlayer: MediaPlayer) {
-                    if (loopEnabled && currentSourceUrl.isNotBlank() && !nativePlayerDisposed) {
-                        CompletableFuture.runAsync {
-                            if (!nativePlayerDisposed && loopEnabled) {
-                                vlcjPlayer?.controls()?.setTime(0L)
-                                vlcjPlayer?.media()?.play(currentSourceUrl)
-                            }
-                        }
-                        return
-                    }
-                    playingFallback = false
-                    syncWakeLockState()
-                    playingStateChangedListener?.invoke(false)
-                    endedListener?.invoke()
-                }
-
-                override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) {
-                    val isBuf = newCache < 100f
-                    bufferingListener?.invoke(isBuf)
-                    bufferingStateChangedListener?.invoke(isBuf)
-                    val dur = getDurationSeconds()
-                    if (dur > 0.0) {
-                        val endSec = dur * (newCache.coerceIn(0f, 100f) / 100.0)
-                        bufferedRangesState = listOf(0.0 to endSec)
-                        bufferedRangesChangedListener?.invoke(bufferedRangesState)
-                    }
-                }
-
-                override fun error(mediaPlayer: MediaPlayer) {
-                    playingFallback = false
-                    syncWakeLockState()
-                    playingStateChangedListener?.invoke(false)
-                    errorListener?.invoke("vlcj playback error")
-                }
-            })
-        }
     }
 
-    private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && isPlaying()
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
+    private fun ensureVlcjInitialized() {
+        if (nativePlayerDisposed || vlcjInitialized) return
+        vlcjInitialized = true
+        val activeConfig = MediaExtension.vlcConfiguration
+        val factory = SwingMediaExtensionProvider.createMediaPlayerFactorySafely(
+            VlcPlatformCapabilities.mergeLibVlcArgs(
+                baseArgs = listOf(
+                    "--video-title=vlcj video output",
+                    "--no-snapshot-preview",
+                    "--quiet",
+                    "--intf=dummy"
+                ),
+                config = activeConfig,
+                includeVideoOptions = true,
+                allowWindowVoutFlag = false
+            )
+        )
+        nativeResources.vlcjFactory = factory
+        nativeResources.bufferFormatCallback = bufferFormatCallback
+        nativeResources.renderCallback = renderCallback
+        val comp = factory?.let { f ->
+            try {
+                MediaPlayerSpecs.callbackMediaPlayerSpec()
+                    .withFactory(f)
+                    .withBufferFormatCallback(bufferFormatCallback)
+                    .withRenderCallback(renderCallback)
+                    .withVideoSurfaceComponent(swingVideoSurfaceComponent)
+                    .callbackMediaPlayer()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        nativeResources.vlcjComponent = comp
+        if (comp != null) {
+            nativeWidget.add(comp, BorderLayout.CENTER)
+            applyVlcConfiguration(activeConfig)
+            nativeResources.eventListener = mediaPlayerEventListener
+            comp.mediaPlayer().events().addMediaPlayerEventListener(mediaPlayerEventListener)
+        }
     }
 
     internal fun applyVlcConfiguration(config: VlcConfiguration) {
@@ -375,14 +503,12 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             setLoop(loopEnabled)
             setAntialiasing(antialiasingEnabled)
             setKeepScreenOn(keepScreenOnState)
-            bindScreenWakeToken(screenWakeToken)
             enableOffscreenFrameCapture(offscreenFrameCaptureEnabled)
             attachAudioAnalyzer(attachedAnalyzer)
             setOnTimeUpdate { timeUpdateListener?.invoke(it) }
             setOnDurationChanged { durationChangedListener?.invoke(it) }
             setOnEnded {
                 playingFallback = false
-                syncWakeLockState()
                 playingStateChangedListener?.invoke(false)
                 endedListener?.invoke()
             }
@@ -390,7 +516,6 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             setOnError { errorListener?.invoke(it) }
             setOnPlayingStateChanged { playing ->
                 playingFallback = playing
-                syncWakeLockState()
                 playingStateChangedListener?.invoke(playing)
             }
             setOnBufferingStateChanged { bufferingStateChangedListener?.invoke(it) }
@@ -409,35 +534,31 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     }
 
     private fun ensureAnalyzerTapPlayer(): MediaPlayer? {
-        if (attachedAnalyzer == null || useHeadlessFallbackForCurrentSource) return null
-        analyzerTapPlayer?.let { return it }
+        if (attachedAnalyzer == null || isSingleUseReadableStream || useHeadlessFallbackForCurrentSource || nativePlayerDisposed) return null
+        nativeResources.analyzerTapPlayer?.let { return it }
         val factory = vlcjFactory ?: return null
         val mp = try { factory.mediaPlayers().newMediaPlayer() } catch (_: Throwable) { null } ?: return null
-        try {
-            mp.audio().callback("S16N", 44100, 2, object : AudioCallbackAdapter() {
-                override fun play(mediaPlayer: MediaPlayer, samples: Pointer, sampleCount: Int, pts: Long) {
-                    val analyzer = attachedAnalyzer ?: return
-                    val byteCount = (sampleCount * 4).coerceIn(0, 65536)
-                    if (byteCount > 0) {
-                        val bytes = samples.getByteArray(0L, byteCount)
-                        val gain = if (mutedFlag) 0f else volumeVal.coerceIn(0f, 2f)
-                        analyzer.pushPcmS16Le(
-                            bytes = bytes,
-                            byteCount = byteCount,
-                            channels = 2,
-                            volumeScale = gain
-                        )
-                    }
+        val callback = nativeResources.analyzerAudioCallback ?: object : AudioCallbackAdapter() {
+            override fun play(mediaPlayer: MediaPlayer, samples: Pointer, sampleCount: Int, pts: Long) {
+                val self = selfRef.get() ?: return
+                val analyzer = self.attachedAnalyzer ?: return
+                val byteCount = (sampleCount * 4).coerceIn(0, 65536)
+                if (byteCount > 0) {
+                    val bytes = samples.getByteArray(0L, byteCount)
+                    self.handleAnalyzerPcmBytesForTests(bytes, sampleCount)
                 }
-            })
+            }
+        }.also { nativeResources.analyzerAudioCallback = it }
+        try {
+            mp.audio().callback("S16N", 44100, 2, callback)
         } catch (_: Throwable) {
         }
-        analyzerTapPlayer = mp
+        nativeResources.analyzerTapPlayer = mp
         return mp
     }
 
     private fun syncAnalyzerTapMedia(url: String, seekOffsetSeconds: Double) {
-        if (attachedAnalyzer == null || url.isBlank() || useHeadlessFallbackForCurrentSource) return
+        if (attachedAnalyzer == null || isSingleUseReadableStream || url.isBlank() || useHeadlessFallbackForCurrentSource) return
         val tapPlayer = ensureAnalyzerTapPlayer() ?: return
         val options = if (seekOffsetSeconds > 0.0) {
             arrayOf(":no-video", ":start-time=$seekOffsetSeconds")
@@ -448,64 +569,196 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         analyzerLoadedUrl = url
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    private fun releasePinnedCallbackMediaAfterStop() {
+        val prev = nativeResources.activeCallbackMedia ?: return
+        prev.signalAbort()
+        try { vlcjPlayer?.controls()?.stop() } catch (_: Throwable) {}
+        nativeResources.activeCallbackMedia = null
+        prev.closeStream()
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        sourceGeneration += 1L
+        isSingleUseReadableStream = false
+        releasePinnedCallbackMediaAfterStop()
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        val effectiveOptions = resolved.options
+        val effectiveSeek = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
+        val effectiveDur = effectiveOptions.durationOverrideSeconds
+        val previousUrl = currentSourceUrl
+        playingFallback = false
         mediaReadyFlag = false
-        currentSourceUrl = url
-        naturalVideoWidthCached = 0
-        naturalVideoHeightCached = 0
+        currentSourceUrl = effectiveUrl
+        if (url.isBlank()) {
+            naturalVideoWidthCached = 0
+            naturalVideoHeightCached = 0
+            frameVersionCounter.set(0L)
+            synchronized(frameRingLock) {
+                swingDisplayImage = null
+            }
+        } else if (previousUrl.isBlank()) {
+            naturalVideoWidthCached = 0
+            naturalVideoHeightCached = 0
+        }
         nativeWidget.putClientProperty("videoUri", url)
-        currentSecFallback = seekOffsetSeconds.coerceAtLeast(0.0)
-        durationSecOverride = durationOverrideSeconds
-        useHeadlessFallbackForCurrentSource = url.isNotBlank() &&
-            (vlcjPlayer == null || url.startsWith("data:", ignoreCase = true))
+        currentSecFallback = effectiveSeek
+        durationSecOverride = effectiveDur
+        val isSyntheticOrData = effectiveUrl.isNotBlank() && (
+            effectiveUrl.startsWith("data:", ignoreCase = true) ||
+                effectiveUrl.startsWith("synth:", ignoreCase = true)
+            )
+        if (!isSyntheticOrData && effectiveUrl.isNotBlank()) {
+            ensureVlcjInitialized()
+        }
+        useHeadlessFallbackForCurrentSource = effectiveUrl.isNotBlank() && (isSyntheticOrData || vlcjPlayer == null)
 
         if (useHeadlessFallbackForCurrentSource) {
             try { vlcjPlayer?.controls()?.stop() } catch (_: Throwable) {}
-            try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
-            ensureHeadlessFallbackPlayer().setSource(url, seekOffsetSeconds, durationOverrideSeconds)
+            try { nativeResources.analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
+            ensureHeadlessFallbackPlayer().setSource(effectiveUrl, effectiveOptions)
             updateBufferedHorizon(currentSecFallback)
             return
         }
 
         headlessFallbackPlayer?.pause()
         val config = MediaExtension.vlcConfiguration
-        val options = VlcPlatformCapabilities.buildMediaOptions(
+        val vlcSeek = if (effectiveOptions.timelineOriginIsSeekOffset) 0.0 else effectiveSeek
+        val vlcOptions = VlcPlatformCapabilities.buildMediaOptions(
             config = config,
-            seekOffsetSeconds = seekOffsetSeconds,
+            seekOffsetSeconds = vlcSeek,
             includeVideoOptions = true,
             allowWindowVoutOption = false
         ).toTypedArray()
         applyVlcConfiguration(config)
-        vlcjPlayer?.media()?.prepare(url, *options)
-        if (attachedAnalyzer != null && url.isNotBlank()) {
-            syncAnalyzerTapMedia(url, seekOffsetSeconds)
+        if (effectiveUrl.isNotBlank()) {
+            vlcjPlayer?.media()?.prepare(effectiveUrl, *vlcOptions)
+            if (attachedAnalyzer != null) {
+                syncAnalyzerTapMedia(effectiveUrl, vlcSeek)
+            }
         }
-        if ((vlcjPlayer == null || durationOverrideSeconds != null) && url.isNotBlank()) {
+        if ((vlcjPlayer == null || effectiveDur != null || resolved.resolvedUrl == null) && url.isNotBlank()) {
             mediaReadyFlag = true
             onMediaReadyListener?.invoke()
         }
 
-        if (durationOverrideSeconds != null) {
-            durationChangedListener?.invoke(durationOverrideSeconds)
+        if (effectiveDur != null) {
+            durationChangedListener?.invoke(effectiveDur)
         }
         updateBufferedHorizon(currentSecFallback)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        if (resolvedUrl.startsWith("file://", ignoreCase = true)) {
+            setSource(resolvedUrl, options)
+            return
+        }
+        val gen = ++sourceGeneration
+        GenericUiThreading.runOnLogicAsync {
+            if (nativePlayerDisposed || gen != sourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (nativePlayerDisposed || gen != sourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else if (resolvedUrl.isNotBlank()) {
+                setSource(resolvedUrl, options)
+            } else {
+                errorListener?.invoke("Resource media unavailable: ${resId.canonicalRelativePath}")
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        sourceGeneration += 1L
+        isSingleUseReadableStream = true
+        playingFallback = false
+        mediaReadyFlag = false
+        releasePinnedCallbackMediaAfterStop()
+        try { nativeResources.analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
+
+        val effectiveSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val effectiveDur = options.durationOverrideSeconds
+        currentSourceUrl = ""
+        currentSecFallback = effectiveSeek
+        durationSecOverride = effectiveDur
+        naturalVideoWidthCached = 0
+        naturalVideoHeightCached = 0
+        frameVersionCounter.set(0L)
+        synchronized(frameRingLock) {
+            swingDisplayImage = null
+        }
+        nativeWidget.putClientProperty("videoUri", "genericui-stream://knode")
+
+        ensureVlcjInitialized()
+        useHeadlessFallbackForCurrentSource = (vlcjPlayer == null)
+        if (useHeadlessFallbackForCurrentSource) {
+            try { vlcjPlayer?.controls()?.stop() } catch (_: Throwable) {}
+            ensureHeadlessFallbackPlayer().setSourceReadable(readable, mimeType, contentLength, options)
+            updateBufferedHorizon(currentSecFallback)
+            return
+        }
+
+        headlessFallbackPlayer?.pause()
+        val config = MediaExtension.vlcConfiguration
+        val vlcSeek = if (options.timelineOriginIsSeekOffset) 0.0 else effectiveSeek
+        val vlcOptions = VlcPlatformCapabilities.buildMediaOptions(
+            config = config,
+            seekOffsetSeconds = vlcSeek,
+            includeVideoOptions = true,
+            allowWindowVoutOption = false
+        ).toTypedArray()
+        applyVlcConfiguration(config)
+
+        val callbackMedia = KNodeReadableVlcCallbackMedia(
+            readable = readable,
+            contentLength = contentLength
+        )
+        nativeResources.activeCallbackMedia = callbackMedia
+        val prepared = vlcjPlayer?.media()?.prepare(callbackMedia, *vlcOptions) ?: false
+        if (!prepared) {
+            releasePinnedCallbackMediaAfterStop()
+            errorListener?.invoke("vlcj failed to prepare KNodeReadable stream")
+            return
+        }
+        if (effectiveDur != null) {
+            durationChangedListener?.invoke(effectiveDur)
+        }
+        mediaReadyFlag = true
+        onMediaReadyListener?.invoke()
+        updateBufferedHorizon(currentSecFallback)
+    }
+
+    override fun updateDurationOverride(durationSeconds: Double) {
+        if (durationSeconds.isFinite() && durationSeconds > 0.0 && durationSecOverride != durationSeconds) {
+            durationSecOverride = durationSeconds
+            headlessFallbackPlayer?.updateDurationOverride(durationSeconds)
+            durationChangedListener?.invoke(durationSeconds)
+            updateBufferedHorizon(getCurrentTimeSeconds())
+        }
     }
 
     override fun play() {
         playingFallback = true
         if (useHeadlessFallbackForCurrentSource) {
             ensureHeadlessFallbackPlayer().play()
-            syncWakeLockState()
             return
         }
         vlcjPlayer?.controls()?.play()
-        if (attachedAnalyzer != null && currentSourceUrl.isNotBlank()) {
-            if (analyzerLoadedUrl != currentSourceUrl || analyzerTapPlayer == null) {
+        if (attachedAnalyzer != null && !isSingleUseReadableStream && currentSourceUrl.isNotBlank()) {
+            if (analyzerLoadedUrl != currentSourceUrl || nativeResources.analyzerTapPlayer == null) {
                 syncAnalyzerTapMedia(currentSourceUrl, currentSecFallback)
             }
-            try { analyzerTapPlayer?.controls()?.play() } catch (_: Throwable) {}
+            try { nativeResources.analyzerTapPlayer?.controls()?.play() } catch (_: Throwable) {}
         }
-        syncWakeLockState()
         playingStateChangedListener?.invoke(true)
     }
 
@@ -513,12 +766,10 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         playingFallback = false
         if (useHeadlessFallbackForCurrentSource) {
             headlessFallbackPlayer?.pause()
-            syncWakeLockState()
             return
         }
         vlcjPlayer?.controls()?.setPause(true)
-        try { analyzerTapPlayer?.controls()?.setPause(true) } catch (_: Throwable) {}
-        syncWakeLockState()
+        try { nativeResources.analyzerTapPlayer?.controls()?.setPause(true) } catch (_: Throwable) {}
         playingStateChangedListener?.invoke(false)
     }
 
@@ -527,12 +778,10 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         currentSecFallback = 0.0
         if (useHeadlessFallbackForCurrentSource) {
             headlessFallbackPlayer?.stop()
-            syncWakeLockState()
             return
         }
         vlcjPlayer?.controls()?.stop()
-        try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
-        syncWakeLockState()
+        try { nativeResources.analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
         playingStateChangedListener?.invoke(false)
         timeUpdateListener?.invoke(0.0)
     }
@@ -546,7 +795,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         currentSecFallback = clamped
         val targetMs = (clamped * 1000.0).toLong()
         vlcjPlayer?.controls()?.setTime(targetMs)
-        try { analyzerTapPlayer?.controls()?.setTime(targetMs) } catch (_: Throwable) {}
+        try { nativeResources.analyzerTapPlayer?.controls()?.setTime(targetMs) } catch (_: Throwable) {}
         timeUpdateListener?.invoke(clamped)
         updateBufferedHorizon(clamped)
     }
@@ -583,7 +832,7 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         }
         vlcjPlayer?.controls()?.setRate(speedVal)
         try {
-            analyzerTapPlayer?.controls()?.setRate(speedVal)
+            nativeResources.analyzerTapPlayer?.controls()?.setRate(speedVal)
         } catch (_: Throwable) {
         }
     }
@@ -736,17 +985,17 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         attachedAnalyzer = analyzer
         headlessFallbackPlayer?.attachAudioAnalyzer(analyzer)
         if (!useHeadlessFallbackForCurrentSource) {
-            if (analyzer != null && currentSourceUrl.isNotBlank()) {
+            if (analyzer != null && !isSingleUseReadableStream && currentSourceUrl.isNotBlank()) {
                 syncAnalyzerTapMedia(currentSourceUrl, getCurrentTimeSeconds())
                 if (isPlaying()) {
                     try {
-                        analyzerTapPlayer?.controls()?.play()
+                        nativeResources.analyzerTapPlayer?.controls()?.play()
                     } catch (_: Throwable) {
                     }
                 }
             } else if (analyzer == null) {
                 try {
-                    analyzerTapPlayer?.controls()?.stop()
+                    nativeResources.analyzerTapPlayer?.controls()?.stop()
                 } catch (_: Throwable) {
                 }
             }
@@ -764,6 +1013,12 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     override fun setOnBufferedRangesChanged(listener: ((List<Pair<Double, Double>>) -> Unit)?) { bufferedRangesChangedListener = listener }
     override fun setOnTracksChanged(listener: (() -> Unit)?) { tracksChangedListener = listener }
     override fun getBufferedRanges(): List<Pair<Double, Double>> = bufferedRangesState
+    override fun setPreloadMode(mode: MediaPreloadMode) { preloadModeState = mode }
+    override fun getPreloadMode(): MediaPreloadMode = preloadModeState
+    override fun setAdaptivePreloadBufferingEnabled(enabled: Boolean) { adaptivePreloadBufferingEnabledState = enabled }
+    override fun isAdaptivePreloadBufferingEnabled(): Boolean = adaptivePreloadBufferingEnabledState
+    override fun setInternalSubtitlesEnabled(enabled: Boolean) { internalSubtitlesEnabledState = enabled }
+    override fun isInternalSubtitlesEnabled(): Boolean = internalSubtitlesEnabledState
 
     override fun setAntialiasing(antialiasing: Boolean) {
         antialiasingEnabled = antialiasing
@@ -776,19 +1031,9 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     override fun setKeepScreenOn(keepScreenOn: Boolean) {
         keepScreenOnState = keepScreenOn
         nativeWidget.putClientProperty("keepScreenOn", keepScreenOn)
-        syncWakeLockState()
     }
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
-
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
 
     override fun setOnMediaReady(listener: (() -> Unit)?) {
         onMediaReadyListener = listener
@@ -895,14 +1140,9 @@ class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         nativePlayerDisposed = true
         SwingMediaExtensionProvider.unregisterVideoPlayer(this)
         playingFallback = false
-        MediaScreenWakeController.releaseToken(screenWakeToken)
         headlessFallbackPlayer?.dispose()
         headlessFallbackPlayer = null
-        try { analyzerTapPlayer?.controls()?.stop() } catch (_: Throwable) {}
-        try { analyzerTapPlayer?.release() } catch (_: Throwable) {}
-        analyzerTapPlayer = null
-        try { vlcjComponent?.release() } catch (_: Throwable) {}
-        try { vlcjFactory?.release() } catch (_: Throwable) {}
+        cleanable.clean()
         super.dispose()
     }
 }

@@ -1,0 +1,36 @@
+{
+  "id": "extensions.graphics.canvas2d",
+  "modulePath": ":extensions:graphics:canvas2d",
+  "dslAlias": "canvas2d",
+  "dslModulePath": ":extensions:graphics:canvas2d:dsl",
+  "alienModulePath": ":extensions:graphics:canvas2d:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "companionModules": {
+    ":extensions:ui:alien": ":extensions:graphics:canvas2d:alien",
+    ":extensions:ui:remote": ":extensions:graphics:canvas2d:remote"
+  },
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.canvas2d.desktop.DesktopCanvas2DProvider.install()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.canvas2d.swing.SwingCanvas2DProvider.install()"
+    ],
+    "mobileCommon": [
+      "com.nexustools.genericui.ext.canvas2d.mobile.MobileCanvas2DProvider.install()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.canvas2d.web.WebCanvas2DProvider.install()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableCanvas2D",
+    "specProperty": "enableCanvas2D",
+    "defaultEnabled": true,
+    "companionModulePath": ":extensions:graphics:canvas2d:alien",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

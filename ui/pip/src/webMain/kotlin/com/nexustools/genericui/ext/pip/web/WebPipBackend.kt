@@ -2,27 +2,29 @@ package com.nexustools.genericui.ext.pip.web
 
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.layout.ContainerStackingMode
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.ComponentWrapper
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
-import com.nexustools.genericui.ext.overlay.OverlayHost
-import com.nexustools.genericui.ext.overlay.OverlayStageProvider
 import com.nexustools.genericui.ext.pip.ComponentReparentSlot
 import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
 import com.nexustools.genericui.ext.pip.PipComponentClassifier
-import com.nexustools.genericui.ext.pip.PipContentType
+import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.ext.pip.PipControlOverlay
 import com.nexustools.genericui.ext.pip.PipExtension
 import com.nexustools.genericui.ext.pip.PipSessionConfig
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.web.WebDomElement
+import com.nexustools.genericui.web.WebStyleSheetManager
 import com.nexustools.genericui.window.IWindow
 import com.nexustools.genericui.window.WindowAspectRatioHelper
 import kotlin.math.roundToInt
@@ -40,10 +42,10 @@ class WebPipBackend : PipBackend {
     override val capabilities: PipCapabilities
         get() = PipCapabilities(
             isSupported = true,
-            supportedContentTypes = setOf(
-                PipContentType.VIDEO,
-                PipContentType.CANVAS,
-                PipContentType.ANY_COMPONENT
+            supportedContentKinds = setOf(
+                PipContentKind.VIDEO,
+                PipContentKind.CANVAS,
+                PipContentKind.GENERIC
             ),
             supportsCustomControlOverlay = true,
             supportsInPlaceWindowPip = true,
@@ -55,6 +57,8 @@ class WebPipBackend : PipBackend {
     private var inPipModeState: Boolean = false
     override val isInPipMode: Boolean
         get() = inPipModeState
+
+    override val reparentsTargetOutOfHostWindow: Boolean = true
 
     var preferDocumentPip: Boolean = true
     var preferNativeVideoElementFallback: Boolean = false
@@ -69,7 +73,6 @@ class WebPipBackend : PipBackend {
     private var pipRoot: FloatingWebPipRoot? = null
     private var controlOverlay: PipControlOverlay? = null
     private var activeTargetRef: AbstractComponent? = null
-    private var suppressedStageOverlayHost: OverlayHost? = null
     private var activeMode: ActiveWebPipMode = ActiveWebPipMode.NONE
     private var autoEnteredOnHidden: Boolean = false
     private var inPlaceDragActive: Boolean = false
@@ -190,14 +193,11 @@ class WebPipBackend : PipBackend {
         val mode = activeMode
         val root = pipRoot
         val overlay = controlOverlay
-        val target = activeTargetRef
-        val stageOverlay = suppressedStageOverlayHost
 
         activeMode = ActiveWebPipMode.NONE
         pipRoot = null
         controlOverlay = null
         activeTargetRef = null
-        suppressedStageOverlayHost = null
         inPipModeState = false
         autoEnteredOnHidden = false
         inPlaceDragActive = false
@@ -205,25 +205,18 @@ class WebPipBackend : PipBackend {
 
         when (mode) {
             ActiveWebPipMode.DOCUMENT_PIP -> {
-                reparentSlot.restore()
-                if (target is OverlayHost) {
-                    target.setPictureInPictureMode(false)
+                val rootDom = root?.ensureNativeImpl()?.nativeWidget as? WebDomElement
+                WebPipInteropBridge.runWithVideoPlaybackPreserved(rootDom?.nativeBrowserPeer) {
+                    reparentSlot.restore()
+                    WebPipInteropBridge.closeDocumentPipWindow()
                 }
-                if (stageOverlay != null && stageOverlay !== target) {
-                    stageOverlay.setPictureInPictureMode(false)
-                }
-                WebPipInteropBridge.closeDocumentPipWindow()
             }
             ActiveWebPipMode.IN_PLACE -> {
-                reparentSlot.restore()
-                if (target is OverlayHost) {
-                    target.setPictureInPictureMode(false)
-                }
-                if (stageOverlay != null && stageOverlay !== target) {
-                    stageOverlay.setPictureInPictureMode(false)
-                }
                 val rootDom = root?.ensureNativeImpl()?.nativeWidget as? WebDomElement
-                WebPipInteropBridge.detachInPlaceRoot(rootDom?.nativeBrowserPeer)
+                WebPipInteropBridge.runWithVideoPlaybackPreserved(rootDom?.nativeBrowserPeer) {
+                    reparentSlot.restore()
+                    WebPipInteropBridge.detachInPlaceRoot(rootDom?.nativeBrowserPeer)
+                }
             }
             ActiveWebPipMode.VIDEO_ELEMENT -> {
                 WebPipInteropBridge.exitVideoElementPip()
@@ -245,8 +238,9 @@ class WebPipBackend : PipBackend {
     ): Boolean {
         val factory = resolveHostFactory()
         val root = FloatingWebPipRoot(factory).apply {
-            id = "genericui-web-pip-root"
             addClass("pip-web-floating-root")
+            stackingMode = ContainerStackingMode.LAYERED
+            surfaceThemeOverride = ThemeMode.DARK
         }
         val contentHost = Container("genericui:pip-content", "pip-content-slot").apply {
             addClass("pip-content-slot")
@@ -264,11 +258,12 @@ class WebPipBackend : PipBackend {
                 }
             },
             actions = helper.resolveEffectiveActions(),
-            onPlayPauseRequested = { helper.resolveEffectivePlayPauseAction()?.invoke() },
+            onPrimaryActionRequested = { helper.resolveEffectivePrimaryAction()?.invoke() },
             onDoubleClickRequested = {
                 helper.resolveEffectiveDoubleClickAction()?.invoke() ?: exitPip()
             }
         ).apply {
+            customTitleBarEnabled = false
             setOverlayTitle(config.title)
         }
         attachInPlaceDragFallback(overlay, root)
@@ -277,34 +272,35 @@ class WebPipBackend : PipBackend {
         root.addLayer(overlay, LayerConstraint.fill(zIndex = 1))
         root.applyStyleSheet(PipExtension.composeEffectiveStyleSheet())
 
-        if (!reparentSlot.moveInto(target, contentHost)) {
-            overlay.dispose()
-            root.dispose()
-            return false
-        }
-        val stageOverlayHost = resolveStageOverlayHost(target)
-        suppressedStageOverlayHost = stageOverlayHost
-        stageOverlayHost?.setPictureInPictureMode(true)
+        PipExtension.ensureStyleSheetRegistered()
+        WebStyleSheetManager.mountRegisteredModuleAndThemeStyleSheets()
 
         val rootDom = root.ensureNativeImpl()?.nativeWidget as? WebDomElement
         val browserPeer = rootDom?.nativeBrowserPeer
-
-        pipRoot = root
-        controlOverlay = overlay
-        activeTargetRef = target
 
         val useDocPip = preferDocumentPip &&
             WebPipInteropBridge.isDocumentPipSupported() &&
             browserPeer != null
 
+        pipRoot = root
+        controlOverlay = overlay
+        activeTargetRef = target
+
         if (useDocPip) {
             activeMode = ActiveWebPipMode.DOCUMENT_PIP
             inPipModeState = true
+            clearInPlaceFloatingStyles(root)
             val initiated = WebPipInteropBridge.openDocumentPipWindow(
                 widthPx = pipSize.width,
                 heightPx = pipSize.height,
                 title = config.title.ifBlank { DEFAULT_PIP_TITLE },
                 rootPeer = browserPeer,
+                onBeforeAttach = {
+                    if (pipRoot === root && inPipModeState && activeMode == ActiveWebPipMode.DOCUMENT_PIP && !reparentSlot.isMoved) {
+                        reparentSlot.moveInto(target, contentHost)
+                        root.ensureNativeImpl()
+                    }
+                },
                 onEntered = {
                     if (pipRoot === root && activeMode == ActiveWebPipMode.DOCUMENT_PIP) {
                         clearInPlaceFloatingStyles(root)
@@ -320,6 +316,10 @@ class WebPipBackend : PipBackend {
                     if (pipRoot === root && inPipModeState) {
                         // Document PiP was blocked (e.g. non-user-gesture tab switch): degrade to fixed overlay.
                         activeMode = ActiveWebPipMode.IN_PLACE
+                        if (!reparentSlot.isMoved && !reparentSlot.moveInto(target, contentHost)) {
+                            exitPip()
+                            return@openDocumentPipWindow
+                        }
                         applyInPlaceFloatingStyles(root, pipSize, config.screenMarginPx)
                         WebPipInteropBridge.attachInPlaceRoot(browserPeer)
                     }
@@ -327,10 +327,28 @@ class WebPipBackend : PipBackend {
             )
             if (!initiated) {
                 activeMode = ActiveWebPipMode.IN_PLACE
+                if (!reparentSlot.isMoved && !reparentSlot.moveInto(target, contentHost)) {
+                    pipRoot = null
+                    controlOverlay = null
+                    activeTargetRef = null
+                    activeMode = ActiveWebPipMode.NONE
+                    inPipModeState = false
+                    overlay.dispose()
+                    root.dispose()
+                    return false
+                }
                 applyInPlaceFloatingStyles(root, pipSize, config.screenMarginPx)
                 WebPipInteropBridge.attachInPlaceRoot(browserPeer)
             }
         } else {
+            if (!reparentSlot.moveInto(target, contentHost)) {
+                pipRoot = null
+                controlOverlay = null
+                activeTargetRef = null
+                overlay.dispose()
+                root.dispose()
+                return false
+            }
             activeMode = ActiveWebPipMode.IN_PLACE
             inPipModeState = true
             applyInPlaceFloatingStyles(root, pipSize, config.screenMarginPx)
@@ -357,6 +375,7 @@ class WebPipBackend : PipBackend {
         root.style.width = CssLength.px(size.width)
         root.style.height = CssLength.px(size.height)
         val dom = root.ensureNativeImpl()?.nativeWidget as? WebDomElement ?: return
+        dom.style["display"] = "block"
         dom.style["position"] = "fixed"
         dom.style["right"] = "${inPlaceRightPx}px"
         dom.style["bottom"] = "${inPlaceBottomPx}px"
@@ -377,6 +396,7 @@ class WebPipBackend : PipBackend {
         root.style.width = null
         root.style.height = null
         val dom = root.ensureNativeImpl()?.nativeWidget as? WebDomElement ?: return
+        dom.style["display"] = "block"
         dom.style["position"] = "relative"
         dom.style.remove("right")
         dom.style.remove("bottom")
@@ -431,13 +451,16 @@ class WebPipBackend : PipBackend {
         }
     }
 
-    private fun resolveStageOverlayHost(target: AbstractComponent?): OverlayHost? =
-        (target as? OverlayHost) ?: (hostFragment as? OverlayStageProvider)?.stageOverlayHost
-
     private fun resolveBrowserVideoPeer(component: AbstractComponent): Any? {
-        val target = (component as? OverlayHost)?.targetComponent ?: component
-        val impl = if (target.resolveActiveFactory() != null || GenericUI.activeFactory != null) {
-            target.ensureNativeImpl()
+        var target: AbstractComponent? = component
+        val visited = mutableListOf<AbstractComponent>()
+        while (target is ComponentWrapper && visited.none { it === target }) {
+            visited.add(target)
+            target = target.wrappedComponent
+        }
+        val resolved = target ?: return null
+        val impl = if (resolved.resolveActiveFactory() != null || GenericUI.activeFactory != null) {
+            resolved.ensureNativeImpl()
         } else {
             null
         }
@@ -454,7 +477,7 @@ class WebPipBackend : PipBackend {
                 if (!inPipModeState &&
                     config.autoEnterOnMinimize &&
                     helper.isEffectivelyEnabled() &&
-                    helper.isEffectivelyPlaying()
+                    helper.shouldAutoEnter()
                 ) {
                     autoEnteredOnHidden = true
                     if (!helper.enterPip()) {
@@ -478,7 +501,7 @@ class WebPipBackend : PipBackend {
             if (!inPipModeState &&
                 (config.autoEnterOnTabSwitch || config.autoEnterOnBackground) &&
                 helper.isEffectivelyEnabled() &&
-                helper.isEffectivelyPlaying()
+                helper.shouldAutoEnter()
             ) {
                 autoEnteredOnHidden = true
                 if (!helper.enterPip()) {

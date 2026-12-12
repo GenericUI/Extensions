@@ -718,8 +718,10 @@ class LwjglVulkanComputeContext(
 
     override fun dispatchCompute(groupCountX: Int, groupCountY: Int, groupCountZ: Int) {
         if (groupCountX <= 0 || groupCountY <= 0 || groupCountZ <= 0) return
+        val rec = boundPipelineId?.let { computePipelines[it] }
+            ?: throw IllegalStateException("bindComputePipeline must be called before dispatchCompute")
         ensureRecording()
-        bindActiveDescriptorSets()
+        bindActiveDescriptorSets(rec)
         VK10.vkCmdDispatch(commandBuffer, groupCountX, groupCountY, groupCountZ)
         hasPendingCommands = true
     }
@@ -727,8 +729,10 @@ class LwjglVulkanComputeContext(
     override fun dispatchComputeIndirect(indirectBuffer: VKBuffer, offsetBytes: Long) {
         val alloc = buffers[indirectBuffer.id]
             ?: throw IllegalArgumentException("Unknown indirect buffer id=${indirectBuffer.id}")
+        val rec = boundPipelineId?.let { computePipelines[it] }
+            ?: throw IllegalStateException("bindComputePipeline must be called before dispatchComputeIndirect")
         ensureRecording()
-        bindActiveDescriptorSets()
+        bindActiveDescriptorSets(rec)
         VK10.vkCmdDispatchIndirect(commandBuffer, alloc.vkBuffer, offsetBytes)
         hasPendingCommands = true
     }
@@ -936,11 +940,13 @@ class LwjglVulkanComputeContext(
         recording = true
     }
 
-    private fun bindActiveDescriptorSets() {
-        val rec = boundPipelineId?.let { computePipelines[it] } ?: return
+    private fun bindActiveDescriptorSets(rec: ComputePipelineRecord) {
         if (boundGroups.isEmpty()) return
         for ((groupIdx, pair) in boundGroups) {
             val (group, dynOffsets) = pair
+            if (!bindGroups.containsKey(group.id)) {
+                throw IllegalArgumentException("Unknown bind group id=${group.id}")
+            }
             val dsHandle = getOrCreateDescriptorSet(rec, group)
             MemoryStack.stackPush().use { stack ->
                 val pSets = stack.longs(dsHandle)

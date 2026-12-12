@@ -1,10 +1,10 @@
 package com.nexustools.genericui.ext.canvas2d.desktop
 
 import com.nexustools.genericui.desktop.canvas.DesktopCanvas2DNativeImpl
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.ext.canvas2d.Canvas2DExtension
 import com.nexustools.genericui.ext.imageprocessing.context2d.SystemGpuImageBuffer
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 
 /**
  * Registers `:desktop`'s [DesktopCanvas2DNativeImpl] and [SystemGpuImageBuffer] into [Canvas2DExtension].
@@ -34,7 +34,7 @@ object DesktopCanvas2DProvider {
                     preferVulkan = enableVulkan
                 )
             } else {
-                val widget = DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget?.invoke("canvas-2d")
+                val widget = SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle?.invoke("canvas-2d")?.handle as? DesktopNativeWidget
                     ?: DesktopNativeWidget(nativeApiName, "canvas-2d")
                 DesktopCanvas2DNativeImpl(
                     nativeWidget = widget,

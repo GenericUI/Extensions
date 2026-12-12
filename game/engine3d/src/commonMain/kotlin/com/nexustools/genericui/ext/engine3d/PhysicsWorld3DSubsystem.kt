@@ -1,6 +1,5 @@
 package com.nexustools.genericui.ext.engine3d
 
-import com.nexustools.genericui.ext.box3d.Box3DDebugRenderer
 import com.nexustools.genericui.ext.box3d.Vec3
 import com.nexustools.genericui.ext.box3d.World3D
 import com.nexustools.genericui.ext.engine.scene.GameScene
@@ -10,7 +9,7 @@ import com.nexustools.genericui.ext.threejs.scenes.Scene
 /**
  * [WorldSubsystem] bridging `:extensions:physics:box3d` ([World3D]) into a 3D [GameScene],
  * stepping rigid bodies and character controllers on the fixed simulation step and updating an
- * optional [Box3DDebugRenderer].
+ * optional [ThreeJsPhysicsDebugRenderer].
  */
 class PhysicsWorld3DSubsystem(
     gravity: Vec3 = Vec3(0f, -9.81f, 0f),
@@ -18,7 +17,7 @@ class PhysicsWorld3DSubsystem(
 ) : WorldSubsystem {
     val world: World3D = World3D(gravity = gravity)
 
-    var debugRenderer: Box3DDebugRenderer? = threeScene?.let { Box3DDebugRenderer(world, it) }
+    var debugRenderer: ThreeJsPhysicsDebugRenderer? = threeScene?.let { ThreeJsPhysicsDebugRenderer(world, it) }
         private set
 
     var debugDrawEnabled: Boolean = false
@@ -29,13 +28,13 @@ class PhysicsWorld3DSubsystem(
 
     private var attachedScene: GameScene? = null
 
-    fun attachDebugScene(scene: Scene): Box3DDebugRenderer {
+    fun attachDebugScene(scene: Scene): ThreeJsPhysicsDebugRenderer {
         val existing = debugRenderer
         if (existing != null && existing.scene === scene) {
             existing.debugGroup.visible = debugDrawEnabled
             return existing
         }
-        val created = Box3DDebugRenderer(world, scene)
+        val created = ThreeJsPhysicsDebugRenderer(world, scene)
         created.debugGroup.visible = debugDrawEnabled
         debugRenderer = created
         return created

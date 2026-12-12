@@ -1,19 +1,23 @@
 package com.nexustools.genericui.ext.webview.desktop
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.core.DesktopInteractiveSurfaceSpec
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
+import com.nexustools.genericui.ext.webview.WebViewCapability
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
+import com.nexustools.genericui.ext.webview.WebViewRuntimeDiagnostics
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerHostSession
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.roundToInt
+import kotlin.reflect.KClass
 
 /**
  * Native desktop (`:windows`, `:macos`, `:gtk`, `:kde`) [WebViewNativeImpl] backed by an isolated
@@ -24,7 +28,7 @@ import kotlin.math.roundToInt
 class DesktopAlienNjsWebViewImpl(
     val config: WebViewConfig = WebViewConfig()
 ) : DesktopBaseNativeImpl<DesktopNativeWidget>(
-    nativeWidget = DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget?.invoke("AlienNjsWebView")
+    nativeWidget = SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle?.invoke("AlienNjsWebView")?.handle as? DesktopNativeWidget
         ?: DesktopNativeWidget("Desktop", "AlienNjsWebView"),
     componentClassPrefix = "webview"
 ), WebViewNativeImpl<DesktopNativeWidget> {
@@ -85,7 +89,7 @@ class DesktopAlienNjsWebViewImpl(
         }
         super.setOnKeyDown { ev ->
             workerSession.dispatchKeyEventSmart(
-                kind = "down",
+                kind = "keydown",
                 key = ev.key,
                 code = ev.code,
                 keyCode = ev.keyCode,
@@ -98,7 +102,7 @@ class DesktopAlienNjsWebViewImpl(
         }
         super.setOnKeyUp { ev ->
             workerSession.dispatchKeyEventSmart(
-                kind = "up",
+                kind = "keyup",
                 key = ev.key,
                 code = ev.code,
                 keyCode = ev.keyCode,
@@ -245,28 +249,39 @@ class DesktopAlienNjsWebViewImpl(
     override fun captureViewportRgba(): ByteArray =
         workerSession.framebuffer.copyRgbaSnapshot()
 
+    private val runtimeDiagnosticsCapability = object : WebViewRuntimeDiagnostics {
+        override fun getWorkerProcessId(): Long? = workerSession.currentWorkerPid
+    }
+
+    private val devToolsSessionCapability = object : WebViewDevToolsSession {
+        override suspend fun sendCommand(method: String, paramsJson: String): String =
+            workerSession.sendDevToolsCommand(method, paramsJson)
+
+        override fun setAttached(attached: Boolean) {
+            workerSession.setDevToolsAttached(attached)
+        }
+
+        override fun addEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            workerSession.addDevToolsEventListener(listener)
+        }
+
+        override fun removeEventListener(listener: (method: String, paramsJson: String) -> Unit) {
+            workerSession.removeDevToolsEventListener(listener)
+        }
+    }
+
     override fun captureViewportSize(): Pair<Int, Int> =
         workerSession.framebuffer.copySize()
-
-    override fun getWorkerProcessId(): Long? = workerSession.currentWorkerPid
 
     override fun setViewportRedrawListener(listener: (() -> Unit)?) {
         viewportRedrawListener = listener
     }
 
-    override suspend fun sendDevToolsCommand(method: String, paramsJson: String): String =
-        workerSession.sendDevToolsCommand(method, paramsJson)
-
-    override fun setDevToolsAttached(attached: Boolean) {
-        workerSession.setDevToolsAttached(attached)
-    }
-
-    override fun addDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        workerSession.addDevToolsEventListener(listener)
-    }
-
-    override fun removeDevToolsEventListener(listener: (method: String, paramsJson: String) -> Unit) {
-        workerSession.removeDevToolsEventListener(listener)
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : WebViewCapability> getCapability(capabilityClass: KClass<T>): T? = when (capabilityClass) {
+        WebViewRuntimeDiagnostics::class -> runtimeDiagnosticsCapability as T
+        WebViewDevToolsSession::class -> devToolsSessionCapability as T
+        else -> null
     }
 
     override fun setOnInspectNodeRequested(listener: ((nodeId: Int, x: Float, y: Float) -> Unit)?) {
@@ -279,6 +294,14 @@ class DesktopAlienNjsWebViewImpl(
 
     override fun requestContextMenuHitTest(x: Float, y: Float): com.nexustools.genericui.ext.webview.WebViewContextMenuTarget? =
         workerSession.requestContextMenuHitTest(x, y)
+
+    override fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {
+        workerSession.setColorSchemeSmart(resolvedTheme == com.nexustools.genericui.enums.ui.ThemeMode.DARK)
+    }
+
+    override suspend fun clearHttpCache() {
+        workerSession.clearHttpCache()
+    }
 
     override fun dispose() {
         workerSession.disposeSmart()

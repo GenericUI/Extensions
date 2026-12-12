@@ -5,9 +5,11 @@ import com.nexustools.genericui.enums.css.*
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferCompositeOperation
 import com.nexustools.genericui.geometry.EdgeInsets
+import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.*
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
+import kotlin.math.roundToInt
 
 /**
  * Resolved visual style snapshot for an [AlienWidgetNode] on a given frame after combining:
@@ -20,6 +22,8 @@ import com.nexustools.genericui.style.gradient.Gradient.Gradient
 data class AlienResolvedVisualStyle(
     val backgroundColor: RgbaColor = RgbaColor.TRANSPARENT,
     val backgroundGradient: Gradient? = null,
+    val extraBackgroundGradients: List<Gradient> = emptyList(),
+    val maskImageBuffer: ImageBuffer? = null,
     val backgroundImage: CssBackgroundImage? = null,
     var backgroundImageUrl: String? = null,
     var backgroundRepeat: String = "repeat",
@@ -41,6 +45,7 @@ data class AlienResolvedVisualStyle(
     val fontWeight: Int = 400,
     val italic: Boolean = false,
     val lineHeightPx: Float? = null,
+    val lineHeightMultiplier: Float? = null,
     val letterSpacingPx: Float = 0f,
     val textAlign: String = "left",
     val textDecoration: CssTextDecoration = CssTextDecoration.NONE,
@@ -62,6 +67,14 @@ data class AlienResolvedVisualStyle(
     val marginRightAuto: Boolean = false,
     val marginTopAuto: Boolean = false,
     val marginBottomAuto: Boolean = false,
+    val paddingTopPercent: Float? = null,
+    val paddingRightPercent: Float? = null,
+    val paddingBottomPercent: Float? = null,
+    val paddingLeftPercent: Float? = null,
+    val marginTopPercent: Float? = null,
+    val marginRightPercent: Float? = null,
+    val marginBottomPercent: Float? = null,
+    val marginLeftPercent: Float? = null,
     val wordSpacingPx: Float = 0f,
     val lineClamp: Int? = null,
     val mixBlendMode: ImageBufferCompositeOperation = ImageBufferCompositeOperation.SOURCE_OVER,
@@ -154,4 +167,38 @@ data class AlienResolvedVisualStyle(
     val afterStyle: AlienResolvedVisualStyle? = null,
     val viewportWidthPx: Float = 1280f,
     val viewportHeightPx: Float = 800f
-)
+) {
+    fun hasPercentagePadding(): Boolean =
+        paddingTopPercent != null ||
+            paddingRightPercent != null ||
+            paddingBottomPercent != null ||
+            paddingLeftPercent != null
+
+    fun hasPercentageMargin(): Boolean =
+        marginTopPercent != null ||
+            marginRightPercent != null ||
+            marginBottomPercent != null ||
+            marginLeftPercent != null
+
+    fun resolvePadding(containingBlockWidth: Int): EdgeInsets {
+        if (!hasPercentagePadding()) return padding
+        val cb = containingBlockWidth.coerceAtLeast(0)
+        return EdgeInsets(
+            top = paddingTopPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.top,
+            right = paddingRightPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.right,
+            bottom = paddingBottomPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.bottom,
+            left = paddingLeftPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.left
+        )
+    }
+
+    fun resolveMargin(containingBlockWidth: Int): EdgeInsets {
+        if (!hasPercentageMargin()) return margin
+        val cb = containingBlockWidth.coerceAtLeast(0)
+        return EdgeInsets(
+            top = marginTopPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.top,
+            right = marginRightPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.right,
+            bottom = marginBottomPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.bottom,
+            left = marginLeftPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.left
+        )
+    }
+}

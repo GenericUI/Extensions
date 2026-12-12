@@ -1,0 +1,17 @@
+{
+  "id": "extensions.graphics.svg.webview",
+  "modulePath": ":extensions:graphics:svg:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:graphics:svg",
+    ":extensions:graphics:svg:alien"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.svg.webview.SvgWebViewExtension.register()"
+    ]
+  }
+}

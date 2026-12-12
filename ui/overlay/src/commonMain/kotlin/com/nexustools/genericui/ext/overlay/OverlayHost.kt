@@ -12,17 +12,15 @@ import com.nexustools.genericui.core.FramePresentTarget
 interface OverlayHost {
     val targetComponent: AbstractComponent
     var overlay: AbstractOverlay?
-    var activeOverlay: AbstractOverlay?
-        get() = overlay
-        set(value) {
-            overlay = value
-        }
     val overlayRoot: LayeredContainer
     val persistentOverlayRoot: LayeredContainer?
         get() = null
+    var fullscreenTarget: AbstractComponent?
+        get() = null
+        set(_) {}
     var state: OverlayState
     var actions: OverlayActions
-    var isInPictureInPictureMode: Boolean
+    var forcedVisibility: Boolean?
 
     var themeColorHex: String?
         get() = OverlayExtension.defaultThemeColorHex
@@ -57,7 +55,6 @@ interface OverlayHost {
     fun bindToFramePresentTarget(target: FramePresentTarget) {}
 
     fun updateState(transform: (OverlayState) -> OverlayState)
-    fun setPictureInPictureMode(enabled: Boolean)
 
     fun updateActions(transform: (OverlayActions) -> OverlayActions) {
         actions = transform(actions)

@@ -10,70 +10,99 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * sandboxed targets without OS shared memory.
  */
 @OptIn(ExperimentalAtomicApi::class)
-class InMemoryGpuSharedMemoryBacking(
+class InMemoryGpuSharedMemoryBacking private constructor(
     override val name: String,
     override val totalBytes: Int,
-    override val sharedHandleMode: GpuSharedHandleMode = GpuSharedHandleMode.IN_MEMORY,
-    override val osHandleToken: String = "in-memory:$name"
+    override val sharedHandleMode: GpuSharedHandleMode,
+    override val osHandleToken: String,
+    private val state: SharedBufferState
 ) : GpuSharedMemoryBacking {
 
-    private val lock = KNodePlatformLock()
-    private val data = ByteArray(totalBytes.coerceAtLeast(64))
+    constructor(
+        name: String,
+        totalBytes: Int,
+        sharedHandleMode: GpuSharedHandleMode = GpuSharedHandleMode.IN_MEMORY,
+        osHandleToken: String = "in-memory:$name"
+    ) : this(
+        name = name,
+        totalBytes = totalBytes,
+        sharedHandleMode = sharedHandleMode,
+        osHandleToken = osHandleToken,
+        state = SharedBufferState(ByteArray(totalBytes.coerceAtLeast(64)))
+    )
+
+    private class SharedBufferState(
+        val data: ByteArray
+    ) {
+        val lock = KNodePlatformLock()
+        val fence = AtomicLong(0L)
+        val unlinked = AtomicBoolean(false)
+    }
+
     private val closedFlag = AtomicBoolean(false)
-    private val fence = AtomicLong(0L)
 
     override val isClosed: Boolean
         get() = closedFlag.load()
 
-    override fun readInt32Volatile(byteOffset: Int): Int = lock.withLock {
+    override fun readInt32Volatile(byteOffset: Int): Int = state.lock.withLock {
         check(!isClosed) { "Shared memory '$name' is closed." }
-        GpuCommandEncoder.readIntLE(data, byteOffset)
+        GpuCommandEncoder.readIntLE(state.data, byteOffset)
     }
 
     override fun writeInt32Volatile(byteOffset: Int, value: Int) {
-        lock.withLock {
+        state.lock.withLock {
             check(!isClosed) { "Shared memory '$name' is closed." }
-            GpuCommandEncoder.writeIntLE(data, byteOffset, value)
+            GpuCommandEncoder.writeIntLE(state.data, byteOffset, value)
         }
     }
 
-    override fun readInt64Volatile(byteOffset: Int): Long = lock.withLock {
+    override fun readInt64Volatile(byteOffset: Int): Long = state.lock.withLock {
         check(!isClosed) { "Shared memory '$name' is closed." }
-        GpuCommandEncoder.readLongLE(data, byteOffset)
+        GpuCommandEncoder.readLongLE(state.data, byteOffset)
     }
 
     override fun writeInt64Volatile(byteOffset: Int, value: Long) {
-        lock.withLock {
+        state.lock.withLock {
             check(!isClosed) { "Shared memory '$name' is closed." }
-            GpuCommandEncoder.writeLongLE(data, byteOffset, value)
+            GpuCommandEncoder.writeLongLE(state.data, byteOffset, value)
         }
     }
 
     override fun memoryBarrier() {
-        fence.fetchAndAdd(1L)
+        state.fence.fetchAndAdd(1L)
     }
 
     override fun readBytes(offset: Int, dst: ByteArray, dstOffset: Int, length: Int) {
         if (length <= 0) return
-        lock.withLock {
+        state.lock.withLock {
             check(!isClosed) { "Shared memory '$name' is closed." }
-            data.copyInto(dst, dstOffset, offset, offset + length)
+            state.data.copyInto(dst, dstOffset, offset, offset + length)
         }
     }
 
     override fun writeBytes(offset: Int, src: ByteArray, srcOffset: Int, length: Int) {
         if (length <= 0) return
-        lock.withLock {
+        state.lock.withLock {
             check(!isClosed) { "Shared memory '$name' is closed." }
-            src.copyInto(data, offset, srcOffset, srcOffset + length)
+            src.copyInto(state.data, offset, srcOffset, srcOffset + length)
         }
     }
 
     override fun close(unlinkOnClose: Boolean) {
         if (closedFlag.compareAndSet(false, true) && unlinkOnClose) {
+            state.unlinked.store(true)
             unregister(name)
         }
     }
+
+    private fun openView(): InMemoryGpuSharedMemoryBacking =
+        InMemoryGpuSharedMemoryBacking(
+            name = name,
+            totalBytes = totalBytes,
+            sharedHandleMode = sharedHandleMode,
+            osHandleToken = osHandleToken,
+            state = state
+        )
 
     companion object {
         private val registryLock = KNodePlatformLock()
@@ -94,7 +123,9 @@ class InMemoryGpuSharedMemoryBacking(
         }
 
         fun openExisting(name: String): InMemoryGpuSharedMemoryBacking? = registryLock.withLock {
-            registry[name]?.takeIf { !it.isClosed }
+            val primary = registry[name] ?: return@withLock null
+            if (primary.isClosed || primary.state.unlinked.load()) return@withLock null
+            primary.openView()
         }
 
         fun unregister(name: String) {

@@ -1,24 +1,16 @@
 package com.nexustools.genericui.ext.gamepad.ui
 
-import com.nexustools.genericui.component.action.Button
 import com.nexustools.genericui.component.action.DropdownButton
 import com.nexustools.genericui.component.dialog.DialogWindow
-import com.nexustools.genericui.component.form.CheckBox
-import com.nexustools.genericui.component.form.RadioButton
-import com.nexustools.genericui.component.form.RadioGroup
 import com.nexustools.genericui.component.form.Select
-import com.nexustools.genericui.component.form.Slider
-import com.nexustools.genericui.component.form.TextField
 import com.nexustools.genericui.component.layout.ScrollView
-import com.nexustools.genericui.component.shell.MenuItem
 import com.nexustools.genericui.component.shell.Window
-import com.nexustools.genericui.component.tabs.Tab
 import com.nexustools.genericui.component.tabs.TabContainer
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.event.InputFocusManager
-import com.nexustools.genericui.ext.gamepad.GamepadAxis2D
-import com.nexustools.genericui.ext.gamepad.GamepadFrameSnapshot
+import com.nexustools.knode.gamepad.GamepadAxis2D
+import com.nexustools.knode.gamepad.GamepadFrameSnapshot
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -31,9 +23,13 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
     var onUnhandledCancel: (() -> Unit)? = null
 ) : GamepadUiNavigationStrategy {
     private val trackedScrollOffsets = mutableMapOf<ScrollView, FloatArray>()
+    private val trackedDropdownIndices = mutableMapOf<DropdownButton, Int>()
 
     fun trackedScrollOffset(scrollView: ScrollView): GamepadAxis2D {
-        val arr = trackedScrollOffsets[scrollView] ?: return GamepadAxis2D.ZERO
+        val arr = trackedScrollOffsets[scrollView] ?: return GamepadAxis2D(
+            scrollView.scrollX.toFloat(),
+            scrollView.scrollY.toFloat()
+        )
         return GamepadAxis2D(arr[0], arr[1])
     }
 
@@ -49,17 +45,9 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
 
     protected open fun isFocusableCandidate(component: AbstractComponent): Boolean {
         if (!component.isVisible || !component.isEnabled || component.isDisposed) return false
-        val optAttr = component.getAttribute("data-gamepad-focusable")
-        if (optAttr == "false") return false
-        if (optAttr == "true") return true
-        if (component is Button) return true
-        if (component is CheckBox) return true
-        if (component is TextField) return true
-        if (component is Select || component is DropdownButton) return true
-        if (component is Slider) return true
-        if (component is Tab || component is MenuItem) return true
-        if (component.onClick != null) return true
-        return false
+        component.focusableOverride?.let { return it }
+        if (component.supportsFocus) return component.isFocusable
+        return component.onClick != null
     }
 
     override fun discoverFocusableComponents(root: AbstractContainer): List<AbstractComponent> {
@@ -74,13 +62,10 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
         out: MutableList<AbstractComponent>
     ) {
         if (!node.isVisible || !node.isEnabled || node.isDisposed) return
-        val focusable = isFocusableCandidate(node)
-        if (focusable) {
+        if (isFocusableCandidate(node)) {
             out.add(node)
         }
-        if (node is DropdownButton || node is Tab || node is Select || node is Slider ||
-            node is CheckBox || node is TextField || node is Button
-        ) {
+        if (node.isFocusLeaf) {
             return
         }
         if (node is AbstractContainer) {
@@ -214,23 +199,7 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
         frame: GamepadFrameSnapshot
     ): Boolean {
         if (!focused.isEnabled || !focused.isVisible) return false
-        when (focused) {
-            is RadioButton -> {
-                val group = findAncestorOfType<RadioGroup>(focused)
-                if (group != null) {
-                    group.selectedValue = focused.optionValue
-                } else {
-                    focused.isChecked = true
-                    focused.onCheckedChanged?.invoke(true)
-                }
-                return true
-            }
-            is CheckBox -> {
-                val updated = !focused.isChecked
-                focused.isChecked = updated
-                focused.onCheckedChanged?.invoke(updated)
-                return true
-            }
+        return when (focused) {
             is Select -> {
                 val selectable = focused.options.filter { !it.disabled }
                 if (selectable.isEmpty()) return false
@@ -238,36 +207,29 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
                 val next = selectable[(curIdx + 1) % selectable.size]
                 focused.selectedValue = next.value
                 focused.onSelectionChanged?.invoke(next.value)
-                return true
+                true
             }
             is DropdownButton -> {
                 val entries = focused.items
                 if (entries.isNotEmpty()) {
-                    val prevIdx = focused.getAttribute("data-gamepad-dropdown-index")?.toIntOrNull() ?: -1
+                    val prevIdx = trackedDropdownIndices[focused] ?: -1
                     val nextIdx = (prevIdx + 1) % entries.size
                     val nextItem = entries[nextIdx]
-                    focused.setAttribute("data-gamepad-dropdown-index", nextIdx.toString())
+                    trackedDropdownIndices[focused] = nextIdx
                     focused.onItemSelected?.invoke(nextItem.first)
                 }
-                if (focused.onClick != null) {
-                    focused.triggerClick()
-                }
-                return entries.isNotEmpty() || focused.onClick != null
-            }
-            is Tab -> {
-                val tabContainer = findAncestorOfType<TabContainer>(focused)
-                if (tabContainer != null && focused.isSelectable) {
-                    val idx = tabContainer.entries.indexOfFirst { it.tab === focused }
-                    if (idx >= 0) {
-                        tabContainer.selectedIndex = idx
-                    }
-                }
-                focused.triggerClick()
-                return true
+                val defaultHandled = focused.performDefaultAction()
+                entries.isNotEmpty() || defaultHandled
             }
             else -> {
-                focused.triggerClick()
-                return focused.onClick != null
+                if (focused.performDefaultAction()) {
+                    true
+                } else if (focused.onClick != null) {
+                    focused.triggerClick()
+                    true
+                } else {
+                    false
+                }
             }
         }
     }
@@ -335,13 +297,13 @@ open class DefaultSpatialGamepadUiNavigationStrategy(
             ?: return false
 
         val dt = deltaSeconds.coerceIn(0f, 0.25f)
-        val offset = trackedScrollOffsets.getOrPut(scrollView) { floatArrayOf(0f, 0f) }
+        val offset = trackedScrollOffsets.getOrPut(scrollView) {
+            floatArrayOf(scrollView.scrollX.toFloat(), scrollView.scrollY.toFloat())
+        }
         offset[0] = (offset[0] + rx * scrollSpeedPxPerSecond * dt).coerceAtLeast(0f)
         offset[1] = (offset[1] - ry * scrollSpeedPxPerSecond * dt).coerceAtLeast(0f)
         val sx = offset[0].roundToInt()
         val sy = offset[1].roundToInt()
-        scrollView.setAttribute("data-gamepad-scroll-x", sx.toString())
-        scrollView.setAttribute("data-gamepad-scroll-y", sy.toString())
         scrollView.scrollTo(sx, sy)
         return true
     }

@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.engine.scene
 
 import com.nexustools.genericui.ext.engine.animation.AnimationScheduler
 import com.nexustools.genericui.ext.engine.animation.VBlankAnimationDriver
-import com.nexustools.genericui.ext.gamepad.GamepadManager
+import com.nexustools.knode.gamepad.GamepadManager
 import kotlin.concurrent.Volatile
 
 /**

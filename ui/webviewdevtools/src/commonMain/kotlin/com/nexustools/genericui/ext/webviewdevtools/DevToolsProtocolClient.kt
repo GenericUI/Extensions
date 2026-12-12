@@ -1,19 +1,20 @@
 package com.nexustools.genericui.ext.webviewdevtools
 
 import com.nexustools.genericui.ext.webview.WebView
+import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
 
 /**
- * Typed async CDP JSON-RPC client layered over [WebView.sendDevToolsCommand] and
- * [WebView.addDevToolsEventListener].
+ * Typed async CDP JSON-RPC client layered over [WebViewDevToolsSession].
  */
 class DevToolsProtocolClient(
     val webView: WebView
 ) {
     suspend fun call(method: String, params: BinaryValue = BinaryValue.Null): BinaryValue {
+        val session = webView.getCapability<WebViewDevToolsSession>() ?: return BinaryValue.Null
         val paramsJson = if (params.isNull) "{}" else BinaryObjectCodec.valueToJson(params)
-        val raw = webView.sendDevToolsCommand(method, paramsJson)
+        val raw = session.sendCommand(method, paramsJson)
         return try {
             if (raw.isBlank()) BinaryValue.Null else BinaryObjectCodec.jsonToValue(raw)
         } catch (_: Throwable) {

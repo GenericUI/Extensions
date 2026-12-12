@@ -8,6 +8,7 @@ package com.nexustools.genericui.ext.serviceworker
 
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import platform.Foundation.NSBundle
@@ -30,10 +31,15 @@ import platform.posix.O_CREAT
 import platform.posix.O_RDWR
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
+import platform.posix.SIGINT
+import platform.posix.SIGTERM
+import platform.posix.SIG_DFL
+import platform.posix.SIG_IGN
 import platform.posix.S_IRUSR
 import platform.posix.S_IWUSR
 import platform.posix.X_OK
 import platform.posix.access
+import platform.posix.atexit
 import platform.posix.chmod
 import platform.posix.close
 import platform.posix.fclose
@@ -49,16 +55,30 @@ import platform.posix.getpid
 import platform.posix.getuid
 import platform.posix.mkdir
 import platform.posix.open
+import platform.posix.raise
 import platform.posix.rename
+import platform.posix.signal
 import platform.posix.unlink
 import platform.posix.usleep
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.uuid.Uuid
 
+private val macosAtexitShutdownHandler = staticCFunction<Unit> {
+    DesktopOsHelpers.runShutdownHooks()
+}
+
+private val macosSignalShutdownHandler = staticCFunction { sig: Int ->
+    DesktopOsHelpers.handleTerminationSignal(sig)
+}
+
 internal actual object DesktopOsHelpers {
 
     private val lockMutex = NSLock()
     private val heldLockFds = linkedMapOf<String, Int>()
+    private val shutdownLock = AtomicBoolean(false)
+    private val shutdownHooksRegistered = AtomicBoolean(false)
+    private val shutdownHooksExecuted = AtomicBoolean(false)
+    private val shutdownHooks = mutableListOf<() -> Unit>()
 
     actual fun currentExecutablePath(): String? =
         NSBundle.mainBundle.executablePath
@@ -195,7 +215,47 @@ internal actual object DesktopOsHelpers {
     }
 
     actual fun registerShutdownHook(hook: () -> Unit) {
-        // Kernel automatically closes open FDs and releases flock locks upon process exit.
+        withShutdownLock {
+            if (!shutdownHooks.contains(hook)) {
+                shutdownHooks.add(hook)
+            }
+        }
+        if (shutdownHooksRegistered.compareAndSet(expectedValue = false, newValue = true)) {
+            atexit(macosAtexitShutdownHandler)
+            val prevSigTerm = signal(SIGTERM, macosSignalShutdownHandler)
+            if (prevSigTerm == SIG_IGN) {
+                signal(SIGTERM, SIG_IGN)
+            }
+            val prevSigInt = signal(SIGINT, macosSignalShutdownHandler)
+            if (prevSigInt == SIG_IGN) {
+                signal(SIGINT, SIG_IGN)
+            }
+        }
+    }
+
+    internal fun runShutdownHooks() {
+        if (!shutdownHooksExecuted.compareAndSet(expectedValue = false, newValue = true)) {
+            return
+        }
+        val hooks = withShutdownLock { shutdownHooks.toList() }
+        for (entry in hooks) {
+            runCatching { entry() }
+        }
+    }
+
+    internal fun handleTerminationSignal(sig: Int) {
+        runShutdownHooks()
+        signal(sig, SIG_DFL)
+        raise(sig)
+    }
+
+    private inline fun <T> withShutdownLock(block: () -> T): T {
+        while (!shutdownLock.compareAndSet(expectedValue = false, newValue = true)) {}
+        return try {
+            block()
+        } finally {
+            shutdownLock.store(false)
+        }
     }
 
     actual fun spawnDetachedProcess(

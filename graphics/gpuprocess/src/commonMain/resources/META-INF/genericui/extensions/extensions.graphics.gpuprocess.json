@@ -1,0 +1,35 @@
+{
+  "id": "extensions.graphics.gpuprocess",
+  "modulePath": ":extensions:graphics:gpuprocess",
+  "dslAlias": "gpuProcess",
+  "dslAliases": [
+    "gpuProcess",
+    "gpuprocess"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.GpuProcessExtensionContributor",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu"
+  ],
+  "requiredKNodeExtensions": [
+    "ipc"
+  ],
+  "requiredKNodeBuiltins": [
+    "fs",
+    "path",
+    "os",
+    "child_process"
+  ],
+  "secondaryExecutableSuffixes": [
+    "-gpu"
+  ],
+  "webViewCapability": {
+    "optionKey": "webView.enableGpuProcess",
+    "specProperty": "enableGpuProcess",
+    "defaultEnabled": true,
+    "companionModulePath": ":extensions:graphics:gpuprocess",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

@@ -29,7 +29,7 @@ class NjsDomEventSystem(
 ) {
     private data class ListenerEntry(
         val type: String,
-        val callback: BaseFunction,
+        val callback: BaseObject,
         val capture: Boolean,
         val once: Boolean,
         val passive: Boolean,
@@ -37,12 +37,32 @@ class NjsDomEventSystem(
     )
 
     private val listenersByTarget = LinkedHashMap<Any, MutableList<ListenerEntry>>()
+    private var lastPointerMoveX: Double? = null
+    private var lastPointerMoveY: Double? = null
     lateinit var windowObject: GenericObject
     var nodeResolver: ((WebDomNode) -> GenericObject)? = null
     var reverseNodeResolver: ((BaseObject) -> WebDomNode?)? = null
     var onFormSubmit: ((WebDomElement) -> Unit)? = null
+    var onResetElement: ((WebDomElement) -> Unit)? = null
 
     fun installConstructors() {
+        val eventTargetCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val obj = GenericObject(this, jsGlobal)
+                attachEventTargetMethods(obj, obj)
+                return obj
+            }
+            override fun name(): String = "EventTarget"
+        }
+        (eventTargetCtor.prototype() as? GenericObject)?.let { etProto ->
+            attachEventTargetMethods(etProto, etProto)
+        }
+        jsGlobal.setHidden("EventTarget", eventTargetCtor)
+        if (::windowObject.isInitialized) {
+            windowObject.setHidden("EventTarget", eventTargetCtor)
+        }
+
         val eventCtor = object : AbstractFunction(jsGlobal) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
@@ -115,12 +135,137 @@ class NjsDomEventSystem(
         jsGlobal.setHidden("InputEvent", inputEventCtor)
         jsGlobal.setHidden("MessageEvent", messageEventCtor)
         jsGlobal.setHidden("ErrorEvent", errorEventCtor)
+
+        installLegacyInitMethods(
+            eventCtor = eventCtor,
+            customEventCtor = customEventCtor,
+            uiEventCtor = uiEventCtor,
+            mouseEventCtor = mouseEventCtor,
+            keyboardEventCtor = keyboardEventCtor
+        )
     }
 
+    private fun installLegacyInitMethods(
+        eventCtor: BaseFunction,
+        customEventCtor: BaseFunction,
+        uiEventCtor: BaseFunction,
+        mouseEventCtor: BaseFunction,
+        keyboardEventCtor: BaseFunction
+    ) {
+        (eventCtor.prototype() as? GenericObject)?.setHidden("initEvent", fn("initEvent") { _this, p ->
+            (_this as? GenericObject)?.let { evt ->
+                evt.set("type", jsGlobal.wrap(p.getOrNull(0)?.toString().orEmpty()))
+                evt.set("bubbles", jsGlobal.wrap(p.getOrNull(1)?.toBool() ?: false))
+                evt.set("cancelable", jsGlobal.wrap(p.getOrNull(2)?.toBool() ?: false))
+            }
+            Undefined
+        })
+        (customEventCtor.prototype() as? GenericObject)?.setHidden("initCustomEvent", fn("initCustomEvent") { _this, p ->
+            (_this as? GenericObject)?.let { evt ->
+                evt.set("type", jsGlobal.wrap(p.getOrNull(0)?.toString().orEmpty()))
+                evt.set("bubbles", jsGlobal.wrap(p.getOrNull(1)?.toBool() ?: false))
+                evt.set("cancelable", jsGlobal.wrap(p.getOrNull(2)?.toBool() ?: false))
+                evt.set("detail", p.getOrNull(3) ?: Null)
+            }
+            Undefined
+        })
+        (uiEventCtor.prototype() as? GenericObject)?.setHidden("initUIEvent", fn("initUIEvent") { _this, p ->
+            (_this as? GenericObject)?.let { evt ->
+                evt.set("type", jsGlobal.wrap(p.getOrNull(0)?.toString().orEmpty()))
+                evt.set("bubbles", jsGlobal.wrap(p.getOrNull(1)?.toBool() ?: false))
+                evt.set("cancelable", jsGlobal.wrap(p.getOrNull(2)?.toBool() ?: false))
+                evt.set("view", p.getOrNull(3) ?: Null)
+                evt.set("detail", jsGlobal.wrap((p.getOrNull(4)?.toDouble() ?: 0.0)))
+            }
+            Undefined
+        })
+        (mouseEventCtor.prototype() as? GenericObject)?.setHidden("initMouseEvent", fn("initMouseEvent") { _this, p ->
+            (_this as? GenericObject)?.let { evt ->
+                evt.set("type", jsGlobal.wrap(p.getOrNull(0)?.toString().orEmpty()))
+                evt.set("bubbles", jsGlobal.wrap(p.getOrNull(1)?.toBool() ?: false))
+                evt.set("cancelable", jsGlobal.wrap(p.getOrNull(2)?.toBool() ?: false))
+                evt.set("view", p.getOrNull(3) ?: Null)
+                evt.set("detail", jsGlobal.wrap(p.getOrNull(4)?.toDouble() ?: 0.0))
+                evt.set("screenX", jsGlobal.wrap(p.getOrNull(5)?.toDouble() ?: 0.0))
+                evt.set("screenY", jsGlobal.wrap(p.getOrNull(6)?.toDouble() ?: 0.0))
+                val cx = p.getOrNull(7)?.toDouble() ?: 0.0
+                val cy = p.getOrNull(8)?.toDouble() ?: 0.0
+                evt.set("clientX", jsGlobal.wrap(cx))
+                evt.set("clientY", jsGlobal.wrap(cy))
+                evt.set("pageX", jsGlobal.wrap(cx))
+                evt.set("pageY", jsGlobal.wrap(cy))
+                evt.set("ctrlKey", jsGlobal.wrap(p.getOrNull(9)?.toBool() ?: false))
+                evt.set("altKey", jsGlobal.wrap(p.getOrNull(10)?.toBool() ?: false))
+                evt.set("shiftKey", jsGlobal.wrap(p.getOrNull(11)?.toBool() ?: false))
+                evt.set("metaKey", jsGlobal.wrap(p.getOrNull(12)?.toBool() ?: false))
+                evt.set("button", jsGlobal.wrap(p.getOrNull(13)?.toDouble() ?: 0.0))
+                evt.set("relatedTarget", p.getOrNull(14) ?: Null)
+            }
+            Undefined
+        })
+        val initKeyFn = fn("initKeyEvent") { _this, p ->
+            (_this as? GenericObject)?.let { evt ->
+                evt.set("type", jsGlobal.wrap(p.getOrNull(0)?.toString().orEmpty()))
+                evt.set("bubbles", jsGlobal.wrap(p.getOrNull(1)?.toBool() ?: false))
+                evt.set("cancelable", jsGlobal.wrap(p.getOrNull(2)?.toBool() ?: false))
+                evt.set("view", p.getOrNull(3) ?: Null)
+                evt.set("ctrlKey", jsGlobal.wrap(p.getOrNull(4)?.toBool() ?: false))
+                evt.set("altKey", jsGlobal.wrap(p.getOrNull(5)?.toBool() ?: false))
+                evt.set("shiftKey", jsGlobal.wrap(p.getOrNull(6)?.toBool() ?: false))
+                evt.set("metaKey", jsGlobal.wrap(p.getOrNull(7)?.toBool() ?: false))
+                val keyCode = p.getOrNull(8)?.toDouble() ?: 0.0
+                val charCode = p.getOrNull(9)?.toDouble() ?: 0.0
+                evt.set("keyCode", jsGlobal.wrap(keyCode))
+                evt.set("charCode", jsGlobal.wrap(charCode))
+                evt.set("which", jsGlobal.wrap(if (keyCode != 0.0) keyCode else charCode))
+            }
+            Undefined
+        }
+        (keyboardEventCtor.prototype() as? GenericObject)?.let { kbProto ->
+            kbProto.setHidden("initKeyEvent", initKeyFn)
+            kbProto.setHidden("initKeyboardEvent", initKeyFn)
+        }
+    }
+
+    fun createLegacyEvent(rawType: String): GenericObject {
+        val ctorName = when (rawType.trim().lowercase()) {
+            "event", "events", "htmlevents" -> "Event"
+            "customevent" -> "CustomEvent"
+            "uievent", "uievents" -> "UIEvent"
+            "mouseevent", "mouseevents" -> "MouseEvent"
+            "keyboardevent", "keyevents" -> "KeyboardEvent"
+            else -> throw com.nexustools.njs.runtime.JSError.JavaException(
+                "NotSupportedError",
+                "Failed to execute 'createEvent' on 'Document': The provided event type ('$rawType') is invalid."
+            )
+        }
+        val ctor = jsGlobal.get(ctorName, Scopable.OR_NULL) as? BaseFunction
+            ?: return buildBaseEvent("", null, null)
+        return (ctor.construct(jsGlobal.wrap("")) as? GenericObject) ?: buildBaseEvent("", null, ctor)
+    }
+
+    private fun resolveTargetKey(_this: BaseObject, boundTargetKey: Any, boundJsObj: GenericObject): Any {
+        if (_this === Undefined || _this === Null) return boundTargetKey
+        if (_this === boundJsObj && boundTargetKey !== boundJsObj) return boundTargetKey
+        if (::windowObject.isInitialized && _this === windowObject) return windowObject
+        reverseNodeResolver?.invoke(_this)?.let { return it }
+        return _this
+    }
+
+    private fun isValidEventListener(cb: BaseObject?): Boolean =
+        cb is BaseFunction ||
+            (cb is GenericObject &&
+                cb !is JSBoolean.Instance &&
+                cb !is JSNumber.Instance &&
+                cb !is JSString.Instance)
+
     fun attachEventTargetMethods(targetKey: Any, jsObj: GenericObject) {
-        jsObj.setHidden("addEventListener", fn("addEventListener") { _, params ->
+        jsObj.setHidden("addEventListener", fn("addEventListener") { _this, params ->
+            val resolvedKey = resolveTargetKey(_this, targetKey, jsObj)
             val type = params.getOrNull(0)?.toString().orEmpty()
-            val cb = params.getOrNull(1) as? BaseFunction ?: return@fn Undefined
+            val rawCb = params.getOrNull(1)
+            if (!isValidEventListener(rawCb)) return@fn Undefined
+            val cb = rawCb!!
             val opts = params.getOrNull(2)
             var capture = false
             var once = false
@@ -143,14 +288,14 @@ class NjsDomEventSystem(
             if (signal != null && signal.get("aborted", Scopable.OR_NULL)?.toBool() == true) {
                 return@fn Undefined
             }
-            val list = listenersByTarget.getOrPut(targetKey) { ArrayList() }
+            val list = listenersByTarget.getOrPut(resolvedKey) { ArrayList() }
             if (list.none { it.type == type && it.callback === cb && it.capture == capture }) {
                 val entry = ListenerEntry(type, cb, capture, once, passive, signal)
                 list.add(entry)
                 if (signal != null) {
                     val sigAdd = signal.get("addEventListener", Scopable.OR_NULL) as? BaseFunction
                     sigAdd?.call(signal, jsGlobal.wrap("abort"), fn("removeOnAbort") { _, _ ->
-                        listenersByTarget[targetKey]?.remove(entry)
+                        listenersByTarget[resolvedKey]?.remove(entry)
                         Undefined
                     })
                 }
@@ -158,9 +303,12 @@ class NjsDomEventSystem(
             Undefined
         })
 
-        jsObj.setHidden("removeEventListener", fn("removeEventListener") { _, params ->
+        jsObj.setHidden("removeEventListener", fn("removeEventListener") { _this, params ->
+            val resolvedKey = resolveTargetKey(_this, targetKey, jsObj)
             val type = params.getOrNull(0)?.toString().orEmpty()
-            val cb = params.getOrNull(1) as? BaseFunction ?: return@fn Undefined
+            val rawCb = params.getOrNull(1)
+            if (!isValidEventListener(rawCb)) return@fn Undefined
+            val cb = rawCb!!
             val opts = params.getOrNull(2)
             val isOptionsDict = opts is GenericObject &&
                 opts !is JSBoolean.Instance &&
@@ -171,18 +319,21 @@ class NjsDomEventSystem(
                 opts != null && opts !== Undefined && opts !== Null -> opts.toBool()
                 else -> false
             }
-            listenersByTarget[targetKey]?.removeAll { it.type == type && it.callback === cb && it.capture == capture }
+            listenersByTarget[resolvedKey]?.removeAll { it.type == type && it.callback === cb && it.capture == capture }
             Undefined
         })
 
-        jsObj.setHidden("dispatchEvent", fn("dispatchEvent") { _, params ->
+        jsObj.setHidden("dispatchEvent", fn("dispatchEvent") { _this, params ->
+            val resolvedKey = resolveTargetKey(_this, targetKey, jsObj)
             val evt = params.getOrNull(0) as? GenericObject ?: return@fn jsGlobal.wrap(false)
-            jsGlobal.wrap(dispatchEventObject(targetKey, evt))
+            jsGlobal.wrap(dispatchEventObject(resolvedKey, evt))
         })
     }
 
     fun clearAll() {
         listenersByTarget.clear()
+        lastPointerMoveX = null
+        lastPointerMoveY = null
     }
 
     fun dispatchSimpleEvent(
@@ -205,10 +356,19 @@ class NjsDomEventSystem(
         y: Double,
         button: Int = 0,
         bubbles: Boolean = true,
-        cancelable: Boolean = true
+        cancelable: Boolean = true,
+        movementX: Double? = null,
+        movementY: Double? = null
     ): Boolean {
         val ctorName = if (type.startsWith("pointer")) "PointerEvent" else "MouseEvent"
         val evt = createTypedEvent(ctorName, type, bubbles = bubbles, cancelable = cancelable, composed = true)
+        val isMove = type == "mousemove" || type == "pointermove"
+        val resolvedDx = movementX ?: if (isMove) (lastPointerMoveX?.let { x - it } ?: 0.0) else 0.0
+        val resolvedDy = movementY ?: if (isMove) (lastPointerMoveY?.let { y - it } ?: 0.0) else 0.0
+        if (isMove) {
+            lastPointerMoveX = x
+            lastPointerMoveY = y
+        }
         evt.set("isTrusted", jsGlobal.wrap(true))
         evt.set("clientX", jsGlobal.wrap(x))
         evt.set("clientY", jsGlobal.wrap(y))
@@ -216,6 +376,8 @@ class NjsDomEventSystem(
         evt.set("pageY", jsGlobal.wrap(y))
         evt.set("screenX", jsGlobal.wrap(x))
         evt.set("screenY", jsGlobal.wrap(y))
+        evt.set("movementX", jsGlobal.wrap(resolvedDx))
+        evt.set("movementY", jsGlobal.wrap(resolvedDy))
         evt.set("button", jsGlobal.wrap(button.toDouble()))
         evt.set("buttons", jsGlobal.wrap(if (type.endsWith("up")) 0.0 else (1 shl button).toDouble()))
         evt.set("shiftKey", jsGlobal.wrap(false))
@@ -421,6 +583,21 @@ class NjsDomEventSystem(
                     }
                 }
             }
+            var cur: WebDomElement? = el
+            while (cur != null && cur.lowerTagName != "details") {
+                if (cur.lowerTagName == "summary") {
+                    val parentDetails = cur.parentElement
+                    if (parentDetails != null &&
+                        parentDetails.lowerTagName == "details" &&
+                        parentDetails.children.firstOrNull { it.lowerTagName == "summary" } === cur
+                    ) {
+                        parentDetails.toggleAttribute("open")
+                        dispatchSimpleEvent(parentDetails, "toggle", bubbles = false, cancelable = false)
+                    }
+                    break
+                }
+                cur = cur.parentElement
+            }
         }
     }
 
@@ -439,6 +616,7 @@ class NjsDomEventSystem(
             for (c in n.childNodes) {
                 if (c is WebDomElement) {
                     if (c.lowerTagName in setOf("input", "select", "textarea")) c.resetFormControl()
+                    else if (c.lowerTagName == "output") onResetElement?.invoke(c)
                     walk(c)
                 }
             }
@@ -463,19 +641,42 @@ class NjsDomEventSystem(
                 listenersByTarget[targetKey]?.remove(entry)
             }
             eventObj.setHidden("__inPassive", jsGlobal.wrap(entry.passive))
-            scheduler.invokeJsCallbackSafely(entry.callback, targetJs, eventObj)
+            when (val cb = entry.callback) {
+                is BaseFunction -> scheduler.invokeJsCallbackSafely(cb, targetJs, eventObj)
+                else -> {
+                    val handleFn = cb.get("handleEvent", Scopable.OR_NULL) as? BaseFunction
+                    if (handleFn != null) {
+                        scheduler.invokeJsCallbackSafely(handleFn, cb, eventObj)
+                    }
+                }
+            }
         }
         eventObj.setHidden("__inPassive", jsGlobal.wrap(false))
         if (!capturePhase || atTarget) {
             val idlFn = targetJs.get("on$type", Scopable.OR_NULL) as? BaseFunction
             if (idlFn != null && !isImmediateStopped(eventObj)) {
+                val isWindowErrorEvent =
+                    targetJs === windowObject &&
+                        type == "error" &&
+                        eventObj.get("message", Scopable.OR_NULL).let { it != null && it !== Undefined && it !== Null }
                 val res = try {
-                    idlFn.call(targetJs, eventObj)
+                    if (isWindowErrorEvent) {
+                        val errMsg = eventObj.get("message", Scopable.OR_NULL) ?: jsGlobal.wrap("")
+                        val errSrc = eventObj.get("filename", Scopable.OR_NULL) ?: jsGlobal.wrap("")
+                        val errLine = eventObj.get("lineno", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0)
+                        val errCol = eventObj.get("colno", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0)
+                        val errVal = eventObj.get("error", Scopable.OR_NULL) ?: Undefined
+                        idlFn.call(targetJs, errMsg, errSrc, errLine, errCol, errVal)
+                    } else {
+                        idlFn.call(targetJs, eventObj)
+                    }
                 } catch (t: Throwable) {
+                    if (NjsEventScheduler.isBudgetExceeded(t)) throw t
                     scheduler.onError?.invoke(t)
                     Undefined
                 }
-                if (res.toString() == "false") {
+                val canceled = if (isWindowErrorEvent) res.toBool() else res.toString() == "false"
+                if (canceled) {
                     if (eventObj.get("cancelable").toBool()) {
                         eventObj.setHidden("defaultPrevented", jsGlobal.wrap(true))
                     }
@@ -610,6 +811,8 @@ class NjsDomEventSystem(
         evt.set("pageY", initDict?.get("pageY", Scopable.OR_NULL) ?: evt.get("clientY"))
         evt.set("screenX", initDict?.get("screenX", Scopable.OR_NULL) ?: evt.get("clientX"))
         evt.set("screenY", initDict?.get("screenY", Scopable.OR_NULL) ?: evt.get("clientY"))
+        evt.set("movementX", initDict?.get("movementX", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0))
+        evt.set("movementY", initDict?.get("movementY", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0))
         evt.set("button", initDict?.get("button", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0))
         evt.set("buttons", initDict?.get("buttons", Scopable.OR_NULL) ?: jsGlobal.wrap(0.0))
         evt.set("shiftKey", initDict?.get("shiftKey", Scopable.OR_NULL) ?: jsGlobal.wrap(false))

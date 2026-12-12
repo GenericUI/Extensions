@@ -2,13 +2,15 @@ package com.nexustools.genericui.ext.schema.dsl
 
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
-import com.nexustools.genericui.ext.schema.ObjectSchema
 import com.nexustools.genericui.ext.schema.SchemaCustomFieldRenderer
-import com.nexustools.genericui.ext.schema.SchemaDescriptor
 import com.nexustools.genericui.ext.schema.SchemaExtension
 import com.nexustools.genericui.ext.schema.SchemaForm
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
 import com.nexustools.genericui.ext.schema.SchemaModal
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaDescriptor
+import com.nexustools.knode.schema.dsl.ObjectSchemaBuilder
+import com.nexustools.knode.schema.dsl.objectSchema
 
 fun AbstractContainer.schemaForm(
     schema: ObjectSchema,

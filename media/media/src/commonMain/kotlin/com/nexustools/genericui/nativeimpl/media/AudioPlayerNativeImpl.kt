@@ -1,11 +1,50 @@
 package com.nexustools.genericui.nativeimpl.media
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.media.MediaPreloadMode
+import com.nexustools.genericui.res.DataUrlCodec
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 
 interface AudioPlayerNativeImpl : Disposable {
-    fun setSource(url: String, seekOffsetSeconds: Double = 0.0)
+    fun setSource(url: String, options: MediaSourceOptions = MediaSourceOptions())
+    fun setSourceResource(resId: ResourceID, options: MediaSourceOptions = MediaSourceOptions()) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        if (resolvedUrl.isNotBlank()) {
+            setSource(resolvedUrl, options)
+            return
+        }
+        GenericUiThreading.runOnLogicAsync {
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else {
+                setSource(ResourceResolver.getUrl(resId), options)
+            }
+        }
+    }
+
+    fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String? = null,
+        contentLength: Long? = null,
+        options: MediaSourceOptions = MediaSourceOptions()
+    ) {
+        GenericUiThreading.runOnLogicAsync {
+            try {
+                val bytes = readable.readAll().await().toByteArray()
+                val resolvedMime = mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: "application/octet-stream"
+                val dataUrl = DataUrlCodec.encodeBytes(bytes, resolvedMime)
+                setSource(dataUrl, options)
+            } catch (_: Throwable) {
+                try { readable.close() } catch (_: Throwable) {}
+            }
+        }
+    }
     fun play()
     fun pause()
     fun stop()
@@ -29,7 +68,6 @@ interface AudioPlayerNativeImpl : Disposable {
     fun isAdaptivePreloadBufferingEnabled(): Boolean = true
     fun setKeepScreenOn(keepScreenOn: Boolean) {}
     fun isKeepScreenOn(): Boolean = true
-    fun bindScreenWakeToken(token: Long) {}
     fun getBufferedRanges(): List<Pair<Double, Double>> = emptyList()
     fun getEstimatedNetworkSpeedRatio(): Double = 1.0
     fun getRequiredSafeBufferSeconds(): Double = 0.0

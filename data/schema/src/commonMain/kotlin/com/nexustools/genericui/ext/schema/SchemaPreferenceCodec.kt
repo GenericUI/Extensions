@@ -3,31 +3,26 @@ package com.nexustools.genericui.ext.schema
 import com.nexustools.genericui.component.system.PreferenceStore
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaBinaryCodec
+import com.nexustools.knode.schema.SchemaDescriptor
+import com.nexustools.knode.schema.SchemaFieldSpec
+import com.nexustools.knode.schema.SchemaSeparatorSpec
+import com.nexustools.knode.schema.SchemaValueCodec
 
 /**
- * Bridges [ObjectSchema] value maps directly with `knode`'s [BinaryValue] AST and
- * [PreferenceStore] persistence.
+ * Bridges KNode [ObjectSchema] / [SchemaDescriptor] value maps with [PreferenceStore] persistence.
  */
 object SchemaPreferenceCodec {
 
     fun toBinaryValue(schema: ObjectSchema, values: Map<String, Any?>): BinaryValue {
-        val coerced = SchemaValueCodec.coerceObjectValues(schema, values)
-        val entries = LinkedHashMap<String, BinaryValue>(coerced.size)
-        for ((k, v) in coerced) {
-            entries[k] = BinaryObjectCodec.toValue(v)
-        }
-        return BinaryValue.ofObject(entries)
+        SchemaExtension.install()
+        return SchemaBinaryCodec.toBinaryValue(schema, values)
     }
 
     fun fromBinaryValue(schema: ObjectSchema, value: BinaryValue?): LinkedHashMap<String, Any?> {
-        if (value == null || value.isNull) {
-            return schema.resolveDefaults()
-        }
-        val rawMap = LinkedHashMap<String, Any?>(value.mapEntries.size)
-        for ((k, v) in value.mapEntries) {
-            rawMap[k] = v.toPlainValue()
-        }
-        return SchemaValueCodec.coerceObjectValues(schema, rawMap)
+        SchemaExtension.install()
+        return SchemaBinaryCodec.fromBinaryValue(schema, value)
     }
 
     fun saveTo(
@@ -37,13 +32,15 @@ object SchemaPreferenceCodec {
         values: Map<String, Any?>,
         perFieldKeys: Boolean = false
     ) {
+        SchemaExtension.install()
         val coerced = SchemaValueCodec.coerceObjectValues(schema, values)
         if (perFieldKeys) {
             for ((k, v) in coerced) {
-                store.putValue("$keyOrPrefix.$k", BinaryObjectCodec.toValue(v))
+                val normalized = SchemaValueCodec.tryExternalColorToHex(v) ?: v
+                store.putValue("$keyOrPrefix.$k", BinaryObjectCodec.toValue(normalized))
             }
         } else {
-            store.putValue(keyOrPrefix, toBinaryValue(schema, coerced))
+            store.putValue(keyOrPrefix, SchemaBinaryCodec.toBinaryValue(schema, coerced))
         }
         store.flush()
     }
@@ -53,9 +50,10 @@ object SchemaPreferenceCodec {
         keyOrPrefix: String,
         schema: ObjectSchema
     ): LinkedHashMap<String, Any?> {
+        SchemaExtension.install()
         val singleValue = store.getValue(keyOrPrefix)
         if (singleValue != null && (singleValue.isObject || singleValue.isMap)) {
-            return fromBinaryValue(schema, singleValue)
+            return SchemaBinaryCodec.fromBinaryValue(schema, singleValue)
         }
         val prefix = "$keyOrPrefix."
         val gathered = LinkedHashMap<String, Any?>()
@@ -84,3 +82,17 @@ object SchemaPreferenceCodec {
         }
     }
 }
+
+fun <T : Any> SchemaDescriptor<T>.saveTo(
+    store: PreferenceStore,
+    keyOrPrefix: String,
+    instance: T,
+    perFieldKeys: Boolean = false
+) {
+    SchemaPreferenceCodec.saveTo(store, keyOrPrefix, schema, toValueMap(instance), perFieldKeys)
+}
+
+fun <T : Any> SchemaDescriptor<T>.loadFrom(
+    store: PreferenceStore,
+    keyOrPrefix: String
+): T = fromValueMap(SchemaPreferenceCodec.loadFrom(store, keyOrPrefix, schema))

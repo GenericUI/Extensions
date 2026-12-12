@@ -4,12 +4,13 @@ import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.Disposable
-import com.nexustools.genericui.ext.overlay.OverlayStageProvider
+import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.window.IWindow
+import com.nexustools.genericui.window.WindowPresentationMode
 
 /**
- * Coordinates Picture-in-Picture configuration, delegation, window binding, and lifecycle state
- * for an owning [Fragment].
+ * Coordinates Picture-in-Picture configuration, delegation, presentation mode updates,
+ * window binding, and lifecycle state for an owning [Fragment].
  */
 class FragmentPipHelper(val fragment: Fragment) : Disposable {
 
@@ -19,15 +20,15 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
 
     var configProvider: () -> PipSessionConfig = { PipSessionConfig() }
     var isEnabledProvider: () -> Boolean = { true }
-    var isActivelyPlayingProvider: () -> Boolean = { false }
+    var shouldAutoEnterProvider: () -> Boolean = { false }
     var aspectRatioProvider: () -> Pair<Int, Int> = {
         val cfg = configProvider()
         cfg.aspectRatioNumerator to cfg.aspectRatioDenominator
     }
     var actionsProvider: () -> List<PipAction> = { emptyList() }
 
-    var onPauseRequested: (() -> Unit)? = null
-    var onPlayPauseRequested: (() -> Unit)? = null
+    var onCloseRequested: (() -> Unit)? = null
+    var onPrimarySurfaceAction: (() -> Unit)? = null
     var onDoubleClickRequested: (() -> Unit)? = null
     var onPipModeChanged: ((Boolean) -> Unit)? = null
 
@@ -42,45 +43,39 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
 
     private var boundWindow: IWindow? = null
     private var backend: PipBackend? = null
+    private var suppressedPresentationTargets: List<AbstractComponent> = emptyList()
 
     val capabilities: PipCapabilities
         get() = backend?.capabilities ?: PipRegistry.capabilities()
 
+    val reparentsTargetOutOfHostWindow: Boolean
+        get() = (backend ?: rootController().backend)?.reparentsTargetOutOfHostWindow == true
+
     init {
-        if (fragment is OverlayStageProvider) {
-            pipTargetProvider = { fragment.stageTargetComponent }
-            isActivelyPlayingProvider = { fragment.isStagePlaying }
-            aspectRatioProvider = { fragment.stageAspectRatio }
+        if (fragment is PipSessionSource) {
+            pipTargetProvider = { fragment.pipTarget }
+            shouldAutoEnterProvider = { fragment.shouldAutoEnterPip }
+            aspectRatioProvider = { fragment.pipAspectRatio }
             configProvider = {
-                val (num, den) = fragment.stageAspectRatio
+                val (num, den) = fragment.pipAspectRatio
                 PipSessionConfig(
                     aspectRatioNumerator = num,
                     aspectRatioDenominator = den,
-                    title = fragment.stageTitle
+                    title = fragment.pipTitle
                 )
             }
-            onPlayPauseRequested = {
-                fragment.toggleStagePlayPause()
+            onPrimarySurfaceAction = {
+                fragment.onPipPrimaryAction()
                 notifyStateChanged()
             }
-            onPauseRequested = {
-                fragment.pauseStagePlayback()
+            onCloseRequested = {
+                fragment.onPipCloseRequested()
                 notifyStateChanged()
             }
-            actionsProvider = {
-                val playing = fragment.isStagePlaying
-                listOf(
-                    PipAction(
-                        id = "play_pause",
-                        label = if (playing) "Pause" else "Play",
-                        icon = if (playing) PipActionIcon.PAUSE else PipActionIcon.PLAY,
-                        onTrigger = {
-                            fragment.toggleStagePlayPause()
-                            notifyStateChanged()
-                        }
-                    )
-                )
+            onDoubleClickRequested = {
+                fragment.onPipDoubleClickRequested()
             }
+            actionsProvider = { fragment.pipActions }
         }
         FragmentPipRegistry.register(fragment, this)
     }
@@ -101,6 +96,29 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
         return current
     }
 
+    /**
+     * Walks [Fragment.fragmentHost] upward to resolve the outermost registered
+     * [FragmentPipHelper] controller, or returns `this` if already at the root.
+     */
+    fun rootController(): FragmentPipHelper {
+        var root: FragmentPipHelper = this
+        val visited = mutableListOf(fragment)
+        var curFrag: Fragment? = fragment
+        while (curFrag != null) {
+            val host = curFrag.fragmentHost
+            val parentFrag = when (host) {
+                is Fragment -> host
+                is AbstractComponent -> findEnclosingFragment(host)
+                else -> findEnclosingFragment(curFrag)
+            }
+            if (parentFrag == null || visited.any { it === parentFrag }) break
+            visited.add(parentFrag)
+            FragmentPipRegistry.findForFragment(parentFrag)?.let { root = it }
+            curFrag = parentFrag
+        }
+        return root
+    }
+
     fun resolveEffectiveTarget(): AbstractComponent? {
         val effective = effectiveHelper()
         return effective.pipTargetProvider?.invoke() ?: effective.pipTarget
@@ -112,19 +130,15 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
     fun resolveEffectiveActions(): List<PipAction> =
         effectiveHelper().actionsProvider()
 
-    fun resolveEffectivePlayPauseAction(): (() -> Unit)? {
+    fun resolveEffectivePrimaryAction(): (() -> Unit)? {
         val effective = effectiveHelper()
-        effective.onPlayPauseRequested?.let { return it }
-        onPlayPauseRequested?.let { return it }
-        val playPauseAction = resolveEffectiveActions().firstOrNull { action ->
-            action.enabled && (
-                action.id == "play_pause" ||
-                    action.icon == PipActionIcon.PLAY ||
-                    action.icon == PipActionIcon.PAUSE
-                )
+        effective.onPrimarySurfaceAction?.let { return it }
+        onPrimarySurfaceAction?.let { return it }
+        val primaryAction = resolveEffectiveActions().firstOrNull { action ->
+            action.enabled && action.isPrimary
         } ?: return null
         return {
-            playPauseAction.onTrigger()
+            primaryAction.onTrigger()
             notifyStateChanged()
         }
     }
@@ -153,8 +167,8 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
         return !isDisposed && effective.isEnabledProvider() && effective.configProvider().enabled
     }
 
-    fun isEffectivelyPlaying(): Boolean =
-        effectiveHelper().isActivelyPlayingProvider()
+    fun shouldAutoEnter(): Boolean =
+        effectiveHelper().shouldAutoEnterProvider()
 
     fun isTargetSupported(): Boolean {
         val target = resolveEffectiveTarget() ?: return false
@@ -163,7 +177,7 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
     }
 
     fun bindWindow(
-        window: IWindow? = fragment.hostingWindow ?: (fragment.application ?: Application.current)?.mainWindow
+        window: IWindow? = resolveHostWindow()
     ) {
         if (isDisposed) return
         val previous = boundWindow
@@ -197,15 +211,14 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
         val target = resolveEffectiveTarget() ?: return false
 
         if (boundWindow == null) {
-            val discovered = fragment.hostingWindow ?: (fragment.application ?: Application.current)?.mainWindow
-            if (discovered != null) {
-                bindWindow(discovered)
-            }
+            resolveHostWindow()?.let { bindWindow(it) }
         }
 
         val active = ensureBackend() ?: return false
         if (!active.supportsComponent(target)) return false
         if (active.isInPipMode || isInPipMode) return true
+
+        suppressedPresentationTargets = collectPresentationTargets(target)
 
         active.attachHost(boundWindow, fragment, this)
         active.syncSessionState()
@@ -218,6 +231,7 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
 
         val entered = active.enterPip()
         if (!entered) {
+            suppressedPresentationTargets = emptyList()
             markEnteringPip(false)
             if (effective !== this) {
                 effective.markEnteringPip(false)
@@ -226,12 +240,25 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
         return entered
     }
 
-    fun exitPip(): Boolean {
+    fun exitPip(restoreWindow: Boolean = false): Boolean {
         val active = backend ?: return false
         markEnteringPip(false)
         val effective = effectiveHelper()
         if (effective !== this) {
             effective.markEnteringPip(false)
+        }
+        if (restoreWindow) {
+            resolveHostWindow()?.let { win ->
+                if (!win.isDisposed) {
+                    if (win.getWindowState() == WindowState.MINIMIZED) {
+                        win.restore()
+                    }
+                    if ((win as? com.nexustools.genericui.component.shell.Window)?.isWindowShown ?: win.isVisible) {
+                        win.bringToFront()
+                        win.focus()
+                    }
+                }
+            }
         }
         return active.exitPip()
     }
@@ -242,12 +269,7 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
     fun notifyStateChanged() {
         if (isDisposed || fragment.isDisposed) return
         val active = backend ?: run {
-            val window = boundWindow
-                ?: fragment.hostingWindow
-                ?: (fragment.application ?: Application.current)?.mainWindow
-            if (window != null) {
-                bindWindow(window)
-            }
+            resolveHostWindow()?.let { bindWindow(it) }
             backend
         }
         active?.syncSessionState()
@@ -256,37 +278,97 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
     fun dispatchPipModeChangedFromBackend(inPip: Boolean) {
         isInPipMode = inPip
         isEnteringPip = false
+        val isolatesHostWindow = backend?.reparentsTargetOutOfHostWindow != true
+        updatePresentationMode(inPip, updateFragmentPresentationMode = isolatesHostWindow)
         onPipModeChanged?.invoke(inPip)
-        fragment.onPictureInPictureModeChanged(inPip)
 
         val effective = effectiveHelper()
         if (effective !== this) {
             effective.isInPipMode = inPip
             effective.isEnteringPip = false
+            effective.fragment.presentationMode = if (inPip && isolatesHostWindow) {
+                WindowPresentationMode.COMPACT_FLOATING
+            } else {
+                WindowPresentationMode.NORMAL
+            }
             effective.onPipModeChanged?.invoke(inPip)
-            effective.fragment.onPictureInPictureModeChanged(inPip)
         }
     }
 
     fun dispatchCloseRequestedFromBackend() {
-        if (!resolveEffectiveConfig().pauseOnCloseButton) return
+        if (!resolveEffectiveConfig().dispatchCloseActionOnDismiss) return
         val effective = effectiveHelper()
-        val pauseHandler = effective.onPauseRequested ?: onPauseRequested
-        pauseHandler?.invoke()
+        val closeHandler = effective.onCloseRequested ?: onCloseRequested
+        closeHandler?.invoke()
     }
 
     override fun dispose() {
         if (isDisposed) return
         if (isInPipMode || backend?.isInPipMode == true) {
-            try {
-                exitPip()
-            } catch (_: Throwable) {
-            }
+            exitPip()
         }
         isDisposed = true
+        suppressedPresentationTargets = emptyList()
         unbindWindow()
         FragmentPipRegistry.unregister(fragment, this)
         backend = null
+    }
+
+    private fun updatePresentationMode(inPip: Boolean, updateFragmentPresentationMode: Boolean = true) {
+        val mode = if (inPip) WindowPresentationMode.COMPACT_FLOATING else WindowPresentationMode.NORMAL
+        if (updateFragmentPresentationMode || !inPip) {
+            fragment.presentationMode = mode
+        } else if (fragment.presentationMode != WindowPresentationMode.NORMAL) {
+            fragment.presentationMode = WindowPresentationMode.NORMAL
+        }
+        if (inPip) {
+            if (suppressedPresentationTargets.isEmpty()) {
+                suppressedPresentationTargets = collectPresentationTargets(resolveEffectiveTarget())
+            }
+            for (comp in suppressedPresentationTargets) {
+                if (!comp.isDisposed && comp.getAttribute(PRESENTATION_MODE_ATTR) != mode.name) {
+                    comp.setAttribute(PRESENTATION_MODE_ATTR, mode.name)
+                }
+            }
+        } else {
+            val targets = if (suppressedPresentationTargets.isNotEmpty()) {
+                suppressedPresentationTargets
+            } else {
+                collectPresentationTargets(resolveEffectiveTarget())
+            }
+            suppressedPresentationTargets = emptyList()
+            for (comp in targets) {
+                if (!comp.isDisposed && comp.getAttribute(PRESENTATION_MODE_ATTR) != mode.name) {
+                    comp.setAttribute(PRESENTATION_MODE_ATTR, mode.name)
+                }
+            }
+        }
+    }
+
+    private fun collectPresentationTargets(target: AbstractComponent?): List<AbstractComponent> {
+        val result = mutableListOf<AbstractComponent>()
+        var cur = target
+        while (cur != null && result.none { it === cur }) {
+            result.add(cur)
+            cur = cur.parent
+        }
+        val windowContent = resolveHostWindow()?.getContent()
+        if (windowContent != null && result.none { it === windowContent }) {
+            result.add(windowContent)
+        }
+        return result
+    }
+
+    private fun resolveHostWindow(): IWindow? =
+        boundWindow ?: fragment.hostingWindow ?: (fragment.application ?: Application.current)?.mainWindow
+
+    private fun findEnclosingFragment(component: AbstractComponent): Fragment? {
+        var cur = component.parent
+        while (cur != null) {
+            if (cur is Fragment) return cur
+            cur = cur.parent
+        }
+        return null
     }
 
     private fun ensureBackend(): PipBackend? {
@@ -295,5 +377,9 @@ class FragmentPipHelper(val fragment: Fragment) : Disposable {
         val created = PipRegistry.createBackend() ?: return null
         backend = created
         return created
+    }
+
+    private companion object {
+        const val PRESENTATION_MODE_ATTR: String = "data-presentation-mode"
     }
 }

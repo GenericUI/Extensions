@@ -14,6 +14,15 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaAsyncGroupSpec
+import com.nexustools.knode.schema.SchemaAsyncResult
+import com.nexustools.knode.schema.SchemaCondition
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaJsonCodec
+import com.nexustools.knode.schema.SchemaNode
+import com.nexustools.knode.schema.SchemaValueCodec
 
 internal class SchemaAsyncGroupController(
     private val asyncSpec: SchemaAsyncGroupSpec,
@@ -21,7 +30,8 @@ internal class SchemaAsyncGroupController(
     private val labelTranslator: ((String) -> String)?,
     private val customRenderers: Map<String, SchemaCustomFieldRenderer>,
     private val evalContextProvider: () -> SchemaEvalContext,
-    private val onAsyncResolvedCallback: () -> Unit
+    private val onAsyncResolvedCallback: () -> Unit,
+    private val onMounted: ((SchemaForm) -> Unit)? = null
 ) : SchemaFieldController() {
 
     override val spec: SchemaNode = asyncSpec
@@ -46,13 +56,11 @@ internal class SchemaAsyncGroupController(
         bootstrap.alignItems = AlignItems.CENTER
     }
     override val errorLabel: Label? = null
-    override val descriptionLabel: Text? = if (!asyncSpec.description.isNullOrBlank()) {
-        Text(asyncSpec.description).apply {
+    override val descriptionLabel: Text? = asyncSpec.description?.takeIf { it.isNotBlank() }?.let { desc ->
+        Text(desc).apply {
             addClass("form-text")
             bootstrap.textColorType = BootstrapType.SECONDARY
         }
-    } else {
-        null
     }
 
     override val rootComponent: AbstractComponent
@@ -177,7 +185,7 @@ internal class SchemaAsyncGroupController(
         }
         childForm = form
         bodyHost.addChild(form)
-        asyncSpec.onMounted?.invoke(form)
+        onMounted?.invoke(form)
         onAsyncResolvedCallback()
     }
 

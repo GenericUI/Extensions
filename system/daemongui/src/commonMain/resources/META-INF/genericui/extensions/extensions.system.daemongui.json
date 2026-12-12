@@ -1,0 +1,45 @@
+{
+  "id": "extensions.system.daemongui",
+  "modulePath": ":extensions:system:daemongui",
+  "dslAlias": "daemonGui",
+  "dslAliases": [
+    "daemonGui",
+    "daemongui"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.DaemonGuiExtensionContributor",
+  "companionModules": {
+    ":extensions:ui:remote": ":extensions:system:daemongui:remote"
+  },
+  "requiredExtensionModulePaths": [
+    ":extensions:system:serviceworker",
+    ":extensions:data:schema"
+  ],
+  "requiredKNodeExtensions": [
+    "daemon"
+  ],
+  "requiredKNodeBuiltins": [
+    "fs",
+    "path",
+    "os",
+    "child_process"
+  ],
+  "trayIconOptionKeys": [
+    "daemonGui.trayIcon"
+  ],
+  "macosTrayIconOptionKeys": [
+    "daemonGui.macosTrayIcon"
+  ],
+  "nativeBundles": [
+    {
+      "id": "daemongui",
+      "taskName": "stageGenericUiDaemonBundle",
+      "kind": "daemongui",
+      "outputRelativeDir": "generated/genericui/daemongui",
+      "stageSubdir": "daemongui",
+      "description": "Compiles and co-bundles the daemon executable/JVM main class with the GUI.",
+      "targetScopes": [
+        "desktopCommon"
+      ]
+    }
+  ]
+}

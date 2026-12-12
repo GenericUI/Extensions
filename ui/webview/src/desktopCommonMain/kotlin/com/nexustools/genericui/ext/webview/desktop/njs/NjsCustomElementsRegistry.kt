@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.webview.desktop.njs
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomNode
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.njs.compiler.NjsDynamoRuntimeHooks
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
@@ -32,6 +33,7 @@ class NjsCustomElementsRegistry(
     private val onError: (Throwable) -> Unit
 ) {
     private companion object {
+        private val ALREADY_CONSTRUCTED = Any()
         private val RESERVED_NAMES = setOf(
             "annotation-xml",
             "color-profile",
@@ -47,11 +49,16 @@ class NjsCustomElementsRegistry(
     internal data class Definition(
         val name: String,
         val ctor: BaseFunction,
-        val observedAttributes: Set<String>
+        val observedAttributes: Set<String>,
+        val connectedCallback: BaseFunction? = null,
+        val disconnectedCallback: BaseFunction? = null,
+        val attributeChangedCallback: BaseFunction? = null,
+        val constructionStack: MutableList<Any> = ArrayList()
     )
 
     private val definitionsByName = LinkedHashMap<String, Definition>()
     private val definitionsByCtor = LinkedHashMap<BaseFunction, Definition>()
+    private val definitionsByProto = LinkedHashMap<BaseObject, Definition>()
     private val upgradedElements = HashSet<WebDomElement>()
     private val currentlyUpgrading = HashSet<WebDomElement>()
     private val pendingWhenDefined = LinkedHashMap<String, ArrayList<(BaseFunction) -> Unit>>()
@@ -75,9 +82,23 @@ class NjsCustomElementsRegistry(
                 throw JSError.JavaException("NotSupportedError", "This constructor has already been used with this registry.")
             }
             val observed = extractObservedAttributes(ctor)
-            val def = Definition(rawName, ctor, observed)
+            val ctorProto = ctor.get("prototype", Scopable.OR_NULL)
+            val connectedCb = ctorProto?.get("connectedCallback", Scopable.OR_NULL) as? BaseFunction
+            val disconnectedCb = ctorProto?.get("disconnectedCallback", Scopable.OR_NULL) as? BaseFunction
+            val attrChangedCb = ctorProto?.get("attributeChangedCallback", Scopable.OR_NULL) as? BaseFunction
+            val def = Definition(
+                name = rawName,
+                ctor = ctor,
+                observedAttributes = observed,
+                connectedCallback = connectedCb,
+                disconnectedCallback = disconnectedCb,
+                attributeChangedCallback = attrChangedCb
+            )
             definitionsByName[rawName] = def
             definitionsByCtor[ctor] = def
+            if (ctorProto != null && ctorProto !== Undefined && ctorProto !== Null) {
+                definitionsByProto[ctorProto] = def
+            }
 
             engine.document.documentElement?.let { root ->
                 upgradeMatchingSubtree(root, rawName, def)
@@ -132,6 +153,7 @@ class NjsCustomElementsRegistry(
     fun clearForNewDocument() {
         definitionsByName.clear()
         definitionsByCtor.clear()
+        definitionsByProto.clear()
         upgradedElements.clear()
         currentlyUpgrading.clear()
         pendingWhenDefined.clear()
@@ -146,32 +168,72 @@ class NjsCustomElementsRegistry(
     internal fun getConstructorForTag(tagName: String): BaseFunction? =
         if ('-' in tagName) definitionsByName[tagName.lowercase()]?.ctor else null
 
-    internal fun handleHtmlElementSuperConstruct(targetJs: GenericObject): Boolean {
-        val ctor = targetJs.get("constructor", Scopable.OR_NULL) as? BaseFunction ?: return false
-        val def = definitionsByCtor[ctor] ?: return false
-        val el = engine.document.createElement(def.name)
-        upgradedElements.add(el)
-        registry.bindCustomElementWrapper(el, targetJs)
-        return true
+    internal fun handleHtmlElementSuperConstruct(targetJs: GenericObject): BaseObject {
+        val newTarget = targetJs.get("__njs_reflect_new_target", Scopable.OR_NULL) as? BaseFunction
+        val def = newTarget?.let { definitionsByCtor[it] }
+            ?: (targetJs.get("constructor", Scopable.OR_NULL) as? BaseFunction)?.let { definitionsByCtor[it] }
+            ?: targetJs.prototypeOf()?.let { definitionsByProto[it] }
+            ?: registry.unwrapElement(targetJs)?.let { definitionsByName[it.lowerTagName] }
+
+        if (def != null && def.constructionStack.isNotEmpty()) {
+            val top = def.constructionStack.last()
+            if (top is GenericObject) {
+                def.constructionStack[def.constructionStack.lastIndex] = ALREADY_CONSTRUCTED
+                if (newTarget != null) {
+                    val ntProto = newTarget.get("prototype", Scopable.OR_NULL) as? GenericObject
+                    if (ntProto != null) {
+                        top.setPrototypeOf(ntProto)
+                    }
+                }
+                return top
+            }
+            if (top === ALREADY_CONSTRUCTED) {
+                if (registry.unwrapElement(targetJs) != null) {
+                    return targetJs
+                }
+                throw JSError.JavaException("TypeError", "Illegal constructor: custom element already constructed")
+            }
+        }
+
+        if (registry.unwrapElement(targetJs) != null) {
+            return targetJs
+        }
+
+        if (def != null) {
+            val el = engine.document.createElement(def.name)
+            upgradedElements.add(el)
+            registry.bindCustomElementWrapper(el, targetJs)
+            return targetJs
+        }
+
+        return targetJs
+    }
+
+    private fun isEligibleForUpgrade(el: WebDomElement): Boolean {
+        val doc = el.ownerDocument ?: return false
+        return doc === engine.document && !doc.isInertTemplateDocument
     }
 
     internal fun upgradeElementIfNeeded(el: WebDomElement, existingJs: GenericObject? = null) {
+        if (!isEligibleForUpgrade(el)) return
         val def = getDefinitionForElement(el) ?: return
         upgradeElement(el, def, existingJs)
     }
 
     internal fun onElementConnected(el: WebDomElement) {
+        if (!isEligibleForUpgrade(el)) return
         val def = getDefinitionForElement(el) ?: return
         if (el !in upgradedElements) {
             upgradeElement(el, def, null)
         } else if (el !in currentlyUpgrading) {
-            registry.findWrappedNode(el)?.let { invokeLifecycleCallback(it, "connectedCallback") }
+            registry.findWrappedNode(el)?.let { invokeLifecycleCallback(it, def.connectedCallback) }
         }
     }
 
     internal fun onElementDisconnected(el: WebDomElement) {
         if (el !in upgradedElements) return
-        registry.findWrappedNode(el)?.let { invokeLifecycleCallback(it, "disconnectedCallback") }
+        val def = definitionsByName[el.lowerTagName] ?: return
+        registry.findWrappedNode(el)?.let { invokeLifecycleCallback(it, def.disconnectedCallback) }
     }
 
     internal fun onAttributeChanged(el: WebDomElement, attrName: String, oldVal: String?, newVal: String?) {
@@ -181,7 +243,7 @@ class NjsCustomElementsRegistry(
         val js = registry.findWrappedNode(el) ?: return
         invokeLifecycleCallback(
             js,
-            "attributeChangedCallback",
+            def.attributeChangedCallback,
             jsGlobal.wrap(attrName),
             oldVal?.let { jsGlobal.wrap(it) } ?: Null,
             newVal?.let { jsGlobal.wrap(it) } ?: Null
@@ -190,7 +252,7 @@ class NjsCustomElementsRegistry(
 
     private fun upgradeMatchingSubtree(node: WebDomNode, targetTag: String, def: Definition) {
         if (node is WebDomElement) {
-            if (node.lowerTagName == targetTag) {
+            if (node.lowerTagName == targetTag && isEligibleForUpgrade(node)) {
                 upgradeElement(node, def, null)
             }
             node.shadowRoot?.let { sr ->
@@ -204,11 +266,13 @@ class NjsCustomElementsRegistry(
         }
     }
 
-    private fun upgradeAnyDefinedSubtree(node: WebDomNode) {
+    internal fun upgradeAnyDefinedSubtree(node: WebDomNode) {
         if (node is WebDomElement) {
-            val def = getDefinitionForElement(node)
-            if (def != null) {
-                upgradeElement(node, def, null)
+            if (isEligibleForUpgrade(node)) {
+                val def = getDefinitionForElement(node)
+                if (def != null) {
+                    upgradeElement(node, def, null)
+                }
             }
             node.shadowRoot?.let { sr ->
                 for (sc in sr.childNodes.toList()) {
@@ -222,6 +286,7 @@ class NjsCustomElementsRegistry(
     }
 
     private fun upgradeElement(el: WebDomElement, def: Definition, providedJs: GenericObject?) {
+        if (!isEligibleForUpgrade(el)) return
         if (el in upgradedElements || el in currentlyUpgrading) return
         currentlyUpgrading.add(el)
         try {
@@ -232,17 +297,23 @@ class NjsCustomElementsRegistry(
             }
             js.setHidden("constructor", def.ctor)
             upgradedElements.add(el)
+            def.constructionStack.add(js)
             try {
-                def.ctor.call(js)
+                NjsDynamoRuntimeHooks.invokeWithNewTarget(def.ctor, js, def.ctor, emptyArray())
             } catch (t: Throwable) {
+                if (NjsEventScheduler.isBudgetExceeded(t)) throw t
                 onError(t)
+            } finally {
+                if (def.constructionStack.isNotEmpty()) {
+                    def.constructionStack.removeAt(def.constructionStack.lastIndex)
+                }
             }
             if (def.observedAttributes.isNotEmpty()) {
                 for ((attrKey, attrVal) in el.attributesMap.toList()) {
                     if (attrKey in def.observedAttributes) {
                         invokeLifecycleCallback(
                             js,
-                            "attributeChangedCallback",
+                            def.attributeChangedCallback,
                             jsGlobal.wrap(attrKey),
                             Null,
                             jsGlobal.wrap(attrVal)
@@ -250,19 +321,21 @@ class NjsCustomElementsRegistry(
                     }
                 }
             }
+            currentlyUpgrading.remove(el)
             if (el.isConnected) {
-                invokeLifecycleCallback(js, "connectedCallback")
+                invokeLifecycleCallback(js, def.connectedCallback)
             }
         } finally {
             currentlyUpgrading.remove(el)
         }
     }
 
-    private fun invokeLifecycleCallback(js: GenericObject, methodName: String, vararg args: BaseObject) {
-        val fnObj = js.get(methodName, Scopable.OR_NULL) as? BaseFunction ?: return
+    private fun invokeLifecycleCallback(js: GenericObject, fnObj: BaseFunction?, vararg args: BaseObject) {
+        if (fnObj == null) return
         try {
             fnObj.call(js, *args)
         } catch (t: Throwable) {
+            if (NjsEventScheduler.isBudgetExceeded(t)) throw t
             onError(t)
         }
     }
@@ -270,7 +343,9 @@ class NjsCustomElementsRegistry(
     private fun extractObservedAttributes(ctor: BaseFunction): Set<String> {
         val raw = try {
             ctor.get("observedAttributes", Scopable.OR_NULL)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (NjsEventScheduler.isBudgetExceeded(t)) throw t
+            onError(t)
             null
         } ?: return emptySet()
         if (raw === Null || raw === Undefined) return emptySet()

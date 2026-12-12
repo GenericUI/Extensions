@@ -11,7 +11,7 @@ import com.nexustools.genericui.enums.ui.Orientation
 /**
  * In-place virtualized [LazyList] builder.
  */
-inline fun AbstractContainer.lazyList(
+fun AbstractContainer.lazyList(
     orientation: Orientation = Orientation.VERTICAL,
     estimatedItemExtentPx: Float = 56f,
     overscanItems: Int = 3,
@@ -33,7 +33,7 @@ inline fun AbstractContainer.lazyList(
 /**
  * In-place virtualized [LazyGrid] builder.
  */
-inline fun AbstractContainer.lazyGrid(
+fun AbstractContainer.lazyGrid(
     columns: Int = 3,
     estimatedRowHeightPx: Float = 180f,
     overscanRows: Int = 2,
@@ -55,7 +55,7 @@ inline fun AbstractContainer.lazyGrid(
 /**
  * In-place virtualized multi-column collapsible [LazyGridTree] (`genericui:lazygridtree`) builder.
  */
-inline fun <T> AbstractContainer.lazyGridTree(
+fun <T> AbstractContainer.lazyGridTree(
     treeColumns: List<LazyGridTreeColumn> = LazyGridTree.defaultTreeColumns(),
     estimatedRowHeightPx: Float = 38f,
     overscanRows: Int = 4,
@@ -77,7 +77,7 @@ inline fun <T> AbstractContainer.lazyGridTree(
 /**
  * Top-level `kotlinx.html`-style entry point that creates and configures a root [LazyGridTree].
  */
-inline fun <T> buildLazyGridTree(
+fun <T> buildLazyGridTree(
     treeColumns: List<LazyGridTreeColumn> = LazyGridTree.defaultTreeColumns(),
     estimatedRowHeightPx: Float = 38f,
     overscanRows: Int = 4,
@@ -103,7 +103,7 @@ inline fun <T> buildLazyGridTree(
 /**
  * In-place virtualized [TreeView] builder.
  */
-inline fun <T> AbstractContainer.treeView(
+fun <T> AbstractContainer.treeView(
     estimatedRowHeightPx: Float = 32f,
     overscanRows: Int = 4,
     classes: String? = null,

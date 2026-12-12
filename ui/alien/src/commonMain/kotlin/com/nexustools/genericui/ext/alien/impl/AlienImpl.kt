@@ -121,9 +121,14 @@ abstract class AlienImpl(
 
     override fun setAttribute(name: String, value: String?) {
         if (value == null) {
-            node.attributes.remove(name)
+            if (node.attributes.remove(name) != null) {
+                node.session?.bumpStyleTreeVersion()
+            }
         } else {
-            node.attributes[name] = value
+            val prev = node.attributes.put(name, value)
+            if (prev != value) {
+                node.session?.bumpStyleTreeVersion()
+            }
             if (name == "data-genericui-tag" && value.isNotBlank() && value != "genericui:component") {
                 node.tagName = value
                 node.markLayoutDirty()
@@ -141,10 +146,10 @@ abstract class AlienImpl(
     }
 
     override fun getBounds(): Rect {
-        if (node.layoutWidth <= 0f || node.layoutHeight <= 0f || node.layoutDirty) {
-            val root = findRootNode()
-            val session = node.session ?: root.session
-            if (session != null && session.viewportWidth > 0 && session.viewportHeight > 0) {
+        val root = findRootNode()
+        val session = node.session ?: root.session
+        if (session != null && session.viewportWidth > 0 && session.viewportHeight > 0) {
+            if (session.isLayoutDirty) {
                 AlienLayoutEngine.layoutTree(
                     root = session.rootNode,
                     viewportWidth = session.viewportWidth.toFloat(),
@@ -152,13 +157,15 @@ abstract class AlienImpl(
                     updateTracker = session.repaintManager.updateTracker
                 )
                 session.isLayoutDirty = false
-            } else if (root !== node && root.bounds.width > 0 && root.bounds.height > 0) {
-                AlienLayoutEngine.layoutTree(
-                    root = root,
-                    viewportWidth = root.bounds.width.toFloat(),
-                    viewportHeight = root.bounds.height.toFloat()
-                )
             }
+        } else if ((node.layoutWidth <= 0f || node.layoutHeight <= 0f || node.layoutDirty) &&
+            root !== node && root.bounds.width > 0 && root.bounds.height > 0
+        ) {
+            AlienLayoutEngine.layoutTree(
+                root = root,
+                viewportWidth = root.bounds.width.toFloat(),
+                viewportHeight = root.bounds.height.toFloat()
+            )
         }
         return node.bounds
     }

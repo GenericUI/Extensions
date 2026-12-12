@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.webview.dsl",
+  "modulePath": ":extensions:ui:webview:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:webview"
+  ]
+}

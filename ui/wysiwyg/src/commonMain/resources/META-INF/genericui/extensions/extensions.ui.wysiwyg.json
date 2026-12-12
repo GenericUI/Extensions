@@ -1,0 +1,12 @@
+{
+  "id": "extensions.ui.wysiwyg",
+  "modulePath": ":extensions:ui:wysiwyg",
+  "dslAlias": "wysiwyg",
+  "dslModulePath": ":extensions:ui:wysiwyg:dsl",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.WysiwygExtensionContributor",
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.wysiwyg.WysiwygExtension.ensureStyleSheetRegistered()"
+    ]
+  }
+}

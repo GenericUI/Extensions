@@ -9,12 +9,25 @@ import com.nexustools.genericui.style.css.CssStyleSheet
  */
 class WebDomDocument(
     var url: String = "about:blank",
-    val allowStorage: Boolean = true
+    val allowStorage: Boolean = true,
+    val isInertTemplateDocument: Boolean = false
 ) : WebDomNode(WebDomNodeType.DOCUMENT_NODE, "#document", null) {
 
     init {
         ownerDocument = this
     }
+
+    private var cachedInertTemplateDocument: WebDomDocument? = null
+
+    val associatedInertTemplateDocument: WebDomDocument
+        get() {
+            if (isInertTemplateDocument) return this
+            return cachedInertTemplateDocument ?: WebDomDocument(
+                url = "about:blank",
+                allowStorage = false,
+                isInertTemplateDocument = true
+            ).also { cachedInertTemplateDocument = it }
+        }
 
     var doctype: WebDomDocumentType? = null
         internal set
@@ -25,10 +38,23 @@ class WebDomDocument(
     var readyState: String = "loading"
     var characterSet: String = "UTF-8"
     var compatMode: String = "CSS1Compat"
+    var designMode: String = "off"
+        set(value) {
+            field = if (value.equals("on", ignoreCase = true)) "on" else "off"
+        }
     var activeElement: WebDomElement? = null
+        set(value) {
+            if (field !== value) {
+                val prev = field
+                field = value
+                prev?.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+                value?.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
     var currentScript: WebDomElement? = null
     var hidden: Boolean = false
     var visibilityState: String = "visible"
+    internal var hasAnyHasStyleRule: Boolean = false
 
     val styleSheets: MutableList<WebCssStyleSheetModel> = ArrayList()
     val adoptedStyleSheets: MutableList<WebCssStyleSheetModel> = ArrayList()
@@ -114,22 +140,30 @@ class WebDomDocument(
 
     fun importNode(node: WebDomNode, deep: Boolean = false): WebDomNode {
         val cloned = node.cloneNode(deep)
-        fun setDoc(n: WebDomNode) {
-            n.ownerDocument = this
-            for (c in n.childNodes) setDoc(c)
+        if (cloned is WebDomDocumentFragment) {
+            cloned.isInertTemplateContent = false
         }
-        setDoc(cloned)
+        propagateDocumentOwnership(cloned, this)
         return cloned
     }
 
     fun adoptNode(node: WebDomNode): WebDomNode {
         node.parentNode?.removeChild(node)
-        fun setDoc(n: WebDomNode) {
-            n.ownerDocument = this
-            for (c in n.childNodes) setDoc(c)
+        if (node is WebDomDocumentFragment) {
+            node.isInertTemplateContent = false
         }
-        setDoc(node)
+        propagateDocumentOwnership(node, this)
         return node
+    }
+
+    private fun propagateDocumentOwnership(node: WebDomNode, targetDoc: WebDomDocument) {
+        node.ownerDocument = targetDoc
+        for (c in node.childNodes) {
+            propagateDocumentOwnership(c, targetDoc)
+        }
+        if (node is WebDomElement && node.isTemplateTag && node.hasInitializedTemplateContent) {
+            propagateDocumentOwnership(node.templateContent, targetDoc.associatedInertTemplateDocument)
+        }
     }
 
     fun getElementById(id: String): WebDomElement? {

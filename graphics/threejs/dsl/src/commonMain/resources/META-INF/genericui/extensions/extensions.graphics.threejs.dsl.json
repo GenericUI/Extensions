@@ -1,0 +1,9 @@
+{
+  "id": "extensions.graphics.threejs.dsl",
+  "modulePath": ":extensions:graphics:threejs:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:graphics:threejs",
+    ":extensions:graphics:canvas3d:dsl"
+  ]
+}

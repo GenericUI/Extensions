@@ -1,6 +1,5 @@
 package com.nexustools.genericui.ext.engine2d
 
-import com.nexustools.genericui.ext.box2d.Box2DDebugDrawer
 import com.nexustools.genericui.ext.box2d.Vec2
 import com.nexustools.genericui.ext.box2d.World2D
 import com.nexustools.genericui.ext.engine.scene.GameScene
@@ -9,7 +8,7 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DConte
 
 /**
  * [WorldSubsystem] bridging `:extensions:physics:box2d` ([World2D]) into a [GameScene] fixed
- * simulation loop with synchronized rigid-body transforms and optional [Box2DDebugDrawer].
+ * simulation loop with synchronized rigid-body transforms and optional [Canvas2DPhysicsDebugDrawer].
  */
 class PhysicsWorld2DSubsystem(
     gravity: Vec2 = Vec2(0f, -9.81f),
@@ -18,7 +17,7 @@ class PhysicsWorld2DSubsystem(
     var positionIterations: Int = 3
 ) : WorldSubsystem {
     val world: World2D = World2D(gravity = gravity, allowSleeping = allowSleeping)
-    val debugDrawer: Box2DDebugDrawer = Box2DDebugDrawer()
+    val debugDrawer: Canvas2DPhysicsDebugDrawer = Canvas2DPhysicsDebugDrawer()
     var debugDrawEnabled: Boolean = false
 
     private var attachedScene: GameScene? = null

@@ -1,0 +1,8 @@
+{
+  "id": "extensions.game.engine.dsl",
+  "modulePath": ":extensions:game:engine:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:game:engine"
+  ]
+}

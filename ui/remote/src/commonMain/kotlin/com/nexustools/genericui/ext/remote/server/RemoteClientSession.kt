@@ -63,6 +63,7 @@ class RemoteClientSession(
         }
         if (!shouldStart) return
 
+        RemoteComponentRegistry.notifyServerSessionStarted(this)
         val frag = fragmentFactory(this)
         val initialTitle = frag.pageTitle.ifBlank { "GenericUI Remote" }
         val win = Window(
@@ -180,5 +181,6 @@ class RemoteClientSession(
         }
         runCatching { winToClose?.close() }
         runCatching { connection.close() }
+        RemoteComponentRegistry.notifyServerSessionClosed(this)
     }
 }

@@ -1,8 +1,8 @@
 package com.nexustools.genericui.ext.engine.scene
 
-import com.nexustools.genericui.ext.gamepad.GamepadAxis
-import com.nexustools.genericui.ext.gamepad.GamepadAxis2D
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadAxis
+import com.nexustools.knode.gamepad.GamepadAxis2D
+import com.nexustools.knode.gamepad.GamepadButton
 import com.nexustools.genericui.ext.engine.math.Vec2f
 
 /**

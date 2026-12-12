@@ -2,16 +2,22 @@
 
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.enums.css.CssDisplay
+import com.nexustools.genericui.enums.css.CssVisibility
+import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
-import com.nexustools.genericui.ext.webview.desktop.engine.KNodeWebSocketNativeAdapter
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceLoader
 import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceResult
-import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
+import com.nexustools.genericui.ext.webview.desktop.security.WebCorsPolicyEvaluator
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageFormat
+import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.knode.htmlparser.DomHandler
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.njs.compiler.RuntimeCompiler
-import com.nexustools.njs.runtime.AbstractArray
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
@@ -19,20 +25,22 @@ import com.nexustools.njs.runtime.GenericArray
 import com.nexustools.njs.runtime.GenericObject
 import com.nexustools.njs.runtime.Global
 import com.nexustools.njs.runtime.JSError
-import com.nexustools.njs.runtime.JSPromise
+import com.nexustools.njs.runtime.JSString
+import com.nexustools.njs.runtime.NjsExecutionBudgetExceededException
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Scope
 import com.nexustools.njs.runtime.Uint8Array
-import com.nexustools.njs.runtime.Uint8ClampedArray
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.concurrent.atomics.AtomicInt
 
 /**
@@ -40,7 +48,6 @@ import kotlin.concurrent.atomics.AtomicInt
  * and `<iframe>` sub-document bindings onto an NJS worker runtime:
  * - `Headers`, `Blob`, `File`, `FormData`, `Request`, `Response`, `fetch(input, init?)`
  * - `XMLHttpRequest`
- * - `WebSocket` (backed by `knode:extensions:websockets:client` with lock-free event posting)
  * - `console` (`debug`, `info`, `log`, `warn`, `error`, `assert`)
  * - `window.postMessage` & `window.genericUi` (`registerCommunicationFunction`,
  *   `unregisterCommunicationFunction`, `callCommunicationFunction`, `postMessage`, `onMessage`, `capabilities`)
@@ -58,13 +65,55 @@ class NjsNetworkAndHostBridge(
     private val onPostMessageToHost: (String) -> Unit,
     private val onHostBridgeCall: (String, String) -> String
 ) {
-    private val wsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pendingWsActions = Channel<() -> Unit>(Channel.UNLIMITED)
-    private val pendingWsCount = AtomicInt(0)
-    private val activeSockets = ArrayList<KNodeWebSocketNativeAdapter>()
+    private companion object {
+        private const val FORM_DATA_BOUNDARY = "----GenericUIFormBoundary7MA4YWxkTrZu0gW"
+        private const val MAX_CONCURRENT_FETCHES_PER_HOST = 6
+    }
+
+    private class RequestInternalState(
+        val url: String,
+        val method: String,
+        val headers: GenericObject,
+        val signal: BaseObject,
+        val rawBody: BaseObject,
+        var activeStreamBody: BaseObject,
+        val mode: String,
+        val credentials: String,
+        var consumed: Boolean = false
+    )
+
+    private data class CompletedAsyncFetch(
+        val generation: Int,
+        val resolvedTargetUrl: String,
+        val method: String,
+        val effectiveHeaders: LinkedHashMap<String, String>,
+        val corsRequestHeaders: LinkedHashMap<String, String>,
+        val reqBytes: ByteArray?,
+        val reqBodyObj: BaseObject,
+        val requestOrigin: String,
+        val isCrossOriginHttp: Boolean,
+        val reqMode: WebCorsPolicyEvaluator.RequestMode,
+        val credsMode: WebCorsPolicyEvaluator.CredentialsMode,
+        val startMs: Double,
+        val res: WebResourceResult?,
+        val errorMessage: String?,
+        val isAbortedSignal: () -> Boolean,
+        val logAbortAndReject: (BaseFunction, String) -> Unit,
+        val resolve: BaseFunction,
+        val reject: BaseFunction
+    )
+
+    private data class CompletedAsyncImageFetch(
+        val generation: Int,
+        val imgEl: WebDomElement,
+        val rawSrc: String,
+        val result: WebResourceResult,
+        val predecodedBuffer: ImageBuffer? = null
+    )
 
     private val guestBridgeFunctions = LinkedHashMap<String, BaseFunction>()
     private lateinit var genericUiObj: GenericObject
+    private lateinit var readableStreamCtor: AbstractFunction
     private lateinit var headersCtor: AbstractFunction
     private lateinit var blobCtor: AbstractFunction
     private lateinit var fileCtor: AbstractFunction
@@ -73,64 +122,207 @@ class NjsNetworkAndHostBridge(
     private lateinit var formDataCtor: AbstractFunction
 
     private val iframeStates = LinkedHashMap<WebDomElement, Pair<GenericObject?, GenericObject?>>()
+    private val deferredIframeLoads = LinkedHashSet<WebDomElement>()
+    private val requestStates = LinkedHashMap<BaseObject, RequestInternalState>()
+    private var activeIframeShouldStop: (() -> Boolean)? = null
+    private var netDiagCount: Int = 0
+    private val fetchSupervisor = SupervisorJob()
+    private val asyncFetchScope = CoroutineScope(fetchSupervisor + Dispatchers.IO)
+    private val asyncFetchLock = KNodePlatformLock()
+    private val inFlightAsyncFetches = AtomicInt(0)
+    private var asyncFetchGeneration: Int = 0
+    private val completedAsyncFetches = ArrayDeque<CompletedAsyncFetch>()
+    private val completedAsyncImageFetches = ArrayDeque<CompletedAsyncImageFetch>()
+    private val hostFetchSemaphores = HashMap<String, Semaphore>()
+    var securityEngine: NjsCspAndSriSecurityEngine? = null
+    internal var isInitialPageLoadActiveProvider: (() -> Boolean)? = null
+    internal var wrapAsyncImageApply: ((() -> Unit) -> Unit)? = null
+
+    private fun hostConcurrencyKey(url: String): String {
+        val schemeIdx = url.indexOf("://")
+        if (schemeIdx < 0) return "default"
+        val authorityStart = schemeIdx + 3
+        var authorityEnd = url.length
+        for (i in authorityStart until url.length) {
+            val ch = url[i]
+            if (ch == '/' || ch == '?' || ch == '#') {
+                authorityEnd = i
+                break
+            }
+        }
+        val scheme = url.substring(0, schemeIdx).lowercase()
+        val authority = url.substring(authorityStart, authorityEnd).lowercase()
+        return "$scheme://$authority"
+    }
+    var corsEnabled: Boolean = true
+    var resourceTimingRecorder: ((url: String, initiatorType: String, startMs: Double, endMs: Double, transferSize: Long, status: Int) -> Unit)? = null
+    var nowMsProvider: (() -> Double)? = null
 
     fun install() {
         installConsole()
+        installReadableStream()
         installHeadersBlobFileFormData()
         installRequestResponseFetch()
         installXmlHttpRequest()
-        installWebSocket()
         installGenericUiBridgeAndPostMessage()
         installIframeBindings()
     }
 
-    fun clearTransientState() {
-        guestBridgeFunctions.clear()
-        iframeStates.clear()
-        closeAllSockets()
-    }
+    fun hasPendingAsyncFetches(): Boolean =
+        inFlightAsyncFetches.load() > 0 || asyncFetchLock.withLock {
+            completedAsyncFetches.isNotEmpty() || completedAsyncImageFetches.isNotEmpty()
+        }
 
-    fun closeAllSockets() {
-        val sockets = activeSockets.toList()
-        activeSockets.clear()
-        for (ws in sockets) {
-            try {
-                ws.dispose()
-            } catch (t: Throwable) {
-                onConsoleLog("warn", "WebSocket dispose error: ${t.message}")
+    fun scheduleAsyncImageFetch(
+        imgEl: WebDomElement,
+        rawSrc: String,
+        resolvedUrl: String,
+        baseUrl: String
+    ) {
+        val gen = asyncFetchGeneration
+        val hostSem = asyncFetchLock.withLock {
+            hostFetchSemaphores.getOrPut(hostConcurrencyKey(resolvedUrl)) {
+                Semaphore(MAX_CONCURRENT_FETCHES_PER_HOST)
             }
         }
-        while (pendingWsActions.tryReceive().isSuccess) {
-            pendingWsCount.fetchAndAdd(-1)
+        inFlightAsyncFetches.addAndFetch(1)
+        asyncFetchScope.launch {
+            var res: WebResourceResult? = null
+            var predecoded: ImageBuffer? = null
+            try {
+                hostSem.withPermit {
+                    res = engine.resourceLoader.loadSync(
+                        rawUrl = resolvedUrl,
+                        baseUrl = baseUrl,
+                        timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                    )
+                }
+                val fetched = res
+                if (fetched != null && fetched.ok && fetched.bytes.isNotEmpty() && !fetched.mimeType.contains("svg", ignoreCase = true)) {
+                    val detected = ImageFormat.detectFromHeader(fetched.bytes)
+                    if (detected != ImageFormat.UNKNOWN && detected != ImageFormat.SVG) {
+                        predecoded = try {
+                            ImageLoader.loadFromBytes(fetched.bytes)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                res = WebResourceResult(
+                    url = resolvedUrl,
+                    status = 504,
+                    statusText = t.message ?: t::class.simpleName ?: "Subresource Fetch Error",
+                    mimeType = "text/plain"
+                )
+            } finally {
+                val finalRes = res
+                if (finalRes != null) {
+                    var staleGeneration = false
+                    asyncFetchLock.withLock {
+                        if (gen == asyncFetchGeneration) {
+                            completedAsyncImageFetches.addLast(
+                                CompletedAsyncImageFetch(gen, imgEl, rawSrc, finalRes, predecoded)
+                            )
+                        } else {
+                            staleGeneration = true
+                        }
+                    }
+                    if (!staleGeneration) {
+                        engine.resourceLoader.cacheSubresourceResult(resolvedUrl, finalRes)
+                    }
+                }
+                inFlightAsyncFetches.addAndFetch(-1)
+            }
         }
+    }
+
+    fun pumpAsyncFetches(onTaskStart: () -> Unit = {}): Int {
+        val (ready, readyImages) = asyncFetchLock.withLock {
+            val fetches = if (completedAsyncFetches.isEmpty()) emptyList()
+            else completedAsyncFetches.toList().also { completedAsyncFetches.clear() }
+            val images = if (completedAsyncImageFetches.isEmpty()) emptyList()
+            else completedAsyncImageFetches.toList().also { completedAsyncImageFetches.clear() }
+            fetches to images
+        }
+        if (ready.isEmpty() && readyImages.isEmpty()) return 0
+        var settled = 0
+        for (item in ready) {
+            if (item.generation != asyncFetchGeneration) continue
+            settled++
+            onTaskStart()
+            if (item.isAbortedSignal()) {
+                item.logAbortAndReject(item.reject, "abortedPostFetch")
+                continue
+            }
+            val res = item.res
+            if (res == null || item.errorMessage != null) {
+                if (netDiagCount < 64) {
+                    netDiagCount++
+                    onConsoleLog(
+                        "warn",
+                        "[NetDiag] fetch-fail method=${item.method} url=${item.resolvedTargetUrl.take(140)} err=${item.errorMessage ?: "Network request failed"}"
+                    )
+                }
+                item.reject.call(Undefined, typeError(item.errorMessage ?: "Network request failed"))
+                continue
+            }
+            completeFetchResponse(
+                res = res,
+                resolvedTargetUrl = item.resolvedTargetUrl,
+                method = item.method,
+                effectiveHeaders = item.effectiveHeaders,
+                corsRequestHeaders = item.corsRequestHeaders,
+                reqBytes = item.reqBytes,
+                reqBodyObj = item.reqBodyObj,
+                requestOrigin = item.requestOrigin,
+                isCrossOriginHttp = item.isCrossOriginHttp,
+                reqMode = item.reqMode,
+                credsMode = item.credsMode,
+                startMs = item.startMs,
+                resolve = item.resolve,
+                reject = item.reject
+            )
+        }
+        for (imgItem in readyImages) {
+            if (imgItem.generation != asyncFetchGeneration) continue
+            settled++
+            onTaskStart()
+            val applyImage: () -> Unit = {
+                engine.applyLoadedImageResponse(
+                    imgItem.imgEl,
+                    imgItem.rawSrc,
+                    imgItem.result,
+                    predecodedBuffer = imgItem.predecodedBuffer
+                )
+            }
+            val wrapper = wrapAsyncImageApply
+            if (wrapper != null) wrapper(applyImage) else applyImage()
+        }
+        if (settled > 0) {
+            scheduler.drainMicrotasks(onTaskStart)
+        }
+        return settled
+    }
+
+    fun clearTransientState() {
+        asyncFetchGeneration++
+        fetchSupervisor.cancelChildren()
+        asyncFetchLock.withLock {
+            completedAsyncFetches.clear()
+            completedAsyncImageFetches.clear()
+        }
+        guestBridgeFunctions.clear()
+        iframeStates.clear()
+        deferredIframeLoads.clear()
+        requestStates.clear()
+        netDiagCount = 0
     }
 
     fun dispose() {
-        closeAllSockets()
-        pendingWsActions.close()
-        wsScope.cancel()
+        clearTransientState()
     }
-
-    fun pollPendingAsyncNetworkCallbacks(): Boolean {
-        var ranAny = false
-        while (true) {
-            val act = pendingWsActions.tryReceive().getOrNull() ?: break
-            pendingWsCount.fetchAndAdd(-1)
-            ranAny = true
-            try {
-                act()
-            } catch (t: Throwable) {
-                onConsoleLog("error", "Network async callback error: ${t.message}")
-            }
-        }
-        if (!ranAny) return false
-        scheduler.drainMicrotasks()
-        return true
-    }
-
-    fun hasActiveWebSockets(): Boolean = activeSockets.isNotEmpty()
-
-    fun hasPendingAsyncCallbacks(): Boolean = pendingWsCount.load() > 0
 
     fun invokeGuestCommunicationFunction(name: String, payloadJson: String): Pair<Boolean, String> {
         val fn = guestBridgeFunctions[name] ?: return false to ""
@@ -154,17 +346,86 @@ class NjsNetworkAndHostBridge(
         )
     }
 
-    fun loadOutstandingIframes() {
-        fun visit(el: WebDomElement) {
-            if (el.lowerTagName == "iframe" && !iframeStates.containsKey(el)) {
-                val jsObj = registry.wrapNode(el)
-                reloadIframeElement(el, jsObj)
+    fun loadOutstandingIframes(
+        deferHiddenIframes: Boolean = false,
+        shouldStop: () -> Boolean = { false }
+    ) {
+        val prevShouldStop = activeIframeShouldStop
+        activeIframeShouldStop = shouldStop
+        try {
+            fun visit(el: WebDomElement) {
+                if (shouldStop()) return
+                if (el.lowerTagName == "iframe" && !iframeStates.containsKey(el)) {
+                    if (deferHiddenIframes && isHiddenOrZeroAreaIframe(el)) {
+                        val iframeLabel = "deferredIframe:${el.getAttribute("src")?.take(80).orEmpty()}"
+                        scheduleDeferredIframeLoad(el, iframeLabel)
+                    } else {
+                        deferredIframeLoads.remove(el)
+                        val jsObj = registry.wrapNode(el)
+                        if (!iframeStates.containsKey(el)) {
+                            reloadIframeElement(el, jsObj, shouldStop)
+                        }
+                    }
+                }
+                for (c in el.children.toList()) {
+                    if (shouldStop()) return
+                    visit(c)
+                }
             }
-            for (c in el.children.toList()) {
-                visit(c)
+            engine.document.documentElement?.let { visit(it) }
+        } finally {
+            activeIframeShouldStop = prevShouldStop
+        }
+    }
+
+    private fun scheduleDeferredIframeLoad(
+        el: WebDomElement,
+        iframeLabel: String
+    ) {
+        if (!deferredIframeLoads.add(el)) return
+        scheduler.setTimeout(500.0, iframeLabel) {
+            deferredIframeLoads.remove(el)
+            val stopped = (activeIframeShouldStop?.invoke() == true) ||
+                (jsGlobal.executionDeadlineCheck?.invoke() == true)
+            if (stopped || !el.isConnected || el.ownerDocument !== engine.document || iframeStates.containsKey(el)) {
+                return@setTimeout
+            }
+            if (isInitialPageLoadActiveProvider?.invoke() == true) {
+                scheduleDeferredIframeLoad(el, iframeLabel)
+                return@setTimeout
+            }
+            val prevTimerShouldStop = activeIframeShouldStop
+            val deferredStopCheck: () -> Boolean = {
+                (prevTimerShouldStop?.invoke() == true) ||
+                    (jsGlobal.executionDeadlineCheck?.invoke() == true)
+            }
+            activeIframeShouldStop = deferredStopCheck
+            try {
+                val jsObj = registry.wrapNode(el)
+                if (!iframeStates.containsKey(el)) {
+                    reloadIframeElement(el, jsObj, deferredStopCheck)
+                }
+            } finally {
+                activeIframeShouldStop = prevTimerShouldStop
             }
         }
-        engine.document.documentElement?.let { visit(it) }
+    }
+
+    private fun isHiddenOrZeroAreaIframe(el: WebDomElement): Boolean {
+        if (el.hasAttribute("hidden")) return true
+        val widthAttr = el.getAttribute("width")?.trim()
+        if (widthAttr == "0" || widthAttr.equals("0px", ignoreCase = true)) return true
+        val heightAttr = el.getAttribute("height")?.trim()
+        if (heightAttr == "0" || heightAttr.equals("0px", ignoreCase = true)) return true
+        if (el.inlineStyleMap["display"]?.trim()?.equals("none", ignoreCase = true) == true) return true
+        if (el.inlineStyleMap["visibility"]?.trim()?.equals("hidden", ignoreCase = true) == true) return true
+        val resolved = el.cachedResolvedElementStyle
+        if (resolved != null) {
+            if (resolved.mergedStyle.display == CssDisplay.NONE) return true
+            if (resolved.resolvedExtraProperties["display"]?.trim()?.equals("none", ignoreCase = true) == true) return true
+            if (resolved.mergedStyle.visibility == CssVisibility.HIDDEN) return true
+        }
+        return false
     }
 
     private fun installConsole() {
@@ -210,6 +471,338 @@ class NjsNetworkAndHostBridge(
         return v.toString()
     }
 
+    private fun typeError(msg: String): JSError.Instance = JSError.Instance(
+        jsGlobal.String!!, jsGlobal.Error, jsGlobal.Symbol.iteratorSymbol, jsGlobal.Number!!,
+        "TypeError", msg, msg
+    )
+
+    private fun installReadableStream() {
+        fun createDeferred(): Triple<BaseObject, BaseFunction, BaseFunction> {
+            lateinit var resFn: BaseFunction
+            lateinit var rejFn: BaseFunction
+            val p = jsGlobal.Promise.construct(fn("deferredExec") { _, args ->
+                resFn = args[0] as BaseFunction
+                rejFn = args[1] as BaseFunction
+                Undefined
+            })
+            return Triple(p, resFn, rejFn)
+        }
+
+        readableStreamCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val inst = GenericObject(this, jsGlobal)
+                inst.setHidden("__isReadableStream", jsGlobal.wrap(true))
+                val source = params.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }
+                val strategy = params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }
+                val hwm = strategy?.get("highWaterMark", Scopable.OR_NULL)
+                    ?.takeIf { it !== Undefined && it !== Null }?.toDouble()?.takeIf { !it.isNaN() } ?: 1.0
+
+                val queue = ArrayDeque<BaseObject>()
+                val pendingReads = ArrayDeque<Pair<BaseFunction, BaseFunction>>()
+                var closed = false
+                var errored = false
+                var storedError: BaseObject? = null
+                var locked = false
+                var closedSettled = false
+                val (closedPromise, resolveClosed, rejectClosed) = createDeferred()
+
+                fun settleClosed(err: BaseObject?) {
+                    if (closedSettled) return
+                    closedSettled = true
+                    if (err != null) rejectClosed.call(Undefined, err)
+                    else resolveClosed.call(Undefined, Undefined)
+                }
+
+                fun readResult(value: BaseObject, done: Boolean): GenericObject = GenericObject(jsGlobal).apply {
+                    set("value", value)
+                    set("done", jsGlobal.wrap(done))
+                }
+
+                val controller = GenericObject(jsGlobal)
+                fun doError(err: BaseObject?) {
+                    if (errored) return
+                    errored = true
+                    storedError = err ?: Undefined
+                    queue.clear()
+                    while (pendingReads.isNotEmpty()) {
+                        val (_, rej) = pendingReads.removeFirst()
+                        rej.call(Undefined, storedError!!)
+                    }
+                    settleClosed(storedError)
+                }
+
+                fun doClose() {
+                    if (closed || errored) return
+                    closed = true
+                    while (pendingReads.isNotEmpty()) {
+                        val (res, _) = pendingReads.removeFirst()
+                        res.call(Undefined, readResult(Undefined, true))
+                    }
+                    settleClosed(null)
+                }
+
+                fun doEnqueue(chunk: BaseObject) {
+                    if (closed || errored) {
+                        throw JSError.Thrown(typeError("Cannot enqueue into a closed or errored ReadableStream"))
+                    }
+                    if (pendingReads.isNotEmpty()) {
+                        val (res, _) = pendingReads.removeFirst()
+                        res.call(Undefined, readResult(chunk, false))
+                    } else {
+                        queue.addLast(chunk)
+                    }
+                }
+
+                controller.defineProperty(
+                    "desiredSize",
+                    fn("get_desiredSize") { _, _ ->
+                        when {
+                            errored -> Null
+                            closed -> jsGlobal.wrap(0.0)
+                            else -> jsGlobal.wrap(hwm - queue.size.toDouble())
+                        }
+                    },
+                    jsGlobal.NOOP
+                )
+                controller.setHidden("enqueue", fn("enqueue") { _, a ->
+                    doEnqueue(a.getOrNull(0) ?: Undefined)
+                    Undefined
+                })
+                controller.setHidden("close", fn("close") { _, _ ->
+                    doClose()
+                    Undefined
+                })
+                controller.setHidden("error", fn("error") { _, a ->
+                    doError(a.getOrNull(0))
+                    Undefined
+                })
+
+                val startFn = source?.get("start", Scopable.OR_NULL) as? BaseFunction
+                val pullFn = source?.get("pull", Scopable.OR_NULL) as? BaseFunction
+                val cancelFn = source?.get("cancel", Scopable.OR_NULL) as? BaseFunction
+
+                if (startFn != null && source != null) {
+                    try {
+                        val startRes = startFn.call(source, controller)
+                        val thenFn = startRes.get("then", Scopable.OR_NULL) as? BaseFunction
+                        if (thenFn != null) {
+                            thenFn.call(startRes, jsGlobal.NOOP, fn("onStartErr") { _, a ->
+                                doError(a.getOrNull(0))
+                                Undefined
+                            })
+                        }
+                    } catch (t: Throwable) {
+                        val errObj = (t as? JSError.Thrown)?.what ?: typeError(t.message ?: "ReadableStream start error")
+                        doError(errObj)
+                    }
+                }
+
+                fun cancelStream(reason: BaseObject?): BaseObject {
+                    if (errored) return rejectedPromise(storedError ?: Undefined)
+                    closed = true
+                    queue.clear()
+                    while (pendingReads.isNotEmpty()) {
+                        val (res, _) = pendingReads.removeFirst()
+                        res.call(Undefined, readResult(Undefined, true))
+                    }
+                    settleClosed(null)
+                    if (cancelFn != null && source != null) {
+                        return try {
+                            val r = cancelFn.call(source, reason ?: Undefined)
+                            val thenFn = r.get("then", Scopable.OR_NULL) as? BaseFunction
+                            if (thenFn != null) r else resolvedPromise(Undefined)
+                        } catch (t: Throwable) {
+                            val errObj = (t as? JSError.Thrown)?.what ?: typeError(t.message ?: "ReadableStream cancel error")
+                            rejectedPromise(errObj)
+                        }
+                    }
+                    return resolvedPromise(Undefined)
+                }
+
+                inst.defineProperty("locked", fn("get_locked") { _, _ -> jsGlobal.wrap(locked) }, jsGlobal.NOOP)
+                inst.setHidden("cancel", fn("cancel") { _, a ->
+                    if (locked) return@fn rejectedPromise(typeError("Cannot cancel a locked ReadableStream"))
+                    cancelStream(a.getOrNull(0))
+                })
+
+                val ctorRef = this
+                inst.setHidden("getReader", fn("getReader") { _, _ ->
+                    if (locked) throw JSError.Thrown(typeError("ReadableStream is locked"))
+                    locked = true
+                    var readerActive = true
+                    val reader = GenericObject(jsGlobal)
+                    reader.setHidden("closed", closedPromise)
+                    reader.setHidden("releaseLock", fn("releaseLock") { _, _ ->
+                        readerActive = false
+                        locked = false
+                        Undefined
+                    })
+                    reader.setHidden("cancel", fn("cancel") { _, a ->
+                        if (!readerActive) return@fn rejectedPromise(typeError("Reader has been released"))
+                        readerActive = false
+                        locked = false
+                        cancelStream(a.getOrNull(0))
+                    })
+                    reader.setHidden("read", fn("read") { _, _ ->
+                        if (!readerActive) return@fn rejectedPromise(typeError("Reader has been released"))
+                        when {
+                            queue.isNotEmpty() -> resolvedPromise(readResult(queue.removeFirst(), false))
+                            errored -> rejectedPromise(storedError ?: Undefined)
+                            closed -> resolvedPromise(readResult(Undefined, true))
+                            else -> {
+                                val (readPromise, res, rej) = createDeferred()
+                                pendingReads.addLast(res to rej)
+                                if (pullFn != null && source != null) {
+                                    try {
+                                        val pullRes = pullFn.call(source, controller)
+                                        val thenFn = pullRes.get("then", Scopable.OR_NULL) as? BaseFunction
+                                        if (thenFn != null) {
+                                            thenFn.call(pullRes, jsGlobal.NOOP, fn("onPullErr") { _, a ->
+                                                doError(a.getOrNull(0))
+                                                Undefined
+                                            })
+                                        }
+                                    } catch (t: Throwable) {
+                                        val errObj = (t as? JSError.Thrown)?.what ?: typeError(t.message ?: "ReadableStream pull error")
+                                        doError(errObj)
+                                    }
+                                }
+                                readPromise
+                            }
+                        }
+                    })
+                    reader
+                })
+
+                fun observeClosedQuietly() {
+                    // Internal readers acquired by tee()/pipeTo() must not emit spurious unhandled rejections on source closedPromise.
+                    (closedPromise.get("then", Scopable.OR_NULL) as? BaseFunction)
+                        ?.call(closedPromise, jsGlobal.NOOP, jsGlobal.NOOP)
+                }
+
+                inst.setHidden("tee", fn("tee") { _, _ ->
+                    val getReaderFn = inst.get("getReader") as BaseFunction
+                    val reader = getReaderFn.call(inst)
+                    observeClosedQuietly()
+                    val readFn = reader.get("read") as BaseFunction
+                    var reading = false
+                    var canceled1 = false
+                    var canceled2 = false
+                    var ctrl1: GenericObject? = null
+                    var ctrl2: GenericObject? = null
+                    var branch1Obj: GenericObject? = null
+                    var branch2Obj: GenericObject? = null
+                    val pullStep = fn("teePull") { _, _ ->
+                        if (reading) return@fn Undefined
+                        reading = true
+                        val p = readFn.call(reader)
+                        val thenFn = p.get("then", Scopable.OR_NULL) as? BaseFunction
+                        thenFn?.call(p, fn("onChunk") { _, a ->
+                            reading = false
+                            val chunkRes = a.getOrNull(0)
+                            val done = chunkRes?.get("done", Scopable.OR_NULL)?.toBool() == true
+                            if (done) {
+                                if (!canceled1) (ctrl1?.get("close", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl1!!)
+                                if (!canceled2) (ctrl2?.get("close", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl2!!)
+                            } else {
+                                val valObj = chunkRes?.get("value", Scopable.OR_NULL) ?: Undefined
+                                if (!canceled1) (ctrl1?.get("enqueue", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl1!!, valObj)
+                                if (!canceled2) (ctrl2?.get("enqueue", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl2!!, valObj)
+                            }
+                            Undefined
+                        }, fn("onErr") { _, a ->
+                            reading = false
+                            val err = a.getOrNull(0) ?: Undefined
+                            if (!canceled1) (ctrl1?.get("error", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl1!!, err)
+                            if (!canceled2) (ctrl2?.get("error", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl2!!, err)
+                            Undefined
+                        })
+                        Undefined
+                    }
+                    branch1Obj = ctorRef.construct(GenericObject(jsGlobal).apply {
+                        set("start", fn("start1") { _, a -> ctrl1 = a.getOrNull(0) as? GenericObject; Undefined })
+                        set("pull", pullStep)
+                        set("cancel", fn("cancel1") { _, _ -> canceled1 = true; resolvedPromise(Undefined) })
+                    }) as GenericObject
+                    branch2Obj = ctorRef.construct(GenericObject(jsGlobal).apply {
+                        set("start", fn("start2") { _, a -> ctrl2 = a.getOrNull(0) as? GenericObject; Undefined })
+                        set("pull", pullStep)
+                        set("cancel", fn("cancel2") { _, _ -> canceled2 = true; resolvedPromise(Undefined) })
+                    }) as GenericObject
+                    GenericArray(jsGlobal, jsGlobal.Array, arrayOf(branch1Obj, branch2Obj))
+                })
+
+                inst.setHidden("pipeTo", fn("pipeTo") { _, a ->
+                    val dest = a.getOrNull(0) ?: return@fn rejectedPromise(typeError("pipeTo requires a WritableStream"))
+                    val getReaderFn = inst.get("getReader", Scopable.OR_NULL) as? BaseFunction
+                        ?: return@fn rejectedPromise(typeError("Missing getReader"))
+                    val getWriterFn = dest.get("getWriter", Scopable.OR_NULL) as? BaseFunction
+                        ?: return@fn rejectedPromise(typeError("Destination has no getWriter"))
+                    val reader = getReaderFn.call(inst)
+                    observeClosedQuietly()
+                    val writer = getWriterFn.call(dest)
+                    val readFn = reader.get("read") as BaseFunction
+                    val writeFn = writer.get("write", Scopable.OR_NULL) as? BaseFunction
+                    val closeWriterFn = writer.get("close", Scopable.OR_NULL) as? BaseFunction
+                    val releaseLockFn = reader.get("releaseLock", Scopable.OR_NULL) as? BaseFunction
+                    val releaseWriterFn = writer.get("releaseLock", Scopable.OR_NULL) as? BaseFunction
+                    val (pipePromise, resolvePipe, rejectPipe) = createDeferred()
+
+                    fun pumpNext() {
+                        try {
+                            val p = readFn.call(reader)
+                            val thenFn = p.get("then", Scopable.OR_NULL) as? BaseFunction
+                            thenFn?.call(p, fn("onPipeChunk") { _, resArgs ->
+                                val item = resArgs.getOrNull(0)
+                                val done = item?.get("done", Scopable.OR_NULL)?.toBool() == true
+                                if (done) {
+                                    closeWriterFn?.call(writer)
+                                    releaseLockFn?.call(reader)
+                                    releaseWriterFn?.call(writer)
+                                    resolvePipe.call(Undefined, Undefined)
+                                } else {
+                                    val chunkVal = item?.get("value", Scopable.OR_NULL) ?: Undefined
+                                    writeFn?.call(writer, chunkVal)
+                                    pumpNext()
+                                }
+                                Undefined
+                            }, fn("onPipeErr") { _, errArgs ->
+                                releaseLockFn?.call(reader)
+                                releaseWriterFn?.call(writer)
+                                rejectPipe.call(Undefined, errArgs.getOrNull(0) ?: Undefined)
+                                Undefined
+                            })
+                        } catch (t: Throwable) {
+                            releaseLockFn?.call(reader)
+                            releaseWriterFn?.call(writer)
+                            rejectPipe.call(Undefined, (t as? JSError.Thrown)?.what ?: typeError(t.message ?: "pipeTo failed"))
+                        }
+                    }
+                    pumpNext()
+                    pipePromise
+                })
+
+                inst.setHidden("pipeThrough", fn("pipeThrough") { _, a ->
+                    val transform = a.getOrNull(0) ?: throw JSError.Thrown(typeError("pipeThrough requires a transform object"))
+                    val writable = transform.get("writable", Scopable.OR_NULL)
+                    val readable = transform.get("readable", Scopable.OR_NULL)
+                    if (writable != null && writable !== Undefined && writable !== Null) {
+                        val pipeToFn = inst.get("pipeTo") as BaseFunction
+                        pipeToFn.call(inst, writable)
+                    }
+                    readable ?: inst
+                })
+
+                return inst
+            }
+            override fun name(): String = "ReadableStream"
+        }
+
+        windowObj.setHidden("ReadableStream", readableStreamCtor)
+        jsGlobal.setHidden("ReadableStream", readableStreamCtor)
+    }
+
     private fun installHeadersBlobFileFormData() {
         headersCtor = object : AbstractFunction(jsGlobal) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
@@ -231,6 +824,9 @@ class NjsNetworkAndHostBridge(
         }
 
         fileCtor = object : AbstractFunction(jsGlobal) {
+            init {
+                (prototype() as? GenericObject)?.setPrototypeOf(blobCtor.prototype())
+            }
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
                 val bytes = collectBlobBytes(params.getOrNull(0))
@@ -258,6 +854,7 @@ class NjsNetworkAndHostBridge(
                 }
 
                 val inst = GenericObject(this, jsGlobal)
+                inst.setHidden("__isFormData", jsGlobal.wrap(true))
                 inst.setHidden("append", fn("append") { _, a ->
                     val k = a.getOrNull(0)?.toString().orEmpty()
                     val v = a.getOrNull(1) ?: Undefined
@@ -300,29 +897,100 @@ class NjsNetworkAndHostBridge(
                     Undefined
                 })
                 inst.setHidden("keys", fn("keys") { _, _ ->
-                    GenericArray(jsGlobal, jsGlobal.Array, entries.map { jsGlobal.wrap(it.first) as BaseObject? }.toTypedArray())
+                    NjsEs6Polyfills.createJsIterator(jsGlobal, entries.map { jsGlobal.wrap(it.first) })
                 })
                 inst.setHidden("values", fn("values") { _, _ ->
-                    GenericArray(jsGlobal, jsGlobal.Array, entries.map { it.second as BaseObject? }.toTypedArray())
+                    NjsEs6Polyfills.createJsIterator(jsGlobal, entries.map { it.second })
                 })
-                inst.setHidden("entries", fn("entries") { _, _ ->
-                    GenericArray(jsGlobal, jsGlobal.Array, entries.map {
-                        GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.first), it.second)) as BaseObject?
-                    }.toTypedArray())
-                })
+                val entriesFn = fn("entries") { _, _ ->
+                    NjsEs6Polyfills.createJsIterator(jsGlobal, entries.map {
+                        GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.first), it.second))
+                    })
+                }
+                inst.setHidden("entries", entriesFn)
+                inst.set(jsGlobal.Symbol.iteratorSymbol, entriesFn)
                 return inst
             }
             override fun name(): String = "FormData"
+        }
+
+        val fileReaderCtor = object : AbstractFunction(jsGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                lateinit var reader: GenericObject
+                reader = GenericObject(this, jsGlobal)
+                events.attachEventTargetMethods(reader, reader)
+                reader.setHidden("EMPTY", jsGlobal.wrap(0.0))
+                reader.setHidden("LOADING", jsGlobal.wrap(1.0))
+                reader.setHidden("DONE", jsGlobal.wrap(2.0))
+                reader.set("readyState", jsGlobal.wrap(0.0))
+                reader.set("result", Null)
+                reader.set("error", Null)
+                reader.set("onloadstart", Null)
+                reader.set("onprogress", Null)
+                reader.set("onload", Null)
+                reader.set("onloadend", Null)
+                reader.set("onerror", Null)
+                reader.set("onabort", Null)
+                var aborted = false
+
+                fun startAsyncRead(blobArg: BaseObject?, produce: (ByteArray, String) -> BaseObject) {
+                    aborted = false
+                    val bytes = bomBridge.extractByteArrayFromJs(blobArg ?: Undefined)
+                    val mime = blobArg?.get("type", Scopable.OR_NULL)
+                        ?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
+                    reader.set("readyState", jsGlobal.wrap(1.0))
+                    scheduler.setTimeout(0.0) {
+                        if (aborted) return@setTimeout
+                        val outVal = produce(bytes, mime)
+                        reader.set("result", outVal)
+                        reader.set("readyState", jsGlobal.wrap(2.0))
+                        events.dispatchSimpleEvent(reader, "load", bubbles = false, cancelable = false)
+                        events.dispatchSimpleEvent(reader, "loadend", bubbles = false, cancelable = false)
+                    }
+                }
+
+                reader.setHidden("readAsText", fn("readAsText") { _, a ->
+                    startAsyncRead(a.getOrNull(0)) { bytes, _ -> jsGlobal.wrap(bytes.decodeToString()) }
+                    Undefined
+                })
+                reader.setHidden("readAsDataURL", fn("readAsDataURL") { _, a ->
+                    startAsyncRead(a.getOrNull(0)) { bytes, mime ->
+                        val effectiveMime = mime.ifEmpty { "application/octet-stream" }
+                        jsGlobal.wrap("data:$effectiveMime;base64,${bomBridge.base64Encode(bytes)}")
+                    }
+                    Undefined
+                })
+                reader.setHidden("readAsArrayBuffer", fn("readAsArrayBuffer") { _, a ->
+                    startAsyncRead(a.getOrNull(0)) { bytes, _ -> createArrayBufferFromBytes(bytes) }
+                    Undefined
+                })
+                reader.setHidden("abort", fn("abort") { _, _ ->
+                    aborted = true
+                    reader.set("readyState", jsGlobal.wrap(2.0))
+                    events.dispatchSimpleEvent(reader, "abort", bubbles = false, cancelable = false)
+                    events.dispatchSimpleEvent(reader, "loadend", bubbles = false, cancelable = false)
+                    Undefined
+                })
+                return reader
+            }
+            override fun name(): String = "FileReader"
+        }.apply {
+            setHidden("EMPTY", jsGlobal.wrap(0.0))
+            setHidden("LOADING", jsGlobal.wrap(1.0))
+            setHidden("DONE", jsGlobal.wrap(2.0))
         }
 
         windowObj.setHidden("Headers", headersCtor)
         windowObj.setHidden("Blob", blobCtor)
         windowObj.setHidden("File", fileCtor)
         windowObj.setHidden("FormData", formDataCtor)
+        windowObj.setHidden("FileReader", fileReaderCtor)
         jsGlobal.setHidden("Headers", headersCtor)
         jsGlobal.setHidden("Blob", blobCtor)
         jsGlobal.setHidden("File", fileCtor)
         jsGlobal.setHidden("FormData", formDataCtor)
+        jsGlobal.setHidden("FileReader", fileReaderCtor)
     }
 
     private fun collectFormControls(root: WebDomElement, out: MutableList<Pair<String, BaseObject>>) {
@@ -369,6 +1037,23 @@ class NjsNetworkAndHostBridge(
         visit(root)
     }
 
+    private fun findSymbolIteratorMethod(obj: BaseObject): BaseFunction? {
+        val iterSym = jsGlobal.Symbol.iteratorSymbol
+        var cur: BaseObject? = obj
+        var hops = 0
+        while (cur != null && cur !== Null && cur !== Undefined && hops < 64) {
+            val found = cur.get(iterSym)
+            if (found != null && found !== Undefined && found !== Null) {
+                return found as? BaseFunction
+            }
+            val next = cur.prototypeOf()
+            if (next === cur) break
+            cur = next
+            hops++
+        }
+        return null
+    }
+
     private fun createHeadersObject(initArg: BaseObject?): GenericObject {
         val map = LinkedHashMap<String, String>()
         if (initArg != null && initArg !== Undefined && initArg !== Null) {
@@ -384,9 +1069,45 @@ class NjsNetworkAndHostBridge(
                     val v = pair.get(1).toString()
                     map[k] = map[k]?.let { "$it, $v" } ?: v
                 }
-            } else if (initArg is GenericObject) {
-                for (k in initArg.keys()) {
-                    map[k.lowercase()] = initArg.get(k).toString()
+            } else if (initArg !is JSString.Instance) {
+                val iterFn = findSymbolIteratorMethod(initArg)
+                if (iterFn != null) {
+                    val iterator = iterFn.call(initArg)
+                    val nextFn = iterator.get("next", Scopable.OR_NULL) as? BaseFunction
+                    if (nextFn != null) {
+                        var guard = 0
+                        while (guard++ < 1_000_000) {
+                            jsGlobal.checkExecutionBudget()
+                            val step = nextFn.call(iterator)
+                            if (step.get("done", Scopable.OR_NULL)?.toBool() == true) break
+                            val pair = step.get("value", Scopable.OR_NULL) ?: Undefined
+                            if (pair === Undefined || pair === Null || pair is JSString.Instance) {
+                                throw JSError.Thrown(typeError("Headers constructor: expected [name, value] entry"))
+                            }
+                            val pairLen = pair.get("length", Scopable.OR_NULL)
+                            val key: String
+                            val value: String
+                            if (pairLen != null && pairLen !== Undefined && pairLen !== Null) {
+                                if (pairLen.toInt() != 2) {
+                                    throw JSError.Thrown(typeError("Headers constructor: each entry must have length 2"))
+                                }
+                                key = pair.get(0).toString().lowercase()
+                                value = pair.get(1).toString()
+                            } else {
+                                val subItems = NjsEs6Polyfills.consumeIterable(jsGlobal, pair)
+                                if (subItems == null || subItems.size != 2) {
+                                    throw JSError.Thrown(typeError("Headers constructor: each entry must have length 2"))
+                                }
+                                key = subItems[0].toString().lowercase()
+                                value = subItems[1].toString()
+                            }
+                            map[key] = map[key]?.let { "$it, $value" } ?: value
+                        }
+                    }
+                } else if (initArg is GenericObject) {
+                    for (k in initArg.keys()) {
+                        map[k.lowercase()] = initArg.get(k).toString()
+                    }
                 }
             }
         }
@@ -430,11 +1151,19 @@ class NjsNetworkAndHostBridge(
             for ((k, v) in map.toList()) cb.call(thisArg, jsGlobal.wrap(v), jsGlobal.wrap(k), inst)
             Undefined
         })
-        inst.setHidden("entries", fn("entries") { _, _ ->
-            GenericArray(jsGlobal, jsGlobal.Array, map.entries.map {
-                GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.key), jsGlobal.wrap(it.value))) as BaseObject?
-            }.toTypedArray())
+        inst.setHidden("keys", fn("keys") { _, _ ->
+            NjsEs6Polyfills.createJsIterator(jsGlobal, map.keys.map { jsGlobal.wrap(it) })
         })
+        inst.setHidden("values", fn("values") { _, _ ->
+            NjsEs6Polyfills.createJsIterator(jsGlobal, map.values.map { jsGlobal.wrap(it) })
+        })
+        val entriesFn = fn("entries") { _, _ ->
+            NjsEs6Polyfills.createJsIterator(jsGlobal, map.entries.map {
+                GenericArray(jsGlobal, jsGlobal.Array, arrayOf(jsGlobal.wrap(it.key), jsGlobal.wrap(it.value)))
+            })
+        }
+        inst.setHidden("entries", entriesFn)
+        inst.set(jsGlobal.Symbol.iteratorSymbol, entriesFn)
         return inst
     }
 
@@ -470,7 +1199,7 @@ class NjsNetworkAndHostBridge(
     }
 
     private fun createBlobObject(ctor: AbstractFunction, bytes: ByteArray, mimeType: String): GenericObject {
-        val rawUint8Ctor = jsGlobal.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array
+        val rawUint8Ctor = NjsEs6Polyfills.getRawUint8ArrayCtor(jsGlobal)
         val inst = GenericObject(ctor, jsGlobal)
         inst.setHidden("__bytes", Uint8Array.Instance(jsGlobal, rawUint8Ctor, bytes))
         inst.setHidden("size", jsGlobal.wrap(bytes.size.toDouble()))
@@ -487,6 +1216,9 @@ class NjsNetworkAndHostBridge(
         return inst
     }
 
+    private fun createUint8ArrayFromBytes(bytes: ByteArray): BaseObject =
+        NjsEs6Polyfills.createUint8ArrayFromBytes(jsGlobal, bytes)
+
     private fun createArrayBufferFromBytes(bytes: ByteArray): BaseObject {
         val abCtor = jsGlobal.get("ArrayBuffer", Scopable.OR_NULL) as? BaseFunction
         val ab = abCtor?.construct(jsGlobal.wrap(bytes.size.toDouble()))
@@ -495,11 +1227,306 @@ class NjsNetworkAndHostBridge(
             bytes.copyInto(u8?.arrayStorage ?: ByteArray(0))
             return ab
         }
-        val rawUint8Ctor = jsGlobal.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array
         return GenericObject(jsGlobal).apply {
             setHidden("byteLength", jsGlobal.wrap(bytes.size.toDouble()))
-            setHidden("__bytes", Uint8Array.Instance(jsGlobal, rawUint8Ctor, bytes))
+            setHidden("__bytes", createUint8ArrayFromBytes(bytes))
         }
+    }
+
+    private fun isBinaryBodyObject(obj: BaseObject): Boolean =
+        obj.get("__bytes", Scopable.OR_NULL) != null ||
+            obj is Uint8Array.Instance ||
+            obj.get("buffer", Scopable.OR_NULL) != null ||
+            obj.get("byteLength", Scopable.OR_NULL) != null
+
+    private fun isReadableStreamObject(obj: BaseObject?): Boolean =
+        obj != null && obj !== Undefined && obj !== Null && (
+            obj.get("__isReadableStream", Scopable.OR_NULL)?.toBool() == true ||
+                (obj.get("getReader", Scopable.OR_NULL) is BaseFunction &&
+                    obj.get("locked", Scopable.OR_NULL) != null)
+            )
+
+    private fun drainReadableStreamToBytes(
+        stream: BaseObject,
+        onSuccess: (ByteArray) -> Unit,
+        onError: (BaseObject) -> Unit
+    ) {
+        val getReaderFn = stream.get("getReader", Scopable.OR_NULL) as? BaseFunction
+        val reader = try {
+            jsGlobal.checkExecutionBudget()
+            getReaderFn?.call(stream)
+        } catch (t: Throwable) {
+            if (t is NjsExecutionBudgetExceededException) throw t
+            onError((t as? JSError.Thrown)?.what ?: typeError(t.message ?: "Failed to get ReadableStream reader"))
+            return
+        }
+        if (reader == null || reader === Undefined || reader === Null) {
+            onError(typeError("ReadableStream has no getReader"))
+            return
+        }
+        val readFn = reader.get("read", Scopable.OR_NULL) as? BaseFunction
+        if (readFn == null) {
+            onError(typeError("ReadableStream reader has no read()"))
+            return
+        }
+        val releaseLockFn = reader.get("releaseLock", Scopable.OR_NULL) as? BaseFunction
+        fun releaseLockQuietly() {
+            try {
+                releaseLockFn?.call(reader)
+            } catch (t: Throwable) {
+                if (t is NjsExecutionBudgetExceededException) throw t
+            }
+        }
+        val out = ArrayList<Byte>()
+        fun readNext() {
+            try {
+                jsGlobal.checkExecutionBudget()
+                val p = readFn.call(reader)
+                val thenFn = p.get("then", Scopable.OR_NULL) as? BaseFunction
+                if (thenFn == null) {
+                    releaseLockQuietly()
+                    onError(typeError("ReadableStream reader.read() did not return a Promise"))
+                    return
+                }
+                thenFn.call(
+                    p,
+                    fn("onDrainChunk") { _, args ->
+                        try {
+                            jsGlobal.checkExecutionBudget()
+                            val step = args.getOrNull(0)
+                            val done = step?.get("done", Scopable.OR_NULL)?.toBool() == true
+                            if (done) {
+                                releaseLockQuietly()
+                                onSuccess(out.toByteArray())
+                            } else {
+                                val chunk = step?.get("value", Scopable.OR_NULL)
+                                if (chunk != null && chunk !== Undefined && chunk !== Null) {
+                                    val chunkBytes = if (isBinaryBodyObject(chunk)) {
+                                        bomBridge.extractByteArrayFromJs(chunk)
+                                    } else {
+                                        jsToString(chunk).encodeToByteArray()
+                                    }
+                                    for (b in chunkBytes) out.add(b)
+                                }
+                                readNext()
+                            }
+                        } catch (t: Throwable) {
+                            if (t is NjsExecutionBudgetExceededException) throw t
+                            releaseLockQuietly()
+                            onError((t as? JSError.Thrown)?.what ?: typeError(t.message ?: "Failed to drain ReadableStream"))
+                        }
+                        Undefined
+                    },
+                    fn("onDrainErr") { _, args ->
+                        releaseLockQuietly()
+                        onError(args.getOrNull(0) ?: typeError("ReadableStream read failed"))
+                        Undefined
+                    }
+                )
+            } catch (t: Throwable) {
+                if (t is NjsExecutionBudgetExceededException) throw t
+                releaseLockQuietly()
+                onError((t as? JSError.Thrown)?.what ?: typeError(t.message ?: "Failed to read ReadableStream"))
+            }
+        }
+        readNext()
+    }
+
+    private fun jsToString(bodyObj: BaseObject): String {
+        if (bodyObj is JSString.Instance) return bodyObj.string
+        return (bodyObj.get("toString", Scopable.OR_NULL) as? BaseFunction)?.let { fn ->
+            val r = fn.call(bodyObj)
+            if (r is JSString.Instance) r.string else jsGlobal.String?.call(Undefined, r)?.toString()
+        } ?: jsGlobal.String?.call(Undefined, bodyObj)?.toString() ?: bodyObj.toString()
+    }
+
+    private fun serializeFormDataBody(formData: BaseObject): ByteArray {
+        val entries = ArrayList<Pair<String, BaseObject>>()
+        val forEachFn = formData.get("forEach", Scopable.OR_NULL) as? BaseFunction
+        if (forEachFn != null) {
+            forEachFn.call(formData, fn("collectFormDataEntry") { _, a ->
+                val value = a.getOrNull(0) ?: Undefined
+                val key = a.getOrNull(1)?.toString().orEmpty()
+                entries.add(key to value)
+                Undefined
+            })
+        }
+        val out = ArrayList<Byte>()
+        fun appendUtf8(s: String) {
+            for (b in s.encodeToByteArray()) out.add(b)
+        }
+        for ((k, v) in entries) {
+            appendUtf8("--$FORM_DATA_BOUNDARY\r\n")
+            val escapedName = k.replace("\"", "%22").replace("\r", "").replace("\n", "")
+            val isBlobOrFile = v.get("__bytes", Scopable.OR_NULL) != null
+            if (isBlobOrFile) {
+                val rawName = v.get("name", Scopable.OR_NULL)
+                    ?.takeIf { it !== Undefined && it !== Null }?.toString() ?: "blob"
+                val escapedFile = rawName.replace("\"", "%22").replace("\r", "").replace("\n", "")
+                val mime = v.get("type", Scopable.OR_NULL)
+                    ?.takeIf { it !== Undefined && it !== Null }
+                    ?.toString()?.ifEmpty { "application/octet-stream" } ?: "application/octet-stream"
+                appendUtf8("Content-Disposition: form-data; name=\"$escapedName\"; filename=\"$escapedFile\"\r\n")
+                appendUtf8("Content-Type: $mime\r\n\r\n")
+                for (b in bomBridge.extractByteArrayFromJs(v)) out.add(b)
+                appendUtf8("\r\n")
+            } else {
+                appendUtf8("Content-Disposition: form-data; name=\"$escapedName\"\r\n\r\n")
+                appendUtf8(jsToString(v))
+                appendUtf8("\r\n")
+            }
+        }
+        appendUtf8("--$FORM_DATA_BOUNDARY--\r\n")
+        return out.toByteArray()
+    }
+
+    private fun serializeBodyObject(
+        bodyObj: BaseObject?,
+        headersOut: MutableMap<String, String>? = null
+    ): ByteArray? {
+        if (bodyObj == null || bodyObj === Undefined || bodyObj === Null) return null
+        if (isBinaryBodyObject(bodyObj)) {
+            return bomBridge.extractByteArrayFromJs(bodyObj)
+        }
+        if (bodyObj is JSString.Instance) {
+            return bodyObj.string.encodeToByteArray()
+        }
+        if (bodyObj.get("__isFormData", Scopable.OR_NULL)?.toBool() == true) {
+            val bytes = serializeFormDataBody(bodyObj)
+            if (headersOut != null && headersOut.keys.none { it.equals("content-type", ignoreCase = true) }) {
+                headersOut["Content-Type"] = "multipart/form-data; boundary=$FORM_DATA_BOUNDARY"
+            }
+            return bytes
+        }
+        val isUrlSearchParams = bodyObj.get("__isURLSearchParams", Scopable.OR_NULL)?.toBool() == true ||
+            (bodyObj.get("append", Scopable.OR_NULL) is BaseFunction &&
+                bodyObj.get("getAll", Scopable.OR_NULL) is BaseFunction &&
+                bodyObj.get("toString", Scopable.OR_NULL) is BaseFunction)
+        if (isUrlSearchParams) {
+            val serialized = (bodyObj.get("toString", Scopable.OR_NULL) as? BaseFunction)
+                ?.call(bodyObj)?.toString()
+                ?: jsToString(bodyObj)
+            if (headersOut != null && headersOut.keys.none { it.equals("content-type", ignoreCase = true) }) {
+                headersOut["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8"
+            }
+            return serialized.encodeToByteArray()
+        }
+        return jsToString(bodyObj).encodeToByteArray()
+    }
+
+    private fun computeDefaultRefererHeader(
+        docUrl: String,
+        targetUrl: String,
+        isCrossOrigin: Boolean,
+        requestOrigin: String
+    ): String? {
+        val isHttpDoc = docUrl.startsWith("http://", ignoreCase = true) ||
+            docUrl.startsWith("https://", ignoreCase = true)
+        if (!isHttpDoc) return null
+        if (docUrl.startsWith("https://", ignoreCase = true) &&
+            targetUrl.startsWith("http://", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (!isCrossOrigin) {
+            return docUrl.substringBefore('#')
+        }
+        if (requestOrigin != "null") {
+            return "$requestOrigin/"
+        }
+        return null
+    }
+
+    private fun createRequestInstance(
+        resolvedUrl: String,
+        method: String,
+        headersObj: GenericObject,
+        signal: BaseObject,
+        rawBody: BaseObject,
+        mode: String,
+        credentials: String
+    ): GenericObject {
+        val inst = GenericObject(requestCtor, jsGlobal)
+        val state = RequestInternalState(
+            url = resolvedUrl,
+            method = method,
+            headers = headersObj,
+            signal = signal,
+            rawBody = rawBody,
+            activeStreamBody = rawBody,
+            mode = mode,
+            credentials = credentials,
+            consumed = false
+        )
+        requestStates[inst] = state
+
+        defineConfigurableAccessor(inst, "url", fn("get_url") { _, _ -> jsGlobal.wrap(state.url) })
+        defineConfigurableAccessor(inst, "method", fn("get_method") { _, _ -> jsGlobal.wrap(state.method) })
+        defineConfigurableAccessor(inst, "headers", fn("get_headers") { _, _ -> state.headers })
+        defineConfigurableAccessor(inst, "signal", fn("get_signal") { _, _ -> state.signal })
+        defineConfigurableAccessor(inst, "body", fn("get_body") { _, _ -> state.activeStreamBody })
+        defineConfigurableAccessor(inst, "mode", fn("get_mode") { _, _ -> jsGlobal.wrap(state.mode) })
+        defineConfigurableAccessor(inst, "credentials", fn("get_credentials") { _, _ -> jsGlobal.wrap(state.credentials) })
+        defineConfigurableAccessor(inst, "bodyUsed", fn("get_bodyUsed") { _, _ -> jsGlobal.wrap(state.consumed) })
+
+        if (isReadableStreamObject(rawBody)) {
+            attachStreamBodyConsumers(
+                target = inst,
+                headersObj = state.headers,
+                onConsume = { state.consumed = true },
+                streamProvider = { state.activeStreamBody }
+            )
+        } else {
+            var cachedAutoCt: String? = null
+            fun resolveBodyBytes(): ByteArray {
+                val autoHeaders = LinkedHashMap<String, String>()
+                val bytes = serializeBodyObject(state.rawBody, autoHeaders) ?: ByteArray(0)
+                if (cachedAutoCt == null) cachedAutoCt = autoHeaders["Content-Type"].orEmpty()
+                return bytes
+            }
+            attachBodyConsumers(
+                target = inst,
+                headersObj = state.headers,
+                onConsume = { state.consumed = true },
+                bytesProvider = ::resolveBodyBytes,
+                defaultContentTypeProvider = { cachedAutoCt.orEmpty() }
+            )
+        }
+
+        inst.setHidden("clone", fn("clone") { thisObj, _ ->
+            val targetState = requestStates[thisObj] ?: state
+            if (isReadableStreamObject(targetState.activeStreamBody)) {
+                if (targetState.consumed) {
+                    throw JSError.Thrown(typeError("Cannot clone a Request whose body is already used"))
+                }
+                val teeFn = targetState.activeStreamBody.get("tee", Scopable.OR_NULL) as? BaseFunction
+                if (teeFn != null) {
+                    val branches = teeFn.call(targetState.activeStreamBody)
+                    val branch1 = branches.get(0)
+                    val branch2 = branches.get(1)
+                    targetState.activeStreamBody = branch1
+                    return@fn createRequestInstance(
+                        resolvedUrl = targetState.url,
+                        method = targetState.method,
+                        headersObj = createHeadersObject(targetState.headers),
+                        signal = targetState.signal,
+                        rawBody = branch2,
+                        mode = targetState.mode,
+                        credentials = targetState.credentials
+                    )
+                }
+            }
+            createRequestInstance(
+                resolvedUrl = targetState.url,
+                method = targetState.method,
+                headersObj = createHeadersObject(targetState.headers),
+                signal = targetState.signal,
+                rawBody = targetState.rawBody,
+                mode = targetState.mode,
+                credentials = targetState.credentials
+            )
+        })
+        return inst
     }
 
     private fun installRequestResponseFetch() {
@@ -508,22 +1535,117 @@ class NjsNetworkAndHostBridge(
             override fun construct(vararg params: BaseObject): BaseObject {
                 val input = params.getOrNull(0)
                 val init = params.getOrNull(1)
-                val baseUrl = if (input is GenericObject && input.get("url", Scopable.OR_NULL) != null) {
-                    input.get("url").toString()
-                } else {
-                    input?.toString().orEmpty()
+                val inputState = input?.let { requestStates[it] }
+                val hasInit = init != null && init !== Undefined && init !== Null
+                try {
+                    val resolvedUrl = if (inputState != null) {
+                        inputState.url
+                    } else {
+                        val baseUrl = if (input is GenericObject && input.get("url", Scopable.OR_NULL) != null) {
+                            input.get("url").toString()
+                        } else {
+                            input?.toString().orEmpty()
+                        }
+                        engine.resourceLoader.resolveUrl(baseUrl, engine.document.url)
+                    }
+
+                    val initMethod = if (hasInit) {
+                        init!!.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase()
+                    } else null
+                    val method = initMethod
+                        ?: inputState?.method
+                        ?: input?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase()
+                        ?: "GET"
+
+                    val initHeaders = if (hasInit) {
+                        init!!.get("headers", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                    } else null
+                    val rawHeaders = initHeaders
+                        ?: inputState?.headers
+                        ?: input?.get("headers", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                    val hdrs = createHeadersObject(rawHeaders)
+
+                    val initSignal = if (hasInit) {
+                        init!!.get("signal", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                    } else null
+                    val rawSignal = initSignal
+                        ?: inputState?.signal
+                        ?: input?.get("signal", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                        ?: Null
+
+                    val initBodyRaw = if (hasInit) init!!.get("body", Scopable.OR_NULL) else null
+                    val hasInitBody = initBodyRaw != null && initBodyRaw !== Undefined
+                    val rawBody: BaseObject = if (hasInitBody) {
+                        initBodyRaw!!
+                    } else if (inputState != null) {
+                        val hasInputBody = inputState.rawBody !== Null && inputState.rawBody !== Undefined
+                        if (hasInputBody && inputState.consumed) {
+                            throw JSError.Thrown(typeError("Cannot construct a Request with a Request object that has already been used"))
+                        }
+                        if (isReadableStreamObject(inputState.activeStreamBody) &&
+                            inputState.activeStreamBody.get("locked", Scopable.OR_NULL)?.toBool() == true
+                        ) {
+                            throw JSError.Thrown(typeError("Cannot construct a Request with a Request object whose body is locked"))
+                        }
+                        if (hasInputBody) {
+                            inputState.consumed = true
+                        }
+                        inputState.activeStreamBody
+                    } else {
+                        input?.get("body", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null } ?: Null
+                    }
+
+                    val initMode = if (hasInit) {
+                        init!!.get("mode", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.trim()?.lowercase()
+                    } else null
+                    val reqMode = initMode
+                        ?: inputState?.mode
+                        ?: input?.get("mode", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.trim()?.lowercase()
+                        ?: "cors"
+
+                    val initCreds = if (hasInit) {
+                        init!!.get("credentials", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.trim()?.lowercase()
+                    } else null
+                    val reqCreds = initCreds
+                        ?: inputState?.credentials
+                        ?: input?.get("credentials", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.trim()?.lowercase()
+                        ?: "same-origin"
+
+                    return createRequestInstance(
+                        resolvedUrl = resolvedUrl,
+                        method = method,
+                        headersObj = hdrs,
+                        signal = rawSignal,
+                        rawBody = rawBody,
+                        mode = reqMode,
+                        credentials = reqCreds
+                    )
+                } catch (t: Throwable) {
+                    if (t !is NjsExecutionBudgetExceededException && netDiagCount < 64) {
+                        netDiagCount++
+                        val errStr = (t as? JSError.Thrown)?.what?.toString() ?: t.message ?: t.toString()
+                        val rawUrlPreview = try {
+                            inputState?.url
+                                ?: (input as? GenericObject)?.get("url", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
+                                ?: input?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        val rawMethod = try {
+                            (if (hasInit) init!!.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase() else null)
+                                ?: inputState?.method
+                                ?: input?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase()
+                                ?: "GET"
+                        } catch (_: Throwable) {
+                            "GET"
+                        }
+                        onConsoleLog(
+                            "warn",
+                            "[NetDiag] request-ctor-fail method=${sanitizeDiagString(rawMethod, 32)} url=${sanitizeDiagString(rawUrlPreview, 400)} err=${sanitizeDiagString(errStr, 200)}"
+                        )
+                    }
+                    throw t
                 }
-                val method = init?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toString()?.uppercase()
-                    ?: input?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toString()?.uppercase()
-                    ?: "GET"
-                val hdrs = createHeadersObject(init?.get("headers", Scopable.OR_NULL) ?: input?.get("headers", Scopable.OR_NULL))
-                val inst = GenericObject(this, jsGlobal)
-                inst.setHidden("url", jsGlobal.wrap(engine.resourceLoader.resolveUrl(baseUrl, engine.document.url)))
-                inst.setHidden("method", jsGlobal.wrap(method))
-                inst.setHidden("headers", hdrs)
-                inst.setHidden("signal", init?.get("signal", Scopable.OR_NULL) ?: Null)
-                inst.setHidden("body", init?.get("body", Scopable.OR_NULL) ?: Null)
-                return inst
             }
             override fun name(): String = "Request"
         }
@@ -532,16 +1654,30 @@ class NjsNetworkAndHostBridge(
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
                 val rawBody = params.getOrNull(0)
-                val bodyBytes = when {
-                    rawBody == null || rawBody === Undefined || rawBody === Null -> ByteArray(0)
-                    rawBody.get("__bytes", Scopable.OR_NULL) != null || rawBody is Uint8Array.Instance -> bomBridge.extractByteArrayFromJs(rawBody)
-                    else -> rawBody.toString().encodeToByteArray()
-                }
                 val init = params.getOrNull(1)
+                val headersObj = createHeadersObject(init?.get("headers", Scopable.OR_NULL))
                 val status = init?.get("status", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 200
                 val statusText = init?.get("statusText", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
                     ?: if (status in 200..299) "OK" else ""
-                val headersObj = createHeadersObject(init?.get("headers", Scopable.OR_NULL))
+                if (isReadableStreamObject(rawBody)) {
+                    return buildStreamResponseObject(
+                        url = engine.document.url,
+                        status = status,
+                        statusText = statusText,
+                        headersObj = headersObj,
+                        bodyStream = rawBody!!
+                    )
+                }
+                val autoHeaders = LinkedHashMap<String, String>()
+                val bodyBytes = serializeBodyObject(rawBody, autoHeaders) ?: ByteArray(0)
+                val autoCt = autoHeaders["Content-Type"]
+                if (autoCt != null) {
+                    val hasFn = headersObj.get("has", Scopable.OR_NULL) as? BaseFunction
+                    val setFn = headersObj.get("set", Scopable.OR_NULL) as? BaseFunction
+                    if (hasFn?.call(headersObj, jsGlobal.wrap("content-type"))?.toBool() != true) {
+                        setFn?.call(headersObj, jsGlobal.wrap("content-type"), jsGlobal.wrap(autoCt))
+                    }
+                }
                 return buildResponseObject(engine.document.url, status, statusText, headersObj, bodyBytes)
             }
             override fun name(): String = "Response"
@@ -556,59 +1692,294 @@ class NjsNetworkAndHostBridge(
         val fetchFn = fn("fetch") { _, params ->
             val input = params.getOrNull(0)
             val init = params.getOrNull(1)
-            val reqObj = requestCtor.construct(input ?: jsGlobal.wrap(""), init ?: Undefined)
-            val targetUrl = reqObj.get("url").toString()
-            val method = reqObj.get("method").toString()
-            val reqHeaders = extractHeadersMap(reqObj.get("headers", Scopable.OR_NULL))
-            val signal = reqObj.get("signal", Scopable.OR_NULL)
-            val reqBodyObj = reqObj.get("body", Scopable.OR_NULL)
-            val reqBytes = if (reqBodyObj != null && reqBodyObj !== Undefined && reqBodyObj !== Null) {
-                if (reqBodyObj.get("__bytes", Scopable.OR_NULL) != null || reqBodyObj is Uint8Array.Instance) {
-                    bomBridge.extractByteArrayFromJs(reqBodyObj)
+            val inputState = input?.let { requestStates[it] }
+            val hasInit = init != null && init !== Undefined && init !== Null
+            val reqObj = try {
+                if (inputState != null && !hasInit) {
+                    val hasInputBody = inputState.rawBody !== Null && inputState.rawBody !== Undefined
+                    if (hasInputBody && inputState.consumed) {
+                        throw JSError.Thrown(typeError("Cannot construct a Request with a Request object that has already been used"))
+                    }
+                    input!!
                 } else {
-                    reqBodyObj.toString().encodeToByteArray()
+                    requestCtor.construct(input ?: jsGlobal.wrap(""), init ?: Undefined)
                 }
-            } else null
+            } catch (t: Throwable) {
+                if (t is NjsExecutionBudgetExceededException) throw t
+                val err = (t as? JSError.Thrown)?.what ?: typeError(t.message ?: "Failed to construct Request")
+                val rawUrlPreview = inputState?.url
+                    ?: (input as? GenericObject)?.get("url", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
+                    ?: input?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
+                val rawMethod = (if (hasInit) init!!.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase() else null)
+                    ?: inputState?.method
+                    ?: input?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase()
+                    ?: "GET"
+                if (netDiagCount < 64) {
+                    netDiagCount++
+                    onConsoleLog(
+                        "warn",
+                        "[NetDiag] fetch-fail method=$rawMethod stage=constructRequest url=${rawUrlPreview.take(400)} err=${sanitizeDiagString(err.toString(), 200)}"
+                    )
+                }
+                return@fn rejectedPromise(err)
+            }
+            val reqState = requestStates[reqObj]
+                ?: return@fn rejectedPromise(typeError("Invalid Request internal state"))
+            val targetUrl = reqState.url
+            val method = reqState.method
+            val reqHeaders = extractHeadersMap(reqState.headers)
+            val effectiveHeaders = LinkedHashMap(reqHeaders)
+            val signal = reqState.signal
+            val reqBodyObj = reqState.activeStreamBody
+            if (reqBodyObj !== Null && reqBodyObj !== Undefined) {
+                reqState.consumed = true
+            }
+            val isStreamBody = isReadableStreamObject(reqBodyObj)
+            val syncReqBytes = if (isStreamBody) null else serializeBodyObject(reqBodyObj, effectiveHeaders)
 
-            JSPromise(jsGlobal).construct(fn("fetchExecutor") { _, execArgs ->
+            fun buildAbortError(): BaseObject =
+                (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
+                    ?.construct(jsGlobal.wrap("The user aborted a request."), jsGlobal.wrap("AbortError"))
+                    ?: jsGlobal.wrap("AbortError")
+
+            fun isAbortedSignal(): Boolean =
+                signal !== Null && signal !== Undefined && signal.get("aborted").toBool()
+
+            jsGlobal.Promise.construct(fn("fetchExecutor") { _, execArgs ->
                 val resolve = execArgs[0] as BaseFunction
                 val reject = execArgs[1] as BaseFunction
-                if (signal != null && signal !== Null && signal !== Undefined && signal.get("aborted").toBool()) {
-                    val abortErr = (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
-                        ?.construct(jsGlobal.wrap("The user aborted a request."), jsGlobal.wrap("AbortError"))
-                        ?: jsGlobal.wrap("AbortError")
-                    scheduler.queueMicrotask { reject.call(Undefined, abortErr) }
+                fun logAbortAndReject(rejectFn: BaseFunction, stage: String) {
+                    if (netDiagCount < 64) {
+                        netDiagCount++
+                        onConsoleLog("warn", "[NetDiag] fetch-fail method=$method stage=$stage url=${targetUrl.take(400)} err=AbortError")
+                    }
+                    rejectFn.call(Undefined, buildAbortError())
+                }
+                if (isAbortedSignal()) {
+                    scheduler.queueMicrotask { logAbortAndReject(reject, "abortedPreQueue") }
                     return@fn Undefined
                 }
                 scheduler.queueMicrotask {
-                    if (signal != null && signal !== Null && signal !== Undefined && signal.get("aborted").toBool()) {
-                        val abortErr = (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
-                            ?.construct(jsGlobal.wrap("The user aborted a request."), jsGlobal.wrap("AbortError"))
-                            ?: jsGlobal.wrap("AbortError")
-                        reject.call(Undefined, abortErr)
+                    if (isAbortedSignal()) {
+                        logAbortAndReject(reject, "abortedPreDrain")
                         return@queueMicrotask
                     }
-                    try {
-                        val res = engine.resourceLoader.loadSync(
-                            rawUrl = targetUrl,
-                            baseUrl = engine.document.url,
-                            method = method,
-                            headers = reqHeaders,
-                            bodyBytes = reqBytes
-                        )
-                        val hdrs = createHeadersObject(GenericObject(jsGlobal).apply {
-                            for ((k, v) in res.headers) set(k, jsGlobal.wrap(v))
-                            if (!res.headers.containsKey("content-type")) {
-                                set("content-type", jsGlobal.wrap(res.mimeType))
+
+                    fun runNetworkFetch(reqBytes: ByteArray?) {
+                        if (isAbortedSignal()) {
+                            logAbortAndReject(reject, "abortedPreFetch")
+                            return
+                        }
+                        val corsRequestHeaders = LinkedHashMap(effectiveHeaders)
+                        var resolvedTargetUrl = targetUrl
+                        try {
+                            resolvedTargetUrl = engine.resourceLoader.resolveUrl(targetUrl, engine.document.url)
+                            val csp = securityEngine
+                            if (csp != null && !csp.allowsResource("connect-src", resolvedTargetUrl)) {
+                                throw IllegalStateException("Blocked fetch to '$resolvedTargetUrl' by Content-Security-Policy (connect-src)")
                             }
-                        })
-                        resolve.call(Undefined, buildResponseObject(res.url, res.status, res.statusText, hdrs, res.bytes))
-                    } catch (t: Throwable) {
-                        val err = JSError.Instance(
-                            jsGlobal.String!!, jsGlobal.Error, jsGlobal.Symbol.iteratorSymbol, jsGlobal.Number!!,
-                            "TypeError", t.message ?: "Network request failed", t.message ?: "TypeError"
+                            val reqMode = WebCorsPolicyEvaluator.parseRequestMode(reqState.mode)
+                            val credsMode = WebCorsPolicyEvaluator.parseCredentialsMode(reqState.credentials)
+                            val isHttpTarget = resolvedTargetUrl.startsWith("http://", ignoreCase = true) ||
+                                resolvedTargetUrl.startsWith("https://", ignoreCase = true)
+                            val requestOrigin = parseUriPartsOrigin()
+                            val isCrossOriginUrl = isHttpTarget && WebCorsPolicyEvaluator.isCrossOrigin(requestOrigin, resolvedTargetUrl)
+                            val isCrossOriginHttp = corsEnabled && isCrossOriginUrl
+                            if (isCrossOriginHttp && reqMode == WebCorsPolicyEvaluator.RequestMode.SAME_ORIGIN) {
+                                throw IllegalStateException("Fetch API cannot load $resolvedTargetUrl with mode 'same-origin' across origins")
+                            }
+                            val isRealHttpFetch = isHttpTarget && engine.resourceLoader.customFetcher == null
+                            val needsPreflight = isCrossOriginHttp &&
+                                reqMode == WebCorsPolicyEvaluator.RequestMode.CORS &&
+                                WebCorsPolicyEvaluator.requiresPreflight(method, corsRequestHeaders)
+
+                            if (isHttpTarget &&
+                                requestOrigin != "null" &&
+                                (isCrossOriginHttp || (method != "GET" && method != "HEAD")) &&
+                                effectiveHeaders.keys.none { it.equals("origin", ignoreCase = true) }
+                            ) {
+                                effectiveHeaders["Origin"] = requestOrigin
+                            }
+                            if (isHttpTarget && effectiveHeaders.keys.none { it.equals("referer", ignoreCase = true) }) {
+                                computeDefaultRefererHeader(
+                                    docUrl = engine.document.url,
+                                    targetUrl = resolvedTargetUrl,
+                                    isCrossOrigin = isCrossOriginUrl,
+                                    requestOrigin = requestOrigin
+                                )?.let { referer ->
+                                    effectiveHeaders["Referer"] = referer
+                                }
+                            }
+                            val startMs = nowMsProvider?.invoke() ?: 0.0
+                            if (!isRealHttpFetch) {
+                                if (needsPreflight) {
+                                    val preflightHeaders = WebCorsPolicyEvaluator.buildPreflightHeaders(requestOrigin, method, corsRequestHeaders)
+                                    jsGlobal.checkExecutionBudget(force = true)
+                                    val preflightRes = engine.resourceLoader.loadSync(
+                                        rawUrl = resolvedTargetUrl,
+                                        baseUrl = engine.document.url,
+                                        method = "OPTIONS",
+                                        headers = preflightHeaders,
+                                        bodyBytes = null,
+                                        timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                                    )
+                                    val preflightEval = WebCorsPolicyEvaluator.evaluatePreflightResponse(
+                                        requestOrigin = requestOrigin,
+                                        method = method,
+                                        requestHeaders = corsRequestHeaders,
+                                        credentialsMode = credsMode,
+                                        preflightStatus = preflightRes.status,
+                                        responseHeaders = preflightRes.headers
+                                    )
+                                    if (!preflightEval.allowed) {
+                                        throw IllegalStateException(preflightEval.errorReason ?: "CORS preflight failed for '$resolvedTargetUrl'")
+                                    }
+                                }
+                                jsGlobal.checkExecutionBudget(force = true)
+                                val res = engine.resourceLoader.loadSync(
+                                    rawUrl = resolvedTargetUrl,
+                                    baseUrl = engine.document.url,
+                                    method = method,
+                                    headers = effectiveHeaders,
+                                    bodyBytes = reqBytes,
+                                    timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                                )
+                                completeFetchResponse(
+                                    res = res,
+                                    resolvedTargetUrl = resolvedTargetUrl,
+                                    method = method,
+                                    effectiveHeaders = effectiveHeaders,
+                                    corsRequestHeaders = corsRequestHeaders,
+                                    reqBytes = reqBytes,
+                                    reqBodyObj = reqBodyObj,
+                                    requestOrigin = requestOrigin,
+                                    isCrossOriginHttp = isCrossOriginHttp,
+                                    reqMode = reqMode,
+                                    credsMode = credsMode,
+                                    startMs = startMs,
+                                    resolve = resolve,
+                                    reject = reject
+                                )
+                            } else {
+                                val gen = asyncFetchGeneration
+                                val docUrl = engine.document.url
+                                val headersCopy = LinkedHashMap(effectiveHeaders)
+                                val corsHeadersCopy = LinkedHashMap(corsRequestHeaders)
+                                val bodyCopy = reqBytes?.copyOf()
+                                val hostSem = asyncFetchLock.withLock {
+                                    hostFetchSemaphores.getOrPut(hostConcurrencyKey(resolvedTargetUrl)) {
+                                        Semaphore(MAX_CONCURRENT_FETCHES_PER_HOST)
+                                    }
+                                }
+                                inFlightAsyncFetches.addAndFetch(1)
+                                asyncFetchScope.launch {
+                                    var fetchedRes: WebResourceResult? = null
+                                    var fetchErrorMsg: String? = null
+                                    try {
+                                        hostSem.withPermit {
+                                            if (needsPreflight) {
+                                                val preflightHeaders = WebCorsPolicyEvaluator.buildPreflightHeaders(requestOrigin, method, corsHeadersCopy)
+                                                val preflightRes = engine.resourceLoader.loadSync(
+                                                    rawUrl = resolvedTargetUrl,
+                                                    baseUrl = docUrl,
+                                                    method = "OPTIONS",
+                                                    headers = preflightHeaders,
+                                                    bodyBytes = null,
+                                                    timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                                                )
+                                                val preflightEval = WebCorsPolicyEvaluator.evaluatePreflightResponse(
+                                                    requestOrigin = requestOrigin,
+                                                    method = method,
+                                                    requestHeaders = corsHeadersCopy,
+                                                    credentialsMode = credsMode,
+                                                    preflightStatus = preflightRes.status,
+                                                    responseHeaders = preflightRes.headers
+                                                )
+                                                if (!preflightEval.allowed) {
+                                                    throw IllegalStateException(preflightEval.errorReason ?: "CORS preflight failed for '$resolvedTargetUrl'")
+                                                }
+                                            }
+                                            fetchedRes = engine.resourceLoader.loadSync(
+                                                rawUrl = resolvedTargetUrl,
+                                                baseUrl = docUrl,
+                                                method = method,
+                                                headers = headersCopy,
+                                                bodyBytes = bodyCopy,
+                                                timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                                            )
+                                        }
+                                    } catch (t: Throwable) {
+                                        if (t is CancellationException) {
+                                            fetchErrorMsg = "Fetch aborted"
+                                        } else {
+                                            fetchErrorMsg = t.message ?: t::class.simpleName ?: "Network request failed"
+                                        }
+                                    } finally {
+                                        asyncFetchLock.withLock {
+                                            if (gen == asyncFetchGeneration) {
+                                                completedAsyncFetches.addLast(
+                                                    CompletedAsyncFetch(
+                                                        generation = gen,
+                                                        resolvedTargetUrl = resolvedTargetUrl,
+                                                        method = method,
+                                                        effectiveHeaders = headersCopy,
+                                                        corsRequestHeaders = corsHeadersCopy,
+                                                        reqBytes = bodyCopy,
+                                                        reqBodyObj = reqBodyObj,
+                                                        requestOrigin = requestOrigin,
+                                                        isCrossOriginHttp = isCrossOriginHttp,
+                                                        reqMode = reqMode,
+                                                        credsMode = credsMode,
+                                                        startMs = startMs,
+                                                        res = fetchedRes,
+                                                        errorMessage = fetchErrorMsg,
+                                                        isAbortedSignal = ::isAbortedSignal,
+                                                        logAbortAndReject = ::logAbortAndReject,
+                                                        resolve = resolve,
+                                                        reject = reject
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        inFlightAsyncFetches.addAndFetch(-1)
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            if (t is NjsExecutionBudgetExceededException) throw t
+                            if (netDiagCount < 64) {
+                                netDiagCount++
+                                onConsoleLog("warn", "[NetDiag] fetch-fail method=$method url=${resolvedTargetUrl.take(140)} err=${t.message}")
+                            }
+                            reject.call(Undefined, typeError(t.message ?: "Network request failed"))
+                        }
+                    }
+
+                    if (isStreamBody) {
+                        val wasLockedBeforeDrain = reqBodyObj.get("locked", Scopable.OR_NULL)?.toBool() == true
+                        if (netDiagCount < 64) {
+                            netDiagCount++
+                            onConsoleLog(
+                                "info",
+                                "[NetDiag] fetch-stream method=$method locked=$wasLockedBeforeDrain url=${targetUrl.take(400)}"
+                            )
+                        }
+                        drainReadableStreamToBytes(
+                            stream = reqBodyObj,
+                            onSuccess = { drained -> runNetworkFetch(drained) },
+                            onError = { err ->
+                                if (netDiagCount < 64) {
+                                    netDiagCount++
+                                    onConsoleLog(
+                                        "warn",
+                                        "[NetDiag] fetch-fail method=$method stage=drainStream locked=$wasLockedBeforeDrain url=${targetUrl.take(400)} err=${sanitizeDiagString(err.toString(), 200)}"
+                                    )
+                                }
+                                reject.call(Undefined, err)
+                            }
                         )
-                        reject.call(Undefined, err)
+                    } else {
+                        runNetworkFetch(syncReqBytes)
                     }
                 }
                 Undefined
@@ -623,61 +1994,317 @@ class NjsNetworkAndHostBridge(
         jsGlobal.setHidden("fetch", fetchFn)
     }
 
-    private fun buildResponseObject(
+    private fun completeFetchResponse(
+        res: WebResourceResult,
+        resolvedTargetUrl: String,
+        method: String,
+        effectiveHeaders: LinkedHashMap<String, String>,
+        corsRequestHeaders: LinkedHashMap<String, String>,
+        reqBytes: ByteArray?,
+        reqBodyObj: BaseObject,
+        requestOrigin: String,
+        isCrossOriginHttp: Boolean,
+        reqMode: WebCorsPolicyEvaluator.RequestMode,
+        credsMode: WebCorsPolicyEvaluator.CredentialsMode,
+        startMs: Double,
+        resolve: BaseFunction,
+        reject: BaseFunction
+    ) {
+        try {
+            val endMs = nowMsProvider?.invoke() ?: startMs
+            val responseHeadersForJs: Map<String, String>
+            val finalStatus: Int
+            val finalStatusText: String
+            val finalBytes: ByteArray
+            val finalResponseType: String
+            if (isCrossOriginHttp) {
+                val corsEval = WebCorsPolicyEvaluator.evaluateResponse(
+                    requestOrigin = requestOrigin,
+                    targetUrl = resolvedTargetUrl,
+                    method = method,
+                    requestHeaders = corsRequestHeaders,
+                    mode = reqMode,
+                    credentialsMode = credsMode,
+                    responseStatus = res.status,
+                    responseHeaders = res.headers
+                )
+                if (!corsEval.allowed) {
+                    throw IllegalStateException(corsEval.errorReason ?: "Blocked by CORS policy for '$resolvedTargetUrl'")
+                }
+                finalResponseType = corsEval.responseType
+                responseHeadersForJs = corsEval.exposedHeaders
+                if (corsEval.opaque) {
+                    finalStatus = 0
+                    finalStatusText = ""
+                    finalBytes = ByteArray(0)
+                } else {
+                    finalStatus = res.status
+                    finalStatusText = res.statusText
+                    finalBytes = res.bytes
+                }
+            } else {
+                finalResponseType = "basic"
+                responseHeadersForJs = res.headers
+                finalStatus = res.status
+                finalStatusText = res.statusText
+                finalBytes = res.bytes
+            }
+            val wasRedirected = res.url != resolvedTargetUrl && finalStatus != 0
+            resourceTimingRecorder?.invoke(res.url, "fetch", startMs, endMs, finalBytes.size.toLong(), finalStatus)
+            val hdrs = createHeadersObject(GenericObject(jsGlobal).apply {
+                for ((k, v) in responseHeadersForJs) set(k, jsGlobal.wrap(v))
+                if (!responseHeadersForJs.containsKey("content-type") && !(isCrossOriginHttp && finalStatus == 0)) {
+                    set("content-type", jsGlobal.wrap(res.mimeType))
+                }
+            })
+            if (netDiagCount < 64 && (finalStatus !in 200..299 || method == "POST" || (isCrossOriginHttp && finalBytes.size >= 4096))) {
+                netDiagCount++
+                val diagSuffix = buildNetDiagSuffix(finalStatus, reqBytes, finalBytes, reqBodyObj, effectiveHeaders, res.headers)
+                val urlLimit = if (finalStatus >= 400) 1400 else 140
+                onConsoleLog(
+                    "info",
+                    "[NetDiag] fetch-ok method=$method status=$finalStatus type=$finalResponseType reqBytes=${reqBytes?.size ?: 0} bytes=${finalBytes.size} ct=${res.mimeType.take(40)} url=${res.url.take(urlLimit)}$diagSuffix"
+                )
+            }
+            resolve.call(
+                Undefined,
+                buildResponseObject(
+                    url = res.url,
+                    status = finalStatus,
+                    statusText = finalStatusText,
+                    headersObj = hdrs,
+                    bodyBytes = finalBytes,
+                    responseType = finalResponseType,
+                    redirected = wasRedirected
+                )
+            )
+        } catch (t: Throwable) {
+            if (t is NjsExecutionBudgetExceededException) throw t
+            if (netDiagCount < 64) {
+                netDiagCount++
+                onConsoleLog("warn", "[NetDiag] fetch-fail method=$method url=${resolvedTargetUrl.take(140)} err=${t.message}")
+            }
+            reject.call(Undefined, typeError(t.message ?: "Network request failed"))
+        }
+    }
+
+    private fun initResponseBaseProperties(
+        resp: GenericObject,
         url: String,
         status: Int,
         statusText: String,
         headersObj: GenericObject,
-        bodyBytes: ByteArray
-    ): GenericObject {
-        val resp = GenericObject(responseCtor, jsGlobal)
-        var consumed = false
+        responseType: String,
+        redirected: Boolean,
+        consumedProvider: () -> Boolean
+    ) {
         resp.setHidden("url", jsGlobal.wrap(url))
         resp.setHidden("status", jsGlobal.wrap(status.toDouble()))
         resp.setHidden("statusText", jsGlobal.wrap(statusText))
         resp.setHidden("ok", jsGlobal.wrap(status in 200..299))
         resp.setHidden("headers", headersObj)
-        resp.setHidden("type", jsGlobal.wrap("basic"))
-        resp.setHidden("redirected", jsGlobal.wrap(false))
-        resp.defineProperty("bodyUsed", fn("get_bodyUsed") { _, _ -> jsGlobal.wrap(consumed) }, jsGlobal.NOOP)
+        resp.setHidden("type", jsGlobal.wrap(responseType))
+        resp.setHidden("redirected", jsGlobal.wrap(redirected))
+        resp.defineProperty("bodyUsed", fn("get_bodyUsed") { _, _ -> jsGlobal.wrap(consumedProvider()) }, jsGlobal.NOOP)
+    }
 
-        resp.setHidden("text", fn("text") { _, _ ->
-            consumed = true
-            resolvedPromise(jsGlobal.wrap(bodyBytes.decodeToString()))
-        })
-        resp.setHidden("json", fn("json") { _, _ ->
-            consumed = true
-            val text = bodyBytes.decodeToString()
-            val jsonMod = jsGlobal.get("JSON")
-            val parseFn = jsonMod.get("parse") as? BaseFunction
-            try {
-                val parsed = parseFn?.call(jsonMod, jsGlobal.wrap(text)) ?: Null
-                resolvedPromise(parsed)
-            } catch (t: Throwable) {
-                rejectedPromise(jsGlobal.wrap(t))
-            }
-        })
-        resp.setHidden("arrayBuffer", fn("arrayBuffer") { _, _ ->
-            consumed = true
-            resolvedPromise(createArrayBufferFromBytes(bodyBytes))
-        })
-        resp.setHidden("blob", fn("blob") { _, _ ->
-            consumed = true
-            val mime = headersObj.get("get").let { (it as BaseFunction).call(headersObj, jsGlobal.wrap("content-type")) }
-                .takeIf { it !== Null && it !== Undefined }?.toString().orEmpty()
-            resolvedPromise(createBlobObject(blobCtor, bodyBytes, mime))
-        })
+    private fun buildStreamResponseObject(
+        url: String,
+        status: Int,
+        statusText: String,
+        headersObj: GenericObject,
+        bodyStream: BaseObject,
+        responseType: String = "basic",
+        redirected: Boolean = false
+    ): GenericObject {
+        val resp = GenericObject(responseCtor, jsGlobal)
+        var consumed = false
+        var activeStream = bodyStream
+        initResponseBaseProperties(resp, url, status, statusText, headersObj, responseType, redirected) { consumed }
+        resp.setHidden("body", activeStream)
+        attachStreamBodyConsumers(
+            target = resp,
+            headersObj = headersObj,
+            onConsume = { consumed = true },
+            streamProvider = { activeStream }
+        )
         resp.setHidden("clone", fn("clone") { _, _ ->
-            buildResponseObject(url, status, statusText, headersObj, bodyBytes.copyOf())
+            if (consumed) {
+                throw JSError.Thrown(typeError("Cannot clone a Response whose body is already used"))
+            }
+            val teeFn = activeStream.get("tee", Scopable.OR_NULL) as? BaseFunction
+            if (teeFn != null) {
+                val branches = teeFn.call(activeStream)
+                val branch1 = branches.get(0)
+                val branch2 = branches.get(1)
+                activeStream = branch1
+                resp.setHidden("body", branch1)
+                return@fn buildStreamResponseObject(url, status, statusText, headersObj, branch2, responseType, redirected)
+            }
+            buildStreamResponseObject(url, status, statusText, headersObj, activeStream, responseType, redirected)
         })
         return resp
     }
 
+    private fun buildResponseObject(
+        url: String,
+        status: Int,
+        statusText: String,
+        headersObj: GenericObject,
+        bodyBytes: ByteArray,
+        responseType: String = "basic",
+        redirected: Boolean = false
+    ): GenericObject {
+        val resp = GenericObject(responseCtor, jsGlobal)
+        var consumed = false
+        initResponseBaseProperties(resp, url, status, statusText, headersObj, responseType, redirected) { consumed }
+        var streamPulled = false
+        val bodySource = GenericObject(jsGlobal).apply {
+            set("pull", fn("pullBody") { _, a ->
+                consumed = true
+                if (!streamPulled) {
+                    streamPulled = true
+                    val ctrl = a.getOrNull(0)
+                    if (bodyBytes.isNotEmpty()) {
+                        val chunk = createUint8ArrayFromBytes(bodyBytes)
+                        (ctrl?.get("enqueue", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl, chunk)
+                    }
+                    (ctrl?.get("close", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl)
+                }
+                Undefined
+            })
+            set("cancel", fn("cancelBody") { _, _ ->
+                consumed = true
+                streamPulled = true
+                Undefined
+            })
+        }
+        val bodyStream = readableStreamCtor.construct(bodySource)
+        resp.setHidden("body", bodyStream)
+
+        attachBodyConsumers(
+            target = resp,
+            headersObj = headersObj,
+            onConsume = { consumed = true },
+            bytesProvider = { bodyBytes }
+        )
+        resp.setHidden("clone", fn("clone") { _, _ ->
+            buildResponseObject(url, status, statusText, headersObj, bodyBytes.copyOf(), responseType, redirected)
+        })
+        return resp
+    }
+
+    private fun attachStreamBodyConsumers(
+        target: GenericObject,
+        headersObj: GenericObject,
+        onConsume: () -> Unit,
+        streamProvider: () -> BaseObject,
+        defaultContentTypeProvider: (() -> String)? = null
+    ) {
+        installBodyConsumerMethods(target, headersObj, onConsume, defaultContentTypeProvider) { onSuccess, onError ->
+            drainReadableStreamToBytes(streamProvider(), onSuccess, onError)
+        }
+    }
+
+    private fun attachBodyConsumers(
+        target: GenericObject,
+        headersObj: GenericObject,
+        onConsume: () -> Unit,
+        bytesProvider: () -> ByteArray,
+        defaultContentTypeProvider: (() -> String)? = null
+    ) {
+        installBodyConsumerMethods(target, headersObj, onConsume, defaultContentTypeProvider) { onSuccess, _ ->
+            onSuccess(bytesProvider())
+        }
+    }
+
+    private fun installBodyConsumerMethods(
+        target: GenericObject,
+        headersObj: GenericObject,
+        onConsume: () -> Unit,
+        defaultContentTypeProvider: (() -> String)? = null,
+        resolveBytesAsync: (onSuccess: (ByteArray) -> Unit, onError: (BaseObject) -> Unit) -> Unit
+    ) {
+        fun consumeWith(transform: (ByteArray) -> BaseObject): BaseObject {
+            onConsume()
+            return jsGlobal.Promise.construct(fn("bodyConsumer") { _, execArgs ->
+                val resolve = execArgs[0] as BaseFunction
+                val reject = execArgs[1] as BaseFunction
+                resolveBytesAsync(
+                    { bytes ->
+                        try {
+                            resolve.call(Undefined, transform(bytes))
+                        } catch (t: Throwable) {
+                            if (t is NjsExecutionBudgetExceededException) throw t
+                            reject.call(Undefined, (t as? JSError.Thrown)?.what ?: jsGlobal.wrap(t))
+                        }
+                    },
+                    { err -> reject.call(Undefined, err) }
+                )
+                Undefined
+            })
+        }
+
+        target.setHidden("text", fn("text") { _, _ ->
+            consumeWith { bytes -> jsGlobal.wrap(bytes.decodeToString()) }
+        })
+        target.setHidden("json", fn("json") { _, _ ->
+            consumeWith { bytes ->
+                val text = bytes.decodeToString()
+                val jsonMod = jsGlobal.get("JSON")
+                val parseFn = jsonMod.get("parse") as? BaseFunction
+                parseFn?.call(jsonMod, jsGlobal.wrap(text)) ?: Null
+            }
+        })
+        target.setHidden("arrayBuffer", fn("arrayBuffer") { _, _ ->
+            consumeWith { bytes -> createArrayBufferFromBytes(bytes) }
+        })
+        target.setHidden("bytes", fn("bytes") { _, _ ->
+            consumeWith { bytes -> createUint8ArrayFromBytes(bytes) }
+        })
+        target.setHidden("blob", fn("blob") { _, _ ->
+            consumeWith { bytes ->
+                val mime = (headersObj.get("get") as? BaseFunction)
+                    ?.call(headersObj, jsGlobal.wrap("content-type"))
+                    ?.takeIf { it !== Null && it !== Undefined }
+                    ?.toString()
+                    .orEmpty()
+                    .ifEmpty { defaultContentTypeProvider?.invoke().orEmpty() }
+                createBlobObject(blobCtor, bytes, mime)
+            }
+        })
+    }
+
     private fun installXmlHttpRequest() {
+        val eventTargetProto = (jsGlobal.get("EventTarget", Scopable.OR_NULL) as? BaseFunction)?.prototype()
+        val xhrUploadCtor = object : AbstractFunction(jsGlobal) {
+            init {
+                if (eventTargetProto != null) {
+                    (prototype() as? GenericObject)?.setPrototypeOf(eventTargetProto)
+                }
+            }
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Illegal constructor: XMLHttpRequestUpload")
+            override fun construct(vararg params: BaseObject): BaseObject =
+                throw JSError.JavaException("TypeError", "Illegal constructor: XMLHttpRequestUpload")
+            override fun name(): String = "XMLHttpRequestUpload"
+        }
+
         val xhrCtor = object : AbstractFunction(jsGlobal) {
+            init {
+                if (eventTargetProto != null) {
+                    (prototype() as? GenericObject)?.setPrototypeOf(eventTargetProto)
+                }
+            }
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
                 val inst = GenericObject(this, jsGlobal)
+                val uploadObj = GenericObject(xhrUploadCtor, jsGlobal)
+                events.attachEventTargetMethods(uploadObj, uploadObj)
+                for (evtName in listOf("onloadstart", "onprogress", "onload", "onloadend", "onerror", "onabort")) {
+                    uploadObj.setHidden(evtName, Null)
+                }
+
                 var method = "GET"
                 var url = ""
                 var asyncFlag = true
@@ -685,13 +2312,18 @@ class NjsNetworkAndHostBridge(
                 var status = 0
                 var statusText = ""
                 var responseUrl = ""
+                var responseType = ""
                 var responseBytes = ByteArray(0)
                 var responseHeaders = emptyMap<String, String>()
                 val requestHeaders = LinkedHashMap<String, String>()
                 var aborted = false
+                var uploadInFlight = false
+                var uploadTotal = 0
+                var parsedResponseDocument: BaseObject? = null
+                var cachedBlobResponse: BaseObject? = null
 
                 events.attachEventTargetMethods(inst, inst)
-                for (evtName in listOf("onreadystatechange", "onload", "onerror", "onabort", "onloadend")) {
+                for (evtName in listOf("onreadystatechange", "onloadstart", "onprogress", "onload", "onerror", "onabort", "onloadend")) {
                     inst.setHidden(evtName, Null)
                 }
 
@@ -700,15 +2332,62 @@ class NjsNetworkAndHostBridge(
                     events.dispatchSimpleEvent(inst, "readystatechange", bubbles = false, cancelable = false)
                 }
 
+                fun dispatchProgress(target: Any, type: String, loaded: Int, total: Int) {
+                    events.dispatchSimpleEvent(target, type, bubbles = false, cancelable = false) { ev ->
+                        ev.set("lengthComputable", jsGlobal.wrap(total > 0))
+                        ev.set("loaded", jsGlobal.wrap(loaded.toDouble()))
+                        ev.set("total", jsGlobal.wrap(total.toDouble()))
+                    }
+                }
+
+                fun parseResponseDocument(requireDocContentType: Boolean): BaseObject {
+                    if (readyState != 4 || responseBytes.isEmpty()) return Null
+                    parsedResponseDocument?.let { return it }
+                    val ct = responseHeaders["content-type"]?.lowercase().orEmpty()
+                    val isXml = ct.contains("xml") && !ct.contains("text/html")
+                    val isHtmlOrXmlCt = ct.isEmpty() || ct.contains("html") || isXml
+                    if (requireDocContentType && !isHtmlOrXmlCt) return Null
+                    val text = responseBytes.decodeToString()
+                    val options = if (isXml) WebDomHtmlParser.XML_OPTIONS else WebDomHtmlParser.HTML_OPTIONS
+                    val parsedDoc = WebDomHtmlParser.toWebDomDocument(
+                        DomHandler.parseDocument(text, options),
+                        url = responseUrl.ifEmpty { engine.document.url },
+                        allowStorage = engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true),
+                        xmlMode = isXml
+                    )
+                    return registry.wrapNode(parsedDoc).also { parsedResponseDocument = it }
+                }
+
+                inst.defineProperty("upload", fn("get_upload") { _, _ -> uploadObj }, jsGlobal.NOOP)
+                var withCredentialsFlag = false
+                inst.defineProperty("withCredentials", fn("get_wc") { _, _ -> jsGlobal.wrap(withCredentialsFlag) },
+                    fn("set_wc") { _, p -> withCredentialsFlag = p.getOrNull(0)?.toBool() ?: false; Undefined })
                 inst.defineProperty("readyState", fn("get_rs") { _, _ -> jsGlobal.wrap(readyState.toDouble()) }, jsGlobal.NOOP)
                 inst.defineProperty("status", fn("get_st") { _, _ -> jsGlobal.wrap(status.toDouble()) }, jsGlobal.NOOP)
                 inst.defineProperty("statusText", fn("get_stt") { _, _ -> jsGlobal.wrap(statusText) }, jsGlobal.NOOP)
                 inst.defineProperty("responseURL", fn("get_rurl") { _, _ -> jsGlobal.wrap(responseUrl) }, jsGlobal.NOOP)
                 inst.defineProperty("responseText", fn("get_rt") { _, _ -> jsGlobal.wrap(responseBytes.decodeToString()) }, jsGlobal.NOOP)
+                inst.defineProperty("responseXML", fn("get_rxml") { _, _ ->
+                    if (responseType.isNotEmpty() && responseType != "document") return@fn Null
+                    parseResponseDocument(requireDocContentType = responseType.isEmpty())
+                }, jsGlobal.NOOP)
+                inst.defineProperty("responseType", fn("get_rtype") { _, _ -> jsGlobal.wrap(responseType) },
+                    fn("set_rtype") { _, p ->
+                        val next = p.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toString()?.lowercase().orEmpty()
+                        if (next in setOf("", "text", "arraybuffer", "blob", "document", "json")) {
+                            responseType = next
+                        }
+                        Undefined
+                    })
                 inst.defineProperty("response", fn("get_resp") { _, _ ->
-                    val rType = inst.get("responseType", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
-                    when (rType) {
+                    when (responseType) {
                         "arraybuffer" -> createArrayBufferFromBytes(responseBytes)
+                        "blob" -> cachedBlobResponse ?: createBlobObject(
+                            blobCtor,
+                            responseBytes,
+                            responseHeaders["content-type"]?.lowercase().orEmpty()
+                        ).also { cachedBlobResponse = it }
+                        "document" -> parseResponseDocument(requireDocContentType = false)
                         "json" -> {
                             val jsonMod = jsGlobal.get("JSON")
                             val parseFn = jsonMod.get("parse") as? BaseFunction
@@ -722,13 +2401,16 @@ class NjsNetworkAndHostBridge(
                         else -> jsGlobal.wrap(responseBytes.decodeToString())
                     }
                 }, jsGlobal.NOOP)
-                inst.setHidden("responseType", jsGlobal.wrap(""))
 
                 inst.setHidden("open", fn("open") { _, p ->
                     method = p.getOrNull(0)?.toString()?.uppercase() ?: "GET"
                     url = p.getOrNull(1)?.toString().orEmpty()
                     asyncFlag = p.getOrNull(2)?.takeIf { it !== Undefined }?.toBool() ?: true
                     aborted = false
+                    uploadInFlight = false
+                    uploadTotal = 0
+                    parsedResponseDocument = null
+                    cachedBlobResponse = null
                     updateReadyState(1)
                     Undefined
                 })
@@ -741,6 +2423,13 @@ class NjsNetworkAndHostBridge(
                 inst.setHidden("abort", fn("abort") { _, _ ->
                     aborted = true
                     readyState = 0
+                    parsedResponseDocument = null
+                    cachedBlobResponse = null
+                    if (uploadInFlight) {
+                        uploadInFlight = false
+                        dispatchProgress(uploadObj, "abort", 0, uploadTotal)
+                        dispatchProgress(uploadObj, "loadend", 0, uploadTotal)
+                    }
                     events.dispatchSimpleEvent(inst, "abort", bubbles = false, cancelable = false)
                     events.dispatchSimpleEvent(inst, "loadend", bubbles = false, cancelable = false)
                     Undefined
@@ -754,37 +2443,142 @@ class NjsNetworkAndHostBridge(
                 })
                 inst.setHidden("send", fn("send") { _, p ->
                     val bodyArg = p.getOrNull(0)
-                    val bodyBytes = if (bodyArg != null && bodyArg !== Undefined && bodyArg !== Null) {
-                        if (bodyArg.get("__bytes", Scopable.OR_NULL) != null || bodyArg is Uint8Array.Instance) {
-                            bomBridge.extractByteArrayFromJs(bodyArg)
-                        } else {
-                            bodyArg.toString().encodeToByteArray()
-                        }
-                    } else null
+                    val effectiveXhrHeaders = LinkedHashMap(requestHeaders)
+                    val bodyBytes = serializeBodyObject(bodyArg, effectiveXhrHeaders)
+                    val corsXhrHeaders = LinkedHashMap(effectiveXhrHeaders)
+                    parsedResponseDocument = null
+                    cachedBlobResponse = null
 
                     fun executeLoad() {
                         if (aborted) return
+                        val hasUploadBody = bodyBytes != null && bodyBytes.isNotEmpty()
+                        if (hasUploadBody) {
+                            uploadInFlight = true
+                            uploadTotal = bodyBytes!!.size
+                            dispatchProgress(uploadObj, "loadstart", 0, uploadTotal)
+                            if (aborted) return
+                        }
                         try {
+                            val resolvedTargetUrl = engine.resourceLoader.resolveUrl(url, engine.document.url)
+                            val csp = securityEngine
+                            if (csp != null && !csp.allowsResource("connect-src", resolvedTargetUrl)) {
+                                throw IllegalStateException("Blocked XHR to '$resolvedTargetUrl' by Content-Security-Policy (connect-src)")
+                            }
+                            val isHttpTarget = resolvedTargetUrl.startsWith("http://", ignoreCase = true) ||
+                                resolvedTargetUrl.startsWith("https://", ignoreCase = true)
+                            val requestOrigin = parseUriPartsOrigin()
+                            val isCrossOriginUrl = isHttpTarget && WebCorsPolicyEvaluator.isCrossOrigin(requestOrigin, resolvedTargetUrl)
+                            val isCrossOriginHttp = corsEnabled && isCrossOriginUrl
+                            val withCreds = inst.get("withCredentials", Scopable.OR_NULL)?.toBool() == true
+                            val credsMode = if (withCreds) WebCorsPolicyEvaluator.CredentialsMode.INCLUDE else WebCorsPolicyEvaluator.CredentialsMode.SAME_ORIGIN
+                            if (isCrossOriginHttp && WebCorsPolicyEvaluator.requiresPreflight(method, corsXhrHeaders)) {
+                                val preflightHeaders = WebCorsPolicyEvaluator.buildPreflightHeaders(requestOrigin, method, corsXhrHeaders)
+                                jsGlobal.checkExecutionBudget(force = true)
+                                val preflightRes = engine.resourceLoader.loadSync(
+                                    rawUrl = resolvedTargetUrl,
+                                    baseUrl = engine.document.url,
+                                    method = "OPTIONS",
+                                    headers = preflightHeaders,
+                                    bodyBytes = null,
+                                    timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+                                )
+                                val preflightEval = WebCorsPolicyEvaluator.evaluatePreflightResponse(
+                                    requestOrigin = requestOrigin,
+                                    method = method,
+                                    requestHeaders = corsXhrHeaders,
+                                    credentialsMode = credsMode,
+                                    preflightStatus = preflightRes.status,
+                                    responseHeaders = preflightRes.headers
+                                )
+                                if (!preflightEval.allowed) {
+                                    throw IllegalStateException(preflightEval.errorReason ?: "CORS preflight failed for '$resolvedTargetUrl'")
+                                }
+                            }
+                            if (isHttpTarget &&
+                                requestOrigin != "null" &&
+                                (isCrossOriginHttp || (method != "GET" && method != "HEAD")) &&
+                                effectiveXhrHeaders.keys.none { it.equals("origin", ignoreCase = true) }
+                            ) {
+                                effectiveXhrHeaders["Origin"] = requestOrigin
+                            }
+                            if (isHttpTarget && effectiveXhrHeaders.keys.none { it.equals("referer", ignoreCase = true) }) {
+                                computeDefaultRefererHeader(
+                                    docUrl = engine.document.url,
+                                    targetUrl = resolvedTargetUrl,
+                                    isCrossOrigin = isCrossOriginUrl,
+                                    requestOrigin = requestOrigin
+                                )?.let { referer ->
+                                    effectiveXhrHeaders["Referer"] = referer
+                                }
+                            }
+                            val startMs = nowMsProvider?.invoke() ?: 0.0
+                            jsGlobal.checkExecutionBudget(force = true)
                             val res: WebResourceResult = engine.resourceLoader.loadSync(
-                                rawUrl = url,
+                                rawUrl = resolvedTargetUrl,
                                 baseUrl = engine.document.url,
                                 method = method,
-                                headers = requestHeaders,
-                                bodyBytes = bodyBytes
+                                headers = effectiveXhrHeaders,
+                                bodyBytes = bodyBytes,
+                                timeoutMs = WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
                             )
+                            val endMs = nowMsProvider?.invoke() ?: startMs
+                            if (isCrossOriginHttp) {
+                                val corsEval = WebCorsPolicyEvaluator.evaluateResponse(
+                                    requestOrigin = requestOrigin,
+                                    targetUrl = resolvedTargetUrl,
+                                    method = method,
+                                    requestHeaders = corsXhrHeaders,
+                                    mode = WebCorsPolicyEvaluator.RequestMode.CORS,
+                                    credentialsMode = credsMode,
+                                    responseStatus = res.status,
+                                    responseHeaders = res.headers
+                                )
+                                if (!corsEval.allowed) {
+                                    throw IllegalStateException(corsEval.errorReason ?: "Blocked XHR by CORS policy for '$resolvedTargetUrl'")
+                                }
+                                responseHeaders = corsEval.exposedHeaders
+                            } else {
+                                responseHeaders = res.headers
+                            }
+                            resourceTimingRecorder?.invoke(res.url, "xmlhttprequest", startMs, endMs, res.bytes.size.toLong(), res.status)
                             if (aborted) return
+                            if (uploadInFlight) {
+                                uploadInFlight = false
+                                dispatchProgress(uploadObj, "progress", uploadTotal, uploadTotal)
+                                dispatchProgress(uploadObj, "load", uploadTotal, uploadTotal)
+                                dispatchProgress(uploadObj, "loadend", uploadTotal, uploadTotal)
+                            }
                             responseUrl = res.url
-                            responseHeaders = res.headers
                             status = res.status
                             statusText = res.statusText
                             responseBytes = res.bytes
+                            if (netDiagCount < 64 && (status !in 200..299 || method == "POST" || (isCrossOriginHttp && responseBytes.size >= 4096))) {
+                                netDiagCount++
+                                val diagSuffix = buildNetDiagSuffix(status, bodyBytes, responseBytes, bodyArg, effectiveXhrHeaders, res.headers)
+                                val urlLimit = if (status >= 400) 1400 else 140
+                                onConsoleLog(
+                                    "info",
+                                    "[NetDiag] xhr-ok method=$method status=$status reqBytes=${bodyBytes?.size ?: 0} bytes=${responseBytes.size} ct=${res.mimeType.take(40)} url=${responseUrl.take(urlLimit)}$diagSuffix"
+                                )
+                            }
                             updateReadyState(2)
                             updateReadyState(3)
                             updateReadyState(4)
-                            events.dispatchSimpleEvent(inst, "load", bubbles = false, cancelable = false)
-                            events.dispatchSimpleEvent(inst, "loadend", bubbles = false, cancelable = false)
+                            dispatchProgress(inst, "progress", responseBytes.size, responseBytes.size)
+                            dispatchProgress(inst, "load", responseBytes.size, responseBytes.size)
+                            dispatchProgress(inst, "loadend", responseBytes.size, responseBytes.size)
                         } catch (t: Throwable) {
+                            if (t is NjsExecutionBudgetExceededException) throw t
+                            if (netDiagCount < 64) {
+                                netDiagCount++
+                                onConsoleLog("warn", "[NetDiag] xhr-fail method=$method url=${url.take(140)} err=${t.message}")
+                            }
                             onConsoleLog("error", "XHR request failed ($url): ${t.message}")
+                            if (uploadInFlight) {
+                                uploadInFlight = false
+                                dispatchProgress(uploadObj, "error", 0, uploadTotal)
+                                dispatchProgress(uploadObj, "loadend", 0, uploadTotal)
+                            }
                             status = 0
                             updateReadyState(4)
                             events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
@@ -804,288 +2598,18 @@ class NjsNetworkAndHostBridge(
             override fun name(): String = "XMLHttpRequest"
         }
 
+        windowObj.setHidden("XMLHttpRequestUpload", xhrUploadCtor)
+        jsGlobal.setHidden("XMLHttpRequestUpload", xhrUploadCtor)
         windowObj.setHidden("XMLHttpRequest", xhrCtor)
         jsGlobal.setHidden("XMLHttpRequest", xhrCtor)
-    }
-
-    private fun installWebSocket() {
-        fun domException(name: String, message: String): BaseObject =
-            (jsGlobal.get("DOMException", Scopable.OR_NULL) as? BaseFunction)
-                ?.construct(jsGlobal.wrap(message), jsGlobal.wrap(name))
-                ?: jsGlobal.wrap("$name: $message")
-
-        fun parseProtocols(arg: BaseObject?): List<String> {
-            if (arg == null || arg === Undefined || arg === Null) return emptyList()
-            val list = ArrayList<String>()
-            val lenObj = arg.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
-            if (arg is GenericArray || arg is AbstractArray<*> ||
-                (arg !is com.nexustools.njs.runtime.JSString.Instance && lenObj != null && arg.get("0", Scopable.OR_NULL) !== Undefined)
-            ) {
-                val count = lenObj?.toInt()?.coerceAtLeast(0) ?: 0
-                for (i in 0 until count) {
-                    list.add(arg.get(i).toString())
-                }
-            } else {
-                list.add(arg.toString())
-            }
-            val seen = HashSet<String>()
-            for (proto in list) {
-                if (proto.isEmpty() || proto.any { it.isWhitespace() || it == ',' } || !seen.add(proto)) {
-                    throw JSError.Thrown(domException("SyntaxError", "Invalid WebSocket subprotocol '$proto'"))
-                }
-            }
-            return list
-        }
-
-        val wsCtor = object : AbstractFunction(jsGlobal) {
-            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
-            override fun construct(vararg params: BaseObject): BaseObject {
-                if (!engine.capabilities.webSockets) {
-                    throw JSError.Thrown(domException("SecurityError", "WebSocket is disabled by WebView capabilities"))
-                }
-                val wsUrl = params.getOrNull(0)?.toString().orEmpty()
-                if (!wsUrl.startsWith("ws://", ignoreCase = true) && !wsUrl.startsWith("wss://", ignoreCase = true)) {
-                    throw JSError.Thrown(domException("SyntaxError", "The URL's scheme must be either 'ws' or 'wss': $wsUrl"))
-                }
-                val protocols = parseProtocols(params.getOrNull(1))
-                val knodeAdapter = WorkerPlatformServices.createWebSocket()
-                activeSockets.add(knodeAdapter)
-
-                var state = 0 // CONNECTING
-                var binaryTypeState = "blob"
-                var negotiatedProtocol = ""
-                val inst = GenericObject(this, jsGlobal)
-                events.attachEventTargetMethods(inst, inst)
-                inst.setHidden("url", jsGlobal.wrap(wsUrl))
-                inst.defineProperty(
-                    "binaryType",
-                    fn("get_binaryType") { _, _ -> jsGlobal.wrap(binaryTypeState) },
-                    fn("set_binaryType") { _, args ->
-                        val next = args.getOrNull(0)?.toString()?.lowercase()
-                        if (next == "blob" || next == "arraybuffer") {
-                            binaryTypeState = next
-                        }
-                        Undefined
-                    }
-                )
-                inst.defineProperty(
-                    "protocol",
-                    fn("get_protocol") { _, _ -> jsGlobal.wrap(knodeAdapter.protocol.ifEmpty { negotiatedProtocol }) },
-                    jsGlobal.NOOP
-                )
-                inst.defineProperty(
-                    "extensions",
-                    fn("get_extensions") { _, _ -> jsGlobal.wrap(knodeAdapter.extensions) },
-                    jsGlobal.NOOP
-                )
-                inst.defineProperty(
-                    "bufferedAmount",
-                    fn("get_bufferedAmount") { _, _ -> jsGlobal.wrap(knodeAdapter.bufferedAmount.toDouble()) },
-                    jsGlobal.NOOP
-                )
-                for (h in listOf("onopen", "onmessage", "onerror", "onclose")) inst.setHidden(h, Null)
-                inst.defineProperty("readyState", fn("get_readyState") { _, _ -> jsGlobal.wrap(state.toDouble()) }, jsGlobal.NOOP)
-
-                knodeAdapter.setOnOpen {
-                    enqueueWsAction {
-                        state = 1
-                        negotiatedProtocol = knodeAdapter.protocol
-                        events.dispatchSimpleEvent(inst, "open", bubbles = false, cancelable = false)
-                    }
-                }
-                knodeAdapter.setOnTextMessage { msg ->
-                    enqueueWsAction {
-                        events.dispatchSimpleEvent(
-                            inst,
-                            "message",
-                            bubbles = false,
-                            cancelable = false,
-                            extraProps = { ev ->
-                                ev.set("data", jsGlobal.wrap(msg))
-                                ev.set("origin", jsGlobal.wrap(wsUrl))
-                            }
-                        )
-                    }
-                }
-                knodeAdapter.setOnBinaryMessage { data ->
-                    enqueueWsAction {
-                        val payloadObj = if (binaryTypeState == "arraybuffer") {
-                            createArrayBufferFromBytes(data)
-                        } else {
-                            createBlobObject(blobCtor, data, "application/octet-stream")
-                        }
-                        events.dispatchSimpleEvent(
-                            inst,
-                            "message",
-                            bubbles = false,
-                            cancelable = false,
-                            extraProps = { ev ->
-                                ev.set("data", payloadObj)
-                                ev.set("origin", jsGlobal.wrap(wsUrl))
-                            }
-                        )
-                    }
-                }
-                knodeAdapter.setOnError { err ->
-                    enqueueWsAction {
-                        onConsoleLog("error", "WebSocket error ($wsUrl): ${err.message}")
-                        events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                    }
-                }
-                knodeAdapter.setOnClose { code, reason ->
-                    enqueueWsAction {
-                        if (state != 3) {
-                            state = 3
-                            activeSockets.remove(knodeAdapter)
-                            events.dispatchSimpleEvent(
-                                inst,
-                                "close",
-                                bubbles = false,
-                                cancelable = false,
-                                extraProps = { ev ->
-                                    ev.set("code", jsGlobal.wrap(code.toDouble()))
-                                    ev.set("reason", jsGlobal.wrap(reason))
-                                    ev.set("wasClean", jsGlobal.wrap(code == 1000))
-                                }
-                            )
-                        }
-                    }
-                }
-
-                inst.setHidden("send", fn("send") { _, args ->
-                    if (state == 0) {
-                        throw JSError.Thrown(
-                            domException("InvalidStateError", "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.")
-                        )
-                    }
-                    if (state >= 2) return@fn Undefined
-                    val data = args.getOrNull(0) ?: return@fn Undefined
-                    val hasBufferBacking = data.get("buffer", Scopable.OR_NULL)?.get("__bytes", Scopable.OR_NULL) != null
-                    if (data.get("__bytes", Scopable.OR_NULL) != null ||
-                        data is Uint8Array.Instance ||
-                        data is Uint8ClampedArray.Instance ||
-                        hasBufferBacking
-                    ) {
-                        val bytes = bomBridge.extractByteArrayFromJs(data)
-                        wsScope.launch {
-                            try {
-                                knodeAdapter.sendBinary(bytes)
-                            } catch (t: Throwable) {
-                                enqueueWsAction {
-                                    onConsoleLog("error", "WebSocket binary send failed: ${t.message}")
-                                    events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                                }
-                            }
-                        }
-                    } else {
-                        val text = data.toString()
-                        wsScope.launch {
-                            try {
-                                knodeAdapter.sendText(text)
-                            } catch (t: Throwable) {
-                                enqueueWsAction {
-                                    onConsoleLog("error", "WebSocket text send failed: ${t.message}")
-                                    events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                                }
-                            }
-                        }
-                    }
-                    Undefined
-                })
-                inst.setHidden("close", fn("close") { _, args ->
-                    val rawCode = args.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }
-                    val code = if (rawCode != null) {
-                        val c = rawCode.toInt()
-                        if (c != 1000 && c !in 3000..4999) {
-                            throw JSError.Thrown(
-                                domException("InvalidAccessError", "Invalid WebSocket close code: $c")
-                            )
-                        }
-                        c
-                    } else {
-                        1000
-                    }
-                    val reason = args.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
-                    if (reason.encodeToByteArray().size > 123) {
-                        throw JSError.Thrown(
-                            domException("SyntaxError", "WebSocket close reason exceeds 123 UTF-8 bytes")
-                        )
-                    }
-                    if (state >= 2) return@fn Undefined
-                    state = 2
-                    wsScope.launch {
-                        try {
-                            knodeAdapter.close(code, reason)
-                        } catch (t: Throwable) {
-                            enqueueWsAction {
-                                state = 3
-                                activeSockets.remove(knodeAdapter)
-                                onConsoleLog("warn", "WebSocket close error: ${t.message}")
-                            }
-                        }
-                    }
-                    Undefined
-                })
-
-                wsScope.launch {
-                    try {
-                        val connected = knodeAdapter.connect(wsUrl, protocols)
-                        if (!connected) {
-                            enqueueWsAction {
-                                if (state != 3) {
-                                    state = 3
-                                    activeSockets.remove(knodeAdapter)
-                                    events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                                    events.dispatchSimpleEvent(
-                                        inst,
-                                        "close",
-                                        bubbles = false,
-                                        cancelable = false,
-                                        extraProps = { ev ->
-                                            ev.set("code", jsGlobal.wrap(1006.0))
-                                            ev.set("reason", jsGlobal.wrap("Connection failed"))
-                                            ev.set("wasClean", jsGlobal.wrap(false))
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } catch (t: Throwable) {
-                        enqueueWsAction {
-                            state = 3
-                            activeSockets.remove(knodeAdapter)
-                            onConsoleLog("error", "WebSocket connect error ($wsUrl): ${t.message}")
-                            events.dispatchSimpleEvent(inst, "error", bubbles = false, cancelable = false)
-                        }
-                    }
-                }
-                return inst
-            }
-            override fun name(): String = "WebSocket"
-        }
-
-        val proto = wsCtor.prototype() as? GenericObject
-        for ((k, v) in listOf("CONNECTING" to 0.0, "OPEN" to 1.0, "CLOSING" to 2.0, "CLOSED" to 3.0)) {
-            wsCtor.setHidden(k, jsGlobal.wrap(v))
-            proto?.setHidden(k, jsGlobal.wrap(v))
-        }
-        windowObj.setHidden("WebSocket", wsCtor)
-        jsGlobal.setHidden("WebSocket", wsCtor)
     }
 
     private fun installGenericUiBridgeAndPostMessage() {
         val capsObj = GenericObject(jsGlobal).apply {
             set("engineName", jsGlobal.wrap("Alien+NJS"))
-            set("canvas2d", jsGlobal.wrap(engine.capabilities.canvas2d))
-            set("webgl", jsGlobal.wrap(engine.capabilities.webgl))
-            set("media", jsGlobal.wrap(engine.capabilities.media))
-            set("svg", jsGlobal.wrap(engine.capabilities.svg))
-            set("webAudio", jsGlobal.wrap(engine.capabilities.webAudio))
-            set("webSockets", jsGlobal.wrap(engine.capabilities.webSockets))
-            set("storage", jsGlobal.wrap(engine.capabilities.storage))
-            set("shadowDom", jsGlobal.wrap(engine.capabilities.shadowDom))
-            set("iframes", jsGlobal.wrap(engine.capabilities.iframes))
-            set("workers", jsGlobal.wrap(engine.capabilities.workers))
+            for ((featureKey, enabled) in engine.capabilities.enabledFeatures) {
+                set(featureKey, jsGlobal.wrap(enabled))
+            }
         }
 
         genericUiObj = GenericObject(jsGlobal)
@@ -1127,6 +2651,19 @@ class NjsNetworkAndHostBridge(
         val postMessageFn = fn("postMessage") { _this, params ->
             val data = params.getOrNull(0) ?: Undefined
             val origin = parseUriPartsOrigin()
+            val arg1 = params.getOrNull(1)
+            val targetOrigin = when {
+                arg1 == null || arg1 === Undefined -> "*"
+                arg1 is GenericObject && arg1 !is com.nexustools.njs.runtime.JSString.Instance ->
+                    arg1.get("targetOrigin", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString() ?: "*"
+                else -> arg1.toString()
+            }
+            val matched = securityEngine?.originMatchesTarget(origin, targetOrigin, origin)
+                ?: (targetOrigin == "*" || targetOrigin == "/" || WebCorsPolicyEvaluator.normalizeOrigin(targetOrigin) == origin)
+            if (!matched) {
+                onConsoleLog("warn", "Failed to execute 'postMessage': target origin '$targetOrigin' does not match recipient origin '$origin'.")
+                return@fn Undefined
+            }
             scheduler.queueMicrotask {
                 val targetWin = if (_this is GenericObject && _this !== Undefined && _this !== Null) _this else windowObj
                 events.dispatchSimpleEvent(
@@ -1145,6 +2682,105 @@ class NjsNetworkAndHostBridge(
         }
         windowObj.setHidden("postMessage", postMessageFn)
         jsGlobal.setHidden("postMessage", postMessageFn)
+
+        val inspectPaintFn = fn("__genericuiInspectPaintAt") { _, params ->
+            val x = params.getOrNull(0)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 0
+            val y = params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 0
+            jsGlobal.wrap(engine.inspectPaintPathAt(x, y))
+        }
+        windowObj.setHidden("__genericuiInspectPaintAt", inspectPaintFn)
+        jsGlobal.setHidden("__genericuiInspectPaintAt", inspectPaintFn)
+    }
+
+    private fun buildNetDiagSuffix(
+        status: Int,
+        reqBytes: ByteArray?,
+        respBytes: ByteArray,
+        reqBodyObj: BaseObject? = null,
+        reqHeaders: Map<String, String>? = null,
+        respHeaders: Map<String, String>? = null
+    ): String {
+        val sb = StringBuilder()
+        if (respBytes.size in 1..64) {
+            sb.append(" hex=").append(formatHexPreview(respBytes))
+        }
+        if (status >= 400) {
+            if (reqBytes != null && reqBytes.isNotEmpty()) {
+                sb.append(" reqPreview=").append(sanitizeDiagPreview(reqBytes, 48))
+            }
+            if (respBytes.isNotEmpty()) {
+                sb.append(" respPreview=").append(sanitizeDiagPreview(respBytes, 120))
+            }
+            if (reqBodyObj != null && reqBodyObj !== Undefined && reqBodyObj !== Null &&
+                reqBytes != null && reqBytes.decodeToString().startsWith("[object ")
+            ) {
+                val ctorObj = reqBodyObj.get("constructor", Scopable.OR_NULL)
+                val ctorName = if (ctorObj === jsGlobal.Object) {
+                    "Object"
+                } else {
+                    ctorObj?.get("name", Scopable.OR_NULL)
+                        ?.takeIf { it !== Undefined && it !== Null }
+                        ?.toString()
+                        ?.takeIf { it.isNotEmpty() && it != "function" }
+                        ?: (ctorObj as? BaseFunction)?.name()?.takeIf { it.isNotEmpty() && it != "function" }
+                        ?: reqBodyObj::class.simpleName
+                }
+                val bodyKeys = (reqBodyObj as? GenericObject)?.keys()?.take(8)?.joinToString(",")
+                    ?: "<non-generic>"
+                sb.append(" bodyCtor=").append(ctorName).append(" bodyKeys=").append(bodyKeys)
+            }
+            if (!reqHeaders.isNullOrEmpty()) {
+                val sensitiveKeys = setOf("cookie", "authorization", "proxy-authorization", "x-api-key")
+                val joined = reqHeaders.entries.joinToString(";") { (k, v) ->
+                    val safeVal = if (k.trim().lowercase() in sensitiveKeys) "<redacted>" else v
+                    "$k=$safeVal"
+                }
+                sb.append(" reqHdrs=").append(sanitizeDiagString(joined, 180))
+            }
+            if (!respHeaders.isNullOrEmpty()) {
+                val joinedResp = respHeaders.entries
+                    .filterNot { it.key.trim().equals("set-cookie", ignoreCase = true) }
+                    .joinToString(";") { (k, v) -> "$k=$v" }
+                if (joinedResp.isNotEmpty()) {
+                    sb.append(" respHdrs=").append(sanitizeDiagString(joinedResp, 180))
+                }
+            }
+        } else if (status == 204 && reqBytes != null && reqBytes.isNotEmpty() && reqBytes.size <= 4096) {
+            sb.append(" reqPreview=").append(sanitizeDiagPreview(reqBytes, 240))
+        }
+        return sb.toString()
+    }
+
+    private fun sanitizeDiagPreview(bytes: ByteArray, maxChars: Int): String {
+        if (bytes.isEmpty() || maxChars <= 0) return ""
+        val slice = if (bytes.size > maxChars * 4) bytes.copyOfRange(0, maxChars * 4) else bytes
+        return sanitizeDiagString(slice.decodeToString(), maxChars)
+    }
+
+    private fun sanitizeDiagString(raw: String, maxChars: Int): String {
+        if (raw.isEmpty() || maxChars <= 0) return ""
+        val sb = StringBuilder(minOf(raw.length, maxChars))
+        for (ch in raw) {
+            if (sb.length >= maxChars) break
+            when {
+                ch.code in 0x20..0x7E -> sb.append(ch)
+                ch == '\r' || ch == '\n' || ch == '\t' -> sb.append(' ')
+                !ch.isISOControl() -> sb.append(ch)
+                else -> sb.append('.')
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun formatHexPreview(bytes: ByteArray): String {
+        val digits = "0123456789abcdef"
+        return buildString(bytes.size * 2) {
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                append(digits[v ushr 4])
+                append(digits[v and 0x0F])
+            }
+        }
     }
 
     private fun parseUriPartsOrigin(): String {
@@ -1172,7 +2808,7 @@ class NjsNetworkAndHostBridge(
                 fn("set_srcdoc") { _, p ->
                     val v = p.getOrNull(0)?.toString().orEmpty()
                     iframeEl.setAttribute("srcdoc", v)
-                    reloadIframeElement(iframeEl, jsObj)
+                    reloadIframeElement(iframeEl, jsObj, activeIframeShouldStop ?: { false })
                     Undefined
                 }
             )
@@ -1181,18 +2817,23 @@ class NjsNetworkAndHostBridge(
                 fn("set_src") { _, p ->
                     val v = p.getOrNull(0)?.toString().orEmpty()
                     iframeEl.setAttribute("src", v)
-                    reloadIframeElement(iframeEl, jsObj)
+                    reloadIframeElement(iframeEl, jsObj, activeIframeShouldStop ?: { false })
                     Undefined
                 }
             )
             if (iframeEl.hasAttribute("srcdoc") || iframeEl.hasAttribute("src")) {
-                reloadIframeElement(iframeEl, jsObj)
+                reloadIframeElement(iframeEl, jsObj, activeIframeShouldStop ?: { false })
             }
         }
     }
 
-    private fun reloadIframeElement(iframeEl: WebDomElement, jsObj: GenericObject) {
-        if (!engine.capabilities.iframes) {
+    private fun reloadIframeElement(
+        iframeEl: WebDomElement,
+        jsObj: GenericObject,
+        shouldStop: () -> Boolean = { false }
+    ) {
+        if (shouldStop()) return
+        if (!engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_IFRAMES, true)) {
             jsObj.set("contentDocument", Null)
             jsObj.set("contentWindow", Null)
             iframeStates[iframeEl] = null to null
@@ -1200,19 +2841,35 @@ class NjsNetworkAndHostBridge(
         }
         val srcdoc = iframeEl.getAttribute("srcdoc")
         val src = iframeEl.getAttribute("src")?.trim()
+        val hasSandbox = iframeEl.hasAttribute("sandbox")
+        val sandboxPolicy = if (hasSandbox) {
+            securityEngine?.parseSandboxFlags(iframeEl.getAttribute("sandbox"))
+        } else null
+        val allowIframeScripts = sandboxPolicy?.allowScripts ?: true
+        val allowIframeStorage = if (sandboxPolicy != null && !sandboxPolicy.allowSameOrigin) {
+            false
+        } else {
+            engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)
+        }
         val htmlText: String
         val docUrl: String
         if (srcdoc != null) {
             htmlText = srcdoc
             docUrl = "about:srcdoc"
-        } else if (!src.isNullOrEmpty() && !src.startsWith("about:", ignoreCase = true)) {
+        } else if (!src.isNullOrEmpty() && !src.startsWith("about:", ignoreCase = true) && !src.startsWith("javascript:", ignoreCase = true)) {
             val resolvedSrc = engine.resourceLoader.resolveUrl(src, engine.document.url)
-            if (resolvedSrc == engine.document.url && engine.document.url != "about:blank") {
+            if (securityEngine != null && !securityEngine!!.allowsResource("frame-src", resolvedSrc)) {
+                onConsoleLog("warn", "Blocked <iframe> src '$resolvedSrc' by Content-Security-Policy (frame-src)")
+                htmlText = "<html><body></body></html>"
+                docUrl = "about:blank"
+            } else if (resolvedSrc == engine.document.url && engine.document.url != "about:blank") {
                 onConsoleLog("warn", "Blocked recursive self-referential <iframe> src '$resolvedSrc'")
                 htmlText = "<html><body></body></html>"
                 docUrl = "about:blank"
             } else {
-                val res = engine.resourceLoader.loadSubresourceSync(resolvedSrc, engine.document.url)
+                if (shouldStop()) return
+                val res = engine.resourceLoader.loadSubresourceSync(resolvedSrc, engine.document.url, timeoutMs = 2_000L)
+                if (shouldStop()) return
                 if (!res.ok) {
                     onConsoleLog("warn", "Failed loading iframe src '$src': ${res.status} ${res.statusText}")
                 }
@@ -1224,12 +2881,18 @@ class NjsNetworkAndHostBridge(
             docUrl = "about:blank"
         }
 
+        if (shouldStop()) return
         val subDoc = WebDomHtmlParser.toWebDomDocument(
             DomHandler.parseDocument(htmlText, WebDomHtmlParser.HTML_OPTIONS),
             url = docUrl,
-            allowStorage = engine.capabilities.storage
+            allowStorage = allowIframeStorage
         )
-        val subGlobal = Global(RuntimeCompiler()).apply { initStandards() }
+        val subGlobal = Global(RuntimeCompiler(RuntimeCompiler.compilationCache)).apply { initStandards() }
+        val parentDeadlineCheck = jsGlobal.executionDeadlineCheck
+        val activeIframeDeadlineCheck: () -> Boolean = {
+            shouldStop() || (parentDeadlineCheck?.invoke() == true)
+        }
+        subGlobal.executionDeadlineCheck = activeIframeDeadlineCheck
         val subScheduler = NjsEventScheduler().also { subSched ->
             subSched.onError = { t -> onConsoleLog("error", "Iframe script error: ${t.message}") }
         }
@@ -1245,49 +2908,137 @@ class NjsNetworkAndHostBridge(
         subWin.setHidden("parent", windowObj)
         subWin.setHidden("top", windowObj)
 
+        val attrW = parseIframePixelAttr(iframeEl.getAttribute("width"))
+        val attrH = parseIframePixelAttr(iframeEl.getAttribute("height"))
         val subEngine = WebAlienDocumentEngine(
-            initialWidth = engine.session.viewportWidth.coerceAtMost(640),
-            initialHeight = engine.session.viewportHeight.coerceAtMost(480),
+            initialWidth = attrW ?: 300,
+            initialHeight = attrH ?: 150,
             capabilities = engine.capabilities,
             allowFileAccess = engine.resourceLoader.allowFileAccess
-        )
-        subEngine.replaceDocument(subDoc)
-        val subRegistry = NjsDomNodeRegistry(subGlobal, subEngine, subEvents).also {
-            it.installConstructors()
-        }
-        val docWrapper = subRegistry.wrapNode(subDoc)
-        subWin.setHidden("document", docWrapper)
-
-        // Expose host-visible contentDocument / contentWindow cleanly
-        val hostSubDocWrapper = registry.wrapNode(subDoc)
-        jsObj.set("contentDocument", hostSubDocWrapper)
-        jsObj.set("contentWindow", subWin)
-        iframeStates[iframeEl] = hostSubDocWrapper to subWin
-
-        // Execute inline scripts inside srcdoc/iframe sequentially
-        fun collectScripts(node: WebDomElement, out: MutableList<WebDomElement>) {
-            if (node.lowerTagName == "script") out.add(node)
-            for (c in node.children) collectScripts(c, out)
-        }
-        val scripts = ArrayList<WebDomElement>()
-        subDoc.documentElement?.let { collectScripts(it, scripts) }
-        for (sc in scripts) {
-            val sType = sc.getAttribute("type")?.trim()?.lowercase().orEmpty()
-            if (sType.isNotEmpty() && sType != "text/javascript" && sType != "application/javascript") continue
-            try {
-                val code = NjsEs6Preprocessor.preprocess(sc.textContent)
-                if (code.isNotBlank()) {
-                    val s = Scope(subGlobal)
-                    subGlobal.compiler?.compile(code, docUrl, false)?.exec(subGlobal, s)
-                    subScheduler.flushReadyTimersAndPump()
+        ).also {
+            it.prefersDarkColorScheme = engine.prefersDarkColorScheme
+            it.scriptingEnabled = allowIframeScripts && engine.scriptingEnabled
+            it.resourceLoader.isAbortedProvider = {
+                shouldStop() || (engine.resourceLoader.isAbortedProvider?.invoke() == true)
+            }
+            it.onExecutionBudgetCheck = {
+                engine.onExecutionBudgetCheck?.invoke()
+                if (subGlobal.executionDeadlineCheck != null) {
+                    subGlobal.checkExecutionBudget()
                 }
-            } catch (t: Throwable) {
-                onConsoleLog("error", "Iframe script execution error: ${t.message}")
             }
         }
-        scheduler.queueMicrotask {
-            events.dispatchSimpleEvent(iframeEl, "load", bubbles = false, cancelable = false)
+        subEngine.resourceLoader.beginSubresourceSession(budgetMs = 1_500L)
+        try {
+            subEngine.replaceDocument(subDoc)
+            engine.attachIframeSubEngine(iframeEl, subEngine)
+            val subRegistry = NjsDomNodeRegistry(subGlobal, subEngine, subEvents).also {
+                it.windowObject = subWin
+                it.installConstructors()
+            }
+            val docWrapper = subRegistry.wrapNode(subDoc)
+            subWin.setHidden("document", docWrapper)
+
+            // Expose host-visible contentDocument / contentWindow cleanly
+            val hostSubDocWrapper = registry.wrapNode(subDoc)
+            jsObj.set("contentDocument", hostSubDocWrapper)
+            jsObj.set("contentWindow", subWin)
+            iframeStates[iframeEl] = hostSubDocWrapper to subWin
+
+            // Execute inline scripts inside srcdoc/iframe sequentially
+            fun collectScripts(node: WebDomElement, out: MutableList<WebDomElement>) {
+                if (node.lowerTagName == "script") out.add(node)
+                for (c in node.children) collectScripts(c, out)
+            }
+            val scripts = ArrayList<WebDomElement>()
+            subDoc.documentElement?.let { collectScripts(it, scripts) }
+            for (sc in scripts) {
+                if (!allowIframeScripts || shouldStop()) break
+                val sType = sc.getAttribute("type")?.trim()?.lowercase().orEmpty()
+                if (sType.isNotEmpty() && sType != "text/javascript" && sType != "application/javascript") continue
+                val prevCompileDeadline = Global.activeCompileDeadlineCheck
+                Global.activeCompileDeadlineCheck = activeIframeDeadlineCheck
+                try {
+                    val code = NjsEs6Preprocessor.preprocess(sc.textContent, deadlineCheck = activeIframeDeadlineCheck)
+                    if (shouldStop()) break
+                    if (code.isNotBlank()) {
+                        val s = Scope(subGlobal)
+                        val compiled = NjsCompileSync.withLock {
+                            subGlobal.compiler?.compile(code, docUrl, false)
+                        }
+                        compiled?.exec(subGlobal, s)
+                        if (!shouldStop()) {
+                            subScheduler.flushReadyTimersAndPump(
+                                maxTimers = 32,
+                                budgetMs = 500L,
+                                shouldYield = activeIframeDeadlineCheck
+                            )
+                        }
+                    }
+                } catch (_: NjsExecutionBudgetExceededException) {
+                    onConsoleLog("warn", "Iframe script execution budget exceeded")
+                    break
+                } catch (t: Throwable) {
+                    if (NjsEventScheduler.isBudgetExceeded(t)) {
+                        onConsoleLog("warn", "Iframe script execution budget exceeded")
+                        break
+                    }
+                    onConsoleLog("error", "Iframe script execution error: ${t.message}")
+                } finally {
+                    Global.activeCompileDeadlineCheck = prevCompileDeadline
+                }
+            }
+            if (!shouldStop()) {
+                try {
+                    subEngine.ensureLayoutSynced()
+                    if (!shouldStop()) {
+                        subEngine.renderAndConsumeDirtyTiles(fullFrame = true)
+                    }
+                } catch (t: Throwable) {
+                    if (!NjsEventScheduler.isBudgetExceeded(t)) throw t
+                    onConsoleLog("warn", "Iframe layout/render budget exceeded")
+                }
+            }
+            engine.markDomTreeDirty()
+            engine.markLayoutDirty()
+            iframeEl.alienNode?.let { aNode ->
+                if (aNode.bounds.width > 0 && aNode.bounds.height > 0) {
+                    engine.session.repaintManager.markDirty(aNode.bounds, padPx = 4)
+                } else {
+                    engine.session.repaintManager.markFullViewportDirty()
+                }
+            } ?: engine.session.repaintManager.markFullViewportDirty()
+            if (!shouldStop()) {
+                scheduler.queueMicrotask {
+                    events.dispatchSimpleEvent(iframeEl, "load", bubbles = false, cancelable = false)
+                }
+            }
+        } finally {
+            subEngine.resourceLoader.endSubresourceSession()
+            subGlobal.executionDeadlineCheck = jsGlobal.executionDeadlineCheck
+            subEngine.onExecutionBudgetCheck = engine.onExecutionBudgetCheck
+            subEngine.resourceLoader.isAbortedProvider = { engine.resourceLoader.isAbortedProvider?.invoke() == true }
         }
+    }
+
+    private fun parseIframePixelAttr(raw: String?): Int? {
+        val trimmed = raw?.trim()?.lowercase() ?: return null
+        if (trimmed.isEmpty() || trimmed.endsWith("%")) return null
+        val numStr = if (trimmed.endsWith("px")) trimmed.dropLast(2).trim() else trimmed
+        return numStr.toIntOrNull()?.takeIf { it > 0 }
+            ?: numStr.toFloatOrNull()?.toInt()?.takeIf { it > 0 }
+    }
+
+    private fun defineConfigurableAccessor(
+        target: GenericObject,
+        name: String,
+        getter: BaseFunction,
+        setter: BaseFunction? = null
+    ) {
+        val prop = BaseObject.ExtendedProperty(getter, setter, enumerable = true).apply {
+            configurable = true
+        }
+        target.setProperty(name, prop)
     }
 
     private fun resolvedPromise(value: BaseObject): BaseObject {
@@ -1296,7 +3047,7 @@ class NjsNetworkAndHostBridge(
             resolve.call(Undefined, value)
             Undefined
         }
-        return JSPromise(jsGlobal).construct(fnObj)
+        return jsGlobal.Promise.construct(fnObj)
     }
 
     private fun rejectedPromise(reason: BaseObject): BaseObject {
@@ -1305,13 +3056,7 @@ class NjsNetworkAndHostBridge(
             reject.call(Undefined, reason)
             Undefined
         }
-        return JSPromise(jsGlobal).construct(fnObj)
-    }
-
-    private fun enqueueWsAction(action: () -> Unit) {
-        if (pendingWsActions.trySend(action).isSuccess) {
-            pendingWsCount.fetchAndAdd(1)
-        }
+        return jsGlobal.Promise.construct(fnObj)
     }
 
     private fun fn(name: String, body: (BaseObject, Array<out BaseObject>) -> BaseObject): AbstractFunction =

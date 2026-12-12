@@ -23,7 +23,7 @@ import com.nexustools.genericui.style.css.ComponentStyle
  * }
  * ```
  */
-inline fun <T : AbstractComponent> T.style(
+fun <T : AbstractComponent> T.style(
     block: (@GenericUiDslMarker ComponentStyle).() -> Unit
 ): T {
     style.block()
@@ -38,7 +38,7 @@ inline fun <T : AbstractComponent> T.style(
  * (`WebDomElement.enumClasses`) and executed natively on all non-web backends, while remaining
  * completely invisible to `getClasses()` and `hasClass()`.
  */
-inline fun <T : AbstractComponent> T.bootstrap(
+fun <T : AbstractComponent> T.bootstrap(
     block: (@GenericUiDslMarker ComponentBootstrap).() -> Unit
 ): T {
     bootstrap.block()
@@ -48,8 +48,8 @@ inline fun <T : AbstractComponent> T.bootstrap(
 /**
  * DSL scope helper inside `style { ... }` that marks every property assigned within [block] as `!important`.
  */
-inline fun ComponentStyle.important(
-    crossinline block: (@GenericUiDslMarker ComponentStyle).() -> Unit
+fun ComponentStyle.important(
+    block: (@GenericUiDslMarker ComponentStyle).() -> Unit
 ) {
     this.important(fun ComponentStyle.() {
         this.block()

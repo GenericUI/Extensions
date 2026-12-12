@@ -1,0 +1,16 @@
+{
+  "id": "extensions.graphics.xr.webview",
+  "modulePath": ":extensions:graphics:xr:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:graphics:xr"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.xr.webview.XrWebViewExtension.register()"
+    ]
+  }
+}

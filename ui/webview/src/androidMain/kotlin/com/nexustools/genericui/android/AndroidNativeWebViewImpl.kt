@@ -2,15 +2,20 @@ package com.nexustools.genericui.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewThemeResolver
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
+import kotlinx.coroutines.CompletableDeferred
 
 /**
  * Android `WebViewNativeImpl` backed by a real `android.webkit.WebView` instance.
@@ -32,12 +37,37 @@ class AndroidNativeWebViewImpl(
     private var consoleMessageListener: ((WebViewConsoleMessage) -> Unit)? = null
     private var jsErrorListener: ((String) -> Unit)? = null
     private val communicationHandlers = LinkedHashMap<String, (String) -> String>()
+    private var resolvedThemeState: ThemeMode = WebViewThemeResolver.resolveTheme(configMode = config.themeMode)
 
     init {
         nativeWidget.attributes["javaScriptEnabled"] = config.enableJavaScript.toString()
         nativeWidget.attributes["domStorageEnabled"] = config.domStorageEnabled.toString()
         nativeWidget.attributes["allowFileAccess"] = config.allowFileAccess.toString()
+        nativeWidget.attributes["colorScheme"] = resolvedThemeState.bsThemeValue
         config.userAgentOverride?.let { nativeWidget.attributes["userAgent"] = it }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyColorSchemeToSettings(settings: WebSettings, theme: ThemeMode) {
+        val isDark = theme == ThemeMode.DARK
+        if (Build.VERSION.SDK_INT >= 33) {
+            settings.isAlgorithmicDarkeningAllowed = isDark
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            settings.forceDark = if (isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
+        }
+    }
+
+    override fun setColorScheme(resolvedTheme: ThemeMode) {
+        val normalized = if (resolvedTheme == ThemeMode.DARK) ThemeMode.DARK else ThemeMode.LIGHT
+        resolvedThemeState = normalized
+        nativeWidget.attributes["colorScheme"] = normalized.bsThemeValue
+        val view = nativeWidget.androidView as? WebView ?: return
+        AndroidViewHandle.runOnMainThread {
+            try {
+                applyColorSchemeToSettings(view.settings, normalized)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
@@ -48,6 +78,7 @@ class AndroidNativeWebViewImpl(
         settings.domStorageEnabled = config.domStorageEnabled
         settings.allowFileAccess = config.allowFileAccess
         config.userAgentOverride?.let { settings.userAgentString = it }
+        applyColorSchemeToSettings(settings, resolvedThemeState)
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -315,5 +346,19 @@ class AndroidNativeWebViewImpl(
 
     override fun setOnJavaScriptError(listener: ((String) -> Unit)?) {
         jsErrorListener = listener
+    }
+
+    override suspend fun clearHttpCache() {
+        val view = nativeWidget.androidView as? WebView ?: return
+        val done = CompletableDeferred<Unit>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                view.clearCache(true)
+                done.complete(Unit)
+            } catch (err: Throwable) {
+                done.completeExceptionally(err)
+            }
+        }
+        done.await()
     }
 }

@@ -1,7 +1,10 @@
 package com.nexustools.genericui.ext.webview.web
 
+import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewThemeResolver
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.web.WebBaseNativeImpl
 import com.nexustools.genericui.web.WebDomElement
@@ -48,6 +51,12 @@ class WebNativeIframeWebViewImpl(
                 communicationHandlers[name]?.invoke(payload) ?: "{}"
             }
         )
+        setColorScheme(WebViewThemeResolver.resolveTheme(configMode = config.themeMode))
+    }
+
+    override fun setColorScheme(resolvedTheme: ThemeMode) {
+        val scheme = if (resolvedTheme == ThemeMode.DARK) "dark" else "light"
+        nativeWidget.style["color-scheme"] = scheme
     }
 
     override fun loadUrl(url: String) {
@@ -208,5 +217,13 @@ class WebNativeIframeWebViewImpl(
 
     override fun setOnJavaScriptError(listener: ((String) -> Unit)?) {
         jsErrorListener = listener
+    }
+
+    override suspend fun clearHttpCache() {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.clearHttpCache",
+            backendName = "Web",
+            message = "Browser-managed <iframe> HTTP cache cannot be cleared programmatically."
+        )
     }
 }

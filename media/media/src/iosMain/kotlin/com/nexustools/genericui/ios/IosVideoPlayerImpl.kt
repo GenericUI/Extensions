@@ -7,6 +7,7 @@ package com.nexustools.genericui.ios
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.enums.media.AudioCodec
@@ -14,10 +15,14 @@ import com.nexustools.genericui.enums.media.CodecSupportLevel
 import com.nexustools.genericui.enums.media.MediaContainer
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.system.SystemMediaFrameRingBuffer
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.get
@@ -126,7 +131,10 @@ class IosVideoPlayerImpl private constructor(
 
     private var timeObserverToken: Any? = null
     private var endedNotificationObserver: Any? = null
+    private var activeResourceLoaderDelegate: IosKNodeReadableResourceLoaderDelegate? = null
+    private var sourceGeneration: Long = 0L
 
+    private var timelineBaseOffsetSec: Double = 0.0
     private var currentTimeSec: Double = 0.0
     private var durationSec: Double = 0.0
     private var playing: Boolean = false
@@ -137,7 +145,6 @@ class IosVideoPlayerImpl private constructor(
     private var loopEnabled: Boolean = false
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
-    private var screenWakeToken: Long = MediaScreenWakeController.allocateToken()
 
     private var offscreenFrameCaptureEnabled: Boolean = false
     private var videoOutput: AVPlayerItemVideoOutput? = null
@@ -175,8 +182,6 @@ class IosVideoPlayerImpl private constructor(
     }
 
     private fun syncWakeLockState() {
-        val active = !nativePlayerDisposed && keepScreenOnState && playing
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
         try {
             avPlayer.preventsDisplaySleepDuringVideoPlayback = !nativePlayerDisposed && keepScreenOnState
         } catch (_: Throwable) {
@@ -199,8 +204,9 @@ class IosVideoPlayerImpl private constructor(
                 if (nativePlayerDisposed) return@addPeriodicTimeObserverForInterval
                 val sec = CMTimeGetSeconds(cmTime)
                 if (!sec.isNaN() && !sec.isInfinite() && sec >= 0.0) {
-                    currentTimeSec = sec
-                    onTimeUpdateListener?.invoke(sec)
+                    val effectiveSec = timelineBaseOffsetSec + sec
+                    currentTimeSec = effectiveSec
+                    onTimeUpdateListener?.invoke(effectiveSec)
                 }
                 syncItemDurationAndBuffersFromPlayer()
                 if (offscreenFrameCaptureEnabled) {
@@ -295,7 +301,7 @@ class IosVideoPlayerImpl private constructor(
             val value = entry as? NSValue ?: return@mapNotNull null
             val range = value.CMTimeRangeValue
             val end = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
-            if (!end.isNaN() && !end.isInfinite() && end > 0.0) 0.0 to end else null
+            if (!end.isNaN() && !end.isInfinite() && end > 0.0) 0.0 to (timelineBaseOffsetSec + end) else null
         }
         if (ranges.isNotEmpty() && ranges != bufferedRangesState) {
             bufferedRangesState = ranges
@@ -361,24 +367,29 @@ class IosVideoPlayerImpl private constructor(
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
-        currentTimeSec = seekOffsetSeconds.coerceAtLeast(0.0)
+    private fun releaseActiveResourceLoaderDelegate() {
+        val prev = activeResourceLoaderDelegate
+        activeResourceLoaderDelegate = null
+        prev?.dispose()
+    }
+
+    private fun attachPlayerItem(item: AVPlayerItem?, effectiveOptions: MediaSourceOptions) {
+        val targetSeek = effectiveOptions.seekOffsetSeconds.coerceAtLeast(0.0)
+        val originIsSeek = effectiveOptions.timelineOriginIsSeekOffset
+        timelineBaseOffsetSec = if (originIsSeek) targetSeek else 0.0
+        currentTimeSec = targetSeek
         endedNotificationObserver?.let { obs ->
             try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
             endedNotificationObserver = null
         }
-
-        val nsUrl = resolveNsUrl(url)
-        mediaReadyFlag = nsUrl != null
-        if (nsUrl != null) {
+        if (item != null) {
             try {
-                val item = AVPlayerItem.playerItemWithURL(nsUrl)
                 avPlayer.replaceCurrentItemWithPlayerItem(item)
                 if (offscreenFrameCaptureEnabled) {
                     attachVideoOutputToCurrentItem()
                 }
-                if (currentTimeSec > 0.0) {
-                    avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600))
+                if (targetSeek > 0.0 && !originIsSeek) {
+                    avPlayer.seekToTime(CMTimeMakeWithSeconds(targetSeek, 600))
                 }
                 endedNotificationObserver = NSNotificationCenter.defaultCenter.addObserverForName(
                     name = AVPlayerItemDidPlayToEndTimeNotification,
@@ -404,14 +415,81 @@ class IosVideoPlayerImpl private constructor(
             try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
         }
 
-        if (durationOverrideSeconds != null) {
-            durationSec = durationOverrideSeconds
+        effectiveOptions.durationOverrideSeconds?.let { durOverride ->
+            durationSec = durOverride
             onDurationChangedListener?.invoke(durationSec)
         }
         if (mediaReadyFlag) {
             onMediaReadyListener?.invoke()
         }
         updateBufferedHorizon(currentTimeSec)
+    }
+
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        sourceGeneration += 1L
+        val resolved = MediaExtension.resolveMediaSource(url, options)
+        val effectiveUrl = resolved.resolvedUrl.orEmpty()
+        val effectiveOptions = resolved.options
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        releaseActiveResourceLoaderDelegate()
+
+        val nsUrl = resolveNsUrl(effectiveUrl)
+        mediaReadyFlag = nsUrl != null || (url.isNotBlank() && resolved.resolvedUrl == null)
+        val item = if (nsUrl != null) {
+            try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+        } else {
+            null
+        }
+        attachPlayerItem(item, effectiveOptions)
+    }
+
+    override fun setSourceResource(resId: ResourceID, options: MediaSourceOptions) {
+        val resolvedUrl = ResourceResolver.getUrl(resId)
+        val nsUrl = resolveNsUrl(resolvedUrl)
+        if (nsUrl != null) {
+            sourceGeneration += 1L
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+            releaseActiveResourceLoaderDelegate()
+            mediaReadyFlag = true
+            val item = try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+            attachPlayerItem(item, options)
+            return
+        }
+        val gen = ++sourceGeneration
+        GenericUiThreading.runOnLogicAsync {
+            if (nativePlayerDisposed || gen != sourceGeneration) return@runOnLogicAsync
+            val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
+            if (readable != null) {
+                if (nativePlayerDisposed || gen != sourceGeneration) {
+                    try { readable.close() } catch (_: Throwable) {}
+                    return@runOnLogicAsync
+                }
+                setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
+            } else {
+                onErrorListener?.invoke("iOS resource media unavailable: ${resId.canonicalRelativePath}")
+            }
+        }
+    }
+
+    override fun setSourceReadable(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        sourceGeneration += 1L
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        releaseActiveResourceLoaderDelegate()
+
+        val delegate = IosKNodeReadableResourceLoaderDelegate(
+            readable = readable,
+            mimeType = mimeType,
+            contentLength = contentLength
+        )
+        activeResourceLoaderDelegate = delegate
+        mediaReadyFlag = true
+        val item = try { delegate.createPlayerItem() } catch (_: Throwable) { null }
+        attachPlayerItem(item, options)
     }
 
     override fun play() {
@@ -439,6 +517,7 @@ class IosVideoPlayerImpl private constructor(
     override fun stop() {
         playing = false
         currentTimeSec = 0.0
+        timelineBaseOffsetSec = 0.0
         try {
             avPlayer.pause()
             avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
@@ -451,8 +530,9 @@ class IosVideoPlayerImpl private constructor(
 
     override fun seekTo(seconds: Double) {
         currentTimeSec = seconds.coerceAtLeast(0.0)
+        val mediaTargetSec = (currentTimeSec - timelineBaseOffsetSec).coerceAtLeast(0.0)
         try {
-            avPlayer.seekToTime(CMTimeMakeWithSeconds(currentTimeSec, 600))
+            avPlayer.seekToTime(CMTimeMakeWithSeconds(mediaTargetSec, 600))
         } catch (_: Throwable) {
         }
         onTimeUpdateListener?.invoke(currentTimeSec)
@@ -461,8 +541,11 @@ class IosVideoPlayerImpl private constructor(
 
     override fun getCurrentTimeSeconds(): Double {
         val nativeSec = try { CMTimeGetSeconds(avPlayer.currentTime()) } catch (_: Throwable) { null }
-        if (nativeSec != null && !nativeSec.isNaN() && !nativeSec.isInfinite() && nativeSec > 0.0) {
-            currentTimeSec = nativeSec
+        if (nativeSec != null && !nativeSec.isNaN() && !nativeSec.isInfinite() && nativeSec >= 0.0) {
+            val effectiveSec = timelineBaseOffsetSec + nativeSec
+            if (effectiveSec > 0.0 || currentTimeSec == 0.0) {
+                currentTimeSec = effectiveSec
+            }
         }
         return currentTimeSec
     }
@@ -602,15 +685,6 @@ class IosVideoPlayerImpl private constructor(
 
     override fun isKeepScreenOn(): Boolean = keepScreenOnState
 
-    override fun bindScreenWakeToken(token: Long) {
-        if (token > 0L && token != screenWakeToken) {
-            val previous = screenWakeToken
-            screenWakeToken = token
-            MediaScreenWakeController.releaseToken(previous)
-            syncWakeLockState()
-        }
-    }
-
     override fun dispose() {
         if (nativePlayerDisposed) return
         nativePlayerDisposed = true
@@ -630,8 +704,8 @@ class IosVideoPlayerImpl private constructor(
             avPlayer.replaceCurrentItemWithPlayerItem(null)
         } catch (_: Throwable) {
         }
+        releaseActiveResourceLoaderDelegate()
         hostView.playerLayer.player = null
-        MediaScreenWakeController.releaseToken(screenWakeToken)
         super.dispose()
     }
 

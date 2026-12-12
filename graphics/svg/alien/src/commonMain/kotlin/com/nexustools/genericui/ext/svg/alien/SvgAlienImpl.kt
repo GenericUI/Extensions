@@ -7,7 +7,9 @@ import com.nexustools.genericui.ext.alien.AlienResolvedVisualStyle
 import com.nexustools.genericui.ext.alien.impl.AlienImpl
 import com.nexustools.genericui.ext.svg.Svg
 import com.nexustools.genericui.ext.svg.SvgElement
+import com.nexustools.genericui.ext.svg.SvgForeignObject
 import com.nexustools.genericui.ext.svg.SvgNativeImpl
+import com.nexustools.genericui.ext.svg.SvgSoftwareRasterizer
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
@@ -47,6 +49,13 @@ class SvgAlienImpl(
 
     var renderedSceneVersion: Long = -1L
         private set
+
+    var foreignObjectRenderer: ((SvgForeignObject, Int, Int) -> ImageBuffer?)? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            sceneDirty = true
+        }
 
     private var sceneDirty: Boolean = true
 
@@ -138,6 +147,9 @@ class SvgAlienImpl(
 
     override fun syncSvgScene(svg: Svg) {
         if (disposedFlag) return
+        if (activeSvg !== svg) {
+            sceneDirty = true
+        }
         activeSvg = svg
         syncIntrinsicSizeToNode()
         val target = resolveTargetPixelSize()
@@ -248,7 +260,12 @@ class SvgAlienImpl(
         ) {
             return existing
         }
-        val rendered = activeSvg.renderToImageBuffer(safeW, safeH)
+        val foRenderer = foreignObjectRenderer
+        val rendered = if (foRenderer != null) {
+            SvgSoftwareRasterizer.render(activeSvg, safeW, safeH, foRenderer)
+        } else {
+            activeSvg.renderToImageBuffer(safeW, safeH)
+        }
         renderedBuffer = rendered
         renderedWidthPx = safeW
         renderedHeightPx = safeH

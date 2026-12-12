@@ -1,0 +1,16 @@
+{
+  "id": "extensions.system.notifications",
+  "modulePath": ":extensions:system:notifications",
+  "dslAlias": "notifications",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.NotificationsExtensionContributor",
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:system:notifications:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableNotifications",
+    "specProperty": "enableNotifications",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:system:notifications:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.notifications.webview.NotificationsWebViewExtension"
+  }
+}

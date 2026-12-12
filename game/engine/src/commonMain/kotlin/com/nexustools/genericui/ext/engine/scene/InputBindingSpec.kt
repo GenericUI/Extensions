@@ -1,7 +1,7 @@
 package com.nexustools.genericui.ext.engine.scene
 
-import com.nexustools.genericui.ext.gamepad.GamepadAxis
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadAxis
+import com.nexustools.knode.gamepad.GamepadButton
 
 /**
  * Single physical input binding contributing to a named action in [InputActionMap].

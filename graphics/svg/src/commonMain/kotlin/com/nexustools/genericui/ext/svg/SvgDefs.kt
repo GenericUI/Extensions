@@ -67,6 +67,8 @@ class SvgDefs : SvgElement("defs"), SvgContainer {
 
     fun findClipPath(id: String): SvgClipPath? = findById(id) as? SvgClipPath
 
+    fun findFilter(id: String): SvgFilter? = findById(id) as? SvgFilter
+
     override fun findByIdRecursive(targetId: String): SvgElement? {
         if (id == targetId) return this
         for (child in backingChildren) {

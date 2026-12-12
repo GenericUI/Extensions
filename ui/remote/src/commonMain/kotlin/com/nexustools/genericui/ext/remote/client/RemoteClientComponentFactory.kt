@@ -64,11 +64,13 @@ import com.nexustools.genericui.ext.remote.protocol.RemoteCreateComponentMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteEventKind
 import com.nexustools.genericui.ext.remote.protocol.RemoteEventMessage
 import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
+import com.nexustools.genericui.ext.remote.protocol.RemotePropValueKind
 import com.nexustools.genericui.ext.remote.protocol.RemoteTreeMutationKind
 import com.nexustools.genericui.ext.remote.protocol.RemoteTreeMutationMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteUpdateStyleMessage
 import com.nexustools.genericui.ext.remote.spi.RemoteClientSessionBridge
 import com.nexustools.genericui.ext.remote.spi.RemoteComponentRegistry
+import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.dock.DockWorkspaceNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
@@ -365,6 +367,9 @@ object RemoteClientComponentFactory {
         props: List<RemotePropEntry>,
         session: RemoteClientSessionBridge
     ) {
+        if (RemoteComponentRegistry.applyClientProps(componentId, component, props, session)) {
+            return
+        }
         for (prop in props) {
             applySingleProp(componentId, component, prop, session)
         }
@@ -384,6 +389,14 @@ object RemoteClientComponentFactory {
             is MarkdownView -> if (prop.key == "markdown") component.markdown = prop.stringValue ?: ""
             is Image -> when (prop.key) {
                 "sourceUrl" -> component.sourceUrl = prop.stringValue
+                "imageBufferPng" -> {
+                    val bytes = prop.bytesValue
+                    if (prop.kind == RemotePropValueKind.NULL || bytes == null || bytes.isEmpty()) {
+                        component.sourceUrl = null
+                    } else {
+                        component.setImageBuffer(LibPngCodec.decode(bytes))
+                    }
+                }
                 "placeholderUrl" -> component.placeholderUrl = prop.stringValue
                 "fallbackText" -> component.fallbackText = prop.stringValue
                 "objectFit" -> prop.stringValue?.let { n -> ObjectFit.entries.firstOrNull { it.name == n }?.let { component.objectFit = it } }
@@ -539,6 +552,8 @@ object RemoteClientComponentFactory {
                 "title" -> component.title = prop.stringValue ?: ""
                 "modal" -> component.isModal = prop.boolValue
                 "fullscreen" -> component.isFullscreen = prop.boolValue
+                "closable" -> component.isClosable = prop.boolValue
+                "dismissOnBackdropClick" -> component.dismissOnBackdropClick = prop.boolValue
                 "presentationStyle" -> prop.stringValue?.let { n -> DialogPresentationStyle.entries.firstOrNull { it.name == n }?.let { component.presentationStyle = it } }
                 "dialogOpen" -> if (!prop.boolValue) component.close()
             }
@@ -556,6 +571,16 @@ object RemoteClientComponentFactory {
                     val typedTree = component as TreeView<Any?>
                     val built = rebuildTreeNodes(prop.stringTriplesSafe())
                     typedTree.setRootNodes(built)
+                }
+            }
+            is Container -> when (prop.key) {
+                "ownerWindowId" -> {
+                    val ownerId = prop.stringValue
+                    if (ownerId != null) {
+                        component.setAttribute("data-owner-window-id", ownerId)
+                    } else {
+                        component.removeAttribute("data-owner-window-id")
+                    }
                 }
             }
         }

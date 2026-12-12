@@ -1,0 +1,16 @@
+{
+  "id": "extensions.system.serviceworker.webview",
+  "modulePath": ":extensions:system:serviceworker:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:system:serviceworker"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.serviceworker.webview.ServiceWorkerWebViewExtension.register()"
+    ]
+  }
+}

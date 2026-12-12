@@ -1,0 +1,8 @@
+{
+  "id": "extensions.graphics.svg.dsl",
+  "modulePath": ":extensions:graphics:svg:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:graphics:svg"
+  ]
+}

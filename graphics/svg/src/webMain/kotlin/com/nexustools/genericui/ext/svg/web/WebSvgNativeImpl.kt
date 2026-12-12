@@ -45,7 +45,7 @@ class WebSvgNativeImpl(
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {
-        super.applyComponentStyle(style)
+        super<WebBaseNativeImpl>.applyComponentStyle(style)
         syncRootSizingStyles()
     }
 

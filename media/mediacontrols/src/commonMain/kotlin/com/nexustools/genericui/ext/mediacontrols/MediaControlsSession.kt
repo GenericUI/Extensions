@@ -63,19 +63,12 @@ class MediaControlsSession internal constructor(
             }
         }
 
-    var keyboardMediaKeysEnabled: Boolean = true
+    var enabledSurfaces: Set<MediaControlSurface> = MediaControlSurface.entries.toSet()
         set(value) {
-            field = value
+            val copy = value.toSet()
+            field = copy
             if (!disposed) {
-                nativeImpl.setKeyboardMediaKeysEnabled(value)
-            }
-        }
-
-    var taskbarPreviewControlsEnabled: Boolean = true
-        set(value) {
-            field = value
-            if (!disposed) {
-                nativeImpl.setTaskbarPreviewControlsEnabled(value)
+                nativeImpl.setEnabledSurfaces(copy)
             }
         }
 
@@ -89,8 +82,7 @@ class MediaControlsSession internal constructor(
         nativeImpl.setListener { event ->
             dispatchToListeners(event)
         }
-        nativeImpl.setKeyboardMediaKeysEnabled(keyboardMediaKeysEnabled)
-        nativeImpl.setTaskbarPreviewControlsEnabled(taskbarPreviewControlsEnabled)
+        nativeImpl.setEnabledSurfaces(enabledSurfaces)
         nativeImpl.updateButtonConfig(buttonConfig)
         nativeImpl.updateMetadata(metadata)
         if (window != null) {
@@ -149,8 +141,7 @@ class MediaControlsSession internal constructor(
 
     fun dispatchEvent(event: MediaControlEvent) {
         if (disposed || !isActive) return
-        if (event.source == MediaControlEventSource.KEYBOARD_MEDIA_KEY && !keyboardMediaKeysEnabled) return
-        if (event.source == MediaControlEventSource.TASKBAR_THUMBNAIL_TOOLBAR && !taskbarPreviewControlsEnabled) return
+        if (MediaControlsStateSupport.surfaceFor(event.source) !in enabledSurfaces) return
         dispatchToListeners(event)
     }
 

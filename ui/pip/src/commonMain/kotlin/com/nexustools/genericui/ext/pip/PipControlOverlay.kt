@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.pip
 import com.nexustools.genericui.component.action.Button
 import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.layout.ContainerStackingMode
 import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.layout.LayerAlignment
 import com.nexustools.genericui.component.layout.LayerConstraint
@@ -10,57 +11,41 @@ import com.nexustools.genericui.component.layout.LayeredContainer
 import com.nexustools.genericui.component.layout.Spacer
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.typography.Text
+import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.core.UiTimerScheduler
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.JustifyContent
-import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
-import com.nexustools.genericui.ext.overlay.AbstractOverlay
-import com.nexustools.genericui.ext.overlay.AutoHideSpec
-import com.nexustools.genericui.ext.overlay.OverlayActions
-import com.nexustools.genericui.ext.overlay.OverlayWindowTitleBarConfig
+import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.window.IWindow
+import com.nexustools.genericui.window.WindowChromeRole
+import kotlin.math.hypot
 
 /**
- * Floating Picture-in-Picture control HUD overlay extending [AbstractOverlay].
+ * Self-contained floating Picture-in-Picture control HUD overlay extending [LayeredContainer].
  *
- * When mounted inside a windowed PiP shell, enables the embedded [windowTitleBar] (`32px`,
- * drag-to-move, close button, and macOS vibrancy + leading controls when supported) with
- * [restoreButton] hosted inside [windowTitleBar.trailingAccessorySlot]. When standalone or
- * hosted in a non-window backend (such as Web Document PiP), falls back gracefully to a
- * translucent top chrome bar while keeping rectangular `0px` corners and 2000ms auto-hide.
+ * Manages drag-vs-click/double-click routing on [dragSurface], 2000ms auto-hide animations on
+ * [chromeContainer], optional windowed [PipWindowTitleBar] chrome (when hosted in a desktop PiP
+ * utility window), and non-window fallback chrome cleanly with zero dependencies on
+ * `:extensions:ui:overlay`.
  */
 class PipControlOverlay(
     var onRestoreRequested: () -> Unit = {},
     var onCloseRequested: () -> Unit = {},
     var onDragMoveRequested: () -> Unit = {},
     actions: List<PipAction> = emptyList(),
-    var onPlayPauseRequested: (() -> Unit)? = null,
+    var onPrimaryActionRequested: (() -> Unit)? = null,
     var onDoubleClickRequested: (() -> Unit)? = null
-) : AbstractOverlay(
+) : LayeredContainer(
     tagName = "genericui:pip-overlay",
-    classPrefix = "gui-pip-overlay",
-    autoHideSpec = AutoHideSpec(
-        delayMs = AUTO_HIDE_DELAY_MS,
-        fadeInMs = 150,
-        fadeOutMs = 180,
-        hideImmediatelyOnPointerLeave = false,
-        instantHideOnTap = false,
-        hideCursorWhenOverlayHidden = false
-    )
+    classPrefix = "gui-pip-overlay"
 ) {
-
-    private val pipOverlayActions: OverlayActions = OverlayActions(
-        onPlayPause = {
-            showTemporarily()
-            onPlayPauseRequested?.invoke()
-        },
-        onToggleFullscreen = {
-            showTemporarily()
-            (onDoubleClickRequested ?: onRestoreRequested).invoke()
-        }
-    )
 
     val dragSurface: Container = Container("genericui:pip-drag-surface", "pip-drag-surface").apply {
         addClass("pip-drag-surface")
+        windowChromeRole = WindowChromeRole.DRAG_REGION
+        isWindowDragRegion = true
         setAttribute("data-pip-drag-surface", "true")
     }
 
@@ -85,11 +70,17 @@ class PipControlOverlay(
         addClass("pip-bottom-scrim")
     }
 
+    val windowTitleBar: PipWindowTitleBar = PipWindowTitleBar(
+        enabled = true,
+        heightPx = PipWindowTitleBar.DEFAULT_HEIGHT_PX,
+        title = null
+    )
+
     val titleLabel: Text
-        get() = windowTitleBar.titleLabel
+        get() = if (windowTitleBar.isWindowedTitleBarActive) windowTitleBar.titleLabel else fallbackTitleLabel
 
     val closeButton: Button
-        get() = windowTitleBar.closeButton
+        get() = if (windowTitleBar.isWindowedTitleBarActive) windowTitleBar.closeButton else fallbackCloseButton
 
     internal val fallbackTitleLabel: Text = Text("", paragraph = false, classPrefix = "pip-title").apply {
         addClass("pip-title")
@@ -99,7 +90,7 @@ class PipControlOverlay(
     val restoreButton: Button = createChromeButton(
         text = "⤢",
         tooltip = "Restore",
-        buttonId = "pip-restore-btn"
+        role = "restore"
     ) {
         showTemporarily()
         onRestoreRequested()
@@ -108,15 +99,10 @@ class PipControlOverlay(
     internal val fallbackCloseButton: Button = createChromeButton(
         text = "✕",
         tooltip = "Close PiP",
-        buttonId = "pip-fallback-close-btn"
+        role = "close"
     ) {
-        val barClick = windowTitleBar.closeButton.onClick
-        if (barClick != null) {
-            barClick.invoke()
-        } else {
-            showTemporarily()
-            onCloseRequested()
-        }
+        showTemporarily()
+        onCloseRequested()
     }
 
     private val fallbackControlsRow: HStack = HStack(gapPx = 4).apply {
@@ -142,6 +128,26 @@ class PipControlOverlay(
     private val actionButtonList = mutableListOf<Button>()
     private var actionsList: List<PipAction> = emptyList()
     private var restoreMountedInTitleBar: Boolean = false
+    private var autoHideTimerId: Int = -1
+    private var clickDebounceTimerId: Int = -1
+    private var hoverPinnedCount: Int = 0
+    private var titleBarHoverPinned: Boolean = false
+
+    private var pressActive: Boolean = false
+    private var dragTriggered: Boolean = false
+    private var suppressNextClickAfterDrag: Boolean = false
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var downScreenX: Float = 0f
+    private var downScreenY: Float = 0f
+    private var hasScreenOrigin: Boolean = false
+
+    var customTitleBarEnabled: Boolean
+        get() = windowTitleBar.enabled
+        set(value) {
+            windowTitleBar.enabled = value
+            syncChromeMode()
+        }
 
     val currentActions: List<PipAction>
         get() = actionsList
@@ -157,11 +163,12 @@ class PipControlOverlay(
 
     init {
         PipExtension.ensureStyleSheetRegistered()
+        stackingMode = ContainerStackingMode.LAYERED
+        surfaceThemeOverride = ThemeMode.DARK
         addClass("gui-pip-overlay")
         setAttribute("borderRadiusPx", "0")
         setAttribute("data-pip-overlay", "true")
 
-        autoHideController.targetComponent = chromeContainer
         windowTitleBar.onCloseAction = {
             showTemporarily()
             onCloseRequested()
@@ -170,15 +177,22 @@ class PipControlOverlay(
             showTemporarily()
             onDragMoveRequested()
         }
-        windowTitleBarConfig = OverlayWindowTitleBarConfig(
-            enabled = true,
-            heightPx = 32,
-            showTitle = true,
-            showMinimizeButton = false,
-            showMaximizeButton = false,
-            showCloseButton = true,
-            controlsPlacement = TitleBarControlsPlacement.PLATFORM_DEFAULT
-        )
+        windowTitleBar.onVisibilityOrHeightChanged = { _, _ ->
+            syncChromeMode()
+        }
+        windowTitleBar.onHoverPinnedChanged = { pinned ->
+            titleBarHoverPinned = pinned
+            if (pinned) {
+                cancelAutoHideTimer()
+                showTemporarily()
+            } else {
+                scheduleAutoHideTimer()
+            }
+        }
+        windowTitleBar.onChromeInteraction = {
+            cancelClickDebounceTimer()
+            showTemporarily()
+        }
 
         addLayer(dragSurface, LayerConstraint.fill(zIndex = 0))
         chromeContainer.addLayer(
@@ -205,75 +219,25 @@ class PipControlOverlay(
             bottomBar,
             LayerConstraint.float(alignment = LayerAlignment.BOTTOM_CENTER, zIndex = 1)
         )
+        chromeContainer.addLayer(
+            windowTitleBar,
+            LayerConstraint.float(
+                alignment = LayerAlignment.TOP_START,
+                offsetXPx = 0,
+                offsetYPx = 0,
+                zIndex = WINDOW_TITLE_BAR_Z_INDEX,
+                passThroughPointerEvents = false
+            )
+        )
         addLayer(
             chromeContainer,
             LayerConstraint.fill(zIndex = 1, passThroughPointerEvents = true)
         )
 
-        inputRouter.allowInputInPipOverlay = true
-        windowDragEnabled = true
-        onWindowDragMove = {
-            showTemporarily()
-            onDragMoveRequested()
-        }
-        super.updateActions(pipOverlayActions)
-        inputRouter.bindStageSurface(
-            component = dragSurface,
-            stateProvider = { state },
-            actionsProvider = { this.actions }
-        )
-        inputRouter.isolateInteractiveComponent(restoreButton)
-        inputRouter.isolateInteractiveComponent(fallbackCloseButton)
-        inputRouter.isolateInteractiveComponent(windowTitleBar)
-
+        bindDragSurfaceHandlers()
         updateActions(actions)
         syncChromeMode()
         showTemporarily()
-    }
-
-    override fun ensureWindowTitleBarLayerMounted() {
-        val constraint = LayerConstraint.float(
-            alignment = LayerAlignment.TOP_START,
-            offsetXPx = 0,
-            offsetYPx = 0,
-            zIndex = WINDOW_TITLE_BAR_Z_INDEX,
-            passThroughPointerEvents = false
-        )
-        if (windowTitleBar.parent !== chromeContainer) {
-            (windowTitleBar.parent as? LayeredContainer)?.removeLayer(windowTitleBar)
-            chromeContainer.addLayer(windowTitleBar, constraint)
-        } else if (chromeContainer.getLayerConstraint(windowTitleBar) != constraint) {
-            chromeContainer.setLayerConstraint(windowTitleBar, constraint)
-        }
-    }
-
-    override fun detachWindowTitleBarLayer() {
-        if (windowTitleBar.parent === chromeContainer) {
-            chromeContainer.removeLayer(windowTitleBar)
-        } else {
-            super.detachWindowTitleBarLayer()
-        }
-    }
-
-    override fun updateActions(newActions: OverlayActions) {
-        super.updateActions(
-            newActions.copy(
-                onPlayPause = newActions.onPlayPause ?: pipOverlayActions.onPlayPause,
-                onToggleFullscreen = newActions.onToggleFullscreen ?: pipOverlayActions.onToggleFullscreen
-            )
-        )
-    }
-
-    override fun onHudVisibilityChanged(visible: Boolean, opacity: Float) {
-        // Keep the outer drag/hit overlay mounted at full hit-testing so hover/tap/drag can wake the HUD.
-        this.isVisible = true
-        this.removeClass("hidden")
-        applyChromeVisibility(visible)
-        super.onHudVisibilityChanged(visible, opacity)
-    }
-
-    public override fun syncTopBarWindowTitleBarOffset() {
-        syncChromeMode()
     }
 
     fun updateActions(actions: List<PipAction>) {
@@ -288,7 +252,7 @@ class PipControlOverlay(
             val btn = createChromeButton(
                 text = glyphFor(action),
                 tooltip = action.label,
-                buttonId = "pip-action-${action.id}"
+                role = "action-${action.id}"
             ) {
                 if (action.enabled) {
                     showTemporarily()
@@ -299,7 +263,6 @@ class PipControlOverlay(
                 setAttribute("data-pip-action-id", action.id)
                 setAttribute("data-pip-action-icon", action.icon.name)
             }
-            inputRouter.isolateInteractiveComponent(btn)
             actionButtonList.add(btn)
             bottomBar.addChild(btn)
         }
@@ -312,18 +275,126 @@ class PipControlOverlay(
     fun setOverlayTitle(title: String) {
         val normalized = title.trim()
         titleText = normalized
-        windowTitleBarConfig = windowTitleBarConfig.copy(title = normalized.ifEmpty { null })
+        windowTitleBar.title = normalized.ifEmpty { null }
         fallbackTitleLabel.text = normalized
         syncChromeMode()
     }
 
     fun showTemporarily() {
         if (isDisposed) return
-        autoHideController.notifyUserActivity()
+        applyChromeVisibility(true)
+        scheduleAutoHideTimer()
+    }
+
+    fun hideChromeImmediately() {
+        if (isDisposed) return
+        cancelAutoHideTimer()
+        applyChromeVisibility(false)
+    }
+
+    fun syncWindowChrome(window: IWindow? = null) {
+        if (isDisposed) return
+        windowTitleBar.syncFromWindow(window)
+        syncChromeMode()
+    }
+
+    override fun onAttachNative(impl: NativeImpl<*>) {
+        super.onAttachNative(impl)
+        syncWindowChrome()
+    }
+
+    override fun onAncestorHierarchyChanged() {
+        super.onAncestorHierarchyChanged()
+        syncWindowChrome()
+    }
+
+    override fun dispose() {
+        cancelAutoHideTimer()
+        cancelClickDebounceTimer()
+        pressActive = false
+        dragTriggered = false
+        suppressNextClickAfterDrag = false
+        super.dispose()
+    }
+
+    private fun bindDragSurfaceHandlers() {
+        dragSurface.onPointerEnter = {
+            showTemporarily()
+        }
+        dragSurface.onPointerDown = { event ->
+            showTemporarily()
+            if (event.button == 0 && event.clickCount < 2) {
+                pressActive = true
+                dragTriggered = false
+                suppressNextClickAfterDrag = false
+                downX = event.x
+                downY = event.y
+                downScreenX = event.screenX
+                downScreenY = event.screenY
+                hasScreenOrigin = (event.screenX != 0f || event.screenY != 0f)
+            } else {
+                pressActive = false
+                dragTriggered = false
+            }
+        }
+        dragSurface.onPointerMove = { event ->
+            showTemporarily()
+            if (pressActive && !dragTriggered && !isTouchPrimary()) {
+                val useScreen = hasScreenOrigin && (event.screenX != 0f || event.screenY != 0f)
+                val dx = if (useScreen) event.screenX - downScreenX else event.x - downX
+                val dy = if (useScreen) event.screenY - downScreenY else event.y - downY
+                if (hypot(dx.toDouble(), dy.toDouble()) >= DEFAULT_DRAG_SLOP_PX.toDouble()) {
+                    dragTriggered = true
+                    pressActive = false
+                    suppressNextClickAfterDrag = true
+                    cancelClickDebounceTimer()
+                    onDragMoveRequested()
+                }
+            }
+        }
+        dragSurface.onPointerUp = {
+            pressActive = false
+            if (dragTriggered) {
+                suppressNextClickAfterDrag = true
+                dragTriggered = false
+            }
+        }
+        dragSurface.onClick = {
+            if (dragTriggered || suppressNextClickAfterDrag) {
+                suppressNextClickAfterDrag = false
+                dragTriggered = false
+            } else if (isTouchPrimary()) {
+                if (isChromeVisible) {
+                    hideChromeImmediately()
+                } else {
+                    showTemporarily()
+                }
+            } else {
+                showTemporarily()
+                cancelClickDebounceTimer()
+                clickDebounceTimerId = UiTimerScheduler.setTimeout(DEFAULT_CLICK_DEBOUNCE_MS) {
+                    clickDebounceTimerId = -1
+                    if (!isDisposed) {
+                        onPrimaryActionRequested?.invoke()
+                    }
+                }
+            }
+        }
+        dragSurface.onDoubleClick = {
+            val blocked = dragTriggered || suppressNextClickAfterDrag
+            pressActive = false
+            dragTriggered = false
+            suppressNextClickAfterDrag = false
+            cancelClickDebounceTimer()
+            if (!blocked && !isTouchPrimary()) {
+                showTemporarily()
+                (onDoubleClickRequested ?: onRestoreRequested).invoke()
+            }
+        }
     }
 
     private fun isWmManagingWindowChrome(): Boolean {
-        val win = windowTitleBar.attachedWindow ?: resolveAttachedWindow() ?: return false
+        val win = windowTitleBar.attachedWindow ?: return false
         val caps = win.titleCapabilities
         return caps.isTitleBarRequired && (!caps.supportsCustomTitleBar || !caps.canEmbedComponentsInTitleBar)
     }
@@ -353,6 +424,12 @@ class PipControlOverlay(
     private fun applyChromeVisibility(visible: Boolean) {
         isChromeVisible = visible
         chromeContainer.isVisible = true
+        chromeContainer.removeClass(INSTANT_FADE_CLASS)
+        if (visible) {
+            chromeContainer.removeClass(HIDDEN_CLASS)
+        } else {
+            chromeContainer.addClass(HIDDEN_CLASS)
+        }
         chromeContainer.setAttribute("data-hud-opacity", if (visible) "1.0" else "0.0")
         val windowedActive = windowTitleBar.isWindowedTitleBarActive
         val wmManagesChrome = !windowedActive && isWmManagingWindowChrome()
@@ -391,20 +468,66 @@ class PipControlOverlay(
     private fun createChromeButton(
         text: String,
         tooltip: String,
-        buttonId: String,
+        role: String,
         onClickAction: () -> Unit
     ): StyledButton = StyledButton(
         text = text,
         type = null,
         size = BootstrapSize.SM
     ).apply {
-        id = buttonId
         addClass("pip-chrome-btn")
+        setAttribute("data-pip-role", role)
         tooltipText = tooltip
-        onPointerEnter = { showTemporarily() }
-        onPointerMove = { showTemporarily() }
-        onClick = onClickAction
+        onPointerEnter = {
+            hoverPinnedCount += 1
+            cancelAutoHideTimer()
+            showTemporarily()
+        }
+        onPointerLeave = {
+            hoverPinnedCount = (hoverPinnedCount - 1).coerceAtLeast(0)
+            if (hoverPinnedCount == 0 && !titleBarHoverPinned) {
+                scheduleAutoHideTimer()
+            }
+        }
+        onPointerMove = {
+            cancelAutoHideTimer()
+            showTemporarily()
+        }
+        onClick = {
+            cancelClickDebounceTimer()
+            onClickAction()
+        }
     }
+
+    private fun scheduleAutoHideTimer() {
+        cancelAutoHideTimer()
+        if (isDisposed || hoverPinnedCount > 0 || titleBarHoverPinned) return
+        autoHideTimerId = UiTimerScheduler.setTimeout(AUTO_HIDE_DELAY_MS) {
+            autoHideTimerId = -1
+            if (!isDisposed && hoverPinnedCount == 0 && !titleBarHoverPinned) {
+                applyChromeVisibility(false)
+            }
+        }
+    }
+
+    private fun cancelAutoHideTimer() {
+        val id = autoHideTimerId
+        autoHideTimerId = -1
+        if (id > 0) {
+            UiTimerScheduler.clearTimer(id)
+        }
+    }
+
+    private fun cancelClickDebounceTimer() {
+        val id = clickDebounceTimerId
+        clickDebounceTimerId = -1
+        if (id > 0) {
+            UiTimerScheduler.clearTimer(id)
+        }
+    }
+
+    private fun isTouchPrimary(): Boolean =
+        GenericUI.activeFactory?.backendTarget?.isTouchPrimary == true
 
     private fun glyphFor(action: PipAction): String = when (action.icon) {
         PipActionIcon.PLAY -> "▶"
@@ -422,5 +545,10 @@ class PipControlOverlay(
 
     companion object {
         const val AUTO_HIDE_DELAY_MS: Int = 2000
+        const val DEFAULT_CLICK_DEBOUNCE_MS: Int = 250
+        private const val DEFAULT_DRAG_SLOP_PX: Float = 5f
+        private const val WINDOW_TITLE_BAR_Z_INDEX: Int = 25
+        private const val HIDDEN_CLASS: String = "hidden"
+        private const val INSTANT_FADE_CLASS: String = "pip-instant-fade"
     }
 }

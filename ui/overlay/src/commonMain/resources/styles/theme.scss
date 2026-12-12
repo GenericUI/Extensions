@@ -12,35 +12,47 @@ $on-primary: #ffffff !default;
 .player-btn:hover:not(:disabled) {
     background-color: rgba($accent, 0.27);
     border-color: rgba($accent, 0.82);
-    color: $on-primary;
+    color: #ffffff;
 }
 
 .player-pill-inner-btn:hover:not(:disabled) {
     background-color: rgba($accent, 0.27);
     border-color: transparent;
-    color: $on-primary;
+    color: #ffffff;
 }
 
-.player-btn:focus:not(:disabled),
-.player-btn:focus-visible:not(:disabled) {
+.player-btn:focus:not(:disabled) {
+    outline: none;
+    box-shadow: none;
+}
+
+.player-btn:not(.player-pill-inner-btn):focus-visible:not(:disabled) {
     background-color: rgba($accent, 0.32);
     border-color: rgba($accent, 0.96);
-    color: $on-primary;
-    outline: 2px solid rgba($accent, 0.45);
+    color: #ffffff;
+    outline: 1.5px solid rgba($accent, 0.72);
+    outline-offset: 1px;
+    box-shadow: none;
 }
 
-.player-pill-inner-btn:focus:not(:disabled),
-.player-pill-inner-btn:focus-visible:not(:disabled) {
-    background-color: rgba($accent, 0.32);
+.player-pill-inner-btn:focus:not(:disabled) {
     border-color: transparent;
-    color: $on-primary;
     outline: none;
+    box-shadow: none;
+}
+
+.player-pill-inner-btn:focus-visible:not(:disabled) {
+    background-color: rgba($accent, 0.30);
+    border-color: transparent;
+    color: #ffffff;
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px rgba($accent, 0.82);
 }
 
 .player-btn:active:not(:disabled) {
     background-color: rgba($primary, 0.40);
     border-color: $accent;
-    color: $on-primary;
+    color: #ffffff;
 }
 
 .gui-overlay-titlebar-btn:focus-visible {

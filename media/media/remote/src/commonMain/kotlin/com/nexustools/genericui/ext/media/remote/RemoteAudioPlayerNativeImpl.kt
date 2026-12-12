@@ -1,7 +1,9 @@
 package com.nexustools.genericui.ext.media.remote
 
 import com.nexustools.genericui.component.media.AudioAnalyzer
+import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.enums.media.MediaPreloadMode
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.remote.protocol.RemoteBinaryCodecHelpers
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
@@ -36,10 +38,11 @@ class RemoteAudioPlayerNativeImpl(
         session.emitExtensionCommand(MediaRemoteExtension.EXTENSION_KEY, componentId, payload)
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double) {
+    override fun setSource(url: String, options: MediaSourceOptions) {
         sourceUrl = url
-        currentTimeSeconds = seekOffsetSeconds
-        emit(MediaRemoteCommandCodec.encodeSetSource(url, seekOffsetSeconds, null))
+        currentTimeSeconds = options.seekOffsetSeconds
+        options.durationOverrideSeconds?.let { durationSeconds = it }
+        emit(MediaRemoteCommandCodec.encodeSetSource(url, options))
     }
 
     override fun play() {
@@ -76,7 +79,14 @@ class RemoteAudioPlayerNativeImpl(
     }
 
     override fun getVolume(): Float = volumeState
-    override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {}
+    override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {
+        if (analyzer != null) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "media.attachAudioAnalyzer",
+                backendName = "Remote"
+            )
+        }
+    }
 
     override fun setOnTimeUpdate(listener: ((Double) -> Unit)?) { onTimeUpdateListener = listener }
     override fun setOnDurationChanged(listener: ((Double) -> Unit)?) { onDurationChangedListener = listener }

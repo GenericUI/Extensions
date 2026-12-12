@@ -11,32 +11,49 @@ import com.nexustools.genericui.event.PointerEvent
 import kotlin.math.hypot
 
 /**
- * App-wide keyboard shortcut and pointer drag/click/double-click/tap router for an [AbstractOverlay].
+ * Domain-agnostic keyboard shortcut and pointer drag/click/double-click/tap router for an [AbstractOverlay].
  *
  * - Disambiguates stage window-drag gestures (`>= dragSlopPx` movement on primary pointer press)
- *   from debounced single-click play/pause (`250ms` default) and double-click fullscreen toggles.
+ *   from debounced single-click actions (`250ms` default) and double-click actions (defaulting to
+ *   [OverlayActions.onToggleFullscreen]).
  * - On touch-primary targets (`isTouchPrimaryMode == true`), single tap toggles overlay visibility
- *   via [AutoHideController.toggleVisibilityByTap] and never triggers stage window drag.
+ *   via [AutoHideController.toggleVisibilityByTap] and never triggers stage window drag; optional
+ *   multi-tap edge gestures report via [onEdgeDoubleTap].
  * - Isolates interactive child controls ([isolateInteractiveComponent] / [notifyIsolatedInteraction])
- *   so button clicks, scrubbing, and embedded titlebar actions never trigger stage drag, play/pause,
- *   or fullscreen toggles.
+ *   so button clicks, scrubbing, and embedded titlebar actions never trigger stage drag or surface clicks.
  * - Ignores keyboard shortcuts whenever a text input is focused ([isTextInputFocusedProvider]).
  */
 class OverlayInputRouter(
     var autoHideController: AutoHideController? = null,
     val clickDebounceMs: Int = DEFAULT_CLICK_DEBOUNCE_MS,
     var isTouchPrimaryMode: Boolean = GenericUI.activeFactory?.backendTarget?.isTouchPrimary == true,
-    var isTextInputFocusedProvider: () -> Boolean = { false }
+    var isTextInputFocusedProvider: () -> Boolean = { false },
+    initialShortcuts: List<OverlayShortcutBinding> = emptyList(),
+    var onSurfaceClick: (() -> Unit)? = null,
+    var onSurfaceDoubleClick: (() -> Unit)? = null,
+    var onEdgeDoubleTap: ((edge: HorizontalEdge, tapCount: Int) -> Unit)? = null
 ) : Disposable {
 
     var windowDragEnabledProvider: () -> Boolean = { false }
     var onWindowDragMove: (() -> Unit)? = null
     var dragSlopPx: Float = DEFAULT_DRAG_SLOP_PX
-    var allowInputInPipOverlay: Boolean = false
+    var allowInputWhenForcedHidden: Boolean = false
     var isInteractiveDragActiveProvider: () -> Boolean = { PointerDragManager.isDragging }
+    var edgeDoubleTapEnabled: Boolean = false
+    var doubleTapWindowMs: Int = DEFAULT_DOUBLE_TAP_WINDOW_MS
+    var edgeTapContinuationMs: Int = DEFAULT_EDGE_TAP_CONTINUATION_MS
+    var edgeTapSideFraction: Float = DEFAULT_EDGE_TAP_SIDE_FRACTION
+    var stageWidthProvider: () -> Float = { 0f }
+    var onEdgeTapChainEnded: ((edge: HorizontalEdge, tapCount: Int) -> Unit)? = null
 
     private val shortcuts = mutableListOf<OverlayShortcutBinding>()
     private var pendingClickTimerId: Int = -1
+    private var pendingTouchSingleTapTimerId: Int = -1
+    private var pendingFirstTapEdge: HorizontalEdge? = null
+    private var edgeChainContinuationTimerId: Int = -1
+    private var activeEdgeChainSide: HorizontalEdge? = null
+    private var edgeChainTapCount: Int = 0
+    private var lastStagePointerX: Float? = null
     private var suppressNextDoubleClickOnce: Boolean = false
     private var suppressDoubleClickResetTimerId: Int = -1
 
@@ -67,7 +84,9 @@ class OverlayInputRouter(
         private set
 
     init {
-        resetDefaultShortcuts()
+        for (binding in initialShortcuts) {
+            registerShortcut(binding)
+        }
     }
 
     val registeredShortcuts: List<OverlayShortcutBinding>
@@ -85,92 +104,8 @@ class OverlayInputRouter(
         shortcuts.clear()
     }
 
-    /**
-     * Installs the standard generic media/overlay keyboard shortcuts:
-     * - `Space` / `K`: Play/Pause
-     * - `ArrowLeft` / `J`: Skip backward `5s`
-     * - `ArrowRight` / `L`: Skip forward `5s`
-     * - `ArrowUp`: Volume `+5%`
-     * - `ArrowDown`: Volume `-5%`
-     * - `M`: Toggle mute
-     * - `F`: Toggle fullscreen
-     */
-    fun resetDefaultShortcuts() {
-        shortcuts.clear()
-        registerShortcut(
-            OverlayShortcutBinding(id = "play_pause_space", key = "Space", allowRepeat = false) { state, actions ->
-                actions.triggerPlayPause(state.isPlaying)
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "play_pause_k", key = "k", allowRepeat = false) { state, actions ->
-                actions.triggerPlayPause(state.isPlaying)
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "seek_backward_left", key = "ArrowLeft") { state, actions ->
-                if (actions.onSkipDeltaSec != null) {
-                    actions.onSkipDeltaSec.invoke(-DEFAULT_SKIP_DELTA_SEC)
-                } else {
-                    actions.onSeekToSec?.invoke((state.positionSec - DEFAULT_SKIP_DELTA_SEC).coerceAtLeast(0.0))
-                }
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "seek_backward_j", key = "j") { state, actions ->
-                if (actions.onSkipDeltaSec != null) {
-                    actions.onSkipDeltaSec.invoke(-DEFAULT_SKIP_DELTA_SEC)
-                } else {
-                    actions.onSeekToSec?.invoke((state.positionSec - DEFAULT_SKIP_DELTA_SEC).coerceAtLeast(0.0))
-                }
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "seek_forward_right", key = "ArrowRight") { state, actions ->
-                if (actions.onSkipDeltaSec != null) {
-                    actions.onSkipDeltaSec.invoke(DEFAULT_SKIP_DELTA_SEC)
-                } else {
-                    val nextPos = state.positionSec + DEFAULT_SKIP_DELTA_SEC
-                    val clamped = if (state.durationSec > 0.0) nextPos.coerceAtMost(state.durationSec) else nextPos
-                    actions.onSeekToSec?.invoke(clamped)
-                }
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "seek_forward_l", key = "l") { state, actions ->
-                if (actions.onSkipDeltaSec != null) {
-                    actions.onSkipDeltaSec.invoke(DEFAULT_SKIP_DELTA_SEC)
-                } else {
-                    val nextPos = state.positionSec + DEFAULT_SKIP_DELTA_SEC
-                    val clamped = if (state.durationSec > 0.0) nextPos.coerceAtMost(state.durationSec) else nextPos
-                    actions.onSeekToSec?.invoke(clamped)
-                }
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "volume_up", key = "ArrowUp") { state, actions ->
-                actions.onVolumeChange?.invoke((state.volumePercent + DEFAULT_VOLUME_STEP).coerceIn(0, 100))
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "volume_down", key = "ArrowDown") { state, actions ->
-                actions.onVolumeChange?.invoke((state.volumePercent - DEFAULT_VOLUME_STEP).coerceIn(0, 100))
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "mute_toggle", key = "m", allowRepeat = false) { _, actions ->
-                actions.onMuteToggle?.invoke()
-            }
-        )
-        registerShortcut(
-            OverlayShortcutBinding(id = "fullscreen_toggle", key = "f", allowRepeat = false) { _, actions ->
-                actions.onToggleFullscreen?.invoke()
-            }
-        )
-    }
-
-    private fun isInputBlockedByPip(): Boolean =
-        autoHideController?.isInPictureInPictureMode == true && !allowInputInPipOverlay
+    private fun isInputBlockedByForcedHidden(): Boolean =
+        autoHideController?.forcedVisibility == false && !allowInputWhenForcedHidden
 
     /**
      * Records a primary pointer press on the stage surface for drag-vs-click disambiguation.
@@ -178,7 +113,7 @@ class OverlayInputRouter(
      */
     fun handlePointerDown(event: PointerEvent = PointerEvent()) {
         if (isDisposed) return
-        if (isInputBlockedByPip()) {
+        if (isInputBlockedByForcedHidden()) {
             stagePressActive = false
             return
         }
@@ -189,7 +124,10 @@ class OverlayInputRouter(
             stagePressActive = false
             return
         }
-        if (event.clickCount >= 2) {
+        if (event.x >= 0f) {
+            lastStagePointerX = event.x
+        }
+        if (event.clickCount >= 2 && !isTouchPrimaryMode) {
             stagePressActive = false
             stageDragTriggered = false
             suppressClickAfterStageDrag = false
@@ -212,14 +150,14 @@ class OverlayInputRouter(
      */
     fun handlePointerMove(event: PointerEvent = PointerEvent()) {
         if (isDisposed) return
-        if (!isInputBlockedByPip() && (!isTouchPrimaryMode || autoHideController?.isOverlayVisible == true)) {
+        if (!isInputBlockedByForcedHidden() && (!isTouchPrimaryMode || autoHideController?.isOverlayVisible == true)) {
             autoHideController?.notifyUserActivity()
         }
         if (stagePressActive &&
             !stageDragTriggered &&
             !isTouchPrimaryMode &&
             !isolatedInteractionActive &&
-            !isInputBlockedByPip() &&
+            !isInputBlockedByForcedHidden() &&
             windowDragEnabledProvider() &&
             !isInteractiveDragActiveProvider()
         ) {
@@ -242,6 +180,9 @@ class OverlayInputRouter(
      */
     fun handlePointerUp(event: PointerEvent = PointerEvent()) {
         if (isDisposed) return
+        if (event.x >= 0f) {
+            lastStagePointerX = event.x
+        }
         stagePressActive = false
         if (stageDragTriggered) {
             suppressClickAfterStageDrag = true
@@ -268,12 +209,43 @@ class OverlayInputRouter(
         handlePointerClickInternal(source = null, stateProvider = stateProvider, actionsProvider = actionsProvider)
     }
 
+    fun handleStageTap(
+        tapX: Float,
+        stageWidth: Float,
+        stateProvider: () -> OverlayState,
+        actionsProvider: () -> OverlayActions
+    ) {
+        if (isDisposed || isInputBlockedByForcedHidden()) return
+        if (!isTouchPrimaryMode) {
+            handlePointerClickInternal(source = null, stateProvider = stateProvider, actionsProvider = actionsProvider)
+            return
+        }
+        if (clickHandledInCurrentTurn) return
+        markClickHandledInCurrentTurn(null)
+        if (stageDragTriggered || suppressClickAfterStageDrag) {
+            if (!stageDragTriggered) {
+                suppressClickAfterStageDrag = false
+                clearDragClickSuppressResetTimer()
+            }
+            return
+        }
+        if (isolatedClickSuppressed) {
+            return
+        }
+        handleTouchStageTapInternal(
+            tapX = tapX,
+            stageWidth = stageWidth,
+            stateProvider = stateProvider,
+            actionsProvider = actionsProvider
+        )
+    }
+
     private fun handlePointerClickInternal(
         source: AbstractComponent?,
         stateProvider: () -> OverlayState,
         actionsProvider: () -> OverlayActions
     ) {
-        if (isDisposed || isInputBlockedByPip()) return
+        if (isDisposed || isInputBlockedByForcedHidden()) return
         if (clickHandledInCurrentTurn && (source == null || lastClickSource !== source)) return
         markClickHandledInCurrentTurn(source)
         if (stageDragTriggered || suppressClickAfterStageDrag) {
@@ -287,28 +259,164 @@ class OverlayInputRouter(
             return
         }
         if (isTouchPrimaryMode) {
-            autoHideController?.toggleVisibilityByTap()
+            val resolvedWidth = stageWidthProvider().takeIf { it > 0f }
+                ?: source?.getBounds()?.width?.toFloat()?.takeIf { it > 0f }
+                ?: 0f
+            val resolvedTapX = lastStagePointerX ?: -1f
+            handleTouchStageTapInternal(
+                tapX = resolvedTapX,
+                stageWidth = resolvedWidth,
+                stateProvider = stateProvider,
+                actionsProvider = actionsProvider
+            )
             return
         }
         autoHideController?.notifyUserActivity()
         cancelPendingClickTimer()
         if (clickDebounceMs <= 0) {
-            val liveState = stateProvider()
-            actionsProvider().triggerPlayPause(liveState.isPlaying)
+            dispatchSurfaceClick(actionsProvider)
         } else {
             pendingClickTimerId = UiTimerScheduler.setTimeout(clickDebounceMs) {
                 pendingClickTimerId = -1
-                if (!isDisposed && !isInputBlockedByPip()) {
-                    val liveState = stateProvider()
-                    actionsProvider().triggerPlayPause(liveState.isPlaying)
+                if (!isDisposed && !isInputBlockedByForcedHidden()) {
+                    dispatchSurfaceClick(actionsProvider)
                 }
             }
         }
     }
 
+    private fun dispatchSurfaceClick(actionsProvider: () -> OverlayActions) {
+        val custom = onSurfaceClick
+        if (custom != null) {
+            custom.invoke()
+        } else {
+            actionsProvider().onPrimaryAction?.invoke()
+        }
+    }
+
+    private fun resolveHorizontalEdge(tapX: Float, stageWidth: Float): HorizontalEdge? {
+        if (stageWidth <= 0f || tapX < 0f) return null
+        val frac = (tapX / stageWidth).coerceIn(0f, 1f)
+        val sideFrac = edgeTapSideFraction.coerceIn(0.1f, 0.49f)
+        return when {
+            frac < sideFrac -> HorizontalEdge.LEFT
+            frac > (1f - sideFrac) -> HorizontalEdge.RIGHT
+            else -> null
+        }
+    }
+
+    private fun handleTouchStageTapInternal(
+        tapX: Float,
+        stageWidth: Float,
+        stateProvider: () -> OverlayState,
+        actionsProvider: () -> OverlayActions
+    ) {
+        val tappedEdge = if (edgeDoubleTapEnabled && onEdgeDoubleTap != null) {
+            resolveHorizontalEdge(tapX, stageWidth)
+        } else {
+            null
+        }
+        if (tappedEdge == null) {
+            cancelTouchEdgeSequence()
+            autoHideController?.toggleVisibilityByTap()
+            return
+        }
+
+        val currentChainEdge = activeEdgeChainSide
+        if (currentChainEdge != null) {
+            if (tappedEdge == currentChainEdge) {
+                continueTouchEdgeChain(tappedEdge)
+                return
+            } else {
+                endActiveEdgeChainOnly()
+            }
+        }
+
+        val waitingFirstEdge = pendingFirstTapEdge
+        if (waitingFirstEdge != null) {
+            if (tappedEdge == waitingFirstEdge) {
+                clearPendingTouchSingleTapTimer()
+                pendingFirstTapEdge = null
+                startTouchEdgeChain(tappedEdge)
+                return
+            } else {
+                clearPendingTouchSingleTapTimer()
+                pendingFirstTapEdge = null
+            }
+        }
+
+        if (doubleTapWindowMs <= 0) {
+            autoHideController?.toggleVisibilityByTap()
+            return
+        }
+        pendingFirstTapEdge = tappedEdge
+        pendingTouchSingleTapTimerId = UiTimerScheduler.setTimeout(doubleTapWindowMs) {
+            pendingTouchSingleTapTimerId = -1
+            pendingFirstTapEdge = null
+            if (!isDisposed && !isInputBlockedByForcedHidden()) {
+                autoHideController?.toggleVisibilityByTap()
+            }
+        }
+    }
+
+    private fun startTouchEdgeChain(edge: HorizontalEdge) {
+        activeEdgeChainSide = edge
+        edgeChainTapCount = 1
+        onEdgeDoubleTap?.invoke(edge, edgeChainTapCount)
+        scheduleEdgeChainContinuationReset()
+    }
+
+    private fun continueTouchEdgeChain(edge: HorizontalEdge) {
+        edgeChainTapCount += 1
+        onEdgeDoubleTap?.invoke(edge, edgeChainTapCount)
+        scheduleEdgeChainContinuationReset()
+    }
+
+    private fun scheduleEdgeChainContinuationReset() {
+        clearEdgeChainContinuationTimer()
+        val delay = edgeTapContinuationMs.coerceAtLeast(100)
+        edgeChainContinuationTimerId = UiTimerScheduler.setTimeout(delay) {
+            edgeChainContinuationTimerId = -1
+            endActiveEdgeChainOnly()
+        }
+    }
+
+    private fun endActiveEdgeChainOnly() {
+        clearEdgeChainContinuationTimer()
+        val prevEdge = activeEdgeChainSide
+        val prevCount = edgeChainTapCount
+        activeEdgeChainSide = null
+        edgeChainTapCount = 0
+        if (prevEdge != null) {
+            onEdgeTapChainEnded?.invoke(prevEdge, prevCount)
+        }
+    }
+
+    private fun cancelTouchEdgeSequence() {
+        clearPendingTouchSingleTapTimer()
+        pendingFirstTapEdge = null
+        endActiveEdgeChainOnly()
+    }
+
+    private fun clearPendingTouchSingleTapTimer() {
+        val id = pendingTouchSingleTapTimerId
+        pendingTouchSingleTapTimerId = -1
+        if (id > 0) {
+            UiTimerScheduler.clearTimer(id)
+        }
+    }
+
+    private fun clearEdgeChainContinuationTimer() {
+        val id = edgeChainContinuationTimerId
+        edgeChainContinuationTimerId = -1
+        if (id > 0) {
+            UiTimerScheduler.clearTimer(id)
+        }
+    }
+
     /**
      * Handles a pointer double-click on the overlay surface, cancelling any pending debounced single-click
-     * and toggling fullscreen.
+     * and invoking [onSurfaceDoubleClick] or [OverlayActions.onToggleFullscreen].
      */
     fun handlePointerDoubleClick(state: OverlayState, actions: OverlayActions) {
         handlePointerDoubleClickInternal(source = null, stateProvider = { state }, actionsProvider = { actions })
@@ -316,7 +424,7 @@ class OverlayInputRouter(
 
     /**
      * Handles a pointer double-click on the overlay surface using live [stateProvider] and
-     * [actionsProvider], cancelling any pending debounced single-click and toggling fullscreen.
+     * [actionsProvider], cancelling any pending debounced single-click.
      */
     fun handlePointerDoubleClick(stateProvider: () -> OverlayState, actionsProvider: () -> OverlayActions) {
         handlePointerDoubleClickInternal(source = null, stateProvider = stateProvider, actionsProvider = actionsProvider)
@@ -327,7 +435,10 @@ class OverlayInputRouter(
         stateProvider: () -> OverlayState,
         actionsProvider: () -> OverlayActions
     ) {
-        if (isDisposed || isInputBlockedByPip()) return
+        if (isDisposed || isInputBlockedByForcedHidden()) return
+        if (isTouchPrimaryMode) {
+            return
+        }
         if (doubleClickHandledInCurrentTurn && (source == null || lastDoubleClickSource !== source)) return
         markDoubleClickHandledInCurrentTurn(source)
         val activelyDragging = stageDragTriggered
@@ -349,12 +460,17 @@ class OverlayInputRouter(
             return
         }
         autoHideController?.notifyUserActivity()
-        actionsProvider().onToggleFullscreen?.invoke()
+        val customDoubleClick = onSurfaceDoubleClick
+        if (customDoubleClick != null) {
+            customDoubleClick.invoke()
+        } else {
+            actionsProvider().onToggleFullscreen?.invoke()
+        }
     }
 
     /**
      * Isolates an interaction handled by embedded chrome (such as [OverlayWindowTitleBar] or its
-     * buttons) so stage drag tracking, pending debounced single-click play/pause toggles, and
+     * buttons) so stage drag tracking, pending debounced single-click toggles, and
      * bubbled click / double-click events do not fire on the underlying overlay surface.
      */
     fun notifyIsolatedInteraction(isDoubleClick: Boolean = false, wakeHud: Boolean = true) {
@@ -365,7 +481,8 @@ class OverlayInputRouter(
         suppressClickAfterStageDrag = false
         clearDragClickSuppressResetTimer()
         cancelPendingClickTimer()
-        if (wakeHud && !isInputBlockedByPip()) {
+        cancelTouchEdgeSequence()
+        if (wakeHud && !isInputBlockedByForcedHidden()) {
             autoHideController?.notifyUserActivity()
         }
         scheduleIsolatedClickSuppressForCurrentTurn()
@@ -389,12 +506,12 @@ class OverlayInputRouter(
     }
 
     fun handlePointerEnter(event: PointerEvent = PointerEvent()) {
-        if (isDisposed || isInputBlockedByPip()) return
+        if (isDisposed || isInputBlockedByForcedHidden()) return
         autoHideController?.notifyUserActivity()
     }
 
     fun handlePointerLeave(event: PointerEvent = PointerEvent()) {
-        if (isDisposed || isInputBlockedByPip()) return
+        if (isDisposed || isInputBlockedByForcedHidden()) return
         autoHideController?.notifyPointerLeave()
     }
 
@@ -408,7 +525,7 @@ class OverlayInputRouter(
         actions: OverlayActions,
         isTextInputFocused: Boolean = isTextInputFocusedProvider()
     ): Boolean {
-        if (isDisposed || isTextInputFocused || isInputBlockedByPip()) {
+        if (isDisposed || isTextInputFocused || isInputBlockedByForcedHidden()) {
             return false
         }
         val matched = shortcuts.firstOrNull { it.matches(event) } ?: return false
@@ -472,7 +589,7 @@ class OverlayInputRouter(
             prevDown?.invoke(event)
         }
         component.onPointerMove = { event ->
-            if (!isInputBlockedByPip()) {
+            if (!isInputBlockedByForcedHidden()) {
                 autoHideController?.notifyUserActivity()
             }
             prevMove?.invoke(event)
@@ -649,13 +766,16 @@ class OverlayInputRouter(
         clearIsolatedInteractionResetTimer()
         clearTurnResetTimers()
         cancelPendingClickTimer()
+        cancelTouchEdgeSequence()
+        lastStagePointerX = null
     }
 
     companion object {
         const val DEFAULT_CLICK_DEBOUNCE_MS: Int = 250
+        const val DEFAULT_DOUBLE_TAP_WINDOW_MS: Int = 280
+        const val DEFAULT_EDGE_TAP_CONTINUATION_MS: Int = 750
+        const val DEFAULT_EDGE_TAP_SIDE_FRACTION: Float = 0.42f
         const val DEFAULT_DRAG_SLOP_PX: Float = 5f
-        const val DEFAULT_SKIP_DELTA_SEC: Double = 5.0
-        const val DEFAULT_VOLUME_STEP: Int = 5
         private const val ISOLATED_INTERACTION_FALLBACK_MS: Int = 300
         private const val ISOLATED_ATTR: String = "data-overlay-input-isolated"
         private const val STAGE_SURFACE_ATTR: String = "data-overlay-stage-surface"

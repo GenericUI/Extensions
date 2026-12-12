@@ -5,13 +5,17 @@ import com.nexustools.genericui.component.media.GLContext
 import com.nexustools.genericui.component.media.GLReadFormat
 import com.nexustools.genericui.component.media.GpuRenderContext
 import com.nexustools.genericui.component.media.VKContext
-import com.nexustools.genericui.enums.bootstrap.*
+import com.nexustools.genericui.core.Disposable
+import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
+import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
+import com.nexustools.genericui.enums.css.CssDisplay
+import com.nexustools.genericui.enums.css.CssPointerEvents
+import com.nexustools.genericui.enums.css.CssVisibility
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
 import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendType
-import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
@@ -21,6 +25,7 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.ScrollCanvas3DNativeImpl
 import com.nexustools.genericui.style.css.ComputedStyle
+import kotlin.math.roundToInt
 
 /**
  * System fallback implementation of [ScrollCanvas3DNativeImpl] for non-Web targets (`:desktop`,
@@ -56,14 +61,47 @@ class SystemScrollCanvas3DNativeImpl(
     private var opacityVal: Float = 1f
     private var tooltipVal: String? = null
     private var preferredSizeVal: Size? = null
+    private var lastComputedStyle: ComputedStyle? = null
+    private val attributes = linkedMapOf<String, String>()
+    private var disposedFlag: Boolean = false
 
-    val glContext: GLContext by lazy {
-        Canvas3DExtension.createGLContext(config, viewportW, viewportH)
-    }
+    private var onClickListener: (() -> Unit)? = null
+    private var onDoubleClickListener: (() -> Unit)? = null
+    private var onContextMenuListener: ((PointerEvent) -> Unit)? = null
+    private var onPointerDownListener: ((PointerEvent) -> Unit)? = null
+    private var onPointerMoveListener: ((PointerEvent) -> Unit)? = null
+    private var onPointerUpListener: ((PointerEvent) -> Unit)? = null
+    private var onPointerEnterListener: ((PointerEvent) -> Unit)? = null
+    private var onPointerLeaveListener: ((PointerEvent) -> Unit)? = null
+    private var onWheelListener: ((WheelEvent) -> Unit)? = null
+    private var onKeyDownListener: ((KeyEvent) -> Unit)? = null
+    private var onKeyUpListener: ((KeyEvent) -> Unit)? = null
 
-    val vkContext: VKContext by lazy {
-        Canvas3DExtension.createVKContext(config, viewportW, viewportH)
-    }
+    private var glContextBacking: GLContext? = null
+    private var vkContextBacking: VKContext? = null
+
+    override val isDisposed: Boolean
+        get() = disposedFlag
+
+    val glContext: GLContext
+        get() {
+            if (disposedFlag) {
+                throw IllegalStateException("SystemScrollCanvas3DNativeImpl is disposed")
+            }
+            return glContextBacking ?: Canvas3DExtension.createGLContext(config, viewportW, viewportH).also {
+                glContextBacking = it
+            }
+        }
+
+    val vkContext: VKContext
+        get() {
+            if (disposedFlag) {
+                throw IllegalStateException("SystemScrollCanvas3DNativeImpl is disposed")
+            }
+            return vkContextBacking ?: Canvas3DExtension.createVKContext(config, viewportW, viewportH).also {
+                vkContextBacking = it
+            }
+        }
 
     override fun setScrollableContentSize(contentWidth: Int, contentHeight: Int) {
         contentW = contentWidth.coerceAtLeast(1)
@@ -77,6 +115,10 @@ class SystemScrollCanvas3DNativeImpl(
     override fun setViewportSize(viewportWidth: Int, viewportHeight: Int) {
         viewportW = viewportWidth.coerceAtLeast(1)
         viewportH = viewportHeight.coerceAtLeast(1)
+        if (!disposedFlag) {
+            (glContextBacking as? DesktopGLContextImpl)?.resizeSurface(viewportW, viewportH)
+            (vkContextBacking as? DesktopVKContextImpl)?.resizeSwapchain(viewportW, viewportH)
+        }
         val maxX = (contentW - viewportW).coerceAtLeast(0)
         val maxY = (contentH - viewportH).coerceAtLeast(0)
         currentScrollX = currentScrollX.coerceIn(0, maxX)
@@ -110,6 +152,7 @@ class SystemScrollCanvas3DNativeImpl(
     }
 
     override fun requestSingleRender() {
+        if (disposedFlag) return
         vblankCallback?.invoke(null)
     }
 
@@ -152,17 +195,198 @@ class SystemScrollCanvas3DNativeImpl(
     override fun isEnabled(): Boolean = enabledFlag
     override fun setTooltipText(tooltip: String?) { tooltipVal = tooltip }
     override fun getTooltipText(): String? = tooltipVal
-    override fun setAttribute(name: String, value: String?) {}
-    override fun applyComputedStyle(style: ComputedStyle) {}
+
+    override fun setAttribute(name: String, value: String?) {
+        if (value == null) {
+            attributes.remove(name)
+        } else {
+            attributes[name] = value
+        }
+    }
+
+    fun getAttribute(name: String): String? = attributes[name]
+
+    fun getAttributesSnapshot(): Map<String, String> = LinkedHashMap(attributes)
+
+    fun getOpacity(): Float = opacityVal
+
+    fun getPreferredSize(): Size? = preferredSizeVal
+
+    fun getLastComputedStyle(): ComputedStyle? = lastComputedStyle
+
+    fun isPointerEventsPassThrough(): Boolean = passThrough
+
+    override fun applyComputedStyle(style: ComputedStyle) {
+        lastComputedStyle = style
+        opacityVal = style.opacity.coerceIn(0f, 1f)
+        when {
+            style.display == CssDisplay.NONE -> visibleFlag = false
+            style.visibility == CssVisibility.HIDDEN || style.visibility == CssVisibility.COLLAPSE -> visibleFlag = false
+            style.visibility == CssVisibility.VISIBLE -> visibleFlag = true
+        }
+        if (style.pointerEvents != null) {
+            passThrough = style.pointerEvents == CssPointerEvents.NONE
+        }
+        val nextW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        val nextH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
+        if (nextW != null || nextH != null) {
+            val targetW = nextW ?: viewportW
+            val targetH = nextH ?: viewportH
+            preferredSizeVal = Size(targetW, targetH)
+            if (targetW != viewportW || targetH != viewportH) {
+                setViewportSize(targetW, targetH)
+            }
+        }
+    }
+
     override fun getBounds(): Rect = Rect(0, 0, viewportW, viewportH)
-    override fun setOnClick(listener: (() -> Unit)?) {}
-    override fun setOnDoubleClick(listener: (() -> Unit)?) {}
-    override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) {}
-    override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) {}
-    override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) {}
-    override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) {}
-    override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) {}
-    override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) {}
-    override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) {}
-    override fun dispose() {}
+
+    override fun setOnClick(listener: (() -> Unit)?) {
+        onClickListener = listener
+    }
+
+    override fun setOnDoubleClick(listener: (() -> Unit)?) {
+        onDoubleClickListener = listener
+    }
+
+    override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) {
+        onContextMenuListener = listener
+    }
+
+    override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) {
+        onPointerDownListener = listener
+    }
+
+    override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) {
+        onPointerMoveListener = listener
+    }
+
+    override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) {
+        onPointerUpListener = listener
+    }
+
+    override fun setOnPointerEnter(listener: ((PointerEvent) -> Unit)?) {
+        onPointerEnterListener = listener
+    }
+
+    override fun setOnPointerLeave(listener: ((PointerEvent) -> Unit)?) {
+        onPointerLeaveListener = listener
+    }
+
+    override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) {
+        onWheelListener = listener
+    }
+
+    override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) {
+        onKeyDownListener = listener
+    }
+
+    override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) {
+        onKeyUpListener = listener
+    }
+
+    fun dispatchClick(): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onClickListener ?: return false
+        listener.invoke()
+        return true
+    }
+
+    fun dispatchDoubleClick(): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onDoubleClickListener ?: return false
+        listener.invoke()
+        return true
+    }
+
+    fun dispatchContextMenu(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onContextMenuListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchPointerDown(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onPointerDownListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchPointerMove(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onPointerMoveListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchPointerUp(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onPointerUpListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchPointerEnter(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onPointerEnterListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchPointerLeave(event: PointerEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onPointerLeaveListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchWheel(event: WheelEvent): Boolean {
+        if (disposedFlag || !enabledFlag || passThrough) return false
+        val listener = onWheelListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchKeyDown(event: KeyEvent): Boolean {
+        if (disposedFlag || !enabledFlag) return false
+        val listener = onKeyDownListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    fun dispatchKeyUp(event: KeyEvent): Boolean {
+        if (disposedFlag || !enabledFlag) return false
+        val listener = onKeyUpListener ?: return false
+        listener.invoke(event)
+        return true
+    }
+
+    override fun dispose() {
+        if (disposedFlag) return
+        disposedFlag = true
+        scrollListener = null
+        vblankCallback = null
+        onClickListener = null
+        onDoubleClickListener = null
+        onContextMenuListener = null
+        onPointerDownListener = null
+        onPointerMoveListener = null
+        onPointerUpListener = null
+        onPointerEnterListener = null
+        onPointerLeaveListener = null
+        onWheelListener = null
+        onKeyDownListener = null
+        onKeyUpListener = null
+        glContextBacking?.let { gl ->
+            gl.finish()
+            (gl as? Disposable)?.dispose()
+        }
+        glContextBacking = null
+        vkContextBacking?.let { vk ->
+            vk.waitIdle()
+            (vk as? Disposable)?.dispose()
+        }
+        vkContextBacking = null
+    }
 }

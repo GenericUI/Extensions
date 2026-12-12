@@ -1,37 +1,41 @@
 package com.nexustools.genericui.ext.pip
 
 import com.nexustools.genericui.core.AbstractComponent
-import com.nexustools.genericui.ext.overlay.OverlayHost
+import com.nexustools.genericui.core.ComponentWrapper
+import com.nexustools.genericui.core.FramePresentTarget
 
 /**
- * Classifies [AbstractComponent] instances into [PipContentType] without requiring
- * compile-time dependencies on `:extensions:media:media` or `:extensions:graphics:canvas3d`.
+ * Classifies [AbstractComponent] instances into [PipContentKind] without requiring
+ * compile-time dependencies on media or graphics extension modules.
  */
 internal object PipComponentClassifier {
 
     internal var platformCompatibleDetector: ((AbstractComponent) -> Boolean)? = null
 
-    fun classify(component: AbstractComponent): PipContentType {
+    fun classify(component: AbstractComponent): PipContentKind {
         val chain = collectInspectionChain(component)
         for (node in chain) {
-            if (isVideoNode(node)) return PipContentType.VIDEO
+            if (node is PipTarget && node.isPipEligible) {
+                return node.pipContentKind
+            }
+            PipRegistry.classifyTarget(node)?.let { return it }
         }
         for (node in chain) {
-            if (isCanvasNode(node)) return PipContentType.CANVAS
+            if (node is FramePresentTarget) {
+                return PipContentKind.CANVAS
+            }
         }
-        return PipContentType.ANY_COMPONENT
+        return PipContentKind.GENERIC
     }
 
     fun hasExplicitPipCompatibleMarker(component: AbstractComponent): Boolean {
         val chain = collectInspectionChain(component)
         for (node in chain) {
-            val attrPip = node.getAttribute("data-pip-compatible") ?: node.getAttribute("pipCompatible")
-            if (attrPip.equals("true", ignoreCase = true)) {
-                return true
-            }
-            if (platformCompatibleDetector?.invoke(node) == true) {
-                return true
-            }
+            if (node is PipTarget && node.isPipEligible) return true
+            if (node is PipEligible) return true
+            if (node is FramePresentTarget) return true
+            if (PipRegistry.classifyTarget(node) != null) return true
+            if (platformCompatibleDetector?.invoke(node) == true) return true
         }
         return false
     }
@@ -41,9 +45,25 @@ internal object PipComponentClassifier {
         capabilities: PipCapabilities
     ): Boolean {
         if (!capabilities.isSupported) return false
-        if (PipContentType.ANY_COMPONENT in capabilities.supportedContentTypes) return true
-        if (hasExplicitPipCompatibleMarker(component)) return true
-        return classify(component) in capabilities.supportedContentTypes
+        val chain = collectInspectionChain(component)
+        for (node in chain) {
+            if (node is PipTarget && !node.isPipEligible) {
+                return false
+            }
+        }
+        if (PipContentKind.GENERIC in capabilities.supportedContentKinds) {
+            return true
+        }
+        val kind = classify(component)
+        if (kind in capabilities.supportedContentKinds) {
+            return true
+        }
+        for (node in chain) {
+            if (node is PipEligible || platformCompatibleDetector?.invoke(node) == true) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun collectInspectionChain(root: AbstractComponent): List<AbstractComponent> {
@@ -51,44 +71,8 @@ internal object PipComponentClassifier {
         var current: AbstractComponent? = root
         while (current != null && result.none { it === current }) {
             result.add(current)
-            current = (current as? OverlayHost)?.targetComponent
+            current = (current as? ComponentWrapper)?.wrappedComponent
         }
         return result
-    }
-
-    private fun isVideoNode(node: AbstractComponent): Boolean {
-        val simpleName = node::class.simpleName?.lowercase().orEmpty()
-        val tag = node.htmlTag.lowercase()
-        val prefix = node.componentClassPrefix.lowercase()
-        val realizedPrefix = if (node.parent != null && node.isVisible && node.resolveActiveFactory() != null) {
-            node.ensureNativeImpl()?.componentClassPrefix?.lowercase().orEmpty()
-        } else {
-            ""
-        }
-        val keepScreenOn = node.getAttribute("data-keep-screen-on").equals("true", ignoreCase = true)
-        return simpleName.contains("video") ||
-            tag == "video" ||
-            tag.contains(":video") ||
-            prefix.contains("video") ||
-            prefix.contains("vlc") ||
-            realizedPrefix.contains("video") ||
-            realizedPrefix.contains("vlc") ||
-            keepScreenOn
-    }
-
-    private fun isCanvasNode(node: AbstractComponent): Boolean {
-        val simpleName = node::class.simpleName?.lowercase().orEmpty()
-        val tag = node.htmlTag.lowercase()
-        val prefix = node.componentClassPrefix.lowercase()
-        val realizedPrefix = if (node.parent != null && node.isVisible && node.resolveActiveFactory() != null) {
-            node.ensureNativeImpl()?.componentClassPrefix?.lowercase().orEmpty()
-        } else {
-            ""
-        }
-        return simpleName.contains("canvas") ||
-            tag == "canvas" ||
-            tag.contains(":canvas") ||
-            prefix.contains("canvas") ||
-            realizedPrefix.contains("canvas")
     }
 }

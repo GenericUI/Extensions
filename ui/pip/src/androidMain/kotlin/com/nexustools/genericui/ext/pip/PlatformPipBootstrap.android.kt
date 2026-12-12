@@ -6,4 +6,8 @@ internal actual object PlatformPipBootstrap {
     actual fun ensureDefaultRegistered() {
         AndroidPipProvider.register()
     }
+
+    actual fun ensureSystemStylesInstalled() {
+        com.nexustools.genericui.system.style.BlinkStyleEngine.ensureInstalled()
+    }
 }

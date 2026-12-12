@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.webauthn",
+  "modulePath": ":extensions:ui:webview:webauthn",
+  "dslAlias": "webView",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "webauthn"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.webauthn.WebAuthnWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableWebAuthn",
+    "specProperty": "enableWebAuthn",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:webauthn",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.webauthn.WebAuthnWebViewExtension",
+    "triggerModulePath": "knode:webauthn",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

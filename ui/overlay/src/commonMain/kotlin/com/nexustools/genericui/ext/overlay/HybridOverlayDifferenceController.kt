@@ -1,30 +1,23 @@
 package com.nexustools.genericui.ext.overlay
 
+import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.window.WindowConfiguration
 import kotlin.math.min
 
 /**
- * Coordinates responsive differences on [YoutubePlayerOverlay] between
+ * Coordinates responsive layout transitions on any [ResponsiveOverlayLayoutTarget] between
  * [HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT] and [HybridOverlayLayoutMode.MEDIUM_LARGE]
  * using `:common`'s [HybridBreakpointSpec], container dimensions, and active [BackendTarget].
- *
- * - In [HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT]: switches [YoutubePlayerOverlay] to
- *   [YoutubeTimelinePlacement.BELOW_CONTROLS], reveals the center transport cluster
- *   (`[centerRewindButton (56x56), centerPlayPauseButton (64x64), centerFastForwardButton (56x56)]`),
- *   styles those center buttons with hardware `backdropFilter = CssFilter(blur = CssLength.px(16f), saturate = 1.2f)`
- *   + frosted glass fill (`rgba(20, 24, 32, 0.38)`) + subtle border (`rgba(255, 255, 255, 0.22)`),
- *   and hides duplicate bottom transport buttons per [spec].
- * - In [HybridOverlayLayoutMode.MEDIUM_LARGE]: restores [YoutubeTimelinePlacement.ABOVE_CONTROLS],
- *   shows the bottom bar transport buttons per `overlay.config`, and resets center transport styling.
  */
 class HybridOverlayDifferenceController(
-    val overlay: YoutubePlayerOverlay,
+    val target: ResponsiveOverlayLayoutTarget,
     var spec: HybridOverlayDifferenceSpec = HybridOverlayDifferenceSpec(),
     initialMode: HybridOverlayLayoutMode? = null,
     val forcedMode: HybridOverlayLayoutMode? = null,
-    bindToOverlayResize: Boolean = true,
+    bindToTargetResize: Boolean = true,
     var onLayoutModeChanged: ((HybridOverlayLayoutMode) -> Unit)? = null
 ) {
 
@@ -34,10 +27,12 @@ class HybridOverlayDifferenceController(
     val isCompactMode: Boolean
         get() = currentMode == HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT
 
+    private var resizeSubscription: Disposable? = null
+
     init {
         applyMode(currentMode, force = true)
-        if (bindToOverlayResize) {
-            overlay.differenceControllerResizeHook = { widthPx, heightPx ->
+        if (bindToTargetResize && target is AbstractOverlay) {
+            resizeSubscription = target.addTargetResizeListener { widthPx, heightPx ->
                 if (forcedMode == null && widthPx > 0 && heightPx > 0) {
                     updateForSize(widthPx = widthPx, heightPx = heightPx)
                 }
@@ -129,14 +124,15 @@ class HybridOverlayDifferenceController(
     }
 
     fun detach() {
-        overlay.differenceControllerResizeHook = null
+        resizeSubscription?.dispose()
+        resizeSubscription = null
     }
 
     private fun resolveInitialMode(): HybridOverlayLayoutMode {
-        if (overlay.targetWidthPx > 0 && overlay.targetHeightPx > 0) {
+        if (target is AbstractOverlay && target.targetWidthPx > 0 && target.targetHeightPx > 0) {
             return evaluateMode(
-                viewportWidthDp = overlay.targetWidthPx,
-                viewportHeightDp = overlay.targetHeightPx
+                viewportWidthDp = target.targetWidthPx,
+                viewportHeightDp = target.targetHeightPx
             )
         }
         val backend = GenericUI.activeFactory?.backendTarget
@@ -149,66 +145,13 @@ class HybridOverlayDifferenceController(
     private fun applyMode(mode: HybridOverlayLayoutMode, force: Boolean) {
         if (!force && currentMode == mode) return
         currentMode = mode
-        overlay.setAttribute("data-overlay-layout-mode", mode.name)
-
-        when (mode) {
-            HybridOverlayLayoutMode.SMALL_MOBILE_PORTRAIT -> {
-                overlay.setTimelinePlacement(spec.compactTimelinePlacement)
-                overlay.centerTransportRow.isVisible = spec.showCenterTransportInCompact
-                overlay.centerRewindButton.isVisible = spec.showCenterRewindFastForwardInCompact
-                overlay.centerFastForwardButton.isVisible = spec.showCenterRewindFastForwardInCompact
-                overlay.centerPlayPauseButton.isVisible = !overlay.isLoading
-                overlay.centerPreviousButton.isVisible = spec.showCenterPreviousNextInCompact
-                overlay.centerNextButton.isVisible = spec.showCenterPreviousNextInCompact
-                overlay.centerStopButton.isVisible = spec.showCenterStopInCompact
-
-                overlay.setCenterTransportBackdropFilter(
-                    filter = spec.compactCenterBackdropFilter,
-                    fillColor = spec.compactCenterFillColor,
-                    borderColor = spec.compactCenterBorderColor
-                )
-
-                if (spec.hideDuplicateBottomTransportInCompact) {
-                    overlay.playPauseButton.isVisible = false
-                    overlay.rewindButton.isVisible = false
-                    overlay.fastForwardButton.isVisible = false
-                } else {
-                    overlay.playPauseButton.isVisible = overlay.config.showPlayPause
-                    overlay.rewindButton.isVisible = overlay.config.showRewind
-                    overlay.fastForwardButton.isVisible = overlay.config.showFastForward
-                }
-            }
-            HybridOverlayLayoutMode.MEDIUM_LARGE -> {
-                overlay.setTimelinePlacement(spec.mediumLargeTimelinePlacement)
-                overlay.playPauseButton.isVisible = overlay.config.showPlayPause
-                overlay.rewindButton.isVisible = overlay.config.showRewind
-                overlay.fastForwardButton.isVisible = overlay.config.showFastForward
-                overlay.previousButton.isVisible = overlay.config.showPrevious
-                overlay.nextButton.isVisible = overlay.config.showNext
-                overlay.stopButton.isVisible = overlay.config.showStop
-
-                overlay.centerTransportRow.isVisible = spec.showCenterTransportInMediumLarge
-                overlay.centerRewindButton.isVisible =
-                    !spec.hideCenterSecondaryInMediumLarge && overlay.config.showCenterRewindFastForward
-                overlay.centerFastForwardButton.isVisible =
-                    !spec.hideCenterSecondaryInMediumLarge && overlay.config.showCenterRewindFastForward
-                overlay.centerPreviousButton.isVisible =
-                    !spec.hideCenterSecondaryInMediumLarge && overlay.config.showCenterPreviousNext
-                overlay.centerNextButton.isVisible =
-                    !spec.hideCenterSecondaryInMediumLarge && overlay.config.showCenterPreviousNext
-                overlay.centerStopButton.isVisible =
-                    !spec.hideCenterSecondaryInMediumLarge && overlay.config.showCenterStop
-                overlay.centerPlayPauseButton.isVisible =
-                    !overlay.isLoading && overlay.config.showCenterPlayPause
-
-                overlay.setCenterTransportBackdropFilter(
-                    filter = spec.mediumLargeCenterBackdropFilter,
-                    fillColor = spec.mediumLargeCenterFillColor,
-                    borderColor = spec.mediumLargeCenterBorderColor
-                )
-            }
+        if (target is AbstractComponent) {
+            target.setAttribute("data-overlay-layout-mode", mode.name)
         }
-
+        if (target is YoutubePlayerOverlay) {
+            target.responsiveDifferenceSpec = spec
+        }
+        target.applyResponsiveLayoutMode(mode)
         onLayoutModeChanged?.invoke(mode)
     }
 }

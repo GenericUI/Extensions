@@ -1,0 +1,15 @@
+{
+  "id": "extensions.graphics.canvas3d.remote",
+  "modulePath": ":extensions:graphics:canvas3d:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:canvas3d",
+    ":extensions:graphics:gpu",
+    ":extensions:graphics:imageprocessing",
+    ":extensions:ui:remote"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.canvas3d.remote.Canvas3DRemoteExtension.install()"
+    ]
+  }
+}

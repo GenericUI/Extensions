@@ -5,6 +5,7 @@ data class PipAction(
     val label: String,
     val icon: PipActionIcon,
     val enabled: Boolean = true,
+    val isPrimary: Boolean = false,
     val customResourceUri: String? = null,
     val onTrigger: () -> Unit = {}
 )

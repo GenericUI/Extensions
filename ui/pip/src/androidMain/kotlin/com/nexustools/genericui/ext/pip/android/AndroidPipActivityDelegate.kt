@@ -18,11 +18,15 @@ import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import com.nexustools.genericui.android.AndroidActivityLifecycleObserver
 import com.nexustools.genericui.android.AndroidBaseNativeImpl
+import com.nexustools.genericui.android.AndroidDialogWindowImpl
+import com.nexustools.genericui.android.AndroidExtensionRuntimeBridge
+import com.nexustools.genericui.android.AndroidStandardDialogsImpl
 import com.nexustools.genericui.android.AndroidViewHandle
 import com.nexustools.genericui.android.GenericUiFragmentActivity
+import com.nexustools.genericui.component.fragment.ChildFragmentHost
 import com.nexustools.genericui.component.fragment.Fragment
-import com.nexustools.genericui.component.fragment.helper.FragmentHostFragment
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.FragmentPipRegistry
@@ -64,11 +68,52 @@ class AndroidPipActivityDelegate(
     private var attachedBackendHelper: FragmentPipHelper? = null
     private var lastTrackedTarget: AbstractComponent? = null
     private var receiverRegistered: Boolean = false
+    private var createdHandled: Boolean = false
     private var destroyed: Boolean = false
     private var isSyncingTracker: Boolean = false
     private var closeDispatchedForCurrentExit: Boolean = false
     private var stalePlatformInPipFlag: Boolean = false
+    private var lastHandledPipMode: Boolean? = null
     private var pendingCloseCheckRunnable: Runnable? = null
+
+    private val lifecycleObserver: AndroidActivityLifecycleObserver = object : AndroidActivityLifecycleObserver {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            if (activity === this@AndroidPipActivityDelegate.activity) {
+                this@AndroidPipActivityDelegate.onActivityCreated(savedInstanceState)
+            }
+        }
+
+        override fun onActivityPaused(activity: Activity) {
+            if (activity === this@AndroidPipActivityDelegate.activity) {
+                this@AndroidPipActivityDelegate.onActivityPaused()
+            }
+        }
+
+        override fun onActivityStopped(activity: Activity) {
+            if (activity === this@AndroidPipActivityDelegate.activity) {
+                this@AndroidPipActivityDelegate.onActivityStopped()
+            }
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+            if (activity === this@AndroidPipActivityDelegate.activity) {
+                this@AndroidPipActivityDelegate.onActivityDestroyed()
+            }
+        }
+
+        override fun onPictureInPictureModeChanged(
+            activity: Activity,
+            isInPictureInPictureMode: Boolean,
+            newConfig: Configuration?
+        ) {
+            if (activity === this@AndroidPipActivityDelegate.activity) {
+                this@AndroidPipActivityDelegate.onPictureInPictureModeChanged(
+                    isInPictureInPictureMode = isInPictureInPictureMode,
+                    newConfig = newConfig
+                )
+            }
+        }
+    }
 
     @Volatile
     private var lastBuiltParamsObj: Any? = null
@@ -106,22 +151,29 @@ class AndroidPipActivityDelegate(
 
     init {
         registerDelegate(activity, this)
+        AndroidExtensionRuntimeBridge.registerActivityLifecycleObserver(lifecycleObserver)
     }
 
     fun onActivityCreated(savedInstanceState: Bundle?) {
         destroyed = false
         registerDelegate(activity, this)
+        AndroidExtensionRuntimeBridge.registerActivityLifecycleObserver(lifecycleObserver)
         ensureReceiverRegistered()
-        syncNow()
-        postOnMain {
-            if (!destroyed) {
-                syncNow()
+        if (!createdHandled) {
+            createdHandled = true
+            syncNow()
+            postOnMain {
+                if (!destroyed) {
+                    syncNow()
+                }
             }
         }
     }
 
     fun onActivityDestroyed() {
+        if (destroyed) return
         destroyed = true
+        AndroidExtensionRuntimeBridge.unregisterActivityLifecycleObserver(lifecycleObserver)
         pendingCloseCheckRunnable?.let { mainHandler?.removeCallbacks(it) }
         pendingCloseCheckRunnable = null
         mainHandler?.removeCallbacksAndMessages(null)
@@ -131,6 +183,7 @@ class AndroidPipActivityDelegate(
         }
         unregisterReceiverSafely()
         lastTrackedTarget = null
+        lastHandledPipMode = null
         attachedBackendHelper = null
         boundBackendRef = null
         unregisterDelegate(activity, this)
@@ -152,15 +205,17 @@ class AndroidPipActivityDelegate(
             ensureTrackerAttached(helper)
         }
         val (aspectW, aspectH) = helper?.resolveEffectiveAspectRatio() ?: (16 to 9)
-        val playing = helper?.isEffectivelyPlaying() ?: false
+        val autoEnterEligible = helper?.shouldAutoEnter() ?: false
         val params = buildPictureInPictureParams(
             helper = helper,
-            playing = playing,
+            autoEnterEligible = autoEnterEligible,
             aspectWidth = aspectW,
             aspectHeight = aspectH
         ) ?: return false
         lastBuiltParamsObj = params
 
+        AndroidDialogWindowImpl.suspendDialogsForPip(activity)
+        AndroidStandardDialogsImpl.suspendDialogsForPip(activity)
         markHierarchyEnteringPip(helper, true)
         val entered = try {
             activity.enterPictureInPictureMode(params)
@@ -171,12 +226,14 @@ class AndroidPipActivityDelegate(
             stalePlatformInPipFlag = false
         } else {
             markHierarchyEnteringPip(helper, false)
+            AndroidDialogWindowImpl.restoreDialogsAfterPip(activity)
+            AndroidStandardDialogsImpl.restoreDialogsAfterPip(activity)
         }
         return entered
     }
 
     fun updatePictureInPictureParams(
-        playing: Boolean = false,
+        autoEnterEligible: Boolean = false,
         aspectWidth: Int = 16,
         aspectHeight: Int = 9
     ) {
@@ -189,7 +246,7 @@ class AndroidPipActivityDelegate(
         }
         val params = buildPictureInPictureParams(
             helper = helper,
-            playing = playing,
+            autoEnterEligible = autoEnterEligible,
             aspectWidth = aspectWidth,
             aspectHeight = aspectHeight
         ) ?: return
@@ -214,7 +271,7 @@ class AndroidPipActivityDelegate(
             helper != null &&
             helper.isEffectivelyEnabled() &&
             helper.resolveEffectiveConfig().let { it.enabled && it.autoEnterOnBackground } &&
-            helper.isEffectivelyPlaying()
+            helper.shouldAutoEnter()
         if (isCurrentlyInPipMode || systemInPip || autoEnterArmed) {
             markHierarchyEnteringPip(resolveRootHelper() ?: helper, true)
         }
@@ -246,7 +303,7 @@ class AndroidPipActivityDelegate(
         if (helper.isEffectivelyEnabled() &&
             config.enabled &&
             config.autoEnterOnBackground &&
-            helper.isEffectivelyPlaying()
+            helper.shouldAutoEnter()
         ) {
             enterFragmentPictureInPicture()
         }
@@ -254,12 +311,18 @@ class AndroidPipActivityDelegate(
 
     fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
+        newConfig: Configuration? = null
     ) {
         if (destroyed) return
+        if (lastHandledPipMode == isInPictureInPictureMode && isCurrentlyInPipMode == isInPictureInPictureMode) {
+            return
+        }
+        lastHandledPipMode = isInPictureInPictureMode
         val helper = resolveActiveHelper()
         val dispatchHelper = resolveRootHelper() ?: helper
         if (isInPictureInPictureMode) {
+            AndroidDialogWindowImpl.suspendDialogsForPip(activity)
+            AndroidStandardDialogsImpl.suspendDialogsForPip(activity)
             pendingCloseCheckRunnable?.let { mainHandler?.removeCallbacks(it) }
             pendingCloseCheckRunnable = null
             closeDispatchedForCurrentExit = false
@@ -268,6 +331,7 @@ class AndroidPipActivityDelegate(
 
             val targetComp = helper?.resolveEffectiveTarget()
             val targetView = resolveTargetAndroidView(targetComp)
+            val initialTargetParent = targetView?.parent
             if (targetView != null) {
                 isolator.isolateTarget(activity, targetView)
             }
@@ -275,6 +339,24 @@ class AndroidPipActivityDelegate(
             dispatchHelper?.dispatchPipModeChangedFromBackend(true)
             markHierarchyEnteringPip(dispatchHelper ?: helper, false)
             notifyOuterHostedFragmentIfDistinct(dispatchHelper ?: helper, true)
+
+            val postDispatchTargetComp = resolveActiveHelper()?.resolveEffectiveTarget() ?: targetComp
+            val postDispatchTargetView = resolveTargetAndroidView(postDispatchTargetComp) ?: targetView
+            if (postDispatchTargetView != null) {
+                val reparented = postDispatchTargetView !== targetView ||
+                    postDispatchTargetView.parent !== initialTargetParent
+                var hasHiddenAncestor = postDispatchTargetView.visibility != View.VISIBLE
+                var ancestor = postDispatchTargetView.parent as? View
+                while (!hasHiddenAncestor && ancestor != null && ancestor !== activity.rootLayout) {
+                    if (ancestor.visibility != View.VISIBLE) {
+                        hasHiddenAncestor = true
+                    }
+                    ancestor = ancestor.parent as? View
+                }
+                if (reparented || hasHiddenAncestor) {
+                    isolator.isolateTarget(activity, postDispatchTargetView, forceReisolate = true)
+                }
+            }
         } else {
             val wasInPip = isCurrentlyInPipMode ||
                 (helper?.isInPipMode == true) ||
@@ -283,6 +365,8 @@ class AndroidPipActivityDelegate(
             closeDispatchedForCurrentExit = false
             stalePlatformInPipFlag = try { activity.isInPictureInPictureMode } catch (_: Throwable) { false }
             isolator.restore(activity)
+            AndroidDialogWindowImpl.restoreDialogsAfterPip(activity)
+            AndroidStandardDialogsImpl.restoreDialogsAfterPip(activity)
 
             markHierarchyEnteringPip(dispatchHelper ?: helper, false)
             dispatchHelper?.dispatchPipModeChangedFromBackend(false)
@@ -313,9 +397,9 @@ class AndroidPipActivityDelegate(
             ensureTrackerAttached(helper)
         }
         val (aspectW, aspectH) = helper.resolveEffectiveAspectRatio()
-        val playing = helper.isEffectivelyPlaying()
+        val autoEnterEligible = helper.shouldAutoEnter()
         updatePictureInPictureParams(
-            playing = playing,
+            autoEnterEligible = autoEnterEligible,
             aspectWidth = aspectW,
             aspectHeight = aspectH
         )
@@ -371,7 +455,7 @@ class AndroidPipActivityDelegate(
         val chain = mutableListOf<Fragment>()
         while (current != null && depth < 16) {
             chain.add(current)
-            current = (current as? FragmentHostFragment)?.currentFragment
+            current = (current as? ChildFragmentHost)?.activeChildFragment
             depth++
         }
         for (frag in chain.asReversed()) {
@@ -388,7 +472,7 @@ class AndroidPipActivityDelegate(
         var depth = 0
         while (current != null && depth < 16) {
             FragmentPipRegistry.findForFragment(current)?.markEnteringPip(entering)
-            current = (current as? FragmentHostFragment)?.currentFragment
+            current = (current as? ChildFragmentHost)?.activeChildFragment
             depth++
         }
     }
@@ -426,7 +510,9 @@ class AndroidPipActivityDelegate(
         val hosted = activity.hostedFragment ?: return
         if (helper == null || hosted !== helper.fragment) {
             try {
-                hosted.onPictureInPictureModeChanged(inPip)
+                hosted.presentationMode =
+                    if (inPip) com.nexustools.genericui.window.WindowPresentationMode.COMPACT_FLOATING
+                    else com.nexustools.genericui.window.WindowPresentationMode.NORMAL
             } catch (_: Throwable) {
             }
         }
@@ -467,7 +553,7 @@ class AndroidPipActivityDelegate(
     @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPictureInPictureParams(
         helper: FragmentPipHelper?,
-        playing: Boolean,
+        autoEnterEligible: Boolean,
         aspectWidth: Int,
         aspectHeight: Int
     ): PictureInPictureParams? = try {
@@ -486,7 +572,7 @@ class AndroidPipActivityDelegate(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val enabled = helper?.isEffectivelyEnabled() ?: false
             val autoEnterBg = helper?.resolveEffectiveConfig()?.autoEnterOnBackground ?: false
-            builder.setAutoEnterEnabled(enabled && autoEnterBg && playing)
+            builder.setAutoEnterEnabled(enabled && autoEnterBg && autoEnterEligible)
             builder.setSeamlessResizeEnabled(true)
         }
         builder.build()
@@ -626,7 +712,7 @@ class AndroidPipActivityDelegate(
             var depth = 0
             while (current != null && depth < 16) {
                 if (current === target) return true
-                current = (current as? FragmentHostFragment)?.currentFragment
+                current = (current as? ChildFragmentHost)?.activeChildFragment
                 depth++
             }
             return false

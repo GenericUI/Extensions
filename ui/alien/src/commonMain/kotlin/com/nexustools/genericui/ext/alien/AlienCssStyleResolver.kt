@@ -25,6 +25,11 @@ import kotlin.math.roundToInt
 object AlienCssStyleResolver {
 
     private val CSS_URL_REGEX = Regex("url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)", RegexOption.IGNORE_CASE)
+    private val INLINE_PHRASING_TAGS = setOf(
+        "span", "a", "strong", "b", "em", "i", "code", "small", "mark", "label",
+        "u", "s", "del", "ins", "abbr", "cite", "q", "sub", "sup", "time",
+        "kbd", "samp", "var", "bdi", "bdo", "wbr", "br"
+    )
 
     fun resolve(node: AlienWidgetNode): AlienResolvedVisualStyle {
         val snapshot = node.styleSnapshot
@@ -60,7 +65,7 @@ object AlienCssStyleResolver {
         }
 
         // Resolve inherited properties from ancestor chain
-        val inherited = resolveInheritedProperties(node, cssVars, darkTheme, strictW3cOnly)
+        val inherited = resolveInheritedProperties(node, cssVars, darkTheme, strictW3cOnly, viewportWidthPx, viewportHeightPx)
 
         // 1. Precompiled Bootstrap 5.3 Stylesheet (`AlienPrecompiledBootstrapStyleSheet` from `bootstrap.scss`)
         val bootstrapStateComputed: ComputedStyle? = if (useBootstrapSheet) {
@@ -81,7 +86,16 @@ object AlienCssStyleResolver {
         val bsCornerRadii = bootstrapStateComputed?.borderRadius
         val bsRadiusPct = bsCornerRadii?.takeIf { it.isUniform && it.topLeft.unit == CssUnit.PERCENT }?.topLeft?.value
         val bsRadiusPx = bsCornerRadii?.topLeft?.takeIf { it.unit != CssUnit.PERCENT }
-            ?.let { resolveCssLengthPx(it, AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX, null, viewportWidthPx, viewportHeightPx) }
+            ?.let {
+                resolveCssLengthPx(
+                    it,
+                    AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX,
+                    null,
+                    viewportWidthPx,
+                    viewportHeightPx,
+                    inherited.rootFontSizePx
+                )
+            }
 
         var bgColor: RgbaColor = bootstrapStateComputed?.backgroundColor ?: RgbaColor.TRANSPARENT
         var textColor: RgbaColor = bootstrapStateComputed?.textColor ?: inherited.textColor
@@ -98,7 +112,8 @@ object AlienCssStyleResolver {
             AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX,
             null,
             viewportWidthPx,
-            viewportHeightPx
+            viewportHeightPx,
+            inherited.rootFontSizePx
         ) ?: 0f
         var borderRadiusPx = bsRadiusPx ?: when {
             !useBootstrapSheet -> 0f
@@ -224,8 +239,8 @@ object AlienCssStyleResolver {
                     }
                 )
             }
-            return AlienPrecompiledBootstrapStyleSheet
-                .resolveStyleSheetForNode(sheet.styleSheet, node, darkTheme, viewportWidthPx, viewportHeightPx)
+            return node
+                .resolveCachedStyleSheet(sheet.styleSheet, darkTheme, viewportWidthPx, viewportHeightPx)
                 .resolveForState(
                     hovered = node.hoveredState && !isDisabledClass,
                     focused = node.focusedState && !isDisabledClass,
@@ -298,14 +313,15 @@ object AlienCssStyleResolver {
             else -> inherited.fontSizePx
         }
         stateComputed?.fontSize?.let { fsLen ->
-            resolveCssLengthPx(fsLen, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx)
+            resolveCssLengthPx(fsLen, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx, inherited.rootFontSizePx)
                 ?.let { fontSizePx = it.coerceAtLeast(6f) }
         }
         if (nodeStyle?.fontSize != null && nodeStyleWins(CssProperty.FONT_SIZE)) {
-            resolveCssLengthPx(nodeStyle.fontSize, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx)
+            resolveCssLengthPx(nodeStyle.fontSize, inherited.fontSizePx, inherited.fontSizePx, viewportWidthPx, viewportHeightPx, inherited.rootFontSizePx)
                 ?.let { fontSizePx = it.coerceAtLeast(6f) }
         }
         node.styledVisualOverride?.fontSizePx?.let { fontSizePx = it.coerceAtLeast(6f) }
+        val effectiveRootFontSizePx = if (lowerTag == "html") fontSizePx else inherited.rootFontSizePx
 
         val isUaBold = lowerTag in setOf("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "th")
         var fontWeight = (if (!strictW3cOnly) snapshot.fontWeight?.numericWeight else null)
@@ -326,42 +342,37 @@ object AlienCssStyleResolver {
             italic = nodeStyle.fontStyle == CssFontStyle.ITALIC || nodeStyle.fontStyle == CssFontStyle.OBLIQUE
         }
 
-        var lineHeightPx: Float? = (if (!strictW3cOnly) snapshot.lineHeight?.let { it.multiplier * fontSizePx } else null)
-            ?: inherited.lineHeightPx
+        var lineHeightMultiplier: Float? = if (!strictW3cOnly && snapshot.lineHeight != null) {
+            snapshot.lineHeight!!.multiplier
+        } else {
+            inherited.lineHeightMultiplier
+        }
+        var lineHeightPx: Float? = if (lineHeightMultiplier != null) {
+            lineHeightMultiplier * fontSizePx
+        } else {
+            inherited.lineHeightPx
+        }
         stateComputed?.lineHeight?.let { lh ->
-            lineHeightPx = if (lh.isAuto || lh.isNone || lh.isNormal) {
-                null
-            } else {
-                lh.resolvePx(
-                    referencePx = fontSizePx,
-                    rootFontSizePx = 16f,
-                    parentFontSizePx = fontSizePx
-                )
-            }
+            val resolved = resolveCssLineHeight(lh, fontSizePx, effectiveRootFontSizePx, viewportWidthPx, viewportHeightPx)
+            lineHeightPx = resolved.px
+            lineHeightMultiplier = resolved.multiplier
         }
         if (nodeStyle?.lineHeight != null && nodeStyleWins(CssProperty.LINE_HEIGHT)) {
-            val lh = nodeStyle.lineHeight!!
-            lineHeightPx = if (lh.isAuto || lh.isNone || lh.isNormal) {
-                null
-            } else {
-                lh.resolvePx(
-                    referencePx = fontSizePx,
-                    rootFontSizePx = 16f,
-                    parentFontSizePx = fontSizePx
-                )
-            }
+            val resolved = resolveCssLineHeight(nodeStyle.lineHeight!!, fontSizePx, effectiveRootFontSizePx, viewportWidthPx, viewportHeightPx)
+            lineHeightPx = resolved.px
+            lineHeightMultiplier = resolved.multiplier
         }
 
         var letterSpacingPx: Float = inherited.letterSpacingPx
         stateComputed?.letterSpacing?.resolvePx(
             referencePx = fontSizePx,
-            rootFontSizePx = 16f,
+            rootFontSizePx = effectiveRootFontSizePx,
             parentFontSizePx = fontSizePx
         )?.let { letterSpacingPx = it }
         if (nodeStyle?.letterSpacing != null && nodeStyleWins(CssProperty.LETTER_SPACING)) {
             nodeStyle.letterSpacing?.resolvePx(
                 referencePx = fontSizePx,
-                rootFontSizePx = 16f,
+                rootFontSizePx = effectiveRootFontSizePx,
                 parentFontSizePx = fontSizePx
             )?.let { letterSpacingPx = it }
         }
@@ -498,19 +509,44 @@ object AlienCssStyleResolver {
             )
         }
 
+        var padTopPct: Float? = null
+        var padRightPct: Float? = null
+        var padBottomPct: Float? = null
+        var padLeftPct: Float? = null
+        var marTopPct: Float? = null
+        var marRightPct: Float? = null
+        var marBottomPct: Float? = null
+        var marLeftPct: Float? = null
+
         if (stateComputed != null) {
             stateComputed.padding?.let { padEdges ->
+                padTopPct = if (padEdges.top.unit == CssUnit.PERCENT) padEdges.top.value else null
+                padRightPct = if (padEdges.right.unit == CssUnit.PERCENT) padEdges.right.value else null
+                padBottomPct = if (padEdges.bottom.unit == CssUnit.PERCENT) padEdges.bottom.value else null
+                padLeftPct = if (padEdges.left.unit == CssUnit.PERCENT) padEdges.left.value else null
                 resolvedPadding = EdgeInsets(
-                    top = padEdges.top.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedPadding.top,
-                    right = padEdges.right.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedPadding.right,
-                    bottom = padEdges.bottom.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedPadding.bottom,
-                    left = padEdges.left.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedPadding.left
+                    top = if (padTopPct != null) 0 else (padEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.top),
+                    right = if (padRightPct != null) 0 else (padEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.right),
+                    bottom = if (padBottomPct != null) 0 else (padEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.bottom),
+                    left = if (padLeftPct != null) 0 else (padEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.left)
                 )
             }
-            val padTop = stateComputed.paddingTop?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val padRight = stateComputed.paddingRight?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val padBottom = stateComputed.paddingBottom?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val padLeft = stateComputed.paddingLeft?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
+            stateComputed.paddingTop?.let { pt ->
+                padTopPct = if (pt.unit == CssUnit.PERCENT) pt.value else null
+            }
+            stateComputed.paddingRight?.let { pr ->
+                padRightPct = if (pr.unit == CssUnit.PERCENT) pr.value else null
+            }
+            stateComputed.paddingBottom?.let { pb ->
+                padBottomPct = if (pb.unit == CssUnit.PERCENT) pb.value else null
+            }
+            stateComputed.paddingLeft?.let { pl ->
+                padLeftPct = if (pl.unit == CssUnit.PERCENT) pl.value else null
+            }
+            val padTop = stateComputed.paddingTop?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val padRight = stateComputed.paddingRight?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val padBottom = stateComputed.paddingBottom?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val padLeft = stateComputed.paddingLeft?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
             if (padTop != null || padRight != null || padBottom != null || padLeft != null) {
                 resolvedPadding = EdgeInsets(
                     top = padTop ?: resolvedPadding.top,
@@ -525,17 +561,33 @@ object AlienCssStyleResolver {
                 if (marEdges.right.isAuto) marginRightAuto = true
                 if (marEdges.top.isAuto) marginTopAuto = true
                 if (marEdges.bottom.isAuto) marginBottomAuto = true
+                marTopPct = if (!marEdges.top.isAuto && marEdges.top.unit == CssUnit.PERCENT) marEdges.top.value else null
+                marRightPct = if (!marEdges.right.isAuto && marEdges.right.unit == CssUnit.PERCENT) marEdges.right.value else null
+                marBottomPct = if (!marEdges.bottom.isAuto && marEdges.bottom.unit == CssUnit.PERCENT) marEdges.bottom.value else null
+                marLeftPct = if (!marEdges.left.isAuto && marEdges.left.unit == CssUnit.PERCENT) marEdges.left.value else null
                 resolvedMargin = EdgeInsets(
-                    top = if (marEdges.top.isAuto) 0 else (marEdges.top.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.top),
-                    right = if (marEdges.right.isAuto) 0 else (marEdges.right.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.right),
-                    bottom = if (marEdges.bottom.isAuto) 0 else (marEdges.bottom.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.bottom),
-                    left = if (marEdges.left.isAuto) 0 else (marEdges.left.resolvePx(0f, 16f, fontSizePx)?.roundToInt() ?: resolvedMargin.left)
+                    top = if (marEdges.top.isAuto || marTopPct != null) 0 else (marEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.top),
+                    right = if (marEdges.right.isAuto || marRightPct != null) 0 else (marEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.right),
+                    bottom = if (marEdges.bottom.isAuto || marBottomPct != null) 0 else (marEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.bottom),
+                    left = if (marEdges.left.isAuto || marLeftPct != null) 0 else (marEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.left)
                 )
             }
-            val marTop = stateComputed.marginTop?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val marRight = stateComputed.marginRight?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val marBottom = stateComputed.marginBottom?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
-            val marLeft = stateComputed.marginLeft?.resolvePx(0f, 16f, fontSizePx)?.roundToInt()
+            stateComputed.marginTop?.let { mt ->
+                marTopPct = if (!mt.isAuto && mt.unit == CssUnit.PERCENT) mt.value else null
+            }
+            stateComputed.marginRight?.let { mr ->
+                marRightPct = if (!mr.isAuto && mr.unit == CssUnit.PERCENT) mr.value else null
+            }
+            stateComputed.marginBottom?.let { mb ->
+                marBottomPct = if (!mb.isAuto && mb.unit == CssUnit.PERCENT) mb.value else null
+            }
+            stateComputed.marginLeft?.let { ml ->
+                marLeftPct = if (!ml.isAuto && ml.unit == CssUnit.PERCENT) ml.value else null
+            }
+            val marTop = stateComputed.marginTop?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val marRight = stateComputed.marginRight?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val marBottom = stateComputed.marginBottom?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val marLeft = stateComputed.marginLeft?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
             if (stateComputed.marginLeft?.isAuto == true) marginLeftAuto = true
             if (stateComputed.marginRight?.isAuto == true) marginRightAuto = true
             if (stateComputed.marginTop?.isAuto == true) marginTopAuto = true
@@ -581,7 +633,8 @@ object AlienCssStyleResolver {
             fontSizePx,
             null,
             viewportWidthPx,
-            viewportHeightPx
+            viewportHeightPx,
+            effectiveRootFontSizePx
         )?.let { borderWidthPx = it }
         visualSpec?.borderWidthPx?.let { borderWidthPx = it }
 
@@ -593,13 +646,19 @@ object AlienCssStyleResolver {
             if (cr.isUniform && cr.topLeft.unit == CssUnit.PERCENT) {
                 borderRadiusPercent = cr.topLeft.value
             } else if (cr.topLeft.unit != CssUnit.PERCENT) {
-                resolveCssLengthPx(cr.topLeft, fontSizePx, null, viewportWidthPx, viewportHeightPx)?.let {
+                resolveCssLengthPx(cr.topLeft, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx)?.let {
                     borderRadiusPx = it
                 }
             }
         }
         visualSpec?.borderRadiusPx?.let { borderRadiusPx = it }
-        visualSpec?.padding?.let { resolvedPadding = it }
+        visualSpec?.padding?.let {
+            resolvedPadding = it
+            padTopPct = null
+            padRightPct = null
+            padBottomPct = null
+            padLeftPct = null
+        }
 
         var boxShadowList: CssShadowList? = stateComputed?.boxShadow ?: boxShadowCss?.let { CssShadowList.parse(it) }
         if (nodeStyle?.boxShadow != null && nodeStyleWins(CssProperty.BOX_SHADOW)) {
@@ -714,8 +773,8 @@ object AlienCssStyleResolver {
             node.tagName.equals("td", ignoreCase = true) || node.tagName.equals("th", ignoreCase = true) -> "table-cell"
             node.tagName.equals("li", ignoreCase = true) -> "list-item"
             isButton -> "inline-block"
-            lowerTag in setOf("span", "a", "strong", "b", "em", "i", "code", "small", "mark", "label", "u", "s", "del") &&
-                node.children.isEmpty() -> "inline"
+            lowerTag == "#text" || lowerTag == "::before" || lowerTag == "::after" -> "inline"
+            lowerTag in INLINE_PHRASING_TAGS -> "inline"
             else -> "block"
         }
 
@@ -871,16 +930,16 @@ object AlienCssStyleResolver {
         val flexBasisCss = formatCssLength(stateComputed?.flexBasis)
             ?: if (!strictW3cOnly && snapshot.flexFill) "auto" else null
 
-        val defaultComponentGap = if (!strictW3cOnly && (prefix == "vstack" || prefix == "hstack")) 8f else 0f
+        val defaultComponentGap = if (!strictW3cOnly) node.layoutKind.defaultStackGapPx.toFloat() else 0f
         val customClassGap = if (strictW3cOnly) null else resolveCustomClassGapPx(customClasses)
-        val baseGapPx = stateComputed?.gap?.resolvePx(0f, 16f, fontSizePx)
+        val baseGapPx = stateComputed?.gap?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)
             ?: (if (!strictW3cOnly) snapshot.gap?.toPixels()?.toFloat() else null)
             ?: customClassGap
             ?: defaultComponentGap
-        val rowGapPx = stateComputed?.rowGap?.resolvePx(0f, 16f, fontSizePx)
+        val rowGapPx = stateComputed?.rowGap?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)
             ?: (if (!strictW3cOnly) snapshot.rowGap?.toPixels()?.toFloat() else null)
             ?: baseGapPx
-        val columnGapPx = stateComputed?.columnGap?.resolvePx(0f, 16f, fontSizePx)
+        val columnGapPx = stateComputed?.columnGap?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)
             ?: (if (!strictW3cOnly) snapshot.columnGap?.toPixels()?.toFloat() else null)
             ?: baseGapPx
 
@@ -953,19 +1012,26 @@ object AlienCssStyleResolver {
         } else {
             cssVars
         }
-        val bTopWidth = resolveCssLengthPx(stateComputed?.borderTopWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
-        val bRightWidth = resolveCssLengthPx(stateComputed?.borderRightWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
-        val bBottomWidth = resolveCssLengthPx(stateComputed?.borderBottomWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
-        val bLeftWidth = resolveCssLengthPx(stateComputed?.borderLeftWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: borderWidthPx
-        val bTopColor = stateComputed?.borderTopColor ?: borderColor
-        val bRightColor = stateComputed?.borderRightColor ?: borderColor
-        val bBottomColor = stateComputed?.borderBottomColor ?: borderColor
-        val bLeftColor = stateComputed?.borderLeftColor ?: borderColor
         val bStyleAll = visualSpec?.borderStyle?.cssValue ?: stateComputed?.borderStyle?.cssValue ?: "solid"
         val bTopStyle = stateComputed?.borderTopStyle?.cssValue ?: bStyleAll
         val bRightStyle = stateComputed?.borderRightStyle?.cssValue ?: bStyleAll
         val bBottomStyle = stateComputed?.borderBottomStyle?.cssValue ?: bStyleAll
         val bLeftStyle = stateComputed?.borderLeftStyle?.cssValue ?: bStyleAll
+        if (bStyleAll.equals("none", ignoreCase = true) || bStyleAll.equals("hidden", ignoreCase = true)) {
+            borderWidthPx = 0f
+        }
+        val bTopWidth = if (bTopStyle.equals("none", ignoreCase = true) || bTopStyle.equals("hidden", ignoreCase = true)) 0f
+            else resolveCssLengthPx(stateComputed?.borderTopWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: borderWidthPx
+        val bRightWidth = if (bRightStyle.equals("none", ignoreCase = true) || bRightStyle.equals("hidden", ignoreCase = true)) 0f
+            else resolveCssLengthPx(stateComputed?.borderRightWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: borderWidthPx
+        val bBottomWidth = if (bBottomStyle.equals("none", ignoreCase = true) || bBottomStyle.equals("hidden", ignoreCase = true)) 0f
+            else resolveCssLengthPx(stateComputed?.borderBottomWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: borderWidthPx
+        val bLeftWidth = if (bLeftStyle.equals("none", ignoreCase = true) || bLeftStyle.equals("hidden", ignoreCase = true)) 0f
+            else resolveCssLengthPx(stateComputed?.borderLeftWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: borderWidthPx
+        val bTopColor = stateComputed?.borderTopColor ?: borderColor
+        val bRightColor = stateComputed?.borderRightColor ?: borderColor
+        val bBottomColor = stateComputed?.borderBottomColor ?: borderColor
+        val bLeftColor = stateComputed?.borderLeftColor ?: borderColor
 
         val tOrigin = stateComputed?.transformOrigin
         val tOriginXPercent = when {
@@ -982,14 +1048,14 @@ object AlienCssStyleResolver {
         }
         val tOriginXPxOffset = tOrigin?.offsetX
             ?.takeIf { it.unit != CssUnit.PERCENT }
-            ?.resolvePx(0f, 16f, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())
+            ?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())
         val tOriginYPxOffset = tOrigin?.offsetY
             ?.takeIf { it.unit != CssUnit.PERCENT }
-            ?.resolvePx(0f, 16f, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())
+            ?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())
 
         val textIndentPx = stateComputed?.textIndent?.resolvePx(
             referencePx = 0f,
-            rootFontSizePx = 16f,
+            rootFontSizePx = effectiveRootFontSizePx,
             parentFontSizePx = fontSizePx,
             viewportWidthPx = viewportWidthPx.toFloat(),
             viewportHeightPx = viewportHeightPx.toFloat()
@@ -1001,7 +1067,7 @@ object AlienCssStyleResolver {
         }
         val borderCollapse = stateComputed?.borderCollapse?.cssValue ?: if (lowerTag == "table") "separate" else inherited.borderCollapse
         val borderSpacingPx = stateComputed?.borderSpacing?.resolvePx(
-            0f, 16f, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat()
+            0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat()
         ) ?: if (lowerTag == "table" && inherited.borderSpacingPx == 0f) 2f else inherited.borderSpacingPx
 
         val zIndex = stateComputed?.zIndex ?: 0
@@ -1013,15 +1079,17 @@ object AlienCssStyleResolver {
         }
 
         val resolvedBefore = stateComputed?.beforeStyle?.let { bCs ->
-            resolvePseudoElementVisualStyle(bCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
+            resolvePseudoElementVisualStyle(bCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars, effectiveRootFontSizePx)
         }
         val resolvedAfter = stateComputed?.afterStyle?.let { aCs ->
-            resolvePseudoElementVisualStyle(aCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars)
+            resolvePseudoElementVisualStyle(aCs, node, fontSizePx, textColor, darkTheme, viewportWidthPx, viewportHeightPx, mergedVars, effectiveRootFontSizePx)
         }
 
         return AlienResolvedVisualStyle(
             backgroundColor = bgColor,
             backgroundGradient = backgroundGradient,
+            extraBackgroundGradients = node.extraBackgroundGradients,
+            maskImageBuffer = node.maskImageBuffer,
             backgroundImage = backgroundImage,
             backgroundImageUrl = backgroundImageUrl,
             backgroundRepeat = backgroundRepeat,
@@ -1046,6 +1114,7 @@ object AlienCssStyleResolver {
             fontWeight = fontWeight,
             italic = italic,
             lineHeightPx = lineHeightPx,
+            lineHeightMultiplier = lineHeightMultiplier,
             letterSpacingPx = letterSpacingPx,
             textAlign = textAlign,
             textDecoration = textDecoration,
@@ -1067,6 +1136,14 @@ object AlienCssStyleResolver {
             marginRightAuto = marginRightAuto,
             marginTopAuto = marginTopAuto,
             marginBottomAuto = marginBottomAuto,
+            paddingTopPercent = padTopPct,
+            paddingRightPercent = padRightPct,
+            paddingBottomPercent = padBottomPct,
+            paddingLeftPercent = padLeftPct,
+            marginTopPercent = marTopPct,
+            marginRightPercent = marRightPct,
+            marginBottomPercent = marBottomPct,
+            marginLeftPercent = marLeftPct,
             wordSpacingPx = parseLengthPx(mergedVars["--word-spacing"] ?: node.attributes["data-word-spacing"], fontSizePx, null) ?: 0f,
             lineClamp = (mergedVars["--webkit-line-clamp"] ?: node.attributes["data-line-clamp"])?.trim()?.toIntOrNull()?.takeIf { it > 0 },
             mixBlendMode = parseMixBlendMode(mergedVars["--mix-blend-mode"] ?: node.attributes["data-mix-blend-mode"]),
@@ -1124,10 +1201,10 @@ object AlienCssStyleResolver {
             borderRightStyle = bRightStyle,
             borderBottomStyle = bBottomStyle,
             borderLeftStyle = bLeftStyle,
-            outlineWidthPx = resolveCssLengthPx(stateComputed?.outlineWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: 0f,
+            outlineWidthPx = resolveCssLengthPx(stateComputed?.outlineWidth, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: 0f,
             outlineStyle = stateComputed?.outlineStyle?.cssValue ?: "none",
             outlineColor = stateComputed?.outlineColor ?: RgbaColor.TRANSPARENT,
-            outlineOffsetPx = resolveCssLengthPx(stateComputed?.outlineOffset, fontSizePx, null, viewportWidthPx, viewportHeightPx) ?: 0f,
+            outlineOffsetPx = resolveCssLengthPx(stateComputed?.outlineOffset, fontSizePx, null, viewportWidthPx, viewportHeightPx, effectiveRootFontSizePx) ?: 0f,
             order = stateComputed?.order ?: 0,
             textIndentPx = textIndentPx,
             listStyleType = listStyleType,
@@ -1170,28 +1247,32 @@ object AlienCssStyleResolver {
         darkTheme: Boolean,
         viewportWidthPx: Int,
         viewportHeightPx: Int,
-        vars: Map<String, String>
+        vars: Map<String, String>,
+        rootFontSizePx: Float = 16f
     ): AlienResolvedVisualStyle {
-        val fsPx = resolveCssLengthPx(pseudo.fontSize, parentFontSizePx, parentFontSizePx, viewportWidthPx, viewportHeightPx)
+        val fsPx = resolveCssLengthPx(pseudo.fontSize, parentFontSizePx, parentFontSizePx, viewportWidthPx, viewportHeightPx, rootFontSizePx)
             ?.coerceAtLeast(6f)
             ?: parentFontSizePx
-        val pad = pseudo.padding?.toEdgeInsets(0f, 0f, 16f) ?: EdgeInsets(
-            top = pseudo.paddingTop?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            right = pseudo.paddingRight?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            bottom = pseudo.paddingBottom?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            left = pseudo.paddingLeft?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0
+        val pad = pseudo.padding?.toEdgeInsets(0f, 0f, rootFontSizePx) ?: EdgeInsets(
+            top = pseudo.paddingTop?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            right = pseudo.paddingRight?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            bottom = pseudo.paddingBottom?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            left = pseudo.paddingLeft?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0
         )
-        val mar = pseudo.margin?.toEdgeInsets(0f, 0f, 16f) ?: EdgeInsets(
-            top = pseudo.marginTop?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            right = pseudo.marginRight?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            bottom = pseudo.marginBottom?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0,
-            left = pseudo.marginLeft?.resolvePx(0f, 16f, fsPx)?.roundToInt() ?: 0
+        val mar = pseudo.margin?.toEdgeInsets(0f, 0f, rootFontSizePx) ?: EdgeInsets(
+            top = pseudo.marginTop?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            right = pseudo.marginRight?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            bottom = pseudo.marginBottom?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0,
+            left = pseudo.marginLeft?.resolvePx(0f, rootFontSizePx, fsPx)?.roundToInt() ?: 0
         )
-        val bw = resolveCssLengthPx(pseudo.borderTopWidth ?: pseudo.borderWidth?.top, fsPx, null, viewportWidthPx, viewportHeightPx) ?: 0f
+        val bw = resolveCssLengthPx(pseudo.borderTopWidth ?: pseudo.borderWidth?.top, fsPx, null, viewportWidthPx, viewportHeightPx, rootFontSizePx) ?: 0f
         val brRadii = pseudo.borderRadius
         val brPct = brRadii?.takeIf { it.isUniform && it.topLeft.unit == CssUnit.PERCENT }?.topLeft?.value
         val brPx = brRadii?.topLeft?.takeIf { it.unit != CssUnit.PERCENT }
-            ?.let { resolveCssLengthPx(it, fsPx, null, viewportWidthPx, viewportHeightPx) } ?: 0f
+            ?.let { resolveCssLengthPx(it, fsPx, null, viewportWidthPx, viewportHeightPx, rootFontSizePx) } ?: 0f
+        val pseudoLh = pseudo.lineHeight?.let {
+            resolveCssLineHeight(it, fsPx, rootFontSizePx, viewportWidthPx, viewportHeightPx)
+        }
         return AlienResolvedVisualStyle(
             backgroundColor = pseudo.backgroundColor ?: RgbaColor.TRANSPARENT,
             backgroundGradient = pseudo.backgroundImage?.gradient,
@@ -1206,7 +1287,8 @@ object AlienCssStyleResolver {
             fontFamily = pseudo.fontFamily?.resolvedPrimaryName() ?: AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY,
             fontWeight = pseudo.fontWeightNumeric ?: 400,
             italic = pseudo.fontStyle == CssFontStyle.ITALIC || pseudo.fontStyle == CssFontStyle.OBLIQUE,
-            lineHeightPx = pseudo.lineHeight?.resolvePx(fsPx, 16f, fsPx),
+            lineHeightPx = pseudoLh?.px,
+            lineHeightMultiplier = pseudoLh?.multiplier,
             padding = pad,
             margin = mar,
             display = pseudo.display?.cssValue ?: "inline-block",
@@ -1228,6 +1310,52 @@ object AlienCssStyleResolver {
         )
     }
 
+    private data class ResolvedLineHeight(
+        val px: Float?,
+        val multiplier: Float?
+    )
+
+    private fun isUnitlessCalcExpression(expr: CalcExpression): Boolean = when (expr) {
+        is CalcExpression.Literal -> expr.length.calc?.let(::isUnitlessCalcExpression)
+            ?: (expr.length.unit == CssUnit.NUMBER)
+        is CalcExpression.BinaryOp -> isUnitlessCalcExpression(expr.left) && isUnitlessCalcExpression(expr.right)
+        is CalcExpression.Func -> expr.args.isNotEmpty() && expr.args.all(::isUnitlessCalcExpression)
+    }
+
+    private fun resolveCssLineHeight(
+        lh: CssLength,
+        fontSizePx: Float,
+        rootFontSizePx: Float,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int
+    ): ResolvedLineHeight {
+        if (lh.isAuto || lh.isNone || lh.isNormal) {
+            return ResolvedLineHeight(px = null, multiplier = null)
+        }
+        if (lh.calc == null && lh.unit == CssUnit.NUMBER) {
+            val mult = lh.value.coerceAtLeast(0f)
+            return ResolvedLineHeight(px = mult * fontSizePx, multiplier = mult)
+        }
+        val resolveCtx = CssResolveContext(
+            referenceBasisPx = fontSizePx,
+            rootFontSizePx = rootFontSizePx,
+            parentFontSizePx = fontSizePx,
+            viewportWidthPx = viewportWidthPx.toFloat(),
+            viewportHeightPx = viewportHeightPx.toFloat()
+        )
+        val calcExpr = lh.calc
+        if (calcExpr != null && isUnitlessCalcExpression(calcExpr)) {
+            val mult = lh.resolvePx(resolveCtx)?.coerceAtLeast(0f)
+            return if (mult != null) {
+                ResolvedLineHeight(px = mult * fontSizePx, multiplier = mult)
+            } else {
+                ResolvedLineHeight(px = null, multiplier = null)
+            }
+        }
+        val px = lh.resolveLineHeightPx(resolveCtx)
+        return ResolvedLineHeight(px = px, multiplier = null)
+    }
+
     private data class InheritedProps(
         val textColor: RgbaColor,
         val fontFamily: String,
@@ -1235,6 +1363,7 @@ object AlienCssStyleResolver {
         val fontWeight: Int,
         val italic: Boolean,
         val lineHeightPx: Float?,
+        val lineHeightMultiplier: Float?,
         val letterSpacingPx: Float,
         val textAlign: String,
         val textTransform: String,
@@ -1248,14 +1377,17 @@ object AlienCssStyleResolver {
         val textIndentPx: Float,
         val listStyleType: String,
         val borderCollapse: String,
-        val borderSpacingPx: Float
+        val borderSpacingPx: Float,
+        val rootFontSizePx: Float
     )
 
     private fun resolveInheritedProperties(
         node: AlienWidgetNode,
         cssVars: Map<String, String>,
         darkTheme: Boolean,
-        strictW3cOnly: Boolean
+        strictW3cOnly: Boolean,
+        viewportWidthPx: Int = 1280,
+        viewportHeightPx: Int = 800
     ): InheritedProps {
         val lineage = mutableListOf<AlienWidgetNode>()
         var cur: AlienWidgetNode? = node.parent
@@ -1268,9 +1400,11 @@ object AlienCssStyleResolver {
             ?: if (darkTheme && !strictW3cOnly) AlienBootstrapThemeTokens.BODY_COLOR_DARK else AlienBootstrapThemeTokens.BODY_COLOR_LIGHT
         var fontFamily = AlienBootstrapThemeTokens.DEFAULT_FONT_FAMILY
         var fontSizePx = AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX
+        var rootFontSizePx = AlienBootstrapThemeTokens.BASE_FONT_SIZE_PX
         var fontWeight = 400
         var italic = false
         var lineHeightPx: Float? = null
+        var lineHeightMultiplier: Float? = null
         var letterSpacingPx = 0f
         var textAlign = "left"
         var textTransform = "none"
@@ -1290,13 +1424,20 @@ object AlienCssStyleResolver {
             val anc = lineage[i]
             val snap = anc.styleSnapshot
             val inline = anc.inlineComponentStyle
-            val cs = if (inline != null) inline.toComputedStyle(anc.computedStyle) else anc.computedStyle
+            val baseCs = when {
+                anc.computedStyle != null && anc.authorComputedStyle != null -> anc.computedStyle!!.mergeWith(anc.authorComputedStyle!!)
+                else -> anc.authorComputedStyle ?: anc.computedStyle
+            }
+            val cs = if (inline != null) inline.toComputedStyle(baseCs) else baseCs
             if (!strictW3cOnly) {
                 snap.textColorType?.takeIf { it.isSemantic }?.let { textColor = resolveTypeColor(it, cssVars) }
                 snap.fontSize?.let { fontSizePx = it.sizePx }
                 snap.fontWeight?.numericWeight?.let { fontWeight = it }
                 if ("fst-italic" in snap.customClasses) italic = true
-                snap.lineHeight?.let { lineHeightPx = it.multiplier * fontSizePx }
+                snap.lineHeight?.let {
+                    lineHeightMultiplier = it.multiplier
+                    lineHeightPx = it.multiplier * fontSizePx
+                }
                 when (snap.textAlignment) {
                     TextAlignment.CENTER -> textAlign = "center"
                     TextAlignment.END -> textAlign = "right"
@@ -1319,13 +1460,19 @@ object AlienCssStyleResolver {
             }
             cs?.textColor?.let { textColor = it }
             cs?.fontFamily?.resolvedPrimaryName()?.let { fontFamily = it }
-            cs?.fontSize?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { fontSizePx = it.coerceAtLeast(6f) }
+            cs?.fontSize?.resolvePx(fontSizePx, rootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.let { fontSizePx = it.coerceAtLeast(6f) }
+            if (anc.tagName.equals("html", ignoreCase = true)) {
+                rootFontSizePx = fontSizePx
+            }
             cs?.fontWeightNumeric?.let { fontWeight = it }
             if (cs?.fontStyle == CssFontStyle.ITALIC || cs?.fontStyle == CssFontStyle.OBLIQUE || inline?.fontStyle == CssFontStyle.ITALIC) italic = true
-            cs?.lineHeight?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
-            inline?.lineHeight?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { lineHeightPx = it }
-            cs?.letterSpacing?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
-            inline?.letterSpacing?.resolvePx(fontSizePx, 16f, fontSizePx)?.let { letterSpacingPx = it }
+            cs?.lineHeight?.let { lh ->
+                val resolved = resolveCssLineHeight(lh, fontSizePx, rootFontSizePx, viewportWidthPx, viewportHeightPx)
+                lineHeightPx = resolved.px
+                lineHeightMultiplier = resolved.multiplier
+            }
+            cs?.letterSpacing?.resolvePx(fontSizePx, rootFontSizePx, fontSizePx)?.let { letterSpacingPx = it }
+            inline?.letterSpacing?.resolvePx(fontSizePx, rootFontSizePx, fontSizePx)?.let { letterSpacingPx = it }
             cs?.textAlign?.let { ta ->
                 textAlign = when (ta) {
                     TextAlignment.START -> "left"
@@ -1357,10 +1504,10 @@ object AlienCssStyleResolver {
             } else if (cs?.visibility == CssVisibility.VISIBLE || inline?.visibility == CssVisibility.VISIBLE) {
                 visible = true
             }
-            cs?.textIndent?.resolvePx(0f, 16f, fontSizePx)?.let { textIndentPx = it }
+            cs?.textIndent?.resolvePx(0f, rootFontSizePx, fontSizePx)?.let { textIndentPx = it }
             cs?.listStyleType?.let { listStyleType = it.cssValue }
             cs?.borderCollapse?.let { borderCollapse = it.cssValue }
-            cs?.borderSpacing?.resolvePx(0f, 16f, fontSizePx)?.let { borderSpacingPx = it }
+            cs?.borderSpacing?.resolvePx(0f, rootFontSizePx, fontSizePx)?.let { borderSpacingPx = it }
         }
 
         return InheritedProps(
@@ -1370,6 +1517,7 @@ object AlienCssStyleResolver {
             fontWeight = fontWeight,
             italic = italic,
             lineHeightPx = lineHeightPx,
+            lineHeightMultiplier = lineHeightMultiplier,
             letterSpacingPx = letterSpacingPx,
             textAlign = textAlign,
             textTransform = textTransform,
@@ -1383,7 +1531,8 @@ object AlienCssStyleResolver {
             textIndentPx = textIndentPx,
             listStyleType = listStyleType,
             borderCollapse = borderCollapse,
-            borderSpacingPx = borderSpacingPx
+            borderSpacingPx = borderSpacingPx,
+            rootFontSizePx = rootFontSizePx
         )
     }
 
@@ -1454,13 +1603,14 @@ object AlienCssStyleResolver {
         fontSizePx: Float,
         percentBasePx: Float?,
         viewportWidthPx: Int,
-        viewportHeightPx: Int
+        viewportHeightPx: Int,
+        rootFontSizePx: Float = 16f
     ): Float? {
         if (length == null || length.isAuto || length.isNone || length.isNormal) return null
         if (length.unit == CssUnit.PERCENT && length.calc == null && percentBasePx == null) return null
         return length.resolvePx(
             referencePx = percentBasePx ?: 0f,
-            rootFontSizePx = 16f,
+            rootFontSizePx = rootFontSizePx,
             parentFontSizePx = fontSizePx,
             viewportWidthPx = viewportWidthPx.toFloat(),
             viewportHeightPx = viewportHeightPx.toFloat()
@@ -1557,7 +1707,8 @@ object AlienCssStyleResolver {
         fontSizePx: Float,
         percentBasePx: Float?,
         viewportWidthPx: Float = 1280f,
-        viewportHeightPx: Float = 800f
+        viewportHeightPx: Float = 800f,
+        rootFontSizePx: Float = 16f
     ): Float? {
         if (raw.isNullOrBlank()) return null
         val t = raw.replace("!important", "").trim().lowercase()
@@ -1566,7 +1717,7 @@ object AlienCssStyleResolver {
             return CssMathEvaluator.evaluateLengthPx(
                 expression = t,
                 referencePx = percentBasePx ?: 0f,
-                rootFontSizePx = 16f,
+                rootFontSizePx = rootFontSizePx,
                 parentFontSizePx = fontSizePx,
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx
@@ -1577,7 +1728,7 @@ object AlienCssStyleResolver {
             if (parsed.unit == CssUnit.PERCENT && percentBasePx == null) return null
             return parsed.resolvePx(
                 referencePx = percentBasePx ?: 0f,
-                rootFontSizePx = 16f,
+                rootFontSizePx = rootFontSizePx,
                 parentFontSizePx = fontSizePx,
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx

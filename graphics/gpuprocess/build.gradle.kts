@@ -24,7 +24,12 @@ kotlin {
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
 
-        withHostTest {}
+        withHostTestBuilder {
+            sourceSetTreeName = "jest"
+        }.configure {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+        }
 
         compilerOptions {
             jvmTarget = JvmTarget.JVM_11
@@ -170,23 +175,23 @@ kotlin {
             dependsOn(webMain)
         }
 
-        val commonTest by getting {
+        val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
                 implementation(libs.kotlinx.coroutines.core)
             }
         }
 
-        val systemTest = maybeCreate("systemTest").apply {
-            dependsOn(commonTest)
+        val systemJest = maybeCreate("systemJest").apply {
+            dependsOn(commonJest)
         }
 
-        val desktopCommonTest = maybeCreate("desktopCommonTest").apply {
-            dependsOn(systemTest)
+        val desktopCommonJest = maybeCreate("desktopCommonJest").apply {
+            dependsOn(systemJest)
         }
 
-        val jvmTest by getting {
-            dependsOn(desktopCommonTest)
+        val jvmJest = maybeCreate("jvmJest").apply {
+            dependsOn(desktopCommonJest)
             dependencies {
                 val lwjglVersion = libs.versions.lwjgl.get()
                 val lwjglNatives = listOf(
@@ -204,59 +209,62 @@ kotlin {
             }
         }
 
-        val nativeDesktopTest = maybeCreate("nativeDesktopTest").apply {
-            dependsOn(desktopCommonTest)
+        val nativeDesktopJest = maybeCreate("nativeDesktopJest").apply {
+            dependsOn(desktopCommonJest)
         }
-        val mingwTest = maybeCreate("mingwTest").apply {
-            dependsOn(nativeDesktopTest)
+        val mingwJest = maybeCreate("mingwJest").apply {
+            dependsOn(nativeDesktopJest)
         }
-        val mingwX64Test by getting {
-            dependsOn(mingwTest)
+        val mingwX64Jest = maybeCreate("mingwX64Jest").apply {
+            dependsOn(mingwJest)
         }
-        val linuxTest = maybeCreate("linuxTest").apply {
-            dependsOn(nativeDesktopTest)
+        val linuxJest = maybeCreate("linuxJest").apply {
+            dependsOn(nativeDesktopJest)
         }
-        val linuxX64Test by getting {
-            dependsOn(linuxTest)
+        val linuxX64Jest = maybeCreate("linuxX64Jest").apply {
+            dependsOn(linuxJest)
         }
-        val linuxArm64Test by getting {
-            dependsOn(linuxTest)
+        val linuxArm64Jest = maybeCreate("linuxArm64Jest").apply {
+            dependsOn(linuxJest)
         }
-        val macosTest = maybeCreate("macosTest").apply {
-            dependsOn(nativeDesktopTest)
+        val macosJest = maybeCreate("macosJest").apply {
+            dependsOn(nativeDesktopJest)
         }
-        val macosArm64Test by getting {
-            dependsOn(macosTest)
-        }
-
-        val mobileTest = maybeCreate("mobileTest").apply {
-            dependsOn(systemTest)
-        }
-        val androidHostTest by getting {
-            dependsOn(mobileTest)
-        }
-        val iosTest = maybeCreate("iosTest").apply {
-            dependsOn(mobileTest)
-        }
-        val iosArm64Test by getting {
-            dependsOn(iosTest)
-        }
-        val iosSimulatorArm64Test by getting {
-            dependsOn(iosTest)
+        val macosArm64Jest = maybeCreate("macosArm64Jest").apply {
+            dependsOn(macosJest)
         }
 
-        val webTest = maybeCreate("webTest").apply {
-            dependsOn(commonTest)
+        val mobileJest = maybeCreate("mobileJest").apply {
+            dependsOn(systemJest)
         }
-        val jsTest by getting {
-            dependsOn(webTest)
+        val androidJest = maybeCreate("androidJest").apply {
+            dependsOn(mobileJest)
+            dependencies {
+                implementation(project(":tests:android-host-harness"))
+            }
         }
-        val wasmJsTest by getting {
-            dependsOn(webTest)
+        val iosJest = maybeCreate("iosJest").apply {
+            dependsOn(mobileJest)
+        }
+        val iosArm64Jest = maybeCreate("iosArm64Jest").apply {
+            dependsOn(iosJest)
+        }
+        val iosSimulatorArm64Jest = maybeCreate("iosSimulatorArm64Jest").apply {
+            dependsOn(iosJest)
+        }
+
+        val webJest = maybeCreate("webJest").apply {
+            dependsOn(commonJest)
+        }
+        val jsJest = maybeCreate("jsJest").apply {
+            dependsOn(webJest)
+        }
+        val wasmJsJest = maybeCreate("wasmJsJest").apply {
+            dependsOn(webJest)
         }
     }
 }
 
-tasks.withType<org.gradle.api.tasks.testing.AbstractTestTask>().configureEach {
+tasks.withType<com.nexustools.knode.jest.gradle.KJestExecTask>().configureEach {
     timeout.set(Duration.ofMinutes(5))
 }

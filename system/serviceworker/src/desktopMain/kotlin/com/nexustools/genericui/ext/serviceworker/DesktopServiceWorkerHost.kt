@@ -7,6 +7,7 @@ import com.nexustools.genericui.component.system.SystemTrayIcon
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.ipc.IpcConnection
@@ -169,7 +170,9 @@ internal class DesktopServiceWorkerHost(
                 val effectiveMacosIcon = macosIconPathOrUrl?.takeIf { it.isNotBlank() }
                     ?: options.macosTrayIcon?.takeIf { it.isNotBlank() }
                 tray.macosIconPathOrUrl = effectiveMacosIcon
-                val effectiveIcon = iconResource?.toResourceUri()
+                val effectiveIcon = iconResource?.let { res ->
+                    ResourceResolver.getUrl(res).ifBlank { res.canonicalRelativePath }
+                }
                     ?: iconPathOrUrl?.takeIf { it.isNotBlank() }
                     ?: options.trayIcon?.takeIf { it.isNotBlank() }
                 if (effectiveIcon != null) {

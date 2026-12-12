@@ -1,22 +1,27 @@
 package com.nexustools.genericui.component.media
 
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.FramePresentTarget
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.core.IntrinsicSizeProvider
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.ext.media.MediaExtension
-import com.nexustools.genericui.ext.media.MediaScreenWakeController
-import com.nexustools.genericui.ext.media.overlay.VideoOverlayHost
 import com.nexustools.genericui.ext.media.readLocalMediaFileBytes
-import com.nexustools.genericui.ext.overlay.AbstractOverlay
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.nativeimpl.media.VideoPlayerNativeImpl
 import com.nexustools.genericui.res.DataUrlCodec
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.system.ScreenWakeLockManager
+import com.nexustools.genericui.system.WakeLockHandle
+import com.nexustools.genericui.system.WakeLockKind
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.io.KNodeReadable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -30,9 +35,25 @@ import kotlin.coroutines.resume
  */
 open class VideoPlayer(
     sourceUrl: String? = null
-) : AbstractComponent(), Player, FramePresentTarget {
+) : AbstractComponent(), Player, FramePresentTarget, IntrinsicSizeProvider {
+    private data class PendingReadableSource(
+        val readable: KNodeReadable,
+        val mimeType: String?,
+        val contentLength: Long?
+    )
+
+    constructor(sourceResId: ResourceID) : this(sourceUrl = null) {
+        setSource(sourceResId)
+    }
+
     final override var sourceUrl: String? = sourceUrl
         private set
+
+    final override var sourceResourceId: ResourceID? = null
+        private set
+
+    private var pendingReadableSource: PendingReadableSource? = null
+    private var sourceOptionsState: MediaSourceOptions = MediaSourceOptions()
 
     private var fallbackPresentedFrameCount: Long = 0L
     private val beforeFramePresentListeners = mutableListOf<(Long, Double) -> Unit>()
@@ -130,7 +151,7 @@ open class VideoPlayer(
             notifyStateChangeObservers()
         }
 
-    private val screenWakeToken: Long = MediaScreenWakeController.allocateToken()
+    private var wakeLockHandle: WakeLockHandle? = null
     private var playerDisposed: Boolean = false
 
     override val isDisposed: Boolean
@@ -181,6 +202,12 @@ open class VideoPlayer(
     val naturalHeight: Int
         get() = typedNative<VideoPlayerNativeImpl<*>>()?.getNaturalVideoHeight() ?: 0
 
+    override val intrinsicWidth: Int
+        get() = naturalWidth
+
+    override val intrinsicHeight: Int
+        get() = naturalHeight
+
     val videoFrameVersion: Long
         get() = typedNative<VideoPlayerNativeImpl<*>>()?.videoFrameVersion ?: 0L
 
@@ -203,11 +230,24 @@ open class VideoPlayer(
         setAttribute("data-keep-screen-on", keepScreenOn.toString())
         setAttribute("data-internal-subtitles-enabled", internalSubtitlesEnabledState.toString())
         setAttribute("data-loop", loop.toString())
+        addFullscreenListener {
+            notifyStateChangeObservers()
+        }
     }
 
     private fun syncScreenWakeLockState() {
         val active = !playerDisposed && keepScreenOn && isPlaying
-        MediaScreenWakeController.setTokenActive(screenWakeToken, active)
+        if (active) {
+            if (wakeLockHandle == null) {
+                wakeLockHandle = ScreenWakeLockManager.acquire(
+                    reason = "GenericUI Video Playback",
+                    kind = WakeLockKind.SCREEN_BRIGHT
+                )
+            }
+        } else {
+            wakeLockHandle?.dispose()
+            wakeLockHandle = null
+        }
     }
 
     internal fun notifyMediaReady() {
@@ -296,71 +336,119 @@ open class VideoPlayer(
 
     private var attachedAnalyzer: AudioAnalyzer? = null
 
-    internal var attachedOverlayHost: VideoOverlayHost? = null
-
-    /**
-     * Wraps this [VideoPlayer] in a [VideoOverlayHost] (or reuses the existing host) and
-     * attaches [overlay] to it.
-     */
-    fun attachVideoOverlay(overlay: AbstractOverlay): VideoOverlayHost {
-        val existing = attachedOverlayHost
-        if (existing != null) {
-            existing.attachOverlay(overlay)
-            return existing
-        }
-        return VideoOverlayHost(videoPlayer = this, initialOverlay = overlay)
-    }
-
-    /**
-     * Wraps this [VideoPlayer] in a [VideoOverlayHost] (or reuses the existing host),
-     * optionally attaching [overlay] if provided.
-     */
-    fun withOverlay(overlay: AbstractOverlay? = null): VideoOverlayHost {
-        val existing = attachedOverlayHost
-        if (existing != null) {
-            if (overlay != null) {
-                existing.attachOverlay(overlay)
-            }
-            return existing
-        }
-        return VideoOverlayHost(videoPlayer = this, initialOverlay = overlay)
-    }
-
-    internal fun addStateChangeObserver(observer: () -> Unit) {
+    fun addStateChangeObserver(observer: () -> Unit): Disposable {
         if (observer !in stateChangeObservers) {
             stateChangeObservers.add(observer)
         }
+        return object : Disposable {
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                if (isDisposed) return
+                isDisposed = true
+                removeStateChangeObserver(observer)
+            }
+        }
     }
 
-    internal fun removeStateChangeObserver(observer: () -> Unit) {
+    fun removeStateChangeObserver(observer: () -> Unit) {
         stateChangeObservers.remove(observer)
     }
 
-    internal fun notifyStateChangeObservers() {
+    fun notifyStateChangeObservers() {
         for (observer in stateChangeObservers.toList()) {
             observer.invoke()
         }
     }
 
-    override fun setSource(url: String, seekOffsetSeconds: Double, durationOverrideSeconds: Double?) {
+    override fun setSource(url: String, options: MediaSourceOptions) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
         this.sourceUrl = url
-        this.seekOffsetSeconds = seekOffsetSeconds.coerceAtLeast(0.0)
-        this.durationOverrideSeconds = durationOverrideSeconds
+        this.sourceResourceId = null
+        this.pendingReadableSource = null
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
         this.mediaReadyFallbackState = false
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
-            impl.setSource(url, this.seekOffsetSeconds, durationOverrideSeconds)
+            impl.setSource(url, normalizedOptions)
             if (impl.isMediaReady()) {
                 notifyMediaReady()
             }
         } else {
-            if (durationOverrideSeconds != null) {
-                nativeReportedDurationSeconds = durationOverrideSeconds
-                onDurationChanged?.invoke(durationOverrideSeconds)
+            val durOverride = options.durationOverrideSeconds
+            if (durOverride != null) {
+                nativeReportedDurationSeconds = durOverride
+                onDurationChanged?.invoke(durOverride)
             }
             if (url.isNotBlank()) {
                 notifyMediaReady()
             }
+        }
+        syncScreenWakeLockState()
+        notifyStateChangeObservers()
+    }
+
+    override fun setSource(resId: ResourceID, options: MediaSourceOptions) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        this.sourceResourceId = resId
+        this.pendingReadableSource = null
+        this.sourceUrl = ResourceResolver.getUrl(resId).ifBlank { resId.canonicalRelativePath }
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
+        this.mediaReadyFallbackState = false
+        val impl = typedNative<VideoPlayerNativeImpl<*>>()
+        if (impl != null) {
+            impl.setSourceResource(resId, normalizedOptions)
+            if (impl.isMediaReady()) {
+                notifyMediaReady()
+            }
+        } else {
+            val durOverride = options.durationOverrideSeconds
+            if (durOverride != null) {
+                nativeReportedDurationSeconds = durOverride
+                onDurationChanged?.invoke(durOverride)
+            }
+            notifyMediaReady()
+        }
+        syncScreenWakeLockState()
+        notifyStateChangeObservers()
+    }
+
+    override fun setSource(
+        readable: KNodeReadable,
+        mimeType: String?,
+        contentLength: Long?,
+        options: MediaSourceOptions
+    ) {
+        val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
+        val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        this.sourceResourceId = null
+        this.sourceUrl = null
+        this.pendingReadableSource = PendingReadableSource(readable, mimeType, contentLength)
+        this.sourceOptionsState = normalizedOptions
+        this.seekOffsetSeconds = coercedSeek
+        this.durationOverrideSeconds = options.durationOverrideSeconds
+        this.mediaReadyFallbackState = false
+        val impl = typedNative<VideoPlayerNativeImpl<*>>()
+        if (impl != null) {
+            this.pendingReadableSource = null
+            impl.setSourceReadable(readable, mimeType, contentLength, normalizedOptions)
+            if (impl.isMediaReady()) {
+                notifyMediaReady()
+            }
+        } else {
+            val durOverride = options.durationOverrideSeconds
+            if (durOverride != null) {
+                nativeReportedDurationSeconds = durOverride
+                onDurationChanged?.invoke(durOverride)
+            }
+            notifyMediaReady()
         }
         syncScreenWakeLockState()
         notifyStateChangeObservers()
@@ -440,67 +528,6 @@ open class VideoPlayer(
         bufferedRanges = ranges.toList()
         onBufferedRangesChanged?.invoke(bufferedRanges)
         notifyStateChangeObservers()
-    }
-
-    override fun isFullscreen(): Boolean {
-        val host = attachedOverlayHost
-        if (host != null && host !== this) {
-            return host.isFullscreen() || super.isFullscreen()
-        }
-        return super.isFullscreen()
-    }
-
-    override fun requestFullscreen(cutoutMode: com.nexustools.genericui.enums.window.DisplayCutoutMode) {
-        val host = attachedOverlayHost
-        if (host != null && host !== this) {
-            val wasFullscreen = isFullscreen()
-            host.requestFullscreen(cutoutMode)
-            val nowFullscreen = isFullscreen()
-            if (nowFullscreen) {
-                setAttribute("data-genericui-fullscreen-element", "true")
-            }
-            if (!wasFullscreen && nowFullscreen) {
-                onFullscreenChanged?.invoke(true)
-            }
-        } else {
-            super.requestFullscreen(cutoutMode)
-        }
-        notifyStateChangeObservers()
-    }
-
-    override fun exitFullscreen() {
-        val host = attachedOverlayHost
-        if (host != null && host !== this) {
-            val wasFullscreen = isFullscreen()
-            host.exitFullscreen()
-            val nowFullscreen = isFullscreen()
-            if (!nowFullscreen) {
-                removeAttribute("data-genericui-fullscreen-element")
-            }
-            if (wasFullscreen && !nowFullscreen) {
-                onFullscreenChanged?.invoke(false)
-            }
-        } else {
-            super.exitFullscreen()
-        }
-        notifyStateChangeObservers()
-    }
-
-    override fun toggleFullscreen(cutoutMode: com.nexustools.genericui.enums.window.DisplayCutoutMode): Boolean {
-        if (isFullscreen()) {
-            exitFullscreen()
-        } else {
-            requestFullscreen(cutoutMode)
-        }
-        return isFullscreen()
-    }
-
-    override fun setFullscreen(fullscreen: Boolean, cutoutMode: com.nexustools.genericui.enums.window.DisplayCutoutMode) {
-        if (fullscreen) {
-            requestFullscreen(cutoutMode)
-        } else {
-            exitFullscreen()
-        }
     }
 
     fun setAudioTracks(tracks: List<MediaTrackInfo>) {
@@ -712,7 +739,6 @@ open class VideoPlayer(
         super.syncStateToNative()
         val impl = typedNative<VideoPlayerNativeImpl<*>>() ?: return
         val shouldPlayAfterMount = playingFallbackState
-        impl.bindScreenWakeToken(screenWakeToken)
         impl.setPreloadMode(preloadMode)
         impl.setAdaptivePreloadBufferingEnabled(adaptivePreloadBufferingEnabled)
         impl.setKeepScreenOn(keepScreenOn)
@@ -811,7 +837,22 @@ open class VideoPlayer(
             }
         }
         attachedAnalyzer?.let { impl.attachAudioAnalyzer(it) }
-        sourceUrl?.let { impl.setSource(it, seekOffsetSeconds, durationOverrideSeconds) }
+        val mountedOptions = sourceOptionsState.copy(seekOffsetSeconds = seekOffsetSeconds)
+        val pendingResId = sourceResourceId
+        val pendingReadable = pendingReadableSource
+        if (pendingResId != null) {
+            impl.setSourceResource(pendingResId, mountedOptions)
+        } else if (pendingReadable != null) {
+            pendingReadableSource = null
+            impl.setSourceReadable(
+                pendingReadable.readable,
+                pendingReadable.mimeType,
+                pendingReadable.contentLength,
+                mountedOptions
+            )
+        } else {
+            sourceUrl?.let { impl.setSource(it, mountedOptions) }
+        }
         if (shouldPlayAfterMount && !impl.isPlaying()) {
             impl.play()
         }
@@ -821,7 +862,9 @@ open class VideoPlayer(
     override fun dispose() {
         playerDisposed = true
         playingFallbackState = false
-        MediaScreenWakeController.releaseToken(screenWakeToken)
+        pendingReadableSource = null
+        wakeLockHandle?.dispose()
+        wakeLockHandle = null
         super.dispose()
     }
 }

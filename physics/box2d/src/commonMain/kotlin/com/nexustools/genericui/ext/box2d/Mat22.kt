@@ -24,13 +24,14 @@ data class Mat22(
         val b = ey.x
         val c = ex.y
         val d = ey.y
-        var det = a * d - b * c
-        if (det != 0f) {
-            det = 1f / det
+        val det = a * d - b * c
+        if (det == 0f) {
+            return Mat22(Vec2(0f, 0f), Vec2(0f, 0f))
         }
+        val invDet = 1f / det
         return Mat22(
-            Vec2(det * d, -det * c),
-            Vec2(-det * b, det * a)
+            Vec2(invDet * d, -invDet * c),
+            Vec2(-invDet * b, invDet * a)
         )
     }
 
@@ -39,13 +40,14 @@ data class Mat22(
         val a12 = ey.x
         val a21 = ex.y
         val a22 = ey.y
-        var det = a11 * a22 - a12 * a21
-        if (det != 0f) {
-            det = 1f / det
+        val det = a11 * a22 - a12 * a21
+        if (det == 0f) {
+            return Vec2(0f, 0f)
         }
+        val invDet = 1f / det
         return Vec2(
-            det * (a22 * b.x - a12 * b.y),
-            det * (a11 * b.y - a21 * b.x)
+            invDet * (a22 * b.x - a12 * b.y),
+            invDet * (a11 * b.y - a21 * b.x)
         )
     }
 

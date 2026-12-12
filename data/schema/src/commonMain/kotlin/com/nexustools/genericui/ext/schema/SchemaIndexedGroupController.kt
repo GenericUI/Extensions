@@ -16,6 +16,14 @@ import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaCondition
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaIndexedGroupSpec
+import com.nexustools.knode.schema.SchemaJsonCodec
+import com.nexustools.knode.schema.SchemaNode
+import com.nexustools.knode.schema.SchemaValueCodec
 
 internal class SchemaIndexedGroupController(
     private val indexedSpec: SchemaIndexedGroupSpec,
@@ -61,13 +69,11 @@ internal class SchemaIndexedGroupController(
         addChild(indexSelect)
     }
     override val errorLabel: Label? = null
-    override val descriptionLabel: Text? = if (!indexedSpec.description.isNullOrBlank()) {
-        Text(indexedSpec.description).apply {
+    override val descriptionLabel: Text? = indexedSpec.description?.takeIf { it.isNotBlank() }?.let { desc ->
+        Text(desc).apply {
             addClass("form-text")
             bootstrap.textColorType = BootstrapType.SECONDARY
         }
-    } else {
-        null
     }
 
     override val rootComponent: AbstractComponent

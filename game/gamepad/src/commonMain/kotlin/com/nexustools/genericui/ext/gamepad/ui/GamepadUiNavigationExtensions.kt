@@ -5,7 +5,7 @@ import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.core.GenericUI
-import com.nexustools.genericui.ext.gamepad.GamepadManager
+import com.nexustools.knode.gamepad.GamepadManager
 
 /**
  * Attaches zero-configuration game controller navigation to this [AbstractContainer].

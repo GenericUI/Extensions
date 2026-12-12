@@ -154,8 +154,27 @@ open class Object3D : EventDispatcher() {
         }
     }
 
+    open fun updateWorldMatrix(updateParents: Boolean, updateChildren: Boolean) {
+        val p = parent
+        if (updateParents && p != null) {
+            p.updateWorldMatrix(updateParents = true, updateChildren = false)
+        }
+        if (matrixAutoUpdate) updateMatrix()
+        if (p == null) {
+            matrixWorld.copy(matrix)
+        } else {
+            matrixWorld.multiplyMatrices(p.matrixWorld, matrix)
+        }
+        matrixWorldNeedsUpdate = false
+        if (updateChildren) {
+            for (child in _children) {
+                child.updateWorldMatrix(updateParents = false, updateChildren = true)
+            }
+        }
+    }
+
     fun getWorldPosition(target: Vector3 = Vector3()): Vector3 {
-        updateMatrixWorld(true)
+        updateWorldMatrix(updateParents = true, updateChildren = false)
         return target.setFromMatrixPosition(matrixWorld)
     }
 

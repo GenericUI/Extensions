@@ -109,9 +109,9 @@ class CpuBox3DBackend : Physics3DSolverBackend {
             }
         }
 
-        // 6. Synchronize bound Three.js Object3D instances
+        // 6. Notify rigid-body transform update listeners
         for (b in bodies) {
-            b.boundObject3D?.let { b.syncToThreeObject3D(it) }
+            b.notifyTransformUpdated()
         }
     }
 

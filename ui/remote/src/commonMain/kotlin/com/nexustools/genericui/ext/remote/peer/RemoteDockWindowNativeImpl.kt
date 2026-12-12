@@ -55,7 +55,10 @@ class RemoteDockWindowNativeImpl(
         onCloseRequestedListener = listener
     }
 
-    override fun attachToOwnerWindow(ownerWindow: WindowNativeImpl<*>?) {}
+    override fun attachToOwnerWindow(ownerWindow: WindowNativeImpl<*>?) {
+        val ownerId = ownerWindow?.let { resolveRemoteId(it) }
+        emitProps(RemotePropEntry.ofString("ownerWindowId", ownerId))
+    }
 
     override fun handleSpecificEvent(event: RemoteEventMessage) {
         if (event.eventKind == RemoteEventKind.DOCK_WINDOW_CLOSE_REQUESTED) {

@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.serviceworker
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.genericui.component.shell.Application
+import com.nexustools.genericui.component.shell.ContextMenu
 import com.nexustools.genericui.component.shell.IApplication
 import com.nexustools.genericui.core.ApplicationLifecycleExtensionHook
 import com.nexustools.genericui.core.Disposable
@@ -10,6 +11,7 @@ import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.resources.ResourceID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -139,7 +141,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
     }
 
     fun hasRegisteredWorkerFactory(): Boolean =
-        isSupported && registeredWorkerFactory != null
+        isSupported && (registeredWorkerFactory != null || ServiceWorkerModuleRegistry.registeredModuleIds().isNotEmpty())
 
     /**
      * Invoked by generated Desktop main launchers before creating/showing any GUI window.
@@ -192,7 +194,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         if (!isSupported) {
             throw ServiceWorkerUnsupportedException(currentBackendName())
         }
-        return currentRuntime.ensureBackgroundStarted(options, registeredWorkerFactory)
+        return currentRuntime.ensureBackgroundStarted(options, resolvedWorkerFactory())
     }
 
     fun activeWorker(): ServiceWorker? =
@@ -219,8 +221,14 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         return true
     }
 
-    internal fun resolvedWorkerFactory(): (() -> ServiceWorker)? =
-        if (isSupported) registeredWorkerFactory else null
+    internal fun resolvedWorkerFactory(): (() -> ServiceWorker)? {
+        if (!isSupported) return null
+        registeredWorkerFactory?.let { return it }
+        if (ServiceWorkerModuleRegistry.registeredModuleIds().isNotEmpty()) {
+            return { DefaultCompositeServiceWorker() }
+        }
+        return null
+    }
 
     internal fun openMainWindowFromHost(route: String?) {
         currentRuntime.openMainWindowFromHost(options, route)
@@ -257,7 +265,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         if (app is Application) {
             ServiceWorkerUiWindowCoordinator.onAppPrepared(app)
         }
-        if (!isSupported || !options.hasWorker && registeredWorkerFactory == null) return
+        if (!isSupported || (!options.hasWorker && resolvedWorkerFactory() == null)) return
         ensureStarted()
         lifecycleScope.launch {
             channel.connect()
@@ -280,9 +288,149 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         }
     }
 
+    private class LoopbackTestRuntime(
+        override val isSupported: Boolean,
+        private val target: BackendTarget
+    ) : ServiceWorkerPlatformRuntime, ServiceWorkerRuntimeHost {
+        override val backendName: String = target.displayName
+        override val supportsMultipleWindows: Boolean = isSupported
+        override val supportsFragmentLaunch: Boolean = isSupported
+        override val supportsDialogFragments: Boolean = isSupported
+        override val supportsSystemTray: Boolean = false
+        override val supportsOngoingNotification: Boolean = false
+        override val supportsAutostart: Boolean = false
+
+        var mainWindowOpenCount: Int = 0
+        private var worker: ServiceWorker? = null
+        private var connected: Boolean = false
+        private var incomingToClient: ((ServiceWorkerEnvelope) -> Unit)? = null
+        private var connectionChanged: ((Boolean) -> Unit)? = null
+
+        override fun configure(options: ServiceWorkerOptions) {}
+        override fun isClientConnected(): Boolean = connected
+        override fun currentBackendTarget(): BackendTarget = target
+        override fun activeWorker(): ServiceWorker? = worker
+
+        override fun ensureBackgroundStarted(
+            options: ServiceWorkerOptions,
+            workerFactory: (() -> ServiceWorker)?
+        ): Boolean {
+            if (!isSupported) return false
+            if (worker == null && workerFactory != null) {
+                worker = workerFactory().also { it.attachAndStart(this, options) }
+            }
+            return worker != null
+        }
+
+        override suspend fun connectClient(
+            options: ServiceWorkerOptions,
+            onIncomingEnvelope: (ServiceWorkerEnvelope) -> Unit,
+            onConnectionChanged: (Boolean) -> Unit
+        ): Boolean {
+            if (!isSupported) {
+                onConnectionChanged(false)
+                return false
+            }
+            incomingToClient = onIncomingEnvelope
+            connectionChanged = onConnectionChanged
+            val active = worker ?: run {
+                ensureBackgroundStarted(options, resolvedWorkerFactory())
+                worker
+            } ?: run {
+                onConnectionChanged(false)
+                return false
+            }
+            connected = true
+            active.dispatchClientConnected("loopback-client")
+            onConnectionChanged(true)
+            return true
+        }
+
+        override suspend fun disconnectClient() {
+            if (connected) {
+                connected = false
+                connectionChanged?.invoke(false)
+                worker?.dispatchClientDisconnected("loopback-client")
+            }
+        }
+
+        override suspend fun sendClientEnvelope(envelope: ServiceWorkerEnvelope): Boolean {
+            if (!isSupported || !connected) return false
+            worker?.dispatchIncomingEnvelope("loopback-client", envelope.copy(clientId = "loopback-client"))
+            return true
+        }
+
+        override fun updateNotification(
+            title: String,
+            text: String,
+            subText: String?,
+            icon: ResourceID?,
+            actions: List<ServiceWorkerNotificationAction>
+        ) {}
+
+        override fun updateTray(
+            iconPathOrUrl: String?,
+            iconResource: ResourceID?,
+            tooltip: String?,
+            badgeText: String?,
+            menu: ContextMenu?,
+            onClick: (() -> Unit)?,
+            macosIconPathOrUrl: String?
+        ) {}
+
+        override fun openMainWindow(route: String?) {
+            mainWindowOpenCount++
+        }
+
+        override fun closeMainWindow() {}
+        override fun requestLaunchFragment(request: ServiceWorkerFragmentLaunchRequest) {}
+        override fun requestCloseFragment(fragmentId: String, instanceId: String?) {}
+        override fun stopSelf() {
+            worker?.performStop()
+            worker = null
+        }
+
+        override fun exitApplication(exitCode: Int) {
+            stopSelf()
+        }
+
+        override fun isAutostartEnabled(): Boolean = false
+        override fun setAutostartEnabled(enabled: Boolean): Boolean = false
+
+        override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
+            if (!connected) return false
+            incomingToClient?.invoke(envelope)
+            return true
+        }
+
+        override suspend fun broadcastEnvelope(envelope: ServiceWorkerEnvelope): Int {
+            if (!connected) return 0
+            incomingToClient?.invoke(envelope)
+            return 1
+        }
+
+        override fun disconnectClient(clientId: String) {}
+
+        override fun resetForTests() {
+            worker?.performStop()
+            worker = null
+            connected = false
+            incomingToClient = null
+            connectionChanged = null
+            mainWindowOpenCount = 0
+        }
+    }
+
     internal fun installRuntimeOverrideForTests(override: ServiceWorkerPlatformRuntime?) {
         runtimeOverride = override
         defaultRuntime = null
+    }
+
+    fun installLoopbackRuntimeForTests(
+        isSupported: Boolean = true,
+        backendTarget: BackendTarget = BackendTarget.Swing
+    ) {
+        installRuntimeOverrideForTests(LoopbackTestRuntime(isSupported = isSupported, target = backendTarget))
     }
 
     fun resetForTests() {
@@ -290,6 +438,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         registeredWorkerFactory = null
         options = ServiceWorkerOptions()
         openMainWindowListeners.clear()
+        ServiceWorkerModuleRegistry.clearForTesting()
         ServiceWorkerUiWindowCoordinator.resetForTests()
         ServiceWorkerFragmentBinding.clearAllForTests()
         channel.reset()

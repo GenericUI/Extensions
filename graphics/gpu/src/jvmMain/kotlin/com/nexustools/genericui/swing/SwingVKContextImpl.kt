@@ -7,17 +7,17 @@ import com.nexustools.genericui.component.media.VKDeviceType
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
-import com.nexustools.genericui.ext.gpu.swing.LwjglVulkanComputeContext
 
 /**
- * Swing/JVM implementation of [com.nexustools.genericui.component.media.VKContext] backed by
- * LWJGL 3 Vulkan (`org.lwjgl.vulkan`) when available on the classpath and the GenericUI Vulkan pipeline.
+ * Swing/JVM CPU software implementation of [com.nexustools.genericui.component.media.VKContext]
+ * delegating rendering to [DesktopVKContextImpl].
  */
 class SwingVKContextImpl(
     config: VKDeviceAttributes = VKDeviceAttributes(),
     initialWidth: Int = 800,
     initialHeight: Int = 600,
-    acceleration: GpuAcceleration = if (isLwjglVulkanAvailable()) GpuAcceleration.HARDWARE else GpuAcceleration.SOFTWARE
+    @Suppress("UNUSED_PARAMETER")
+    acceleration: GpuAcceleration = GpuAcceleration.SOFTWARE
 ) : DesktopVKContextImpl(
     config = config,
     initialWidth = initialWidth,
@@ -25,15 +25,11 @@ class SwingVKContextImpl(
     contextInfo = VKContextInfo(
         backend = VKBackendKind.LWJGL_VULKAN,
         apiVersion = config.apiVersion,
-        deviceName = if (acceleration == GpuAcceleration.HARDWARE) "LWJGL Vulkan Device" else "GenericUI Software Vulkan Device",
-        deviceType = if (acceleration == GpuAcceleration.HARDWARE) VKDeviceType.DISCRETE_GPU else VKDeviceType.CPU,
-        acceleration = acceleration,
-        graphicsExecutionMode = if (acceleration == GpuAcceleration.HARDWARE) GpuExecutionMode.HARDWARE else GpuExecutionMode.SOFTWARE,
-        computeExecutionMode = if (acceleration == GpuAcceleration.HARDWARE && LwjglVulkanComputeContext.isVulkanHardwareAvailable()) {
-            GpuExecutionMode.HARDWARE
-        } else {
-            GpuExecutionMode.SOFTWARE
-        }
+        deviceName = "GenericUI Software Vulkan Device",
+        deviceType = VKDeviceType.CPU,
+        acceleration = GpuAcceleration.SOFTWARE,
+        graphicsExecutionMode = GpuExecutionMode.SOFTWARE,
+        computeExecutionMode = GpuExecutionMode.UNAVAILABLE
     )
 ) {
     val lwjglVulkanAvailable: Boolean = isLwjglVulkanAvailable()

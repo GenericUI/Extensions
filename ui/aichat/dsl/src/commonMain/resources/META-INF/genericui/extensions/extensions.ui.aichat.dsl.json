@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.aichat.dsl",
+  "modulePath": ":extensions:ui:aichat:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:aichat"
+  ]
+}

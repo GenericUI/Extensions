@@ -1,0 +1,25 @@
+{
+  "id": "extensions.system.servicenotifications",
+  "modulePath": ":extensions:system:servicenotifications",
+  "dslAlias": "serviceNotifications",
+  "dslAliases": [
+    "serviceNotifications",
+    "servicenotifications"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.ServiceNotificationsExtensionContributor",
+  "requiredExtensionModulePaths": [
+    ":extensions:system:notifications",
+    ":extensions:system:serviceworker"
+  ],
+  "requiredKNodeBuiltins": [
+    "http",
+    "https",
+    "url"
+  ],
+  "simpleAnnotationNames": [
+    "MainNotificationPoller"
+  ],
+  "qualifiedAnnotationNames": [
+    "com.nexustools.genericui.ext.servicenotifications.MainNotificationPoller"
+  ]
+}

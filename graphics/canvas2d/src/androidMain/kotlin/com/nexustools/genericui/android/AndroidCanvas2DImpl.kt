@@ -91,7 +91,9 @@ class AndroidCanvas2DImpl(
         val nowMs = System.nanoTime() / 1_000_000.0
         onBeforeFramePresentListener?.invoke(presentedFrameCounter, nowMs)
         val ctx2d = getRenderingContext()
-        ctx2d.swapBuffers()
+        if (ctx2d.imageBuffer.isDirty) {
+            ctx2d.swapBuffers()
+        }
         presentFrameToAndroidView(ctx2d.width, ctx2d.height, ctx2d.presentFrontBufferRgba())
     }
 

@@ -1,0 +1,66 @@
+{
+  "id": "extensions.graphics.gpu",
+  "modulePath": ":extensions:graphics:gpu",
+  "dslAlias": "gpu",
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.gpu.desktop.DesktopGpuProvider.install()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.gpu.swing.SwingGpuProvider.install()"
+    ],
+    "mobileCommon": [
+      "com.nexustools.genericui.ext.gpu.mobile.MobileGpuProvider.install()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.gpu.web.WebGpuProvider.install()"
+    ]
+  },
+  "nativeBundles": [
+    {
+      "id": "angle",
+      "taskName": "bundleGenericUiAngle",
+      "kind": "angle",
+      "outputRelativeDir": "generated/genericui/angle",
+      "stageSubdir": "gpu",
+      "description": "Stages Google ANGLE (libEGL, libGLESv2, d3dcompiler_47) and optional SwiftShader runtime metadata for OpenGL ES targets.",
+      "targetScopes": [
+        "desktopCommon"
+      ],
+      "windowsLibraries": [
+        "libEGL.dll",
+        "libGLESv2.dll",
+        "d3dcompiler_47.dll"
+      ],
+      "appleLibraries": [
+        "libEGL.dylib",
+        "libGLESv2.dylib"
+      ],
+      "linuxLibraries": [
+        "libEGL.so.1",
+        "libGLESv2.so.2"
+      ]
+    },
+    {
+      "id": "vulkan",
+      "taskName": "bundleGenericUiVulkan",
+      "kind": "vulkan",
+      "outputRelativeDir": "generated/genericui/vulkan",
+      "stageSubdir": "gpu",
+      "description": "Stages Vulkan loader, MoltenVK ICD, and Shaderc configuration metadata for Canvas3D targets.",
+      "targetScopes": [
+        "desktopCommon"
+      ],
+      "windowsLibraries": [
+        "vk_swiftshader.dll",
+        "vk_swiftshader_icd.json"
+      ],
+      "appleLibraries": [
+        "libMoltenVK.dylib",
+        "MoltenVK_icd.json"
+      ],
+      "macosIcdRelativePath": "MoltenVK_icd.json",
+      "copyIntoMacosResourcesSubpath": "vulkan/icd.d/MoltenVK_icd.json"
+    }
+  ]
+}

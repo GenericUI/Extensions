@@ -1,9 +1,12 @@
 package com.nexustools.genericui.ext.gpu
 
 import com.nexustools.genericui.component.media.VKContext
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.desktop.NativeVulkanComputeContext
 
 actual object GpuComputeFactory {
+    actual val supportsRuntimeGlslCompilation: Boolean = false
+
     actual fun createComputeContext(forceSoftware: Boolean): VKContext {
         if (forceSoftware) {
             return SoftwareVulkanComputeContext()
@@ -21,5 +24,10 @@ actual object GpuComputeFactory {
         }
     }
 
-    actual fun compileGlslComputeToSpirv(glslSource: String, entryPoint: String): ByteArray? = null
+    actual fun compileGlslComputeToSpirv(glslSource: String, entryPoint: String): ByteArray? =
+        throw UnsupportedBackendCapabilityException(
+            capability = "runtimeGlslToSpirvCompilation",
+            backendName = "Native Desktop Vulkan Compute",
+            message = "Runtime GLSL-to-SPIR-V compute shader compilation is not supported on native desktop without shaderc; supply precompiled SPIR-V bytecode."
+        )
 }

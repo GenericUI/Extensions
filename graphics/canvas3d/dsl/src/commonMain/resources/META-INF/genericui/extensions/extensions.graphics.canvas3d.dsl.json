@@ -1,0 +1,8 @@
+{
+  "id": "extensions.graphics.canvas3d.dsl",
+  "modulePath": ":extensions:graphics:canvas3d:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:graphics:canvas3d"
+  ]
+}

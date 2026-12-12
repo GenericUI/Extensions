@@ -1,0 +1,28 @@
+{
+  "id": "extensions.ui.webview.bluetooth",
+  "modulePath": ":extensions:ui:webview:bluetooth",
+  "dslAlias": "webView",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview"
+  ],
+  "requiredKNodeExtensions": [
+    "bluetooth"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.bluetooth.BluetoothWebViewExtension.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableBluetooth",
+    "specProperty": "enableBluetooth",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webview:bluetooth",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.webview.bluetooth.BluetoothWebViewExtension",
+    "triggerModulePath": "knode:bluetooth",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

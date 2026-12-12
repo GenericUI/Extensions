@@ -1,0 +1,19 @@
+{
+  "id": "extensions.media.speech2text",
+  "modulePath": ":extensions:media:speech2text",
+  "dslAlias": "speech2text",
+  "dslAliases": [
+    "speech2text",
+    "speech2Text"
+  ],
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:media:speech2text:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableSpeech2Text",
+    "specProperty": "enableSpeech2Text",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:media:speech2text:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.speech2text.webview.Speech2TextWebViewExtension"
+  }
+}

@@ -45,12 +45,22 @@ class WebViewDiskNjsCompilationCache(
         private const val MAX_ENTRY_BYTES: Int = 64 * 1024 * 1024
         private const val MIN_NJSCJVM_BYTES: Int = 4 + 2 + 2 + 8 + 32 + 2 + 4 + 4
         private const val MIN_NJSCNAT_BYTES: Int = 4 + 2 + 2 + 4 + 4 + 8 + 32 + 4 + 16 + 4
+        private const val IMMEDIATE_INDEX_THRESHOLD: Int = 256
+        private const val INCREMENTAL_INDEX_BATCH_SIZE: Int = 8
     }
 
     private val stateLock = AtomicInt(0)
     private val l1JvmCache = LinkedHashMap<String, NjsJvmClassCacheArtifact>(32)
     private val l1NativeCache = LinkedHashMap<String, NjsNativeCodeCacheArtifact>(32)
     private val diskAccessSeq = LinkedHashMap<String, Long>()
+    private val diskSizesByPath = LinkedHashMap<String, Long>()
+    private val pendingIndexPaths = ArrayDeque<String>()
+    private var cachedTotalDiskBytes: Long = 0L
+    private var diskDirEnumerated: Boolean = false
+    internal var diskIndexLoaded: Boolean = false
+        private set
+    internal val indexedDiskEntryCount: Int
+        get() = withLock { diskSizesByPath.size }
     private var accessCounter: Long = 1L
     private var tmpWriteSeq: Long = 1L
     private var resolvedRootPath: String? = customDiskCacheRoot?.takeIf { it.isNotBlank() }
@@ -122,7 +132,8 @@ class WebViewDiskNjsCompilationCache(
             if (writeAtomicFile(filePath, encoded)) {
                 diskAccessSeq[filePath] = nextSeq()
                 diskWrites++
-                enforceDiskBudgetLocked()
+                recordDiskFileSizeLocked(filePath, encoded.size.toLong())
+                enforceDiskBudgetLocked(advanceIndex = false)
             }
         }
     }
@@ -174,7 +185,8 @@ class WebViewDiskNjsCompilationCache(
             if (writeAtomicFile(filePath, encoded)) {
                 diskAccessSeq[filePath] = nextSeq()
                 diskWrites++
-                enforceDiskBudgetLocked()
+                recordDiskFileSizeLocked(filePath, encoded.size.toLong())
+                enforceDiskBudgetLocked(advanceIndex = false)
             }
         }
     }
@@ -205,6 +217,11 @@ class WebViewDiskNjsCompilationCache(
             l1JvmCache.clear()
             l1NativeCache.clear()
             diskAccessSeq.clear()
+            diskSizesByPath.clear()
+            pendingIndexPaths.clear()
+            cachedTotalDiskBytes = 0L
+            diskDirEnumerated = false
+            diskIndexLoaded = false
             if (!enableDiskPersistence) return@withLock
             jvmCacheDirectoryPath()?.let { deleteFilesInDirSilently(it, ".njscjvm") }
             nativeBaseDirectoryPath()?.let { nDir ->
@@ -375,21 +392,19 @@ class WebViewDiskNjsCompilationCache(
         }
     }
 
-    private fun enforceDiskBudgetLocked() {
-        if (maxDiskBytes <= 0L) return
+    private fun ensureDiskIndexEnumeratedLocked() {
+        if (diskDirEnumerated) return
+        pendingIndexPaths.clear()
         try {
             SystemKNodeBootstrap.ensureDefaultModulesRegistered()
-            val entries = ArrayList<Triple<String, Long, Long>>() // path, accessSeq, sizeBytes
-            var totalBytes = 0L
-
             jvmCacheDirectoryPath()?.let { jDir ->
                 if (KNode.fs.existsSync(jDir)) {
                     for (name in KNode.fs.readdirSync(jDir)) {
                         if (!name.endsWith(".njscjvm")) continue
                         val p = joinPath(jDir, name)
-                        val sz = fileSizeSilently(p)
-                        totalBytes += sz
-                        entries.add(Triple(p, diskAccessSeq[p] ?: 0L, sz))
+                        if (!diskSizesByPath.containsKey(p)) {
+                            pendingIndexPaths.addLast(p)
+                        }
                     }
                 }
             }
@@ -401,21 +416,68 @@ class WebViewDiskNjsCompilationCache(
                         for (name in KNode.fs.readdirSync(subDir)) {
                             if (!name.endsWith(".njscnat")) continue
                             val p = joinPath(subDir, name)
-                            val sz = fileSizeSilently(p)
-                            totalBytes += sz
-                            entries.add(Triple(p, diskAccessSeq[p] ?: 0L, sz))
+                            if (!diskSizesByPath.containsKey(p)) {
+                                pendingIndexPaths.addLast(p)
+                            }
                         }
                     }
                 }
             }
+        } catch (_: Throwable) {
+        }
+        diskDirEnumerated = true
+    }
 
-            if (totalBytes <= maxDiskBytes) return
-            entries.sortBy { it.second }
-            for ((path, _, size) in entries) {
-                if (totalBytes <= maxDiskBytes) break
+    private fun advanceDiskIndexBatchLocked(batchLimit: Int) {
+        if (diskIndexLoaded) return
+        ensureDiskIndexEnumeratedLocked()
+        val limit = if (pendingIndexPaths.size <= IMMEDIATE_INDEX_THRESHOLD) {
+            pendingIndexPaths.size
+        } else {
+            batchLimit.coerceAtLeast(1)
+        }
+        var processed = 0
+        while (processed < limit && pendingIndexPaths.isNotEmpty()) {
+            val p = pendingIndexPaths.removeFirst()
+            processed++
+            if (!diskSizesByPath.containsKey(p)) {
+                val sz = fileSizeOrNullSilently(p)
+                if (sz != null) {
+                    diskSizesByPath[p] = sz
+                    cachedTotalDiskBytes += sz
+                }
+            }
+        }
+        if (pendingIndexPaths.isEmpty()) {
+            diskIndexLoaded = true
+        }
+    }
+
+    private fun ensureDiskIndexLoadedLocked() {
+        advanceDiskIndexBatchLocked(INCREMENTAL_INDEX_BATCH_SIZE)
+    }
+
+    private fun recordDiskFileSizeLocked(path: String, sizeBytes: Long) {
+        if (maxDiskBytes <= 0L) return
+        val prev = diskSizesByPath.put(path, sizeBytes) ?: 0L
+        cachedTotalDiskBytes = (cachedTotalDiskBytes - prev + sizeBytes).coerceAtLeast(0L)
+        ensureDiskIndexLoadedLocked()
+    }
+
+    private fun enforceDiskBudgetLocked(advanceIndex: Boolean = true) {
+        if (maxDiskBytes <= 0L) return
+        try {
+            if (advanceIndex) {
+                ensureDiskIndexLoadedLocked()
+            }
+            if (cachedTotalDiskBytes <= maxDiskBytes) return
+            val entries = diskSizesByPath.entries
+                .map { (p, sz) -> Triple(p, diskAccessSeq[p] ?: 0L, sz) }
+                .sortedBy { it.second }
+            for ((path, _, _) in entries) {
+                if (cachedTotalDiskBytes <= maxDiskBytes) break
                 deleteFileSilently(path)
                 diskAccessSeq.remove(path)
-                totalBytes -= size
                 evictions++
             }
         } catch (_: Throwable) {
@@ -779,11 +841,12 @@ class WebViewDiskNjsCompilationCache(
         }
     }
 
-    private fun fileSizeSilently(path: String): Long {
+    private fun fileSizeOrNullSilently(path: String): Long? {
         return try {
+            SystemKNodeBootstrap.ensureDefaultModulesRegistered()
             KNode.fs.statSync(path).size
         } catch (_: Throwable) {
-            0L
+            null
         }
     }
 
@@ -797,6 +860,9 @@ class WebViewDiskNjsCompilationCache(
     }
 
     private fun deleteFileSilently(path: String) {
+        diskSizesByPath.remove(path)?.let { prev ->
+            cachedTotalDiskBytes = (cachedTotalDiskBytes - prev).coerceAtLeast(0L)
+        }
         try {
             SystemKNodeBootstrap.ensureDefaultModulesRegistered()
             if (KNode.fs.existsSync(path)) {

@@ -7,6 +7,7 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlListener
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
+import com.nexustools.genericui.ext.mediacontrols.MediaControlSurface
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsCapabilities
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsNativeImpl
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
@@ -223,9 +224,11 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
-        supportsSystemTransportControls = true,
-        supportsTaskbarThumbnailButtons = true,
-        supportsKeyboardMediaKeyHook = true
+        supportedSurfaces = setOf(
+            MediaControlSurface.SYSTEM_TRANSPORT,
+            MediaControlSurface.WINDOW_PREVIEW,
+            MediaControlSurface.HARDWARE_KEYS
+        )
     )
 
     private val state = MediaControlsStateSupport(capabilities)
@@ -287,7 +290,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         if (subclassedHwnd == null || taskbarList3Ptr == null) {
             ensureWin32Bindings()
         }
-        if (state.keyboardMediaKeysEnabled && !isLowLevelKeyboardHookInstalled) {
+        if (state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS) && !isLowLevelKeyboardHookInstalled) {
             syncKeyboardHookState()
         }
     }
@@ -322,19 +325,12 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun isActive(): Boolean = state.isActive()
 
-    override fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
-        state.setKeyboardMediaKeysEnabled(enabled)
-        if (isActive()) {
-            ensureWin32Bindings()
-        }
-        syncKeyboardHookState()
-    }
-
-    override fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        state.setTaskbarPreviewControlsEnabled(enabled)
+    override fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
+        state.setEnabledSurfaces(surfaces)
         if (isActive()) {
             ensureActiveBindingsReady()
         }
+        syncKeyboardHookState()
         syncTaskbarButtons()
     }
 
@@ -381,7 +377,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     internal fun isKeyboardHookActive(): Boolean =
-        isActive() && state.keyboardMediaKeysEnabled
+        isActive() && state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
 
     fun handleVirtualKey(vkCode: Int): Boolean {
         if (!isKeyboardHookActive()) return false
@@ -396,7 +392,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     fun handleTaskbarButtonClick(buttonId: Int): Boolean {
-        if (!isActive() || !state.taskbarPreviewControlsEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.WINDOW_PREVIEW)) return false
         val cfg = state.currentButtonConfig
         val action = when (buttonId) {
             THUMB_BUTTON_PREVIOUS_ID -> if (cfg.previousEnabled) MediaControlAction.PREVIOUS else return false
@@ -447,7 +443,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
      * (`id`, `tooltip`, `flags`) for deterministic inspection and testing.
      */
     fun resolveTaskbarButtonsSnapshot(): List<Triple<Int, String, Int>> {
-        val enabled = isActive() && state.taskbarPreviewControlsEnabled
+        val enabled = isActive() && state.isSurfaceEnabled(MediaControlSurface.WINDOW_PREVIEW)
         val cfg = state.currentButtonConfig
         val isPlaying = state.currentPlaybackStatus == MediaPlaybackStatus.PLAYING
 
@@ -500,7 +496,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
 
     private fun syncKeyboardHookState() {
         val anyNeedsHook = activeWindowsMediaControlsInstances.any {
-            it.isActive() && it.state.keyboardMediaKeysEnabled
+            it.isActive() && it.state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
         }
         val canInstallLiveHook = resolveActiveProcessHwnd() != null
         if (anyNeedsHook && canInstallLiveHook) {

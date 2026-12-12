@@ -13,12 +13,12 @@ enum class GpuCommandOp(val opcode: Int) {
     DESTROY_TEXTURE(0x06),
     CREATE_SHADER_SPIRV(0x07),
     CREATE_COMPUTE_PIPELINE(0x08),
-    CANVAS2D_BATCH(0x09),
+    PRESENT_SURFACE_BYTES(0x09),
     COMPUTE_BIND(0x0A),
     COMPUTE_PUSH_CONSTANTS(0x0B),
     COMPUTE_DISPATCH(0x0C),
     MEMORY_BARRIER(0x0D),
-    VIDEO_UPLOAD_YUV_PLANE(0x0E);
+    UPLOAD_TEXTURE_PLANE(0x0E);
 
     companion object {
         fun fromOpcode(opcode: Int): GpuCommandOp? = entries.firstOrNull { it.opcode == opcode }

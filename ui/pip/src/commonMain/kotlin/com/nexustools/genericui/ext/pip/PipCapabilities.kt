@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.pip
 
 data class PipCapabilities(
     val isSupported: Boolean = false,
-    val supportedContentTypes: Set<PipContentType> = emptySet(),
+    val supportedContentKinds: Set<PipContentKind> = emptySet(),
     val supportsCustomControlOverlay: Boolean = false,
     val supportsInPlaceWindowPip: Boolean = false,
     val supportsAutoEnterOnMinimize: Boolean = false,

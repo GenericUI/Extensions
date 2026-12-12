@@ -258,6 +258,9 @@ genericui:expanding-volume-slider,
 }
 
 .expanding-volume-slider .expanding-volume-slider-control {
+    position: relative;
+    display: flex;
+    align-items: center;
     width: 0px;
     min-width: 0px;
     max-width: 0px;
@@ -269,6 +272,11 @@ genericui:expanding-volume-slider,
     pointer-events: none;
     flex-shrink: 0;
     box-sizing: border-box;
+    cursor: pointer;
+    user-select: none;
+    @web {
+        -webkit-user-select: none;
+    }
     transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1),
                 max-width 180ms cubic-bezier(0.22, 1, 0.36, 1),
                 margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -316,24 +324,48 @@ genericui:expanding-volume-slider,
 }
 
 .expanding-volume-slider-control .styled-slider-track {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
     height: 4px;
+    border: none;
+    padding: 0;
+    border-radius: 999px;
+    transform: translate(0, -50%);
     z-index: 1;
     cursor: pointer;
     background-color: rgba(255, 255, 255, 0.24);
 }
 
 .expanding-volume-slider-control .styled-slider-progress {
+    position: absolute;
+    top: 50%;
+    left: 0;
     height: 4px;
+    border-radius: 999px;
+    transform: translate(0, -50%);
     z-index: 3;
     pointer-events: none;
     background-color: rgba(255, 255, 255, 0.9);
 }
 
 .expanding-volume-slider-control .styled-slider-knob {
+    position: absolute;
+    top: 50%;
     width: 11px;
     height: 11px;
+    padding: 0;
+    margin: 0;
+    @web {
+        appearance: none;
+        -webkit-appearance: none;
+    }
+    border-radius: 999px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
     z-index: 4;
     cursor: pointer;
+    outline: none;
     border: 2px solid rgba(255, 255, 255, 0.9);
     background-color: #f2f5fa;
     transform: translate(-50%, -50%);
@@ -378,4 +410,98 @@ genericui:video,
         width: 18px;
         height: 18px;
     }
+
+    .player-timeline-flush-bottom genericui:seekbar,
+    .player-timeline-flush-bottom .seek-bar {
+        height: 16px;
+    }
+
+    .player-timeline-flush-bottom genericui:seekbar .styled-slider-track,
+    .player-timeline-flush-bottom .seek-bar .styled-slider-track,
+    .player-timeline-flush-bottom genericui:seekbar .seek-bar-preload,
+    .player-timeline-flush-bottom .seek-bar .seek-bar-preload,
+    .player-timeline-flush-bottom genericui:seekbar .styled-slider-progress,
+    .player-timeline-flush-bottom .seek-bar .styled-slider-progress {
+        top: 67%;
+        height: 3px;
+        border-radius: 0px;
+        transform: translate(0, -50%);
+    }
+
+    .player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-track,
+    .player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-track,
+    .player-timeline-flush-bottom .seek-bar:hover .styled-slider-track,
+    .player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-track,
+    .player-timeline-flush-bottom genericui:seekbar:hover .seek-bar-preload,
+    .player-timeline-flush-bottom genericui:seekbar.scrubbing .seek-bar-preload,
+    .player-timeline-flush-bottom .seek-bar:hover .seek-bar-preload,
+    .player-timeline-flush-bottom .seek-bar.scrubbing .seek-bar-preload,
+    .player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-progress,
+    .player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-progress,
+    .player-timeline-flush-bottom .seek-bar:hover .styled-slider-progress,
+    .player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-progress {
+        height: 5px;
+    }
+
+    .player-timeline-flush-bottom genericui:seekbar .styled-slider-knob,
+    .player-timeline-flush-bottom .seek-bar .styled-slider-knob {
+        top: 67%;
+        width: 11px;
+        height: 11px;
+        transform: translate(-50%, -50%);
+    }
+
+    .player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-knob,
+    .player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-knob,
+    .player-timeline-flush-bottom .seek-bar:hover .styled-slider-knob,
+    .player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-knob {
+        transform: translate(-50%, -50%) scale(1.20);
+    }
+}
+
+.player-timeline-flush-bottom genericui:seekbar,
+.player-timeline-flush-bottom .seek-bar {
+    height: 16px;
+}
+
+.player-timeline-flush-bottom genericui:seekbar .styled-slider-track,
+.player-timeline-flush-bottom .seek-bar .styled-slider-track,
+.player-timeline-flush-bottom genericui:seekbar .seek-bar-preload,
+.player-timeline-flush-bottom .seek-bar .seek-bar-preload,
+.player-timeline-flush-bottom genericui:seekbar .styled-slider-progress,
+.player-timeline-flush-bottom .seek-bar .styled-slider-progress {
+    top: 67%;
+    height: 3px;
+    border-radius: 0px;
+    transform: translate(0, -50%);
+}
+
+.player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-track,
+.player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-track,
+.player-timeline-flush-bottom .seek-bar:hover .styled-slider-track,
+.player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-track,
+.player-timeline-flush-bottom genericui:seekbar:hover .seek-bar-preload,
+.player-timeline-flush-bottom genericui:seekbar.scrubbing .seek-bar-preload,
+.player-timeline-flush-bottom .seek-bar:hover .seek-bar-preload,
+.player-timeline-flush-bottom .seek-bar.scrubbing .seek-bar-preload,
+.player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-progress,
+.player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-progress,
+.player-timeline-flush-bottom .seek-bar:hover .styled-slider-progress,
+.player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-progress {
+    height: 5px;
+}
+
+.player-timeline-flush-bottom genericui:seekbar .styled-slider-knob,
+.player-timeline-flush-bottom .seek-bar .styled-slider-knob {
+    top: 67%;
+    width: 11px;
+    height: 11px;
+    transform: translate(-50%, -50%);
+}
+
+.player-timeline-flush-bottom genericui:seekbar:hover .styled-slider-knob,
+.player-timeline-flush-bottom genericui:seekbar.scrubbing .styled-slider-knob,
+.player-timeline-flush-bottom .seek-bar:hover .styled-slider-knob,
+.player-timeline-flush-bottom .seek-bar.scrubbing .styled-slider-knob {
+    transform: translate(-50%, -50%) scale(1.20);
 }

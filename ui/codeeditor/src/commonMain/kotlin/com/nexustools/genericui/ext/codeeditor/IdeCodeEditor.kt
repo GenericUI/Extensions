@@ -43,6 +43,22 @@ open class IdeCodeEditor(
     classPrefix = "ide-code-editor",
     tagName = "genericui:ide-code-editor"
 ) {
+    constructor(
+        initialText: String = "",
+        languageDescriptor: CodeLanguageDescriptor,
+        theme: CodeEditorTheme = CodeEditorTheme.DARK_IDE,
+        width: Int = 960,
+        height: Int = 640
+    ) : this(
+        initialText = initialText,
+        language = CodeLanguage.fromIdOrNull(languageDescriptor.id) ?: CodeLanguage.PLAIN_TEXT,
+        theme = theme,
+        width = width,
+        height = height
+    ) {
+        this.languageDescriptor = languageDescriptor
+    }
+
     val document: CodeDocumentBuffer = CodeDocumentBuffer(initialText)
     val tokenizer: SyntaxTokenizer = SyntaxTokenizer(language)
 
@@ -57,6 +73,9 @@ open class IdeCodeEditor(
     private var hoveredDiagnostic: CodeDiagnostic? = null
     private var suppressSyncFromWysiwyg: Boolean = false
     private var suppressSyncToWysiwyg: Boolean = false
+    private var batchDepth: Int = 0
+    private var pendingRebuildSyntax: Boolean = false
+    private var pendingDecorRefresh: Boolean = false
 
     private var onTextChangedListener: ((String) -> Unit)? = null
     private var onCursorChangedListener: ((CursorPosition) -> Unit)? = null
@@ -81,17 +100,19 @@ open class IdeCodeEditor(
     )
 
     val wysiwygEditor: WysiwygEditor = WysiwygEditor(
-        initialText = initialText,
+        initialText = "",
         mode = WysiwygEditMode.PROGRAMMATIC_STYLED,
         focusStyleMode = WysiwygFocusStyleMode.LIVE_STYLED_OVERLAY,
         decorator = syntaxDecorator,
         wrapLines = false
     ).apply {
         addClass("ide-code-wysiwyg")
-        fontFamily = "JetBrains Mono"
-        fontSizePx = 14f
-        lineHeightPx = 20f
-        tabSize = this@IdeCodeEditor.document.tabSize
+        batchUpdate {
+            fontFamily = "JetBrains Mono"
+            fontSizePx = 14f
+            lineHeightPx = 20f
+            tabSize = this@IdeCodeEditor.document.tabSize
+        }
         style.height = CssLength.PERCENT_100
     }
 
@@ -106,7 +127,8 @@ open class IdeCodeEditor(
         tokenizer = tokenizer,
         theme = theme,
         width = 96,
-        height = height
+        height = height,
+        deferInitialRender = true
     )
 
     val diagnosticHoverPopover: CodeDiagnosticHoverPopover = CodeDiagnosticHoverPopover(theme = theme)
@@ -121,20 +143,34 @@ open class IdeCodeEditor(
 
     var theme: CodeEditorTheme = theme
         set(value) {
+            if (field == value) return
             field = value
             syntaxDecorator.theme = value
             gutterColumn.theme = value
             diagnosticHoverPopover.theme = value
             completionPopover.theme = value
-            minimap.theme = value
             viewportRow.style.backgroundColor = value.background
-            wysiwygEditor.refreshDecorations()
-            refreshGutter()
+            if (batchDepth > 0) {
+                pendingDecorRefresh = true
+            } else {
+                minimap.theme = value
+                wysiwygEditor.refreshDecorations()
+                refreshGutter()
+            }
+        }
+
+    var languageDescriptor: CodeLanguageDescriptor
+        get() = tokenizer.languageDescriptor
+        set(value) {
+            if (tokenizer.languageDescriptor == value) return
+            tokenizer.languageDescriptor = value
+            rebuildSyntaxAndFolding()
         }
 
     var language: CodeLanguage
         get() = tokenizer.language
         set(value) {
+            if (tokenizer.language == value) return
             tokenizer.language = value
             rebuildSyntaxAndFolding()
         }
@@ -232,6 +268,39 @@ open class IdeCodeEditor(
         rebuildSyntaxAndFolding()
     }
 
+    /**
+     * Batches language, buffer, theme, or diagnostic mutations into a single syntax/UI rebuild.
+     */
+    fun batchUpdate(block: () -> Unit) {
+        batchDepth++
+        try {
+            wysiwygEditor.batchUpdate {
+                block()
+            }
+        } finally {
+            batchDepth--
+            if (batchDepth == 0) {
+                if (pendingRebuildSyntax) {
+                    pendingRebuildSyntax = false
+                    pendingDecorRefresh = false
+                    minimap.theme = theme
+                    minimap.diagnostics = diagnosticsList
+                    rebuildSyntaxAndFolding()
+                } else if (pendingDecorRefresh) {
+                    pendingDecorRefresh = false
+                    minimap.theme = theme
+                    val prevDiag = minimap.diagnostics
+                    minimap.diagnostics = diagnosticsList
+                    if (prevDiag == diagnosticsList) {
+                        minimap.refreshMinimap()
+                    }
+                    wysiwygEditor.refreshDecorations()
+                    refreshGutter()
+                }
+            }
+        }
+    }
+
     fun getText(): String = document.getText()
 
     fun setText(text: String) {
@@ -244,12 +313,17 @@ open class IdeCodeEditor(
     }
 
     fun setDiagnostics(diagnostics: List<CodeDiagnostic>) {
+        if (diagnosticsList == diagnostics) return
         diagnosticsList = diagnostics
-        minimap.diagnostics = diagnostics
-        wysiwygEditor.refreshDecorations()
-        refreshGutter()
         if (hoveredDiagnostic != null && diagnostics.none { it == hoveredDiagnostic }) {
             updateHoveredDiagnostic(null)
+        }
+        if (batchDepth > 0) {
+            pendingDecorRefresh = true
+        } else {
+            minimap.diagnostics = diagnostics
+            wysiwygEditor.refreshDecorations()
+            refreshGutter()
         }
     }
 
@@ -511,7 +585,7 @@ open class IdeCodeEditor(
         try {
             wysiwygEditor.refreshDecorations()
             refreshGutter()
-            minimap.refreshMinimap()
+            minimap.refreshMinimap(pretokenized = cachedTokens)
         } finally {
             suppressSyncToWysiwyg = false
         }
@@ -541,12 +615,16 @@ open class IdeCodeEditor(
     }
 
     private fun rebuildSyntaxAndFolding() {
+        if (batchDepth > 0) {
+            pendingRebuildSyntax = true
+            return
+        }
         val lines = document.getLines()
         cachedTokens = tokenizer.tokenizeDocument(lines)
         refreshDetectedFoldingRegions()
         syncBlocksToWysiwyg()
         refreshGutter()
-        minimap.refreshMinimap()
+        minimap.refreshMinimap(pretokenized = cachedTokens)
     }
 
     private fun refreshDetectedFoldingRegions() {
@@ -614,7 +692,6 @@ open class IdeCodeEditor(
                 WysiwygTransaction.ReplaceBlocks(blocks = blocks, selection = mappedSelection),
                 recordUndo = false
             )
-            wysiwygEditor.refreshDecorations()
         } finally {
             suppressSyncFromWysiwyg = false
         }
@@ -623,8 +700,12 @@ open class IdeCodeEditor(
     private fun syncCursorToWysiwyg() {
         suppressSyncFromWysiwyg = true
         try {
-            wysiwygEditor.setSelectionRange(mapBufferSelectionToWysiwyg())
-            wysiwygEditor.refreshDecorations()
+            val prevSelection = wysiwygEditor.selection
+            val nextSelection = mapBufferSelectionToWysiwyg()
+            wysiwygEditor.setSelectionRange(nextSelection)
+            if (wysiwygEditor.selection == prevSelection) {
+                wysiwygEditor.refreshDecorations()
+            }
         } finally {
             suppressSyncFromWysiwyg = false
         }
@@ -659,13 +740,15 @@ open class IdeCodeEditor(
 
     private fun refreshGutter() {
         val visibleStartIdx = docLineToVisibleBlock(firstVisibleLine)
+        val maxVisibleRows = (minimap.visibleLineCount + 8).coerceAtLeast(32)
         gutterColumn.updateGutter(
             visibleDocLines = visibleDocLines,
             activeLine = document.primaryCursor.line,
             breakpoints = breakpoints,
             foldingRegions = foldingRegions,
             diagnostics = diagnosticsList,
-            firstVisibleIndex = visibleStartIdx
+            firstVisibleIndex = visibleStartIdx,
+            maxVisibleRows = maxVisibleRows
         )
     }
 
@@ -690,7 +773,7 @@ open class IdeCodeEditor(
 
     private fun defaultCompletionProvider(): CodeCompletionProvider =
         CodeCompletionProvider { _, _, prefix ->
-            val keywords = SyntaxTokenizer.keywordsFor(language)
+            val keywords = languageDescriptor.keywords
             keywords
                 .filter { prefix.isEmpty() || it.startsWith(prefix, ignoreCase = true) }
                 .sorted()

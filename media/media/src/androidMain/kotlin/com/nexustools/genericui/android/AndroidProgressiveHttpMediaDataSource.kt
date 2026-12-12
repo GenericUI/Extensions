@@ -10,8 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Progressive caching [MediaDataSource] for live/chunked HTTP streams (such as server FFmpeg
- * transcodes without `Content-Range` support).
+ * Progressive caching [MediaDataSource] for HTTP streams without `Content-Range` support.
  *
  * Streams the HTTP response sequentially into a temporary cache file on a background daemon
  * thread while allowing Android [android.media.MediaPlayer]'s extractors to seek freely backward
@@ -187,25 +186,4 @@ class AndroidProgressiveHttpMediaDataSource(
     }
 
     fun existsTempFileForTest(): Boolean = tempFile.exists()
-
-    companion object {
-        fun isLiveOrTranscodeHttpUrl(url: String): Boolean {
-            if (!url.startsWith("http://", ignoreCase = true) &&
-                !url.startsWith("https://", ignoreCase = true)
-            ) {
-                return false
-            }
-            if (url.contains("/transcode/", ignoreCase = true)) {
-                return true
-            }
-            val query = url.substringAfter('?', "")
-            if (query.isEmpty()) return false
-            return query.contains("mode=transcode", ignoreCase = true) ||
-                query.contains("tv=", ignoreCase = true) ||
-                query.contains("ta=", ignoreCase = true) ||
-                query.contains("tc=", ignoreCase = true) ||
-                query.contains("start=", ignoreCase = true) ||
-                query.contains("start_seconds=", ignoreCase = true)
-        }
-    }
 }

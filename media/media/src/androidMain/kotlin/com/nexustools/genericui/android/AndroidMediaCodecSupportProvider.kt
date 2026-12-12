@@ -66,6 +66,130 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
     override fun probeAudioCodecSupported(codec: AudioCodec): Boolean =
         queryDecoderSupportLevel(codec.mimeTypes) != CodecSupportLevel.UNSUPPORTED
 
+    private fun hasDecoderSupportingProfile(mimeTypes: Set<String>, targetProfiles: Set<Int>): Boolean {
+        if (targetProfiles.isEmpty()) return false
+        return try {
+            for (info in cachedCodecInfos) {
+                if (info.isEncoder) continue
+                val supported = info.supportedTypes ?: continue
+                for (supportedMime in supported) {
+                    if (mimeTypes.any { it.equals(supportedMime, ignoreCase = true) }) {
+                        val caps = try {
+                            info.getCapabilitiesForType(supportedMime)
+                        } catch (_: Throwable) {
+                            null
+                        } ?: continue
+                        val levels = caps.profileLevels ?: continue
+                        if (levels.any { it.profile in targetProfiles }) {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun supportsHdr10Decoding(): Boolean {
+        val hevcProfiles = buildSet {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10)
+            } else {
+                add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus)
+            }
+        }
+        if (hasDecoderSupportingProfile(VideoCodec.HEVC.mimeTypes, hevcProfiles)) return true
+        val vp9Profiles = buildSet {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR)
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile3HDR)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR10Plus)
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile3HDR10Plus)
+            }
+        }
+        if (hasDecoderSupportingProfile(VideoCodec.VP9.mimeTypes, vp9Profiles)) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val av1Profiles = setOf(
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10,
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus
+            )
+            if (hasDecoderSupportingProfile(VideoCodec.AV1.mimeTypes, av1Profiles)) return true
+        }
+        return false
+    }
+
+    private fun supportsHlgDecoding(): Boolean {
+        if (supportsHdr10Decoding()) return true
+        if (hasDecoderSupportingProfile(VideoCodec.HEVC.mimeTypes, setOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10))) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (hasDecoderSupportingProfile(
+                    VideoCodec.VP9.mimeTypes,
+                    setOf(MediaCodecInfo.CodecProfileLevel.VP9Profile2, MediaCodecInfo.CodecProfileLevel.VP9Profile3)
+                )
+            ) {
+                return true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (hasDecoderSupportingProfile(VideoCodec.AV1.mimeTypes, setOf(MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun probeHighBitDepthVideoCodecs(): Set<VideoCodec> = buildSet {
+        val hevcProfiles = buildSet {
+            add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus)
+            }
+        }
+        if (hasDecoderSupportingProfile(VideoCodec.HEVC.mimeTypes, hevcProfiles)) {
+            add(VideoCodec.HEVC)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val vp9Profiles = buildSet {
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile2)
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile3)
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR)
+                add(MediaCodecInfo.CodecProfileLevel.VP9Profile3HDR)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR10Plus)
+                    add(MediaCodecInfo.CodecProfileLevel.VP9Profile3HDR10Plus)
+                }
+            }
+            if (hasDecoderSupportingProfile(VideoCodec.VP9.mimeTypes, vp9Profiles)) {
+                add(VideoCodec.VP9)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val av1Profiles = setOf(
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10,
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10,
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus
+            )
+            if (hasDecoderSupportingProfile(VideoCodec.AV1.mimeTypes, av1Profiles)) {
+                add(VideoCodec.AV1)
+            }
+        }
+        if (hasDecoderSupportingProfile(VideoCodec.H264.mimeTypes, setOf(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10))) {
+            add(VideoCodec.H264)
+        }
+    }
+
     override fun probeMediaCapabilities(): MediaCapabilitiesReport {
         val videoMap = linkedMapOf<VideoCodec, CodecSupportLevel>()
         for (codec in VideoCodec.entries) {
@@ -86,19 +210,25 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
             audioCodecs = audioMap,
             containers = setOf(
                 MediaContainer.MP4,
+                MediaContainer.MOV,
                 MediaContainer.MKV,
                 MediaContainer.WEBM,
+                MediaContainer.AVI,
+                MediaContainer.MPEG_TS,
+                MediaContainer.OGG,
+                MediaContainer.FLV,
                 MediaContainer.HLS,
                 MediaContainer.DASH
             ),
-            supportsHdr10 = VideoCodec.HEVC in videoMap || VideoCodec.VP9 in videoMap || VideoCodec.AV1 in videoMap,
-            supportsHlg = VideoCodec.HEVC in videoMap || VideoCodec.VP9 in videoMap || VideoCodec.AV1 in videoMap,
+            supportsHdr10 = supportsHdr10Decoding(),
+            supportsHlg = supportsHlgDecoding(),
             supportsDolbyVision = queryDecoderSupportLevel(setOf("video/dolby-vision")) != CodecSupportLevel.UNSUPPORTED,
             supportsSurround51 = AudioCodec.AC3 in audioMap || AudioCodec.EAC3 in audioMap || AudioCodec.AAC in audioMap,
             supportsSurround71 = AudioCodec.EAC3 in audioMap || AudioCodec.TRUEHD in audioMap || AudioCodec.DTS_HD in audioMap,
             supportsAudioTrackSelection = true,
             supportsSubtitleTrackSelection = true,
-            hardwareAccelerationBackend = "Android MediaCodecList / TextureView"
+            hardwareAccelerationBackend = "Android Media3 ExoPlayer / TextureView",
+            highBitDepthVideoCodecs = probeHighBitDepthVideoCodecs()
         )
     }
 }

@@ -42,8 +42,7 @@ import com.nexustools.genericui.enums.bootstrap.SpacingScale
  * Internal helper to apply optional CSS classes and `id` to a newly constructed DSL component,
  * mount it into [parent], and invoke its in-place configuration [block].
  */
-@PublishedApi
-internal inline fun <T : AbstractComponent> mountDslComponent(
+internal fun <T : AbstractComponent> mountDslComponent(
     parent: AbstractContainer,
     component: T,
     classes: String? = null,
@@ -64,7 +63,7 @@ internal inline fun <T : AbstractComponent> mountDslComponent(
 /**
  * Top-level `kotlinx.html`-style entry point that creates and configures a root [Div] (`div`).
  */
-inline fun buildDiv(
+fun buildDiv(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Div).() -> Unit = {}
@@ -80,7 +79,7 @@ inline fun buildDiv(
 /**
  * Top-level `kotlinx.html`-style entry point that creates and configures a Bootstrap [Container].
  */
-inline fun buildContainer(
+fun buildContainer(
     classes: String? = "container",
     id: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -97,7 +96,7 @@ inline fun buildContainer(
  * Configures this [AbstractContainer] in-place using `GenericUI`'s `kotlinx.html`-style DSL.
  * Optionally clears existing children first when [clearFirst] is `true`.
  */
-inline fun <T : AbstractContainer> T.build(
+fun <T : AbstractContainer> T.build(
     clearFirst: Boolean = false,
     block: (@GenericUiDslMarker T).() -> Unit
 ): T {
@@ -111,7 +110,7 @@ inline fun <T : AbstractContainer> T.build(
 /**
  * Mounts any custom [AbstractComponent] instance in-place inside this [AbstractContainer].
  */
-inline fun <T : AbstractComponent> AbstractContainer.component(
+fun <T : AbstractComponent> AbstractContainer.component(
     child: T,
     classes: String? = null,
     id: String? = null,
@@ -121,7 +120,7 @@ inline fun <T : AbstractComponent> AbstractContainer.component(
 /**
  * In-place `<div>` [Div] builder matching `kotlinx.html`'s `div(classes = "...") { ... }`.
  */
-inline fun AbstractContainer.div(
+fun AbstractContainer.div(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Div).() -> Unit = {}
@@ -130,7 +129,7 @@ inline fun AbstractContainer.div(
 /**
  * In-place Bootstrap `.container` builder.
  */
-inline fun AbstractContainer.container(
+fun AbstractContainer.container(
     classes: String? = "container",
     id: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -139,7 +138,7 @@ inline fun AbstractContainer.container(
 /**
  * In-place `<section>` [Section] builder.
  */
-inline fun AbstractContainer.section(
+fun AbstractContainer.section(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Section).() -> Unit = {}
@@ -148,7 +147,7 @@ inline fun AbstractContainer.section(
 /**
  * In-place `<header>` [Header] builder.
  */
-inline fun AbstractContainer.header(
+fun AbstractContainer.header(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Header).() -> Unit = {}
@@ -157,7 +156,7 @@ inline fun AbstractContainer.header(
 /**
  * In-place `<footer>` [Footer] builder.
  */
-inline fun AbstractContainer.footer(
+fun AbstractContainer.footer(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Footer).() -> Unit = {}
@@ -166,7 +165,7 @@ inline fun AbstractContainer.footer(
 /**
  * In-place `<main>` [Main] builder.
  */
-inline fun AbstractContainer.main(
+fun AbstractContainer.main(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Main).() -> Unit = {}
@@ -175,7 +174,7 @@ inline fun AbstractContainer.main(
 /**
  * In-place `<nav>` [Container] builder.
  */
-inline fun AbstractContainer.nav(
+fun AbstractContainer.nav(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -184,7 +183,7 @@ inline fun AbstractContainer.nav(
 /**
  * In-place `<article>` [Article] builder.
  */
-inline fun AbstractContainer.article(
+fun AbstractContainer.article(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Article).() -> Unit = {}
@@ -193,7 +192,7 @@ inline fun AbstractContainer.article(
 /**
  * In-place `<aside>` [Aside] builder.
  */
-inline fun AbstractContainer.aside(
+fun AbstractContainer.aside(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Aside).() -> Unit = {}
@@ -202,7 +201,7 @@ inline fun AbstractContainer.aside(
 /**
  * In-place `<form>` [Form] builder.
  */
-inline fun AbstractContainer.form(
+fun AbstractContainer.form(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Form).() -> Unit = {}
@@ -211,7 +210,7 @@ inline fun AbstractContainer.form(
 /**
  * In-place `<fieldset>` [Fieldset] builder.
  */
-inline fun AbstractContainer.fieldset(
+fun AbstractContainer.fieldset(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Fieldset).() -> Unit = {}
@@ -220,7 +219,7 @@ inline fun AbstractContainer.fieldset(
 /**
  * In-place `<figure>` [Figure] builder.
  */
-inline fun AbstractContainer.figure(
+fun AbstractContainer.figure(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Figure).() -> Unit = {}
@@ -229,7 +228,7 @@ inline fun AbstractContainer.figure(
 /**
  * In-place `<details>` [Details] builder.
  */
-inline fun AbstractContainer.details(
+fun AbstractContainer.details(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Details).() -> Unit = {}
@@ -238,7 +237,7 @@ inline fun AbstractContainer.details(
 /**
  * In-place stacked overlay [Box] builder (`position-relative`).
  */
-inline fun AbstractContainer.box(
+fun AbstractContainer.box(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Box).() -> Unit = {}
@@ -247,7 +246,7 @@ inline fun AbstractContainer.box(
 /**
  * In-place Bootstrap 5 12-column `.row` [ColumnContainer] builder (`genericui:row`).
  */
-inline fun AbstractContainer.columnLayout(
+fun AbstractContainer.columnLayout(
     gutter: SpacingScale? = null,
     gutterX: SpacingScale? = null,
     gutterY: SpacingScale? = null,
@@ -281,7 +280,7 @@ inline fun AbstractContainer.columnLayout(
 /**
  * In-place Bootstrap 5 [Column] builder (`col` / `col-$span` / `col-{sm,md,lg,xl,xxl}-*`).
  */
-inline fun AbstractContainer.column(
+fun AbstractContainer.column(
     classes: String? = null,
     span: Int? = null,
     autoWidth: Boolean = false,
@@ -317,7 +316,7 @@ inline fun AbstractContainer.column(
 /**
  * In-place horizontal stack [HStack] builder (`hstack`).
  */
-inline fun AbstractContainer.hstack(
+fun AbstractContainer.hstack(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker HStack).() -> Unit = {}
@@ -326,7 +325,7 @@ inline fun AbstractContainer.hstack(
 /**
  * In-place vertical stack [VStack] builder (`vstack`).
  */
-inline fun AbstractContainer.vstack(
+fun AbstractContainer.vstack(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker VStack).() -> Unit = {}
@@ -335,7 +334,7 @@ inline fun AbstractContainer.vstack(
 /**
  * In-place [FlexBox] builder (`d-flex`).
  */
-inline fun AbstractContainer.flexBox(
+fun AbstractContainer.flexBox(
     direction: FlexDirection = FlexDirection.ROW,
     justify: JustifyContent? = null,
     align: AlignItems? = null,
@@ -352,7 +351,7 @@ inline fun AbstractContainer.flexBox(
 /**
  * In-place [ScrollView] builder.
  */
-inline fun AbstractContainer.scrollView(
+fun AbstractContainer.scrollView(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker ScrollView).() -> Unit = {}
@@ -361,7 +360,7 @@ inline fun AbstractContainer.scrollView(
 /**
  * In-place [StepScrollView] builder (`scrollview` with up/down stepper buttons and viewport).
  */
-inline fun AbstractContainer.stepScrollView(
+fun AbstractContainer.stepScrollView(
     wrapAround: Boolean = true,
     stepHeightPx: Int? = null,
     classes: String? = null,
@@ -378,7 +377,7 @@ inline fun AbstractContainer.stepScrollView(
 /**
  * In-place `<hr>` [Hr] builder.
  */
-inline fun AbstractContainer.hr(
+fun AbstractContainer.hr(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Hr).() -> Unit = {}
@@ -387,7 +386,7 @@ inline fun AbstractContainer.hr(
 /**
  * Alias for [hr].
  */
-inline fun AbstractContainer.divider(
+fun AbstractContainer.divider(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Divider).() -> Unit = {}
@@ -396,7 +395,7 @@ inline fun AbstractContainer.divider(
 /**
  * In-place [Spacer] / `<br>` builder.
  */
-inline fun AbstractContainer.spacer(
+fun AbstractContainer.spacer(
     widthPx: Int = 0,
     heightPx: Int = 8,
     classes: String? = null,
@@ -415,7 +414,7 @@ fun AbstractContainer.br(
 /**
  * In-place HTML/layout `<table>` [Container] builder (supports nested `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`).
  */
-inline fun AbstractContainer.table(
+fun AbstractContainer.table(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Container).() -> Unit = {}
@@ -424,7 +423,7 @@ inline fun AbstractContainer.table(
 /**
  * In-place `<thead>` [Thead] builder.
  */
-inline fun AbstractContainer.thead(
+fun AbstractContainer.thead(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Thead).() -> Unit = {}
@@ -433,7 +432,7 @@ inline fun AbstractContainer.thead(
 /**
  * In-place `<tbody>` [Tbody] builder.
  */
-inline fun AbstractContainer.tbody(
+fun AbstractContainer.tbody(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Tbody).() -> Unit = {}
@@ -442,7 +441,7 @@ inline fun AbstractContainer.tbody(
 /**
  * In-place `<tfoot>` [Tfoot] builder.
  */
-inline fun AbstractContainer.tfoot(
+fun AbstractContainer.tfoot(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Tfoot).() -> Unit = {}
@@ -451,7 +450,7 @@ inline fun AbstractContainer.tfoot(
 /**
  * In-place `<tr>` [Tr] builder.
  */
-inline fun AbstractContainer.tr(
+fun AbstractContainer.tr(
     classes: String? = null,
     id: String? = null,
     block: (@GenericUiDslMarker Tr).() -> Unit = {}
@@ -460,7 +459,7 @@ inline fun AbstractContainer.tr(
 /**
  * In-place `<th>` [Th] builder (accepts either a [text] string or nested components / `+"text"`).
  */
-inline fun AbstractContainer.th(
+fun AbstractContainer.th(
     text: String = "",
     classes: String? = null,
     id: String? = null,
@@ -475,7 +474,7 @@ inline fun AbstractContainer.th(
 /**
  * In-place `<td>` [Td] builder (accepts either a [text] string or nested components / `+"text"`).
  */
-inline fun AbstractContainer.td(
+fun AbstractContainer.td(
     text: String = "",
     classes: String? = null,
     id: String? = null,

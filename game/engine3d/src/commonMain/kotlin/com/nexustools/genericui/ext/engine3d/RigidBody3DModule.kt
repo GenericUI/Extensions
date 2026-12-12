@@ -52,8 +52,19 @@ class RigidBody3DModule(
             lockRotationsZ = lockRotations,
             userData = owner
         )
-        val boundObj = owner.getModule<Node3DBindingModule>()?.object3D
-        val created = subsystem.world.createRigidBody(desc, boundObject3D = boundObj)
+        val created = subsystem.world.createRigidBody(desc) { updated ->
+            val binding = owner.getModule<Node3DBindingModule>() ?: return@createRigidBody
+            val obj = binding.object3D
+            obj.position.set(updated.transform.position.x, updated.transform.position.y, updated.transform.position.z)
+            obj.quaternion.set(
+                updated.transform.rotation.x,
+                updated.transform.rotation.y,
+                updated.transform.rotation.z,
+                updated.transform.rotation.w
+            )
+            obj.syncEulerFromQuaternion()
+            obj.matrixWorldNeedsUpdate = true
+        }
         body = created
         for (col in owner.findModules<Collider3DModule>()) {
             col.attachToBody(created)

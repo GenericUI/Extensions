@@ -1,0 +1,79 @@
+{
+  "id": "extensions.ui.webview",
+  "modulePath": ":extensions:ui:webview",
+  "dslAlias": "webView",
+  "dslAliases": [
+    "webView",
+    "webview"
+  ],
+  "dslModulePath": ":extensions:ui:webview:dsl",
+  "contributorClass": "com.nexustools.genericui.plugin.spi.WebViewExtensionContributor",
+  "scopedRequiredExtensionModulePaths": {
+    "desktopCommon": [
+      ":extensions:ui:alien",
+      ":extensions:graphics:canvas2d",
+      ":extensions:graphics:canvas2d:alien"
+    ]
+  },
+  "companionModules": {
+    "knode:websockets-client": ":extensions:ui:webview:websockets",
+    "knode:websockets:client": ":extensions:ui:webview:websockets",
+    "knode:webrtc": ":extensions:ui:webview:webrtc",
+    ":extensions:webrtc": ":extensions:ui:webview:webrtc"
+  },
+  "requiredKNodeExtensions": [
+    "ipc",
+    "htmlparser"
+  ],
+  "requiredKNodeBuiltins": [
+    "fs",
+    "path",
+    "http",
+    "https",
+    "fetch",
+    "net",
+    "tls",
+    "crypto",
+    "zlib",
+    "url"
+  ],
+  "requiredSwingRuntimeClasses": [
+    "com.nexustools.genericui.ext.webview.desktop.process.WebViewWorkerMain"
+  ],
+  "includedBuildJvmDependencies": [
+    {
+      "buildName": "NJS",
+      "mavenGroup": "com.nexustools.njs",
+      "modulePaths": [
+        ":common",
+        ":jvm"
+      ],
+      "relativeBuildSubdir": "lib/NJS",
+      "requiredClasses": [
+        "com.nexustools.njs.runtime.Global",
+        "com.nexustools.njs.compiler.JavaTranspiler"
+      ]
+    }
+  ],
+  "secondaryExecutableSuffixes": [
+    "-wv",
+    "-webview"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.webview.desktop.DesktopWebViewExtensionProvider.install()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.webview.swing.SwingWebViewExtensionProvider.install()"
+    ],
+    "android": [
+      "com.nexustools.genericui.android.AndroidWebViewExtensionProvider.install()"
+    ],
+    "iosCommon": [
+      "com.nexustools.genericui.ios.IosWebViewExtensionProvider.install()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.webview.web.WebWebViewExtensionProvider.install()"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "extensions.physics.box2d.dsl",
+  "modulePath": ":extensions:physics:box2d:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:physics:box2d"
+  ]
+}

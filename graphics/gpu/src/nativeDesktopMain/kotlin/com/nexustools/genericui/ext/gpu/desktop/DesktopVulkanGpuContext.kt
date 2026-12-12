@@ -20,6 +20,7 @@ import com.nexustools.genericui.component.media.VKTextureFormat
 import com.nexustools.genericui.component.media.VKTextureUsage
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.enums.media.ShaderType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
@@ -233,7 +234,17 @@ class DesktopVulkanGpuContext(
     }
 
     override fun createComputeProgramFromGlsl(glslSource: String, label: String?): GpuShaderProgram {
-        val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        val spirv = if (GpuComputeFactory.supportsRuntimeGlslCompilation) {
+            GpuComputeFactory.compileGlslComputeToSpirv(glslSource) ?: ByteArray(0)
+        } else if (computeVk.contextInfo.isHardwareCompute) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "runtimeGlslToSpirvCompilation",
+                backendName = computeVk.contextInfo.adapterName,
+                message = "Native desktop hardware Vulkan compute requires precompiled SPIR-V bytecode."
+            )
+        } else {
+            ByteArray(0)
+        }
         val module = computeVk.createShaderModule(
             GpuShaderStageSource(
                 stage = ShaderType.COMPUTE,

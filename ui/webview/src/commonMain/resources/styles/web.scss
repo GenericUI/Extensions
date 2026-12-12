@@ -7,7 +7,7 @@ html {
     font-family: sans-serif;
     font-size: 16px;
     line-height: normal;
-    overflow: auto;
+    overflow: visible;
 }
 
 body {
@@ -131,9 +131,18 @@ hr {
     overflow: hidden;
 }
 
-span, a, em, strong, b, i, u, s, small, sub, sup, label, abbr, cite, q, mark, time {
+span, a, em, strong, b, i, u, s, small, sub, sup, label, abbr, cite, q, mark, time, ruby, rt {
     display: inline;
     overflow: visible;
+}
+
+mark {
+    background-color: yellow;
+    color: black;
+}
+
+rt {
+    font-size: 50%;
 }
 
 strong, b {
@@ -201,7 +210,15 @@ iframe {
     overflow: auto;
 }
 
-button, input, select, textarea {
+button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+input, select, textarea {
     display: inline-block;
     box-sizing: border-box;
 }
@@ -210,6 +227,18 @@ textarea {
     overflow: auto;
 }
 
-head, meta, link, title, style, script, template, source, track, option, datalist, param {
+head, meta, link, title, style, script, template, source, track, option, datalist, param, rp {
+    display: none;
+}
+
+dialog:not([open]) {
+    display: none;
+}
+
+details:not([open]) > :not(summary) {
+    display: none;
+}
+
+[hidden] {
     display: none;
 }

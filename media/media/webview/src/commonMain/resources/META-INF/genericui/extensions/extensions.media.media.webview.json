@@ -1,0 +1,17 @@
+{
+  "id": "extensions.media.media.webview",
+  "modulePath": ":extensions:media:media:webview",
+  "targetScopes": [
+    "desktopCommon"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:webview",
+    ":extensions:media:media",
+    ":extensions:media:media:alien"
+  ],
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.media.webview.MediaWebViewExtension.register()"
+    ]
+  }
+}

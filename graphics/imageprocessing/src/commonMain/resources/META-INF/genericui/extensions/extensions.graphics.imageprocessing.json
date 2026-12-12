@@ -1,0 +1,21 @@
+{
+  "id": "extensions.graphics.imageprocessing",
+  "modulePath": ":extensions:graphics:imageprocessing",
+  "dslAlias": "imageProcessing",
+  "dslAliases": [
+    "imageProcessing",
+    "imageprocessing"
+  ],
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:gpu"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.imageprocessing.context2d.SystemGpuImageBuffer.installFactory()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.imageprocessing.context2d.WebImageBuffer.installFactory()"
+    ]
+  }
+}

@@ -5,21 +5,21 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlListener
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
+import com.nexustools.genericui.ext.mediacontrols.MediaControlSurface
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsCapabilities
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsNativeImpl
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
-import com.nexustools.genericui.swing.SwingWindowImpl
 import com.nexustools.genericui.window.IWindow
+import java.awt.GraphicsEnvironment
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
-import javax.swing.SwingUtilities
 
 /**
  * JVM Swing implementation of [MediaControlsNativeImpl].
  *
- * Manages an AWT/Swing media session state bound to the target [SwingWindowImpl] and installs a
+ * Manages an AWT/Swing media session state bound to the target [IWindow] and installs a
  * [KeyboardFocusManager.addKeyEventDispatcher] hook to intercept multimedia keys (`0xAD..0xB3`,
  * `XF86Audio*` extended key codes, and `KeyEvent.VK_AGAIN`) when active.
  */
@@ -66,13 +66,21 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
-        supportsSystemTransportControls = true,
-        supportsTaskbarThumbnailButtons = false,
-        supportsKeyboardMediaKeyHook = true
+        supportedSurfaces = setOf(
+            MediaControlSurface.SYSTEM_TRANSPORT,
+            MediaControlSurface.HARDWARE_KEYS
+        )
     )
 
     private val state = MediaControlsStateSupport(capabilities)
     private var dispatcherInstalled = false
+    internal var headlessOverrideForTests: Boolean? = null
+
+    private fun isHeadlessEnvironment(): Boolean =
+        headlessOverrideForTests ?: GraphicsEnvironment.isHeadless()
+
+    internal fun dispatchKeyEventForTests(event: KeyEvent): Boolean =
+        keyEventDispatcher.dispatchKeyEvent(event)
 
     val boundWindow: IWindow?
         get() = state.boundWindow
@@ -95,12 +103,6 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
     val currentButtonConfig: MediaControlButtonConfig
         get() = state.currentButtonConfig
 
-    val keyboardMediaKeysEnabled: Boolean
-        get() = state.keyboardMediaKeysEnabled
-
-    val taskbarPreviewControlsEnabled: Boolean
-        get() = state.taskbarPreviewControlsEnabled
-
     override val isDisposed: Boolean
         get() = state.isDisposed
 
@@ -114,7 +116,6 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun bindWindow(window: IWindow?) {
         state.bindWindow(window)
-        syncAwtWindowMediaSessionState()
     }
 
     override fun setActive(active: Boolean) {
@@ -126,23 +127,17 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
             unregisterActiveSession(this)
         }
         syncDispatcherState()
-        syncAwtWindowMediaSessionState()
     }
 
     override fun isActive(): Boolean = state.isActive()
 
-    override fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
-        state.setKeyboardMediaKeysEnabled(enabled)
+    override fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
+        state.setEnabledSurfaces(surfaces)
         syncDispatcherState()
-    }
-
-    override fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        state.setTaskbarPreviewControlsEnabled(enabled)
     }
 
     override fun updateMetadata(metadata: MediaControlMetadata) {
         state.updateMetadata(metadata)
-        syncAwtWindowMediaSessionState()
     }
 
     override fun updatePlaybackStatus(
@@ -152,12 +147,10 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
         playbackRate: Float
     ) {
         state.updatePlaybackStatus(status, positionMs, durationMs, playbackRate)
-        syncAwtWindowMediaSessionState()
     }
 
     override fun updateButtonConfig(config: MediaControlButtonConfig) {
         state.updateButtonConfig(config)
-        syncAwtWindowMediaSessionState()
     }
 
     override fun setListener(listener: MediaControlListener?) {
@@ -173,7 +166,7 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     fun handleAwtKeyCodes(keyCode: Int, extendedKeyCode: Int = keyCode): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = mapKeyCodeToAction(keyCode) ?: mapKeyCodeToAction(extendedKeyCode) ?: return false
         return state.dispatchEvent(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
@@ -215,47 +208,18 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     private fun syncDispatcherState() {
-        val shouldInstall = isActive() && state.keyboardMediaKeysEnabled
-        try {
-            val kfm = KeyboardFocusManager.getCurrentKeyboardFocusManager()
-            if (shouldInstall && !dispatcherInstalled) {
-                kfm.addKeyEventDispatcher(keyEventDispatcher)
-                dispatcherInstalled = true
-            } else if (!shouldInstall && dispatcherInstalled) {
-                kfm.removeKeyEventDispatcher(keyEventDispatcher)
-                dispatcherInstalled = false
-            }
-        } catch (_: Throwable) {
+        val shouldInstall = isActive() && state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
+        if (isHeadlessEnvironment()) {
+            dispatcherInstalled = false
+            return
         }
-    }
-
-    private fun syncAwtWindowMediaSessionState() {
-        val swingWin = state.boundWindow as? SwingWindowImpl ?: return
-        val activeSnapshot = isActive()
-        val metadataSnapshot = state.currentMetadata
-        val statusSnapshot = state.currentPlaybackStatus
-        val positionSnapshot = state.currentPositionMs
-        val durationSnapshot = state.currentDurationMs
-        val buttonSnapshot = state.currentButtonConfig
-        val applyProps: () -> Unit = {
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.active", activeSnapshot)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.title", metadataSnapshot.title)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.artist", metadataSnapshot.artist)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.album", metadataSnapshot.album)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.status", statusSnapshot.name)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.positionMs", positionSnapshot)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.durationMs", durationSnapshot)
-            swingWin.nativeWidget.putClientProperty("genericui.mediaSession.buttons", buttonSnapshot)
-            swingWin.jFrame?.rootPane?.putClientProperty("genericui.mediaSession.active", activeSnapshot)
-            swingWin.jFrame?.rootPane?.putClientProperty("genericui.mediaSession.status", statusSnapshot.name)
-        }
-        try {
-            if (SwingUtilities.isEventDispatchThread()) {
-                applyProps()
-            } else {
-                applyProps()
-            }
-        } catch (_: Throwable) {
+        val kfm = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        if (shouldInstall && !dispatcherInstalled) {
+            kfm.addKeyEventDispatcher(keyEventDispatcher)
+            dispatcherInstalled = true
+        } else if (!shouldInstall && dispatcherInstalled) {
+            kfm.removeKeyEventDispatcher(keyEventDispatcher)
+            dispatcherInstalled = false
         }
     }
 
@@ -263,9 +227,8 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
         if (isDisposed) return
         unregisterActiveSession(this)
         if (dispatcherInstalled) {
-            try {
+            if (!isHeadlessEnvironment()) {
                 KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyEventDispatcher)
-            } catch (_: Throwable) {
             }
             dispatcherInstalled = false
         }

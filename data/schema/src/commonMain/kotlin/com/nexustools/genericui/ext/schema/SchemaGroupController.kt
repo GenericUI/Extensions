@@ -12,13 +12,22 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.SchemaCondition
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaGroupSpec
+import com.nexustools.knode.schema.SchemaJsonCodec
+import com.nexustools.knode.schema.SchemaNode
+import com.nexustools.knode.schema.SchemaValueCodec
 
 internal class SchemaGroupController(
     private val groupSpec: SchemaGroupSpec,
     initialLabel: String,
     private val labelTranslator: ((String) -> String)?,
     private val customRenderers: Map<String, SchemaCustomFieldRenderer>,
-    private val evalContextProvider: () -> SchemaEvalContext
+    private val evalContextProvider: () -> SchemaEvalContext,
+    onMounted: ((SchemaForm) -> Unit)? = null
 ) : SchemaFieldController() {
 
     override val spec: SchemaNode = groupSpec
@@ -49,13 +58,11 @@ internal class SchemaGroupController(
         bootstrap.alignItems = AlignItems.CENTER
     }
     override val errorLabel: Label? = null
-    override val descriptionLabel: Text? = if (!groupSpec.description.isNullOrBlank()) {
-        Text(groupSpec.description).apply {
+    override val descriptionLabel: Text? = groupSpec.description?.takeIf { it.isNotBlank() }?.let { desc ->
+        Text(desc).apply {
             addClass("form-text")
             bootstrap.textColorType = BootstrapType.SECONDARY
         }
-    } else {
-        null
     }
 
     override val rootComponent: AbstractComponent
@@ -108,7 +115,7 @@ internal class SchemaGroupController(
             }
             onAnyChangedCallback?.invoke("${groupSpec.key}.$subKey", subVal)
         }
-        groupSpec.onMounted?.invoke(childForm)
+        onMounted?.invoke(childForm)
     }
 
     override var value: Any?

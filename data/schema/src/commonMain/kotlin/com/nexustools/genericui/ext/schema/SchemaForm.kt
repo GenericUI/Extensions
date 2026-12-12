@@ -10,11 +10,31 @@ import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.component.tabs.TabContainer
 import com.nexustools.genericui.component.typography.Heading
 import com.nexustools.genericui.component.typography.Text
+import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.ObjectSchema
+import com.nexustools.knode.schema.OrderedMultiSelectFieldSpec
+import com.nexustools.knode.schema.SchemaAsyncGroupSpec
+import com.nexustools.knode.schema.SchemaConstraintTarget
+import com.nexustools.knode.schema.SchemaDescriptor
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaFieldSpec
+import com.nexustools.knode.schema.SchemaFilterValue
+import com.nexustools.knode.schema.SchemaGroupSpec
+import com.nexustools.knode.schema.SchemaIndexedGroupSpec
+import com.nexustools.knode.schema.SchemaLabelUtil
+import com.nexustools.knode.schema.SchemaNode
+import com.nexustools.knode.schema.SchemaPreset
+import com.nexustools.knode.schema.SchemaReactiveRule
+import com.nexustools.knode.schema.SchemaRegistry
+import com.nexustools.knode.schema.SchemaSeparatorSpec
+import com.nexustools.knode.schema.SchemaValidationResult
+import com.nexustools.knode.schema.SchemaValueCodec
+import com.nexustools.knode.schema.SelectFieldSpec
 
 /**
  * Schema-driven GenericUI form engine supporting stacked, responsive 12-column grid,
@@ -29,7 +49,9 @@ open class SchemaForm(
     val labelTranslator: ((String) -> String)? = null,
     private val customRenderers: Map<String, SchemaCustomFieldRenderer> = emptyMap(),
     private val parentContextProvider: (() -> SchemaEvalContext?)? = null,
-    showHeader: Boolean = false
+    showHeader: Boolean = false,
+    private val bezierPreviewFactories: Map<String, (values: List<Float>, onUpdate: (List<Float>) -> Unit) -> AbstractComponent> = emptyMap(),
+    private val groupMountCallbacks: Map<String, (SchemaForm) -> Unit> = emptyMap()
 ) : VStack(SpacingScale.S3) {
 
     private data class IndexedRule(
@@ -66,6 +88,7 @@ open class SchemaForm(
     private var allEnabled: Boolean = true
 
     init {
+        SchemaExtension.install()
         addClass("gui-schema-form")
         addChild(bannerAlert)
 
@@ -73,8 +96,9 @@ open class SchemaForm(
             if (schema.title.isNotBlank()) {
                 addChild(Heading(schema.title, level = 4))
             }
-            if (!schema.description.isNullOrBlank()) {
-                addChild(Text(schema.description).apply {
+            val schemaDesc = schema.description
+            if (!schemaDesc.isNullOrBlank()) {
+                addChild(Text(schemaDesc).apply {
                     addClass("form-text")
                     bootstrap.textColorType = BootstrapType.SECONDARY
                 })
@@ -488,8 +512,9 @@ open class SchemaForm(
                 for (section in schema.sections) {
                     val secNodes = schema.nodes.filter { it.sectionId == section.id }
                     val secBody = VStack(SpacingScale.S2)
-                    if (!section.description.isNullOrBlank()) {
-                        secBody.addChild(Text(section.description).apply {
+                    val secDesc = section.description
+                    if (!secDesc.isNullOrBlank()) {
+                        secBody.addChild(Text(secDesc).apply {
                             addClass("form-text")
                             bootstrap.textColorType = BootstrapType.SECONDARY
                         })
@@ -523,8 +548,9 @@ open class SchemaForm(
                 if (section.title.isNotBlank()) {
                     addChild(Heading(section.title, level = 5))
                 }
-                if (!section.description.isNullOrBlank()) {
-                    addChild(Text(section.description).apply {
+                val secDesc = section.description
+                if (!secDesc.isNullOrBlank()) {
+                    addChild(Text(secDesc).apply {
                         addClass("form-text")
                         bootstrap.textColorType = BootstrapType.SECONDARY
                     })
@@ -609,7 +635,9 @@ open class SchemaForm(
                 initialLabel = resolvedLabel,
                 labelTranslator = labelTranslator,
                 customRenderers = customRenderers,
-                evalContextProvider = { buildEvalContext() }
+                evalContextProvider = { buildEvalContext() },
+                onMounted = groupMountCallbacks[node.key]
+                    ?: SchemaUiRendererRegistry.getGroupOnMounted(schema.id, node.key)
             )
             is SchemaAsyncGroupSpec -> SchemaAsyncGroupController(
                 asyncSpec = node,
@@ -621,7 +649,9 @@ open class SchemaForm(
                     if (!suppressGlobalReconcile) {
                         reconcileConditionsAndRules(evaluateAllRules = true)
                     }
-                }
+                },
+                onMounted = groupMountCallbacks[node.key]
+                    ?: SchemaUiRendererRegistry.getGroupOnMounted(schema.id, node.key)
             )
             is SchemaIndexedGroupSpec -> SchemaIndexedGroupController(
                 indexedSpec = node,
@@ -638,7 +668,8 @@ open class SchemaForm(
                 labelTranslator = labelTranslator,
                 customRenderers = customRenderers,
                 evalContextProvider = { buildEvalContext() },
-                deferInitialOptionsLoad = true
+                deferInitialOptionsLoad = true,
+                bezierPreviewFactories = bezierPreviewFactories
             )
         }
         ctrl.onAnyChangedCallback = { changedKey, newVal ->

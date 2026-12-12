@@ -15,6 +15,7 @@ import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssSelectorNode
+import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
 import com.nexustools.genericui.style.transition.ContainerAnimationFrameState
@@ -29,9 +30,18 @@ import com.nexustools.genericui.style.transition.CssTransitionSpec
  */
 class AlienWidgetNode(
     val componentClassPrefix: String = "",
-    var tagName: String = "div",
-    var session: AlienRenderSession? = null
+    tagName: String = "div",
+    var session: AlienRenderSession? = null,
+    val layoutKind: AlienLayoutKind = AlienLayoutKind.fromComponentClassPrefix(componentClassPrefix, tagName),
+    var layoutDelegate: AlienContainerLayoutDelegate? = AlienContainerLayoutDelegate.defaultFor(layoutKind)
 ) : CssSelectorNode {
+    var tagName: String = tagName
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var ownerImpl: AlienImpl? = null
     var parent: AlienWidgetNode? = null
 
@@ -49,6 +59,12 @@ class AlienWidgetNode(
 
     // Style & State
     var styleSnapshot: BootstrapStyleSnapshot = BootstrapStyleSnapshot(componentPrefix = componentClassPrefix)
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var inlineComponentStyle: ComponentStyle? = null
     var computedStyle: ComputedStyle? = null
     var authorComputedStyle: ComputedStyle? = null
@@ -56,10 +72,40 @@ class AlienWidgetNode(
     var customCursor: CssCursorValue? = null
     var visible: Boolean = true
     var enabled: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var hoveredState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var focusedState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var activePressedState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var checkedState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                session?.bumpStyleTreeVersion()
+            }
+        }
     var focusRingEnabled: Boolean = false
     var opacity: Float = 1.0f
     var tooltipText: String? = null
@@ -68,12 +114,18 @@ class AlienWidgetNode(
     var padding: EdgeInsets = EdgeInsets.ZERO
     var margin: EdgeInsets = EdgeInsets.ZERO
     var backgroundGradient: Gradient? = null
+    var extraBackgroundGradients: List<Gradient> = emptyList()
+    var maskImageBuffer: ImageBuffer? = null
+    var suppressVisualPaintForZeroClip: Boolean = false
 
     // Layout & Bounds
     var bounds: Rect = Rect(0, 0, 0, 0)
     var measuredSize: Size = Size(0, 0)
     var intrinsicWidth: Float = 0f
     var intrinsicHeight: Float = 0f
+    var inlineFlowText: String? = null
+    var inlineFlowPreserveWhitespace: Boolean = false
+    var inlineLineFragments: List<AlienInlineTextFragment>? = null
     val layoutWidth: Float
         get() = bounds.width.toFloat()
     val layoutHeight: Float
@@ -100,6 +152,52 @@ class AlienWidgetNode(
     private var cachedStylePassValue: AlienResolvedVisualStyle? = null
     private var cachedSelectorClassesPassId: Long = -1L
     private var cachedSelectorClassesValue: Set<String>? = null
+    private var cachedSheetVersion: Long = -1L
+    private var cachedSheetDark: Boolean = false
+    private var cachedSheetViewportW: Int = -1
+    private var cachedSheetViewportH: Int = -1
+    private var cachedSheetCount: Int = -1
+    private var cachedAttrHash: Int = 0
+    private var cachedSheetStyles: MutableMap<CssStyleSheet, ComputedStyle>? = null
+
+    internal fun resolveCachedStyleSheet(
+        sheet: CssStyleSheet,
+        darkTheme: Boolean,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int
+    ): ComputedStyle {
+        val sess = session
+        if (sess == null) {
+            return AlienPrecompiledBootstrapStyleSheet.resolveStyleSheetForNode(
+                sheet, this, darkTheme, viewportWidthPx, viewportHeightPx
+            )
+        }
+        val ver = sess.styleTreeVersion
+        val sheetCount = sess.styleSheets.size
+        val attrHash = if (attributes.isEmpty()) 0 else attributes.hashCode()
+        if (cachedSheetVersion != ver ||
+            cachedSheetDark != darkTheme ||
+            cachedSheetViewportW != viewportWidthPx ||
+            cachedSheetViewportH != viewportHeightPx ||
+            cachedSheetCount != sheetCount ||
+            cachedAttrHash != attrHash
+        ) {
+            cachedSheetStyles?.clear()
+            cachedSheetVersion = ver
+            cachedSheetDark = darkTheme
+            cachedSheetViewportW = viewportWidthPx
+            cachedSheetViewportH = viewportHeightPx
+            cachedSheetCount = sheetCount
+            cachedAttrHash = attrHash
+        }
+        val cache = cachedSheetStyles ?: mutableMapOf<CssStyleSheet, ComputedStyle>().also { cachedSheetStyles = it }
+        cache[sheet]?.let { return it }
+        val computed = AlienPrecompiledBootstrapStyleSheet.resolveStyleSheetForNode(
+            sheet, this, darkTheme, viewportWidthPx, viewportHeightPx
+        )
+        cache[sheet] = computed
+        return computed
+    }
 
     override val selectorTagName: String
         get() = tagName.ifEmpty { "div" }
@@ -268,6 +366,7 @@ class AlienWidgetNode(
         } else {
             _children.add(index, child)
         }
+        session?.bumpStyleTreeVersion()
         markLayoutDirty()
         invalidateBounds()
     }
@@ -277,6 +376,7 @@ class AlienWidgetNode(
         val removed = _children.remove(child)
         if (removed) {
             child.parent = null
+            session?.bumpStyleTreeVersion()
             markLayoutDirty()
             session?.repaintManager?.markDirty(oldBounds)
             invalidateBounds()
@@ -285,16 +385,27 @@ class AlienWidgetNode(
     }
 
     fun clearChildren() {
+        val hadChildren = _children.isNotEmpty()
         for (c in _children) {
             c.parent = null
         }
         _children.clear()
+        if (hadChildren) {
+            session?.bumpStyleTreeVersion()
+        }
         markLayoutDirty()
         invalidateBounds()
     }
 
     fun propagateSession(newSession: AlienRenderSession?) {
+        val changed = this.session !== newSession
         this.session = newSession
+        if (changed && newSession != null) {
+            newSession.bumpStyleTreeVersion()
+            if (layoutDirty) {
+                newSession.isLayoutDirty = true
+            }
+        }
         for (child in _children) {
             child.propagateSession(newSession)
         }

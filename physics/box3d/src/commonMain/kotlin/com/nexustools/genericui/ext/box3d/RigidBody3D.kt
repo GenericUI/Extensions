@@ -1,9 +1,7 @@
 package com.nexustools.genericui.ext.box3d
 
-import com.nexustools.genericui.ext.threejs.core.Object3D
-
 /**
- * 3D Rigid Body holding transform, velocity, forces, colliders, and direct Three.js [Object3D] synchronization.
+ * 3D Rigid Body holding transform, velocity, forces, colliders, and transform update listener hooks.
  */
 class RigidBody3D(
     val id: Int,
@@ -41,9 +39,9 @@ class RigidBody3D(
     val colliders: List<Collider3D> get() = _colliders
 
     /**
-     * Optional bound Three.js [Object3D] that automatically syncs when [World3D.step] runs.
+     * Optional transform listener invoked after physics steps or kinematic moves update [transform].
      */
-    var boundObject3D: Object3D? = null
+    var onTransformUpdated: ((RigidBody3D) -> Unit)? = null
 
     var position: Vec3
         get() = transform.position
@@ -154,29 +152,17 @@ class RigidBody3D(
     }
 
     /**
-     * Copies this rigid body's world position and orientation directly onto a Three.js [Object3D].
+     * Notifies [onTransformUpdated] that this body's world transform has been updated.
      */
-    fun syncToThreeObject3D(object3D: Object3D) {
-        object3D.position.set(transform.position.x, transform.position.y, transform.position.z)
-        object3D.quaternion.set(
-            transform.rotation.x,
-            transform.rotation.y,
-            transform.rotation.z,
-            transform.rotation.w
-        )
-        object3D.matrixWorldNeedsUpdate = true
+    fun notifyTransformUpdated() {
+        onTransformUpdated?.invoke(this)
     }
 
     /**
-     * Copies a Three.js [Object3D]'s position and quaternion into this rigid body's transform.
+     * Copies an external world [position] and [rotation] directly into this rigid body's [transform].
      */
-    fun syncFromThreeObject3D(object3D: Object3D) {
-        transform.position.set(object3D.position.x, object3D.position.y, object3D.position.z)
-        transform.rotation.set(
-            object3D.quaternion.x,
-            object3D.quaternion.y,
-            object3D.quaternion.z,
-            object3D.quaternion.w
-        )
+    fun syncTransform(position: Vec3, rotation: Quat3D) {
+        transform.position.copy(position)
+        transform.rotation.copy(rotation)
     }
 }

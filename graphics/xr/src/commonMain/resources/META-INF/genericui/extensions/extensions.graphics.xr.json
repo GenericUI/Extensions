@@ -1,0 +1,15 @@
+{
+  "id": "extensions.graphics.xr",
+  "modulePath": ":extensions:graphics:xr",
+  "dslAlias": "xr",
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:graphics:xr:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableXr",
+    "specProperty": "enableXr",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:graphics:xr:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.xr.webview.XrWebViewExtension"
+  }
+}

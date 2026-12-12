@@ -3,7 +3,9 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
 import com.nexustools.genericui.ext.alien.AlienDirtyTile
+import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.WebViewContextMenuTarget
+import com.nexustools.genericui.ext.webview.WebViewHttpCacheConfig
 import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.devtools.WebViewDevToolsAgent
@@ -12,10 +14,18 @@ import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
 import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.genericui.ext.webview.desktop.engine.WebFormControlPainter
+import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceLoader
+import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.njs.compiler.RuntimeCompiler
 import com.nexustools.njs.compiler.cache.NjsCompilationCache
 import com.nexustools.njs.compiler.cache.NjsSha256Hasher
+import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.GenericObject
@@ -23,7 +33,9 @@ import com.nexustools.njs.runtime.Global
 import com.nexustools.njs.runtime.JSBoolean
 import com.nexustools.njs.runtime.JSError
 import com.nexustools.njs.runtime.JSNumber
+import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.JSString
+import com.nexustools.njs.runtime.NjsExecutionBudgetExceededException
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Scope
@@ -34,7 +46,7 @@ import kotlin.time.TimeSource
 
 /**
  * Coordinates one isolated desktop WebView instance inside the worker OS process, binding
- * [WebAlienDocumentEngine] (Alien + SVG + Canvas2D + Canvas3D + Video/Audio/WebAudio) to the NJS
+ * [WebAlienDocumentEngine] (Alien + Canvas2D + [WebViewFeaturePluginRegistry] hooks) to the NJS
  * runtime, event scheduler, DOM/CSSOM/BOM/Network/IPC bridges, input routing, and navigation state.
  */
 class WebViewWorkerRuntime(
@@ -51,11 +63,29 @@ class WebViewWorkerRuntime(
     private val onHostBridgeCall: (name: String, payloadJson: String) -> String,
     njsCompilationCache: NjsCompilationCache? = null,
     private val onDevToolsEvent: (method: String, paramsJson: String) -> Unit = { _, _ -> },
-    private val onInspectNodeRequested: (nodeId: Int, x: Float, y: Float) -> Unit = { _, _, _ -> }
+    private val onInspectNodeRequested: (nodeId: Int, x: Float, y: Float) -> Unit = { _, _, _ -> },
+    private val onHostPluginRequest: (pluginId: String, command: String, payload: BinaryValue?) -> BinaryValue? = { _, _, _ -> null },
+    initialPrefersDark: Boolean = false,
+    internal val pageScriptBudgetMs: Long = DEFAULT_PAGE_SCRIPT_BUDGET_MS,
+    httpCacheConfig: WebViewHttpCacheConfig = WebViewHttpCacheConfig(),
+    httpCacheDirectoryPath: String = ""
 ) {
     companion object {
-        private const val DEFAULT_PAGE_SCRIPT_BUDGET_MS: Long = 8_000L
-        private const val PROGRESSIVE_FRAME_INTERVAL_MS: Long = 150L
+        internal const val DEFAULT_PAGE_SCRIPT_BUDGET_MS: Long = 120_000L
+        private const val MAX_TOTAL_PAGE_LOAD_SCRIPT_WINDOW_MS: Long = 180_000L
+        private const val PROGRESSIVE_FRAME_INTERVAL_MS: Long = 750L
+        private const val PERIODIC_TICK_BUDGET_MS: Long = 1_500L
+        private const val PERIODIC_TICK_HARD_BUDGET_MS: Long = 180_000L
+        private const val DYNAMIC_SCRIPT_EXEC_BUDGET_MS: Long = 90_000L
+        private const val DYNAMIC_SCRIPT_POST_LOAD_BUDGET_MS: Long = 90_000L
+        private const val PRE_TIMERS_RESERVE_MS: Long = 14_000L
+        private const val PRE_TIMERS_PER_ROUND_HARD_BUDGET_MS: Long = 25_000L
+        private const val ONLOAD_GRACE_BUDGET_MS: Long = 18_000L
+        private const val POST_TIMERS_GRACE_BUDGET_MS: Long = 25_000L
+        private const val EVAL_POST_PUMP_BUDGET_MS: Long = 500L
+        private const val LOAD_PHASE_WARN_THRESHOLD_MS: Long = 2_000L
+        private const val LOAD_TOTAL_WARN_THRESHOLD_MS: Long = 5_000L
+        private const val SCRIPT_PERF_WARN_THRESHOLD_MS: Long = 2_000L
         private const val MAX_PREPROCESSED_CACHE_ENTRIES: Int = 128
     }
 
@@ -63,9 +93,12 @@ class WebViewWorkerRuntime(
         initialWidth = initialWidth,
         initialHeight = initialHeight,
         capabilities = capabilities,
-        allowFileAccess = allowFileAccess
+        allowFileAccess = allowFileAccess,
+        httpCacheConfig = httpCacheConfig,
+        httpCacheDirectoryPath = httpCacheDirectoryPath
     ).apply {
         scriptingEnabled = enableJavaScript
+        prefersDarkColorScheme = initialPrefersDark
     }
     val activeNjsCompilationCache: NjsCompilationCache = njsCompilationCache
         ?: RuntimeCompiler.compilationCache
@@ -76,6 +109,7 @@ class WebViewWorkerRuntime(
     }
     private val preprocessedScriptCache = LinkedHashMap<String, String>(32)
     private val global: Global = Global(runtimeCompiler).apply { initStandards() }
+    private var pageScriptScope: Scope = Scope(global)
     private val scheduler: NjsEventScheduler = NjsEventScheduler()
     private val events: NjsDomEventSystem = NjsDomEventSystem(global, scheduler)
     private val windowObj: GenericObject = global
@@ -83,10 +117,26 @@ class WebViewWorkerRuntime(
     private val customElements: NjsCustomElementsRegistry
     private val cssomAndGeometry: NjsCssomAndGeometryBridge
     private val canvas2d: NjsCanvas2DBridge
-    private val webgl: NjsWebGlBridge
-    private val mediaAndAudio: NjsMediaAndAudioBridge
+    private val imageAndElement: NjsImageAndElementBridge
     private val bom: NjsBomApisBridge
-    private val networkAndBridge: NjsNetworkAndHostBridge
+    internal val networkAndBridge: NjsNetworkAndHostBridge
+    private val indexedDb: NjsIndexedDbBridge
+    private val formControls: NjsFormControlsBridge
+    private val editingBridge: NjsEditingAndSelectionBridge
+    private val clipboardBridge: NjsClipboardAndDnDBridge
+    private val offscreenBridge: NjsOffscreenAndBitmapBridge
+    private val webAnimations: NjsWebAnimationsBridge
+    private val writableStreamBridge: NjsWritableStreamBridge
+    private val webCryptoBridge: NjsWebCryptoBridge
+    private val cspSecurityEngine: NjsCspAndSriSecurityEngine
+    private val originStoragePersistence: NjsOriginStoragePersistence
+    private val fontLoaderBridge: NjsFontLoaderBridge
+    private val resourceHintsAndPerfBridge: NjsResourceHintsAndPerfBridge
+    private val esModuleLoader: NjsEsModuleLoader
+    private val sseAndBeaconBridge: NjsEventSourceAndBeaconBridge
+    private val fullscreenAndPointerLockBridge: NjsFullscreenAndPointerLockBridge
+    private val webWorkersBridge: NjsWebWorkersBridge
+    val pluginContext: WebViewWorkerPluginContext
     internal val devToolsAgent: WebViewDevToolsAgent
 
     var onFaviconChanged: ((String?) -> Unit)? = null
@@ -94,11 +144,15 @@ class WebViewWorkerRuntime(
     var currentFaviconUrl: String? = null
         private set
     private var faviconCheckNeeded: Boolean = false
+    private var slowTaskDiagCount: Int = 0
+    private var preventedRejectionDiagCount: Int = 0
     private var lastLoadedUrl: String? = null
     private var lastLoadedHtml: String? = null
     private var lastLoadedBaseUrl: String? = null
     private var lastWasHtml: Boolean = false
     private val stopRequested = AtomicBoolean(false)
+    private val effectivePostLoadDynamicScriptBudgetMs: Long
+        get() = minOf(DYNAMIC_SCRIPT_POST_LOAD_BUDGET_MS, pageScriptBudgetMs.coerceAtLeast(1L))
     private var lastTickMark = TimeSource.Monotonic.markNow()
 
     private val pointerButtonsDown = HashSet<Int>()
@@ -106,34 +160,96 @@ class WebViewWorkerRuntime(
     private var activeElementForPointer: WebDomElement? = null
     private var lastDownElement: WebDomElement? = null
     private var isWindowFocused: Boolean = true
+    private var initialPageLoadActive: Boolean = false
+    val isInitialPageLoadActive: Boolean
+        get() = initialPageLoadActive
     private val registeredHostFunctions = LinkedHashSet<String>()
+    private val userScripts = ArrayList<String>()
 
     init {
         engine.resourceLoader.isAbortedProvider = { stopRequested.load() }
         engine.onDiagnosticMessage = { level, msg ->
             emitConsoleMessage(level, msg, engine.document.url, 0)
         }
+        engine.onExecutionBudgetCheck = {
+            if (global.executionDeadlineCheck != null) {
+                global.checkExecutionBudget()
+            }
+        }
         scheduler.onError = { t ->
-            emitJsError(formatJsThrowable(t))
+            reportAsyncJsError("scheduler", t)
+        }
+        scheduler.onSlowTask = { kind, durationMs, detail, aborted ->
+            if (slowTaskDiagCount < 35) {
+                slowTaskDiagCount++
+                onConsoleMessage(
+                    "warn",
+                    "[TimerDiag] slow-$kind duration=${durationMs}ms aborted=$aborted initialLoad=$initialPageLoadActive detail=${detail.take(160)}",
+                    lastLoadedUrl ?: engine.document.url,
+                    0
+                )
+            }
         }
 
         NjsEs6Polyfills.install(global, scheduler)
         events.windowObject = windowObj
         events.attachEventTargetMethods(windowObj, windowObj)
         events.installConstructors()
+        global.onUnhandledPromiseRejection = { reason, promise ->
+            if (!stopRequested.load()) {
+                val notPrevented = events.dispatchSimpleEvent(
+                    targetKey = windowObj,
+                    type = "unhandledrejection",
+                    bubbles = false,
+                    cancelable = true
+                ) { evt ->
+                    evt.set("promise", promise)
+                    evt.set("reason", reason)
+                }
+                if (notPrevented) {
+                    reportAsyncJsError("unhandledrejection", JSError.Thrown(reason))
+                } else if (preventedRejectionDiagCount < 16) {
+                    preventedRejectionDiagCount++
+                    val reasonMsg = formatJsThrowable(JSError.Thrown(reason))
+                    val stackStr = (reason as? GenericObject)?.get("stack", Scopable.OR_NULL)
+                        ?.takeIf { it !== Undefined && it !== Null }
+                        ?.toString()
+                        ?.replace('\n', ' ')
+                        ?.take(300)
+                        .orEmpty()
+                    onConsoleMessage(
+                        "warn",
+                        "[RejectionDiag] prevented unhandledrejection reason=${reasonMsg.take(240)} stack=$stackStr",
+                        lastLoadedUrl ?: engine.document.url,
+                        0
+                    )
+                }
+            }
+        }
+        val eventTargetProto = (global.get("EventTarget", Scopable.OR_NULL) as? BaseFunction)?.prototype()
+        val windowCtor = object : AbstractFunction(global) {
+            init {
+                if (eventTargetProto != null) {
+                    (prototype() as? GenericObject)?.setPrototypeOf(eventTargetProto)
+                }
+            }
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = Undefined
+            override fun name(): String = "Window"
+        }
+        windowObj.setPrototypeOf(windowCtor.prototype())
+        windowObj.setHidden("Window", windowCtor)
+        global.setHidden("Window", windowCtor)
 
         for (alias in listOf("window", "self", "globalThis", "top", "parent")) {
             windowObj.setHidden(alias, windowObj)
         }
-        for (h in listOf("onload", "onresize", "onhashchange", "onpopstate", "onmessage")) {
-            windowObj.setHidden(h, Null)
-        }
 
         registry = NjsDomNodeRegistry(global, engine, events).also {
+            it.windowObject = windowObj
             it.installConstructors()
         }
         customElements = NjsCustomElementsRegistry(global, engine, registry, windowObj) { t ->
-            onJavaScriptError(formatJsThrowable(t))
+            reportAsyncJsError("customElements", t)
         }.also {
             registry.customElementsRegistry = it
             it.install()
@@ -144,18 +260,7 @@ class WebViewWorkerRuntime(
         canvas2d = NjsCanvas2DBridge(global, engine, registry).also {
             it.installConstructors()
         }
-        webgl = NjsWebGlBridge(global, engine, registry).also {
-            it.installConstructors()
-        }
-        registry.canvasContextFactory = { canvasEl, ctxId, attrs ->
-            when (ctxId.lowercase()) {
-                "2d" -> if (capabilities.canvas2d) canvas2d.getOrCreateContext2D(canvasEl) else Null
-                "webgl", "experimental-webgl" -> if (capabilities.webgl) webgl.getOrCreateWebGlContext(canvasEl, 1, attrs) else Null
-                "webgl2" -> if (capabilities.webgl) webgl.getOrCreateWebGlContext(canvasEl, 2, attrs) else Null
-                else -> Null
-            }
-        }
-        mediaAndAudio = NjsMediaAndAudioBridge(global, engine, registry, events, scheduler).also {
+        imageAndElement = NjsImageAndElementBridge(global, engine, registry, events, scheduler).also {
             it.install()
         }
         bom = NjsBomApisBridge(
@@ -185,7 +290,210 @@ class WebViewWorkerRuntime(
             onHostBridgeCall = onHostBridgeCall
         ).also {
             it.install()
+            it.isInitialPageLoadActiveProvider = { initialPageLoadActive }
+            it.wrapAsyncImageApply = { applyBlock -> imageAndElement.runInAsyncImageLoadTask(applyBlock) }
+            engine.onAsyncRemoteImageRequested = { el, rawSrc, resolvedUrl, baseUrl ->
+                it.scheduleAsyncImageFetch(el, rawSrc, resolvedUrl, baseUrl)
+            }
         }
+        indexedDb = NjsIndexedDbBridge(
+            jsGlobal = global,
+            engine = engine,
+            scheduler = scheduler,
+            events = events,
+            windowObj = windowObj
+        ).also {
+            it.install()
+        }
+        formControls = NjsFormControlsBridge(
+            jsGlobal = global,
+            engine = engine,
+            registry = registry,
+            events = events,
+            scheduler = scheduler,
+            onHostPluginRequest = onHostPluginRequest
+        ).also {
+            it.install()
+        }
+        editingBridge = NjsEditingAndSelectionBridge(
+            jsGlobal = global,
+            engine = engine,
+            registry = registry,
+            events = events,
+            scheduler = scheduler,
+            windowObj = windowObj
+        ).also {
+            it.install()
+        }
+        clipboardBridge = NjsClipboardAndDnDBridge(
+            jsGlobal = global,
+            engine = engine,
+            registry = registry,
+            events = events,
+            scheduler = scheduler,
+            windowObj = windowObj,
+            editingBridge = editingBridge,
+            onHostPluginRequest = onHostPluginRequest
+        ).also {
+            it.install()
+        }
+        offscreenBridge = NjsOffscreenAndBitmapBridge(
+            jsGlobal = global,
+            engine = engine,
+            registry = registry,
+            createContext2DForBuffer = { ownerObj, bufferProvider, onDirty ->
+                canvas2d.createContext2DForBuffer(ownerObj, bufferProvider, onDirty)
+            }
+        ).also {
+            it.install()
+        }
+        webAnimations = NjsWebAnimationsBridge(
+            jsGlobal = global,
+            engine = engine,
+            scheduler = scheduler,
+            events = events
+        ).also {
+            it.install()
+        }
+        WebViewCoreFeaturePlugins.ensureRegistered()
+        originStoragePersistence = NjsOriginStoragePersistence(
+            storageEnabled = capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)
+        )
+        bom.originStoragePersistence = originStoragePersistence
+        indexedDb.originStoragePersistence = originStoragePersistence
+        writableStreamBridge = NjsWritableStreamBridge(
+            jsGlobal = global,
+            windowObj = windowObj,
+            readableStreamCtorProvider = { global.get("ReadableStream", Scopable.OR_NULL) as? BaseFunction }
+        ).also {
+            it.install()
+        }
+        cspSecurityEngine = NjsCspAndSriSecurityEngine().also { sec ->
+            sec.installSecurityPolicyViolationEvent(global, events, windowObj) { engine.document }
+        }
+        networkAndBridge.securityEngine = cspSecurityEngine
+        webCryptoBridge = NjsWebCryptoBridge(global, scheduler, windowObj).also {
+            it.install()
+        }
+        resourceHintsAndPerfBridge = NjsResourceHintsAndPerfBridge(global, engine, scheduler, windowObj).also { perf ->
+            perf.install()
+            networkAndBridge.nowMsProvider = { perf.nowMs() }
+            networkAndBridge.resourceTimingRecorder = { url, initiatorType, startMs, endMs, transferSize, _ ->
+                perf.recordResourceTiming(
+                    name = url,
+                    initiatorType = initiatorType,
+                    startMs = startMs,
+                    endMs = endMs,
+                    transferSize = transferSize
+                )
+            }
+            registry.linkBindHook = { el, jsObj ->
+                perf.attachRelListSupports(jsObj, el)
+            }
+        }
+        fontLoaderBridge = NjsFontLoaderBridge(global, engine, scheduler, windowObj).also { fonts ->
+            fonts.install()
+            registry.documentFontsBindHook = { _, docJs ->
+                fonts.attachToDocumentObject(docJs)
+            }
+        }
+        esModuleLoader = NjsEsModuleLoader(
+            jsGlobal = global,
+            engine = engine,
+            scheduler = scheduler,
+            events = events,
+            windowObj = windowObj,
+            preprocessScript = { raw -> preprocessScript(raw) }
+        ).also {
+            it.install()
+        }
+        val installedNav = windowObj.get("navigator", Scopable.OR_NULL) as? GenericObject
+        sseAndBeaconBridge = NjsEventSourceAndBeaconBridge(
+            jsGlobal = global,
+            engine = engine,
+            scheduler = scheduler,
+            events = events,
+            bomBridge = bom,
+            windowObj = windowObj
+        ).also {
+            it.install(installedNav)
+        }
+        fullscreenAndPointerLockBridge = NjsFullscreenAndPointerLockBridge(
+            jsGlobal = global,
+            engine = engine,
+            registry = registry,
+            events = events,
+            windowObj = windowObj,
+            onFullscreenChange = { fullscreen ->
+                onHostPluginRequest(
+                    "genericui.core.window",
+                    "setFullscreen",
+                    BinaryValue.ofObject(mapOf("fullscreen" to BinaryValue.ofBoolean(fullscreen)))
+                )
+            },
+            onPointerLockChange = { locked ->
+                onHostPluginRequest(
+                    "genericui.core.window",
+                    "setPointerLock",
+                    BinaryValue.ofObject(mapOf("locked" to BinaryValue.ofBoolean(locked)))
+                )
+            }
+        ).also { fs ->
+            val elemProto = (global.get("Element", Scopable.OR_NULL) as? BaseFunction)?.prototype() as? GenericObject
+            fs.install(null, installedNav, elemProto)
+        }
+        webWorkersBridge = NjsWebWorkersBridge(
+            jsGlobal = global,
+            engine = engine,
+            scheduler = scheduler,
+            events = events,
+            windowObj = windowObj,
+            scriptLoader = { rawUrl, baseUrl ->
+                try {
+                    val res = engine.resourceLoader.loadSubresourceSync(rawUrl, baseUrl)
+                    res.ok to res.decodeUtf8Text()
+                } catch (t: Throwable) {
+                    false to (t.message ?: "Failed loading worker script")
+                }
+            },
+            onConsoleLog = { lvl, msg -> emitConsoleMessage(lvl, msg, engine.document.url, 0) },
+            njsCompilationCache = activeNjsCompilationCache
+        ).also {
+            it.install()
+        }
+
+        canvas2d.externalImageBitmapResolver = { obj -> offscreenBridge.unwrapOffscreenOrBitmapBuffer(obj) }
+        registry.canvasTransferOffscreenHandler = { canvasEl -> offscreenBridge.transferControlToOffscreen(canvasEl) }
+        registry.documentTimelineProvider = { webAnimations.getDocumentTimeline() }
+        registry.documentGetAnimationsHandler = { webAnimations.getDocumentAnimations() }
+        registry.elementAnimateHandler = { el, kf, opts -> webAnimations.animateElement(el, kf, opts) }
+        registry.elementGetAnimationsHandler = { el -> webAnimations.getElementAnimations(el) }
+
+        pluginContext = WebViewWorkerPluginContext(
+            jsGlobal = global,
+            runtime = this,
+            registry = registry,
+            scheduler = scheduler,
+            capabilities = capabilities,
+            events = events,
+            windowObj = windowObj,
+            engine = engine,
+            consoleLogger = { level, msg -> emitConsoleMessage(level, msg, engine.document.url, 0) },
+            hostRequestSender = onHostPluginRequest
+        )
+        registry.canvasContextFactory = { canvasEl, ctxId, attrs ->
+            when (ctxId.lowercase()) {
+                "2d" -> if (capabilities.isEnabled(WebViewCapabilities.FEATURE_CANVAS2D, true)) canvas2d.getOrCreateContext2D(canvasEl) else Null
+                "bitmaprenderer" -> offscreenBridge.getOrCreateBitmapRendererContext(canvasEl)
+                else -> WebViewFeaturePluginRegistry.all().firstNotNullOfOrNull { plugin ->
+                    plugin.createCanvasContext(canvasEl, ctxId, attrs, pluginContext)
+                } ?: Null
+            }
+        }
+        for (plugin in WebViewFeaturePluginRegistry.all()) {
+            plugin.installWorkerApis(pluginContext)
+        }
+        syncWindowWebAssemblyBinding()
 
         devToolsAgent = WebViewDevToolsAgent(
             engine = engine,
@@ -194,7 +502,10 @@ class WebViewWorkerRuntime(
             preprocessAndCompileEval = { expr ->
                 val code = preprocessScript(expr)
                 val s = Scope(global)
-                global.compiler?.compile(code, engine.document.url, false)?.exec(global, s) ?: Undefined
+                val compiled = NjsCompileSync.withLock {
+                    global.compiler?.compile(code, engine.document.url, false)
+                }
+                compiled?.exec(global, s) ?: Undefined
             },
             pumpAfterEval = { pumpCycle(consumeElapsedMs(), pumpIterations = 2) },
             renderAfterMutation = {
@@ -237,6 +548,39 @@ class WebViewWorkerRuntime(
         devToolsAgent.onJavaScriptError(errorText)
     }
 
+    private fun isBudgetExceededThrowable(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 16) {
+            if (cur is NjsExecutionBudgetExceededException) return true
+            cur = when (cur) {
+                is JSError.JavaException -> cur.cause
+                else -> cur.cause
+            }
+            depth++
+        }
+        return false
+    }
+
+    private fun reportAsyncJsError(phase: String, t: Throwable) {
+        if (isBudgetExceededThrowable(t)) {
+            onConsoleMessage("warn", "Script execution budget exceeded during $phase", engine.document.url, 0)
+            return
+        }
+        val formatted = formatJsThrowable(t)
+        emitJsError(formatted)
+    }
+
+    private inline fun <R> withExecutionDeadline(noinline deadlineCheck: (() -> Boolean)?, block: () -> R): R {
+        val prev = global.executionDeadlineCheck
+        global.executionDeadlineCheck = deadlineCheck
+        return try {
+            block()
+        } finally {
+            global.executionDeadlineCheck = prev
+        }
+    }
+
     fun setDevToolsAttached(attached: Boolean) {
         devToolsAgent.setAttached(attached)
     }
@@ -246,6 +590,17 @@ class WebViewWorkerRuntime(
 
     fun hitTestContextMenu(x: Float, y: Float): WebViewContextMenuTarget =
         devToolsAgent.hitTestContextMenu(x, y)
+
+    fun dispatchWorkerPluginEvent(pluginId: String, eventName: String, payload: BinaryValue? = null) {
+        pluginContext.dispatchHostPluginEvent(pluginId, eventName, payload)
+    }
+
+    private fun syncWindowWebAssemblyBinding() {
+        val wasm = global.get("WebAssembly", Scopable.OR_NULL)
+        if (wasm != null && wasm !== Undefined && wasm !== Null) {
+            windowObj.setHidden("WebAssembly", wasm)
+        }
+    }
 
     val currentUrl: String get() = engine.document.url
     val currentTitle: String get() = engine.document.title
@@ -263,12 +618,26 @@ class WebViewWorkerRuntime(
         registeredHostFunctions.remove(name)
     }
 
-    fun loadUrl(rawUrl: String): List<AlienDirtyTile> {
+    fun addUserScript(script: String) {
+        if (script.isNotBlank()) {
+            userScripts.add(script)
+        }
+    }
+
+    fun clearUserScripts() {
+        userScripts.clear()
+    }
+
+    suspend fun clearHttpCache() {
+        engine.resourceLoader.clearHttpCache()
+    }
+
+    fun loadUrl(rawUrl: String, recordHistory: Boolean = true): List<AlienDirtyTile> {
         val target = try {
             engine.resourceLoader.resolveUrl(rawUrl, engine.document.url)
         } catch (t: Throwable) {
             onJavaScriptError("Invalid URL '$rawUrl': ${t.message ?: t::class.simpleName}")
-            return buildAndLoadFallbackErrorPage(rawUrl.ifBlank { "about:blank" }, "Page Load Error", t.message ?: "Malformed URL")
+            return buildAndLoadFallbackErrorPage(rawUrl.ifBlank { "about:blank" }, "Page Load Error", t.message ?: "Malformed URL", recordHistory = recordHistory)
         }
         lastWasHtml = false
         lastLoadedUrl = target
@@ -286,7 +655,7 @@ class WebViewWorkerRuntime(
                 navStartMark.elapsedNow().inWholeMicroseconds / 1000.0
             )
             emitConsoleMessage("error", "Navigation error for '$target': $detail", target, 0)
-            return buildAndLoadFallbackErrorPage(target, "Page Load Error", detail)
+            return buildAndLoadFallbackErrorPage(target, "Page Load Error", detail, recordHistory = recordHistory)
         }
         val finalUrl = res.url.ifBlank { target }
         lastLoadedUrl = finalUrl
@@ -305,7 +674,7 @@ class WebViewWorkerRuntime(
                 elapsedMs = navElapsedMs
             )
             emitConsoleMessage("error", "HTTP navigation failure for '$finalUrl': $detail", finalUrl, 0)
-            return buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail)
+            return buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail, recordHistory = recordHistory)
         }
         val html = res.decodeUtf8Text()
         devToolsAgent.networkDomain.completeRequest(
@@ -320,15 +689,20 @@ class WebViewWorkerRuntime(
             elapsedMs = navElapsedMs
         )
         return try {
-            loadHtmlDocument(html, finalUrl, recordHistory = true, emitFinished = true)
+            loadHtmlDocument(html, finalUrl, recordHistory = recordHistory, emitFinished = true, responseHeaders = res.headers)
         } catch (t: Throwable) {
             val detail = t.message ?: t::class.simpleName ?: "Document Render Error"
             onJavaScriptError("Failed rendering '$finalUrl': $detail")
-            buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail)
+            buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail, recordHistory = recordHistory)
         }
     }
 
-    private fun buildAndLoadFallbackErrorPage(targetUrl: String, heading: String, detail: String): List<AlienDirtyTile> {
+    private fun buildAndLoadFallbackErrorPage(
+        targetUrl: String,
+        heading: String,
+        detail: String,
+        recordHistory: Boolean = true
+    ): List<AlienDirtyTile> {
         val safeUrl = escapeHtml(targetUrl)
         val safeHeading = escapeHtml(heading)
         val safeDetail = escapeHtml(detail)
@@ -365,7 +739,7 @@ class WebViewWorkerRuntime(
             </body>
             </html>
         """.trimIndent()
-        return loadHtmlDocument(fallbackHtml, targetUrl, recordHistory = true, emitFinished = true)
+        return loadHtmlDocument(fallbackHtml, targetUrl, recordHistory = recordHistory, emitFinished = true)
     }
 
     private fun escapeHtml(text: String): String =
@@ -392,7 +766,7 @@ class WebViewWorkerRuntime(
         return if (lastWasHtml && lastLoadedHtml != null) {
             loadHtmlDocument(lastLoadedHtml!!, lastLoadedBaseUrl ?: engine.document.url, recordHistory = false, emitFinished = true)
         } else if (!lastLoadedUrl.isNullOrEmpty()) {
-            loadUrl(lastLoadedUrl!!)
+            loadUrl(lastLoadedUrl!!, recordHistory = false)
         } else {
             renderDirtyTiles()
         }
@@ -403,29 +777,31 @@ class WebViewWorkerRuntime(
     }
 
     fun goBack(): List<AlienDirtyTile> {
-        val nextUrl = bom.historyGo(-1) ?: return emptyList()
-        if (nextUrl.substringBefore('#') == engine.document.url.substringBefore('#')) {
+        val prevBaseUrl = engine.document.url.substringBefore('#')
+        val (nextUrl, sameDoc) = bom.historyGoWithSameDocument(-1) ?: return emptyList()
+        if (sameDoc || nextUrl.substringBefore('#') == prevBaseUrl) {
             return pumpAndRenderDirtyTiles(0f)
         }
-        return loadUrl(nextUrl)
+        return loadUrl(nextUrl, recordHistory = false)
     }
 
     fun goForward(): List<AlienDirtyTile> {
-        val nextUrl = bom.historyGo(1) ?: return emptyList()
-        if (nextUrl.substringBefore('#') == engine.document.url.substringBefore('#')) {
+        val prevBaseUrl = engine.document.url.substringBefore('#')
+        val (nextUrl, sameDoc) = bom.historyGoWithSameDocument(1) ?: return emptyList()
+        if (sameDoc || nextUrl.substringBefore('#') == prevBaseUrl) {
             return pumpAndRenderDirtyTiles(0f)
         }
-        return loadUrl(nextUrl)
+        return loadUrl(nextUrl, recordHistory = false)
     }
 
-    private fun preprocessScript(rawCode: String): String {
+    private fun preprocessScript(rawCode: String, deadlineCheck: (() -> Boolean)? = null): String {
         val cacheKey = "v${NjsEs6Preprocessor.PREPROCESSOR_VERSION}:${NjsSha256Hasher.sha256Hex(rawCode)}"
         preprocessedScriptCache[cacheKey]?.let {
             preprocessedScriptCache.remove(cacheKey)
             preprocessedScriptCache[cacheKey] = it
             return it
         }
-        val preprocessed = NjsEs6Preprocessor.preprocess(rawCode)
+        val preprocessed = NjsEs6Preprocessor.preprocess(rawCode, deadlineCheck)
         preprocessedScriptCache[cacheKey] = preprocessed
         while (preprocessedScriptCache.size > MAX_PREPROCESSED_CACHE_ENTRIES) {
             val eldest = preprocessedScriptCache.keys.firstOrNull() ?: break
@@ -439,11 +815,21 @@ class WebViewWorkerRuntime(
         val result = try {
             val code = preprocessScript(script)
             val s = Scope(global)
-            global.compiler?.compile(code, engine.document.url, false)?.exec(global, s) ?: Undefined
+            val compiled = NjsCompileSync.withLock {
+                global.compiler?.compile(code, engine.document.url, false)
+            }
+            compiled?.exec(global, s) ?: Undefined
         } catch (t: Throwable) {
             throw IllegalStateException(formatJsThrowable(t), t)
         }
-        pumpCycle(consumeElapsedMs(), pumpIterations = 2)
+        pumpCycle(
+            deltaMs = consumeElapsedMs(),
+            pumpIterations = 1,
+            maxTimersPerIteration = 16,
+            budgetMs = EVAL_POST_PUMP_BUDGET_MS,
+            hardAbortOnBudget = false,
+            hardBudgetMsOverride = PERIODIC_TICK_HARD_BUDGET_MS
+        )
         return serializeJsEvalResult(result)
     }
 
@@ -464,7 +850,16 @@ class WebViewWorkerRuntime(
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
         engine.resizeViewport(w, h)
+        cssomAndGeometry.notifyMediaQueryChange()
         events.dispatchSimpleEvent(windowObj, "resize", bubbles = false, cancelable = false)
+        return pumpAndRenderDirtyTiles(0f)
+    }
+
+    fun setPrefersDarkColorScheme(prefersDark: Boolean): List<AlienDirtyTile> {
+        if (engine.prefersDarkColorScheme != prefersDark) {
+            engine.prefersDarkColorScheme = prefersDark
+            cssomAndGeometry.notifyMediaQueryChange()
+        }
         return pumpAndRenderDirtyTiles(0f)
     }
 
@@ -495,6 +890,7 @@ class WebViewWorkerRuntime(
                     events.dispatchPointerOrMouse(target, "pointermove", px, py, button, bubbles = true, cancelable = true)
                     events.dispatchPointerOrMouse(target, "mousemove", px, py, button, bubbles = true, cancelable = true)
                 }
+                clipboardBridge.onPointerMove(px, py, button, hit)
             }
             "down", "mousedown", "pointerdown" -> {
                 pointerButtonsDown.add(button)
@@ -512,16 +908,28 @@ class WebViewWorkerRuntime(
                     events.dispatchPointerOrMouse(target, "pointerdown", px, py, button, bubbles = true, cancelable = true)
                     events.dispatchPointerOrMouse(target, "mousedown", px, py, button, bubbles = true, cancelable = true)
                 }
+                if (button == 0) {
+                    clipboardBridge.onPointerDown(px, py, button, hit)
+                }
             }
             "up", "mouseup", "pointerup" -> {
                 pointerButtonsDown.remove(button)
+                val wasDragging = (button == 0) && clipboardBridge.onPointerUp(px, py, button, hit)
                 val target = hit ?: activeElementForPointer ?: engine.document.body ?: engine.document.documentElement
                 activeElementForPointer?.isActiveState = false
                 if (target != null) {
                     events.dispatchPointerOrMouse(target, "pointerup", px, py, button, bubbles = true, cancelable = true)
                     events.dispatchPointerOrMouse(target, "mouseup", px, py, button, bubbles = true, cancelable = true)
-                    if (button == 0 && (hit === lastDownElement || hit == null && activeElementForPointer == null)) {
+                    if (!wasDragging && button == 0 && (hit === lastDownElement || hit == null && activeElementForPointer == null)) {
                         events.dispatchPointerOrMouse(target, "click", px, py, button, bubbles = true, cancelable = true)
+                        if (hit != null) {
+                            val localX = (px - hit.cachedLayoutX).toFloat()
+                            val localY = (py - hit.cachedLayoutY).toFloat()
+                            WebFormControlPainter.handleControlClick(hit, localX, localY, engine) { changedEl ->
+                                events.dispatchSimpleEvent(changedEl, "input", bubbles = true, cancelable = false)
+                                events.dispatchSimpleEvent(changedEl, "change", bubbles = true, cancelable = false)
+                            }
+                        }
                         if (hit?.getAttribute("data-gui-retry") == "1" && !enableJavaScript) {
                             activeElementForPointer = null
                             lastDownElement = null
@@ -587,10 +995,20 @@ class WebViewWorkerRuntime(
     ): List<AlienDirtyTile> {
         val target = engine.document.activeElement ?: engine.document.body ?: engine.document.documentElement
             ?: return emptyList()
-        val kLower = kind.lowercase()
+        val kLower = when (kind.lowercase()) {
+            "down" -> "keydown"
+            "up" -> "keyup"
+            else -> kind.lowercase()
+        }
         val allowed = events.dispatchKeyboard(target, kLower, key, code, keyCode, shift, ctrl, alt, meta)
-        if (allowed && kLower == "keydown" && !ctrl && !alt && !meta) {
-            applyDefaultKeyEditToElement(target, key, text)
+        if (allowed && kLower == "keydown") {
+            val handledClipboard = clipboardBridge.handleKeyShortcut(target, key, ctrl, shift, alt, meta)
+            if (!handledClipboard) {
+                val handledEditing = editingBridge.handleKeyInput(target, key, text, ctrl, shift, alt, meta)
+                if (!handledEditing && !ctrl && !alt && !meta) {
+                    applyDefaultKeyEditToElement(target, key, text)
+                }
+            }
         }
         return pumpAndRenderDirtyTiles(0f)
     }
@@ -609,11 +1027,12 @@ class WebViewWorkerRuntime(
         scheduler.hasPendingAnimationFrames() ||
             scheduler.hasImminentTimers(2000.0) ||
             cssomAndGeometry.hasActiveAnimations() ||
+            webAnimations.hasActiveAnimations() ||
             engine.hasActiveAlienAnimations() ||
-            networkAndBridge.hasActiveWebSockets() ||
-            networkAndBridge.hasPendingAsyncCallbacks() ||
-            engine.hasPlayingMedia() ||
-            engine.audioEngines.isNotEmpty()
+            webWorkersBridge.hasActiveWorkers() ||
+            networkAndBridge.hasPendingAsyncFetches() ||
+            sseAndBeaconBridge.activeEventSourceCount() > 0 ||
+            WebViewFeaturePluginRegistry.all().any { it.hasPendingAsyncWork(this) }
 
     private fun consumeElapsedMs(): Float {
         val measured = lastTickMark.elapsedNow().inWholeMicroseconds / 1000f
@@ -621,9 +1040,25 @@ class WebViewWorkerRuntime(
         return measured.coerceIn(0f, 5_000f)
     }
 
-    fun stepPeriodicTick(explicitDeltaMs: Float? = null): List<AlienDirtyTile> {
+    fun stepPeriodicTick(
+        explicitDeltaMs: Float? = null,
+        shouldYield: () -> Boolean = { false }
+    ): List<AlienDirtyTile> {
         val dt = explicitDeltaMs ?: consumeElapsedMs().coerceAtLeast(1f)
-        return pumpAndRenderDirtyTiles(dt)
+        pumpCycle(
+            deltaMs = dt,
+            pumpIterations = 24,
+            maxTimersPerIteration = 32,
+            budgetMs = PERIODIC_TICK_BUDGET_MS,
+            shouldYield = shouldYield,
+            hardAbortOnBudget = false,
+            hardBudgetMsOverride = PERIODIC_TICK_HARD_BUDGET_MS
+        )
+        refreshFaviconIfChanged(forceNotify = false)
+        if (shouldYield()) {
+            return emptyList()
+        }
+        return renderDirtyTiles()
     }
 
     fun renderDirtyTiles(): List<AlienDirtyTile> {
@@ -641,6 +1076,19 @@ class WebViewWorkerRuntime(
     fun dispose() {
         scheduler.clearAll()
         bom.clearTransientState()
+        imageAndElement.clearTransientState()
+        formControls.clearTransientState()
+        WebFormInputValidator.clearAll()
+        editingBridge.resetForNewDocument()
+        clipboardBridge.resetForNewDocument()
+        offscreenBridge.clearForNewDocument()
+        webAnimations.resetForNewDocument()
+        writableStreamBridge.dispose()
+        sseAndBeaconBridge.dispose()
+        fullscreenAndPointerLockBridge.dispose()
+        webWorkersBridge.dispose()
+        esModuleLoader.clear()
+        webCryptoBridge.clearTransientState()
         networkAndBridge.dispose()
         events.clearAll()
         engine.dispose()
@@ -650,31 +1098,72 @@ class WebViewWorkerRuntime(
         html: String,
         url: String,
         recordHistory: Boolean,
-        emitFinished: Boolean
+        emitFinished: Boolean,
+        responseHeaders: Map<String, String> = emptyMap()
     ): List<AlienDirtyTile> {
         scheduler.clearAll()
         events.clearAll()
         networkAndBridge.clearTransientState()
+        formControls.clearTransientState()
+        WebFormInputValidator.clearAll()
+        editingBridge.resetForNewDocument()
+        clipboardBridge.resetForNewDocument()
+        offscreenBridge.clearForNewDocument()
+        webAnimations.resetForNewDocument()
+        writableStreamBridge.clearTransientState()
+        sseAndBeaconBridge.clearTransientState()
+        fullscreenAndPointerLockBridge.resetForNewDocument()
+        webWorkersBridge.clearTransientState()
+        esModuleLoader.clear()
+        webCryptoBridge.clearTransientState()
         registry.clearCache()
         customElements.clearForNewDocument()
         cssomAndGeometry.clearTransientState()
+        imageAndElement.clearTransientState()
         hoveredElement = null
         activeElementForPointer = null
         lastDownElement = null
         pointerButtonsDown.clear()
         faviconCheckNeeded = false
+        slowTaskDiagCount = 0
+        preventedRejectionDiagCount = 0
 
+        val totalLoadStart = TimeSource.Monotonic.markNow()
+        var parseMs = 0L
+        var initLayoutMs = 0L
+        var scriptsMs = 0L
+        var dclMs = 0L
+        var asyncScriptsMs = 0L
+        var iframesMs = 0L
+        var onloadMs = 0L
+        var timersMs = 0L
+        var finalRenderMs = 0L
+        fun checkPhaseThreshold(phaseName: String, ms: Long) {
+            if (ms > LOAD_PHASE_WARN_THRESHOLD_MS) {
+                onConsoleMessage("warn", "[LoadPhase] $url phase=$phaseName duration=${ms}ms", url, 0)
+            }
+        }
+
+        val parseStart = TimeSource.Monotonic.markNow()
         val parsedDoc = WebDomHtmlParser.toWebDomDocument(
             DomHandler.parseDocument(html, WebDomHtmlParser.HTML_OPTIONS),
             url = url,
-            allowStorage = capabilities.storage
+            allowStorage = capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)
         )
+        parseMs = parseStart.elapsedNow().inWholeMilliseconds
+        checkPhaseThreshold("parse", parseMs)
+
+        val initLayoutStart = TimeSource.Monotonic.markNow()
         parsedDoc.readyState = "loading"
         engine.replaceDocument(parsedDoc)
+        cspSecurityEngine.applyFromDocumentAndHeaders(parsedDoc, responseHeaders)
         devToolsAgent.onDocumentPrepared(parsedDoc)
         parsedDoc.onElementConnected = { el ->
             customElements.onElementConnected(el)
             val tag = el.lowerTagName
+            if (tag == "img" && !el.imageLoadedComplete) {
+                imageAndElement.scheduleImageLoadIfNeeded(el)
+            }
             if (tag == "link" || tag == "base" || tag == "head") {
                 faviconCheckNeeded = true
             }
@@ -691,16 +1180,37 @@ class WebViewWorkerRuntime(
         parsedDoc.onAttributeChanged = { el, attrName, oldVal, newVal ->
             customElements.onAttributeChanged(el, attrName, oldVal, newVal)
             val tag = el.lowerTagName
+            if (oldVal != newVal) {
+                if (tag == "img" && (attrName == "src" || attrName == "srcset" || attrName == "sizes")) {
+                    imageAndElement.onImageMutation(el)
+                } else if (tag == "source" &&
+                    (attrName == "src" || attrName == "srcset" || attrName == "sizes" || attrName == "media" || attrName == "type")
+                ) {
+                    imageAndElement.onSourceMutation(el)
+                } else if (tag == "script" && attrName == "src" && !newVal.isNullOrBlank() && el.isConnected) {
+                    parsedDoc.onDynamicScriptInserted?.invoke(el)
+                }
+            }
             if ((tag == "link" || tag == "base") && (attrName == "href" || attrName == "rel")) {
                 faviconCheckNeeded = true
             }
             devToolsAgent.onDomAttributeModified(el, attrName, newVal)
         }
         cssomAndGeometry.resetStylesheets()
-        bom.syncForNewDocument(url, resetHistory = recordHistory && historyEmptyAfterResetCheck(url))
+        pageScriptScope = Scope(global)
+        bom.syncForNewDocument(url, resetHistory = false, pushHistory = recordHistory && historyEmptyAfterResetCheck(url))
 
         val docJs = registry.wrapNode(parsedDoc)
         windowObj.setHidden("document", docJs)
+        fontLoaderBridge.attachToDocumentObject(docJs)
+        val docBaseUrl = engine.resolveDocumentBaseUrl()
+        for (styleEl in parsedDoc.querySelectorAll("style")) {
+            val cssText = styleEl.textContent
+            if (cssText.contains("@font-face", ignoreCase = true)) {
+                fontLoaderBridge.registerCssFontFaceRules(cssText, docBaseUrl)
+            }
+        }
+        resourceHintsAndPerfBridge.scanDocumentResourceHints(parsedDoc)
 
         refreshFaviconIfChanged(forceNotify = true)
         devToolsAgent.onDocumentStylesCollected(parsedDoc)
@@ -709,8 +1219,17 @@ class WebViewWorkerRuntime(
             devToolsAgent.networkDomain.recordInlineDocumentLoad(url, html, 0.5)
         }
 
-        engine.resourceLoader.beginSubresourceSession()
+        val effectivePageScriptBudgetMs = pageScriptBudgetMs.coerceAtLeast(1L)
+        engine.resourceLoader.beginSubresourceSession(budgetMs = effectivePageScriptBudgetMs)
         var abortedOrStopped = false
+        initialPageLoadActive = true
+        var dirty: List<AlienDirtyTile> = emptyList()
+        val cancelEarlyWatchdog = WorkerPlatformServices.startLoadWatchdog(timeoutMs = 30_000L) { stack ->
+            onConsoleMessage("warn", "[LoadWatchdog] loadUrl still active at 30s ($url): $stack", url, 0)
+        }
+        val cancelWatchdog = WorkerPlatformServices.startLoadWatchdog(timeoutMs = 60_000L) { stack ->
+            onConsoleMessage("warn", "[LoadWatchdog] loadUrl still active at 60s ($url): $stack", url, 0)
+        }
         try {
             // Bind DOM geometry/cssom updates first so layout queries work during script startup
             try {
@@ -740,25 +1259,167 @@ class WebViewWorkerRuntime(
                     onProgressiveFrame?.invoke(initDirty)
                 }
             }
+            initLayoutMs = initLayoutStart.elapsedNow().inWholeMilliseconds
+            checkPhaseThreshold("initLayout", initLayoutMs)
 
+            val executedScripts = HashSet<WebDomElement>()
+            val scheduledDynamicScripts = HashSet<WebDomElement>()
+            val deferredPastBudget = ArrayList<WebDomElement>()
+            val pageLoadScriptStart = TimeSource.Monotonic.markNow()
+            fun remainingPageBudgetMs(): Long {
+                val scriptRem = effectivePageScriptBudgetMs - pageLoadScriptStart.elapsedNow().inWholeMilliseconds
+                val totalRem = MAX_TOTAL_PAGE_LOAD_SCRIPT_WINDOW_MS - totalLoadStart.elapsedNow().inWholeMilliseconds
+                return minOf(scriptRem, totalRem).coerceAtLeast(0L)
+            }
+            fun isPageBudgetExhausted(): Boolean =
+                stopRequested.load() || remainingPageBudgetMs() <= 0L
+            var budgetWarningLogged = false
+            fun warnBudgetExhausted(phase: String) {
+                if (!budgetWarningLogged) {
+                    budgetWarningLogged = true
+                    onConsoleMessage(
+                        "warn",
+                        "Page script budget (${effectivePageScriptBudgetMs}ms) reached for '$url' during $phase; deferring remaining scripts",
+                        url,
+                        0
+                    )
+                }
+            }
+
+            // Inline dynamic scripts execute eagerly on insertion while within page load budget;
+            // external dynamic <script src> and post-budget dynamic scripts execute asynchronously via task queue
+            parsedDoc.onDynamicScriptInserted = { dynScript ->
+                if (enableJavaScript && !stopRequested.load() && !executedScripts.contains(dynScript)) {
+                    val hasExternalSrc = !dynScript.getAttribute("src")?.trim().isNullOrEmpty()
+                    val activeGlobalDeadline = global.executionDeadlineCheck
+                    if (initialPageLoadActive && !hasExternalSrc && !isPageBudgetExhausted()) {
+                        val dynStart = TimeSource.Monotonic.markNow()
+                        val remMs = minOf(remainingPageBudgetMs().coerceAtLeast(1L), DYNAMIC_SCRIPT_EXEC_BUDGET_MS)
+                        executeScriptElement(
+                            dynScript,
+                            executedScripts,
+                            deadlineCheck = {
+                                stopRequested.load() ||
+                                    isPageBudgetExhausted() ||
+                                    (activeGlobalDeadline?.invoke() == true) ||
+                                    dynStart.elapsedNow().inWholeMilliseconds >= remMs
+                            },
+                            remainingBudgetMsProvider = {
+                                minOf(
+                                    remainingPageBudgetMs().coerceAtLeast(1L),
+                                    (remMs - dynStart.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+                                )
+                            }
+                        )
+                    } else if (!initialPageLoadActive && !hasExternalSrc) {
+                        val dynStart = TimeSource.Monotonic.markNow()
+                        val postBudgetMs = effectivePostLoadDynamicScriptBudgetMs
+                        executeScriptElement(
+                            dynScript,
+                            executedScripts,
+                            deadlineCheck = {
+                                stopRequested.load() ||
+                                    dynStart.elapsedNow().inWholeMilliseconds >= postBudgetMs
+                            },
+                            remainingBudgetMsProvider = {
+                                (postBudgetMs - dynStart.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+                            }
+                        )
+                    } else if (scheduledDynamicScripts.add(dynScript)) {
+                        val dynSrc = dynScript.getAttribute("src")?.trim().orEmpty()
+                        scheduler.setTimeout(0.0, "dynScript:$dynSrc") {
+                            if (enableJavaScript && !stopRequested.load() && engine.document === parsedDoc && !executedScripts.contains(dynScript)) {
+                                val activeTimerDeadline = global.executionDeadlineCheck
+                                if (initialPageLoadActive && activeTimerDeadline?.invoke() == true) {
+                                    deferredPastBudget.add(dynScript)
+                                    return@setTimeout
+                                }
+                                val dynStart = TimeSource.Monotonic.markNow()
+                                val maxDynBudgetMs = if (initialPageLoadActive) {
+                                    minOf(DYNAMIC_SCRIPT_EXEC_BUDGET_MS, (remainingPageBudgetMs() - PRE_TIMERS_RESERVE_MS).coerceAtLeast(1_500L)).coerceAtMost(remainingPageBudgetMs().coerceAtLeast(1L))
+                                } else {
+                                    effectivePostLoadDynamicScriptBudgetMs
+                                }
+                                val completed = executeScriptElement(
+                                    dynScript,
+                                    executedScripts,
+                                    deadlineCheck = {
+                                        stopRequested.load() ||
+                                            (initialPageLoadActive && isPageBudgetExhausted()) ||
+                                            (initialPageLoadActive && activeTimerDeadline?.invoke() == true) ||
+                                            dynStart.elapsedNow().inWholeMilliseconds >= maxDynBudgetMs
+                                    },
+                                    remainingBudgetMsProvider = {
+                                        val localRem = (maxDynBudgetMs - dynStart.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+                                        if (initialPageLoadActive) {
+                                            minOf(remainingPageBudgetMs().coerceAtLeast(1L), localRem)
+                                        } else {
+                                            localRem
+                                        }
+                                    }
+                                )
+                                if (!completed && initialPageLoadActive && !executedScripts.contains(dynScript)) {
+                                    deferredPastBudget.add(dynScript)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val scriptsStart = TimeSource.Monotonic.markNow()
+            if (enableJavaScript && !stopRequested.load() && userScripts.isNotEmpty()) {
+                for (userScript in userScripts.toList()) {
+                    if (stopRequested.load() || isPageBudgetExhausted()) break
+                    try {
+                        withExecutionDeadline(::isPageBudgetExhausted) {
+                            val code = preprocessScript(userScript, ::isPageBudgetExhausted)
+                            val compiled = NjsCompileSync.withLock {
+                                global.compiler?.compile(code, "preload://user-script", false)
+                            }
+                            compiled?.exec(global, pageScriptScope)
+                            if (!stopRequested.load()) {
+                                scheduler.drainMicrotasks()
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        if (isBudgetExceededThrowable(t)) break
+                        reportAsyncJsError("userScript", t)
+                    }
+                }
+            }
             if (enableJavaScript && !stopRequested.load()) {
-                val scriptBudgetStart = TimeSource.Monotonic.markNow()
                 var lastProgressiveMark = TimeSource.Monotonic.markNow()
-                suspendOrRunList@ for (sc in blockingScripts + deferScripts) {
+                val deferSet = deferScripts.toHashSet()
+                val scheduledScripts = blockingScripts + deferScripts
+                for ((idx, sc) in scheduledScripts.withIndex()) {
                     if (stopRequested.load()) {
                         abortedOrStopped = true
                         break
                     }
-                    if (scriptBudgetStart.elapsedNow().inWholeMilliseconds >= DEFAULT_PAGE_SCRIPT_BUDGET_MS) {
-                        onConsoleMessage(
-                            "warn",
-                            "Page script budget (${DEFAULT_PAGE_SCRIPT_BUDGET_MS}ms) reached for '$url'; skipping remaining scripts",
-                            url,
-                            0
-                        )
+                    if (isPageBudgetExhausted()) {
+                        warnBudgetExhausted("scheduledScripts")
+                        for (remIdx in idx until scheduledScripts.size) {
+                            val rem = scheduledScripts[remIdx]
+                            if (rem in deferSet) deferredPastBudget.add(rem)
+                        }
                         break
                     }
-                    executeScriptElement(sc)
+                    val completed = executeScriptElement(
+                        sc,
+                        executedScripts,
+                        deadlineCheck = ::isPageBudgetExhausted,
+                        remainingBudgetMsProvider = ::remainingPageBudgetMs
+                    )
+                    if (!completed) {
+                        warnBudgetExhausted("scheduledScripts")
+                        if (sc in deferSet && sc !in executedScripts) deferredPastBudget.add(sc)
+                        for (remIdx in (idx + 1) until scheduledScripts.size) {
+                            val rem = scheduledScripts[remIdx]
+                            if (rem in deferSet) deferredPastBudget.add(rem)
+                        }
+                        break
+                    }
                     if (lastProgressiveMark.elapsedNow().inWholeMilliseconds >= PROGRESSIVE_FRAME_INTERVAL_MS && !stopRequested.load()) {
                         lastProgressiveMark = TimeSource.Monotonic.markNow()
                         try {
@@ -772,69 +1433,212 @@ class WebViewWorkerRuntime(
                     }
                 }
             }
+            scriptsMs = scriptsStart.elapsedNow().inWholeMilliseconds
+            checkPhaseThreshold("scripts", scriptsMs)
 
-            // Dynamic scripts appended programmatically after parse run eagerly on insertion
-            parsedDoc.onDynamicScriptInserted = { dynScript ->
-                if (enableJavaScript && !stopRequested.load()) {
-                    executeScriptElement(dynScript)
-                }
-            }
-
+            val dclStart = TimeSource.Monotonic.markNow()
             parsedDoc.readyState = "interactive"
-            if (!stopRequested.load()) {
+            if (!stopRequested.load() && !isPageBudgetExhausted()) {
                 try {
-                    events.dispatchSimpleEvent(parsedDoc, "readystatechange", bubbles = false, cancelable = false)
-                    events.dispatchSimpleEvent(parsedDoc, "DOMContentLoaded", bubbles = true, cancelable = false)
+                    withExecutionDeadline(::isPageBudgetExhausted) {
+                        events.dispatchSimpleEvent(parsedDoc, "readystatechange", bubbles = false, cancelable = false)
+                        events.dispatchSimpleEvent(parsedDoc, "DOMContentLoaded", bubbles = true, cancelable = false)
+                    }
                 } catch (t: Throwable) {
-                    onJavaScriptError(formatJsThrowable(t))
+                    reportAsyncJsError("domContentLoaded", t)
                 }
             }
+            dclMs = dclStart.elapsedNow().inWholeMilliseconds
+            checkPhaseThreshold("dcl", dclMs)
 
+            val asyncStart = TimeSource.Monotonic.markNow()
             if (enableJavaScript && !stopRequested.load() && asyncScripts.isNotEmpty()) {
-                for (sc in asyncScripts) {
-                    if (stopRequested.load()) break
-                    executeScriptElement(sc)
+                for ((idx, sc) in asyncScripts.withIndex()) {
+                    if (stopRequested.load()) {
+                        abortedOrStopped = true
+                        break
+                    }
+                    if (isPageBudgetExhausted()) {
+                        warnBudgetExhausted("asyncScripts")
+                        deferredPastBudget.addAll(asyncScripts.subList(idx, asyncScripts.size))
+                        break
+                    }
+                    val completed = executeScriptElement(
+                        sc,
+                        executedScripts,
+                        deadlineCheck = ::isPageBudgetExhausted,
+                        remainingBudgetMsProvider = ::remainingPageBudgetMs
+                    )
+                    if (!completed) {
+                        warnBudgetExhausted("asyncScripts")
+                        if (sc !in executedScripts) deferredPastBudget.add(sc)
+                        if (idx + 1 < asyncScripts.size) {
+                            deferredPastBudget.addAll(asyncScripts.subList(idx + 1, asyncScripts.size))
+                        }
+                        break
+                    }
                 }
             }
+            asyncScriptsMs = asyncStart.elapsedNow().inWholeMilliseconds
+            checkPhaseThreshold("asyncScripts", asyncScriptsMs)
 
-            // Load iframes & synchronous initial images/styles
-            if (!stopRequested.load()) {
-                networkAndBridge.loadOutstandingIframes()
-                scheduler.drainMicrotasks()
-                bom.evaluateObservers()
-                scheduler.drainMicrotasks()
-            }
+            // Load iframes & flush queued dynamic external scripts / immediate timers within shared page-load budget
+            if (!stopRequested.load() && !isPageBudgetExhausted()) {
+                val iframesStart = TimeSource.Monotonic.markNow()
+                networkAndBridge.loadOutstandingIframes(shouldStop = { isPageBudgetExhausted() }, deferHiddenIframes = true)
+                iframesMs = iframesStart.elapsedNow().inWholeMilliseconds
+                checkPhaseThreshold("iframes", iframesMs)
 
-            parsedDoc.readyState = "complete"
-            if (!stopRequested.load()) {
+                val preTimersStart = TimeSource.Monotonic.markNow()
+                val preTimersReserveMs = PRE_TIMERS_RESERVE_MS
+                val preTimersStartElapsedBudget = remainingPageBudgetMs()
+                val preTimersShouldYield: () -> Boolean = {
+                    stopRequested.load() ||
+                        isPageBudgetExhausted() ||
+                        (remainingPageBudgetMs() <= preTimersReserveMs && preTimersStartElapsedBudget > preTimersReserveMs)
+                }
+                val preTimersSoftBudgetMs = (preTimersStartElapsedBudget - preTimersReserveMs).coerceAtLeast(1_500L)
                 try {
-                    events.dispatchSimpleEvent(parsedDoc, "readystatechange", bubbles = false, cancelable = false)
-                    events.dispatchSimpleEvent(windowObj, "load", bubbles = false, cancelable = false)
+                    for (round in 0 until 16) {
+                        if (preTimersShouldYield()) break
+                        var taskStartMark = TimeSource.Monotonic.markNow()
+                        val resetTaskClock: () -> Unit = { taskStartMark = TimeSource.Monotonic.markNow() }
+                        val roundHardDeadline: () -> Boolean = {
+                            stopRequested.load() ||
+                                taskStartMark.elapsedNow().inWholeMilliseconds >= PRE_TIMERS_PER_ROUND_HARD_BUDGET_MS
+                        }
+                        var ranTimers = 0
+                        withExecutionDeadline(roundHardDeadline) {
+                            scheduler.drainMicrotasks(resetTaskClock)
+                            if (!preTimersShouldYield()) {
+                                networkAndBridge.pumpAsyncFetches(resetTaskClock)
+                                val remBudgetMs = remainingPageBudgetMs()
+                                if (remBudgetMs > 0L && !preTimersShouldYield()) {
+                                    ranTimers = scheduler.flushReadyTimersAndPump(
+                                        maxTimers = 16,
+                                        budgetMs = minOf(preTimersSoftBudgetMs, 2_000L),
+                                        shouldYield = preTimersShouldYield,
+                                        postRafShouldYield = { stopRequested.load() || isPageBudgetExhausted() },
+                                        onTaskStart = resetTaskClock,
+                                        ensureRafRunsBeforeFrame = true
+                                    )
+                                    if (!preTimersShouldYield()) {
+                                        bom.evaluateObservers()
+                                        scheduler.drainMicrotasks(resetTaskClock)
+                                    }
+                                }
+                            }
+                        }
+                        if (preTimersShouldYield() || (ranTimers == 0 && !scheduler.hasPendingAnimationFrames())) break
+                    }
                 } catch (t: Throwable) {
-                    onJavaScriptError(formatJsThrowable(t))
+                    if (!isBudgetExceededThrowable(t)) throw t
+                    warnBudgetExhausted("preTimers")
+                }
+                timersMs += preTimersStart.elapsedNow().inWholeMilliseconds
+            }
+
+            val onloadStart = TimeSource.Monotonic.markNow()
+            parsedDoc.readyState = "complete"
+            resourceHintsAndPerfBridge.recordNavigationTiming(url = parsedDoc.url)
+            if (!stopRequested.load()) {
+                val onloadBudgetMs = maxOf(remainingPageBudgetMs(), ONLOAD_GRACE_BUDGET_MS)
+                val onloadDeadline: () -> Boolean = {
+                    stopRequested.load() || onloadStart.elapsedNow().inWholeMilliseconds >= onloadBudgetMs
+                }
+                try {
+                    withExecutionDeadline(onloadDeadline) {
+                        events.dispatchSimpleEvent(parsedDoc, "readystatechange", bubbles = false, cancelable = false)
+                        events.dispatchSimpleEvent(windowObj, "load", bubbles = false, cancelable = false)
+                    }
+                } catch (t: Throwable) {
+                    reportAsyncJsError("onload", t)
                 }
             }
+            onloadMs = onloadStart.elapsedNow().inWholeMilliseconds
+            checkPhaseThreshold("onload", onloadMs)
             lastTickMark = TimeSource.Monotonic.markNow()
 
-            // Pump any immediate setTimeout(..., 0) & Promise/rAF chains triggered by onload
+            // Pump any immediate setTimeout(..., 0) & Promise/rAF chains triggered by onload within remaining shared budget or grace budget
             if (!stopRequested.load()) {
-                pumpCycle(0f, pumpIterations = 4)
+                val postTimersStart = TimeSource.Monotonic.markNow()
+                val postTimersBudgetMs = maxOf(remainingPageBudgetMs(), POST_TIMERS_GRACE_BUDGET_MS)
+                pumpCycle(
+                    0f,
+                    pumpIterations = 128,
+                    budgetMs = postTimersBudgetMs,
+                    shouldYield = { stopRequested.load() },
+                    hardAbortOnBudget = false,
+                    hardBudgetMsOverride = 25_000L
+                )
+                timersMs += postTimersStart.elapsedNow().inWholeMilliseconds
+            }
+            checkPhaseThreshold("timers", timersMs)
+            if (deferredPastBudget.isNotEmpty() && !stopRequested.load()) {
+                scheduleDeferredScriptsIncrementally(deferredPastBudget, executedScripts, parsedDoc)
+            }
+            if (abortedOrStopped || stopRequested.load()) {
+                val totalMs = totalLoadStart.elapsedNow().inWholeMilliseconds
+                if (totalMs > LOAD_TOTAL_WARN_THRESHOLD_MS) {
+                    onConsoleMessage(
+                        "warn",
+                        "[LoadPhase] $url aborted=true total=${totalMs}ms parse=${parseMs}ms initLayout=${initLayoutMs}ms scripts=${scriptsMs}ms dcl=${dclMs}ms asyncScripts=${asyncScriptsMs}ms iframes=${iframesMs}ms onload=${onloadMs}ms timers=${timersMs}ms finalRender=${finalRenderMs}ms",
+                        url,
+                        0
+                    )
+                }
+            } else {
+                initialPageLoadActive = false
+                engine.resourceLoader.capRemainingSubresourceBudget(
+                    minOf(remainingPageBudgetMs().coerceAtLeast(3_000L), 8_000L)
+                )
+                val finalRenderStart = TimeSource.Monotonic.markNow()
+                val elapsedBeforeFinalRender = totalLoadStart.elapsedNow().inWholeMilliseconds
+                if (elapsedBeforeFinalRender > 20_000L) {
+                    onConsoleMessage(
+                        "warn",
+                        "[LoadPhase] $url phase=finalRender-start elapsed=${elapsedBeforeFinalRender}ms",
+                        url,
+                        0
+                    )
+                }
+                val layoutSyncStart = TimeSource.Monotonic.markNow()
+                engine.ensureLayoutSynced()
+                val ensureLayoutMs = layoutSyncStart.elapsedNow().inWholeMilliseconds
+                val renderTilesStart = TimeSource.Monotonic.markNow()
+                dirty = engine.renderAndConsumeDirtyTiles(fullFrame = true)
+                val renderTilesMs = renderTilesStart.elapsedNow().inWholeMilliseconds
+                finalRenderMs = finalRenderStart.elapsedNow().inWholeMilliseconds
+                if (finalRenderMs > LOAD_PHASE_WARN_THRESHOLD_MS) {
+                    onConsoleMessage(
+                        "warn",
+                        "[LoadPhase] $url phase=finalRender duration=${finalRenderMs}ms ensureLayout=${ensureLayoutMs}ms renderTiles=${renderTilesMs}ms",
+                        url,
+                        0
+                    )
+                }
+                val totalMs = totalLoadStart.elapsedNow().inWholeMilliseconds
+                if (totalMs > LOAD_TOTAL_WARN_THRESHOLD_MS) {
+                    onConsoleMessage(
+                        "warn",
+                        "[LoadPhase] $url total=${totalMs}ms parse=${parseMs}ms initLayout=${initLayoutMs}ms scripts=${scriptsMs}ms dcl=${dclMs}ms asyncScripts=${asyncScriptsMs}ms iframes=${iframesMs}ms onload=${onloadMs}ms timers=${timersMs}ms finalRender=${finalRenderMs}ms",
+                        url,
+                        0
+                    )
+                }
             }
         } finally {
+            cancelEarlyWatchdog()
+            cancelWatchdog()
+            initialPageLoadActive = false
             engine.resourceLoader.endSubresourceSession()
         }
         refreshFaviconIfChanged(forceNotify = false)
-        if (abortedOrStopped || stopRequested.load()) {
-            if (emitFinished) {
-                onPageFinished(parsedDoc.url, bom.canGoBack(), bom.canGoForward())
-            }
-            return emptyList()
-        }
-        engine.ensureLayoutSynced()
-        val dirty = engine.renderAndConsumeDirtyTiles(fullFrame = true)
-
         if (emitFinished) {
             onPageFinished(parsedDoc.url, bom.canGoBack(), bom.canGoForward())
+        }
+        if (abortedOrStopped || stopRequested.load()) {
+            return emptyList()
         }
         return dirty
     }
@@ -860,7 +1664,159 @@ class WebViewWorkerRuntime(
         return out
     }
 
-    private fun executeScriptElement(scriptEl: WebDomElement) {
+    private fun scheduleDeferredScriptsIncrementally(
+        pending: List<WebDomElement>,
+        executedScripts: MutableSet<WebDomElement>,
+        expectedDoc: WebDomDocument
+    ) {
+        if (pending.isEmpty()) return
+        val queue = ArrayDeque(pending)
+        fun scheduleNext() {
+            if (queue.isEmpty() || stopRequested.load() || engine.document !== expectedDoc) return
+            scheduler.setTimeout(0.0) {
+                if (!enableJavaScript || stopRequested.load() || engine.document !== expectedDoc) return@setTimeout
+                while (queue.isNotEmpty() && !stopRequested.load() && engine.document === expectedDoc) {
+                    val nextScript = queue.removeFirst()
+                    if (!executedScripts.contains(nextScript)) {
+                        val scriptStart = TimeSource.Monotonic.markNow()
+                        val postBudgetMs = effectivePostLoadDynamicScriptBudgetMs
+                        executeScriptElement(
+                            nextScript,
+                            executedScripts,
+                            deadlineCheck = {
+                                stopRequested.load() ||
+                                    scriptStart.elapsedNow().inWholeMilliseconds >= postBudgetMs
+                            },
+                            remainingBudgetMsProvider = {
+                                (postBudgetMs - scriptStart.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+                            }
+                        )
+                        break
+                    }
+                }
+                if (queue.isNotEmpty() && !stopRequested.load() && engine.document === expectedDoc) {
+                    scheduleNext()
+                }
+            }
+        }
+        scheduleNext()
+    }
+
+    private fun executeScriptElement(
+        scriptEl: WebDomElement,
+        executedScripts: MutableSet<WebDomElement>? = null,
+        deadlineCheck: (() -> Boolean)? = null,
+        remainingBudgetMsProvider: (() -> Long)? = null
+    ): Boolean {
+        if (deadlineCheck?.invoke() == true) {
+            return false
+        }
+        if (executedScripts != null && !executedScripts.add(scriptEl)) {
+            return true
+        }
+        val baseUrl = engine.resolveDocumentBaseUrl()
+        if (esModuleLoader.isImportMapScript(scriptEl)) {
+            val mapJson = scriptEl.textContent
+            if (mapJson.isNotBlank()) {
+                try {
+                    esModuleLoader.registerImportMap(mapJson, baseUrl)
+                } catch (t: Throwable) {
+                    if (isBudgetExceededThrowable(t)) {
+                        onConsoleMessage("warn", "Aborted importmap script after page script budget", engine.document.url, 0)
+                        return false
+                    }
+                    val formatted = formatJsThrowable(t)
+                    onConsoleMessage("error", "Invalid importmap script: $formatted", engine.document.url, 0)
+                    esModuleLoader.dispatchWindowError(formatted, engine.document.url, 0, 0, (t as? JSError.Thrown)?.what ?: Undefined)
+                    emitJsError(formatted)
+                }
+            }
+            return true
+        }
+        if (esModuleLoader.isModuleScript(scriptEl)) {
+            val moduleSrc = scriptEl.getAttribute("src")?.trim()
+            val moduleNonce = scriptEl.getAttribute("nonce")?.takeIf { it.isNotBlank() }
+            if (!moduleSrc.isNullOrEmpty()) {
+                val resolvedSrc = engine.resourceLoader.resolveUrl(moduleSrc, baseUrl)
+                if (!cspSecurityEngine.allowsScript(resolvedSrc, inlineText = null, nonce = moduleNonce)) {
+                    onConsoleMessage("warn", "Blocked module script '$resolvedSrc' by Content-Security-Policy", engine.document.url, 0)
+                    scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
+                    return true
+                }
+            } else if (!cspSecurityEngine.allowsScript(null, inlineText = scriptEl.textContent, nonce = moduleNonce)) {
+                onConsoleMessage("warn", "Blocked inline module script by Content-Security-Policy", engine.document.url, 0)
+                return true
+            }
+            val prevCurrentScript = engine.document.currentScript
+            engine.document.currentScript = scriptEl
+            val sourceUrl = moduleSrc?.let { engine.resourceLoader.resolveUrl(it, baseUrl) } ?: engine.document.url
+            var hasPendingAsyncEvaluation = false
+            try {
+                withExecutionDeadline(deadlineCheck) {
+                    esModuleLoader.executeModuleElement(scriptEl, baseUrl, deadlineCheck)
+                    val evalPromise = esModuleLoader.consumeLastExecutedModulePromise()
+                    if (evalPromise != null) {
+                        hasPendingAsyncEvaluation = true
+                        evalPromise.then(
+                            object : AbstractFunction(global) {
+                                override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
+                                    if (!moduleSrc.isNullOrEmpty() && !stopRequested.load()) {
+                                        events.dispatchSimpleEvent(scriptEl, "load", bubbles = false, cancelable = false)
+                                    }
+                                    return Undefined
+                                }
+                            },
+                            object : AbstractFunction(global) {
+                                override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
+                                    val reason = params.getOrNull(0) ?: Undefined
+                                    val formatted = if (reason !== Undefined && reason !== Null) {
+                                        formatJsThrowable(JSError.Thrown(reason))
+                                    } else {
+                                        "Top-level await rejection"
+                                    }
+                                    onConsoleMessage("error", "Module script error ($sourceUrl): $formatted", sourceUrl, 0)
+                                    esModuleLoader.dispatchWindowError(formatted, sourceUrl, 0, 0, reason)
+                                    emitJsError(formatted)
+                                    if (!moduleSrc.isNullOrEmpty() && !stopRequested.load()) {
+                                        events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false)
+                                    }
+                                    return Undefined
+                                }
+                            }
+                        )
+                    }
+                    if (!stopRequested.load()) {
+                        scheduler.drainMicrotasks()
+                    }
+                }
+            } catch (e: NjsEsModuleLoader.ModuleLoadBudgetExpiredException) {
+                executedScripts?.remove(scriptEl)
+                onConsoleMessage("warn", "Deferred module script '${e.moduleUrl}' after page script budget", e.moduleUrl, 0)
+                return false
+            } catch (t: Throwable) {
+                if (isBudgetExceededThrowable(t)) {
+                    onConsoleMessage("warn", "Aborted module script '$sourceUrl' after page script budget", sourceUrl, 0)
+                    return false
+                }
+                val formatted = formatJsThrowable(t)
+                onConsoleMessage("error", "Module script error ($sourceUrl): $formatted", sourceUrl, 0)
+                esModuleLoader.dispatchWindowError(formatted, sourceUrl, 0, 0, (t as? JSError.Thrown)?.what ?: Undefined)
+                emitJsError(formatted)
+                if (!moduleSrc.isNullOrEmpty()) {
+                    scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
+                }
+                return true
+            } finally {
+                engine.document.currentScript = prevCurrentScript
+            }
+            if (!hasPendingAsyncEvaluation && !moduleSrc.isNullOrEmpty() && !stopRequested.load()) {
+                scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "load", bubbles = false, cancelable = false) }
+            }
+            return true
+        }
+        if (esModuleLoader.shouldSkipClassicScriptForNoModule(scriptEl)) {
+            return true
+        }
         val typeAttr = scriptEl.getAttribute("type")?.trim()?.lowercase().orEmpty()
         if (typeAttr.isNotEmpty() &&
             typeAttr != "text/javascript" &&
@@ -868,60 +1824,205 @@ class WebViewWorkerRuntime(
             typeAttr != "application/ecmascript" &&
             typeAttr != "text/ecmascript"
         ) {
-            return
+            return true
         }
-        val baseUrl = engine.resolveDocumentBaseUrl()
         val srcAttr = scriptEl.getAttribute("src")?.trim()
+        val nonceAttr = scriptEl.getAttribute("nonce")?.takeIf { it.isNotBlank() }
+        val integrityAttr = scriptEl.getAttribute("integrity")?.takeIf { it.isNotBlank() }
         val rawCode: String
         val sourceId: String
+        var fetchMs = 0L
         if (!srcAttr.isNullOrEmpty()) {
+            val resolvedSrc = engine.resourceLoader.resolveUrl(srcAttr, baseUrl)
+            if (!cspSecurityEngine.allowsScript(resolvedSrc, inlineText = null, nonce = nonceAttr)) {
+                onConsoleMessage("warn", "Blocked script '$resolvedSrc' by Content-Security-Policy", engine.document.url, 0)
+                scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
+                return true
+            }
+            val subTimeoutMs = remainingBudgetMsProvider?.invoke()
+                ?.coerceIn(1L, WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS)
+                ?: WebResourceLoader.DEFAULT_SUBRESOURCE_TIMEOUT_MS
+            if (subTimeoutMs > 5_000L) {
+                onConsoleMessage(
+                    "warn",
+                    "[ScriptTrace] start-fetch src=$resolvedSrc subTimeout=${subTimeoutMs}ms remBudget=${remainingBudgetMsProvider?.invoke() ?: -1L}ms",
+                    resolvedSrc,
+                    0
+                )
+            }
+            val fetchStart = TimeSource.Monotonic.markNow()
             val res = try {
-                engine.resourceLoader.loadSubresourceSync(srcAttr, baseUrl)
+                engine.resourceLoader.loadSubresourceSync(srcAttr, baseUrl, timeoutMs = subTimeoutMs)
             } catch (t: Throwable) {
                 onConsoleMessage("error", "Failed loading script '$srcAttr': ${t.message}", engine.document.url, 0)
                 scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
-                return
+                return true
+            } finally {
+                fetchMs = fetchStart.elapsedNow().inWholeMilliseconds
             }
             if (!res.ok) {
+                if (fetchMs > 1_000L) {
+                    onConsoleMessage(
+                        "warn",
+                        "[ScriptTrace] after-fetch src=$resolvedSrc status=${res.status} bytes=${res.bytes.size} fetch=${fetchMs}ms remBudget=${remainingBudgetMsProvider?.invoke() ?: -1L}ms",
+                        resolvedSrc,
+                        0
+                    )
+                }
                 onConsoleMessage("warn", "Script '$srcAttr' returned status ${res.status} (${res.statusText})", engine.document.url, 0)
                 scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
-                return
+                return true
+            }
+            if (integrityAttr != null && !cspSecurityEngine.verifyIntegrity(integrityAttr, res.bytes)) {
+                onConsoleMessage("error", "Blocked script '$resolvedSrc': failed Subresource Integrity check ('$integrityAttr')", engine.document.url, 0)
+                scheduler.queueMicrotask { events.dispatchSimpleEvent(scriptEl, "error", bubbles = false, cancelable = false) }
+                return true
             }
             rawCode = res.decodeUtf8Text()
             sourceId = res.url
+            if (rawCode.length >= 250_000 || fetchMs > 1_000L) {
+                onConsoleMessage(
+                    "warn",
+                    "[ScriptTrace] after-fetch src=$sourceId status=${res.status} chars=${rawCode.length} fetch=${fetchMs}ms remBudget=${remainingBudgetMsProvider?.invoke() ?: -1L}ms",
+                    sourceId,
+                    0
+                )
+            }
         } else {
             rawCode = scriptEl.textContent
             sourceId = engine.document.url
+            if (!cspSecurityEngine.allowsScript(null, inlineText = rawCode, nonce = nonceAttr)) {
+                onConsoleMessage("warn", "Blocked inline script by Content-Security-Policy", engine.document.url, 0)
+                return true
+            }
         }
 
-        if (rawCode.isBlank() || stopRequested.load()) return
+        if (rawCode.isBlank() || stopRequested.load()) {
+            if (srcAttr.isNullOrEmpty() && rawCode.isBlank()) {
+                executedScripts?.remove(scriptEl)
+            }
+            return true
+        }
+        if (deadlineCheck?.invoke() == true) {
+            executedScripts?.remove(scriptEl)
+            return false
+        }
+        val traceLargeScript = rawCode.length >= 250_000
+        fun traceStage(stage: String) {
+            if (traceLargeScript) {
+                onConsoleMessage(
+                    "warn",
+                    "[ScriptTrace] $stage src=$sourceId chars=${rawCode.length} remBudget=${remainingBudgetMsProvider?.invoke() ?: -1L}ms",
+                    sourceId,
+                    0
+                )
+            }
+        }
         val prevCurrentScript = engine.document.currentScript
         engine.document.currentScript = scriptEl
+        var ppMs = 0L
+        var compMs = 0L
+        var execMs = 0L
         try {
             val cacheKey = "v${NjsEs6Preprocessor.PREPROCESSOR_VERSION}:${NjsSha256Hasher.sha256Hex(rawCode)}"
             val preprocessedHit = preprocessedScriptCache.containsKey(cacheKey)
-            val preprocessed = preprocessScript(rawCode)
-            devToolsAgent.onScriptExecuted(sourceId, rawCode, isInline = srcAttr.isNullOrEmpty(), cacheHit = preprocessedHit)
-            if (stopRequested.load()) return
-            val s = Scope(global)
-            val compiled = global.compiler?.compile(preprocessed, sourceId, false)
-            if (stopRequested.load()) return
-            compiled?.exec(global, s)
-            if (!stopRequested.load()) {
-                scheduler.drainMicrotasks()
+            val prevCompileDeadline = Global.activeCompileDeadlineCheck
+            Global.activeCompileDeadlineCheck = deadlineCheck
+            try {
+                val remBudgetAtStart = remainingBudgetMsProvider?.invoke()
+                if (rawCode.length >= 200 && (remBudgetAtStart ?: Long.MAX_VALUE) < 40_000L) {
+                    onConsoleMessage(
+                        "warn",
+                        "[ScriptTrace] start-script src=$sourceId inline=${srcAttr.isNullOrEmpty()} chars=${rawCode.length} remBudget=${remBudgetAtStart ?: -1L}ms",
+                        sourceId,
+                        0
+                    )
+                }
+                traceStage("start-pp")
+                val ppStart = TimeSource.Monotonic.markNow()
+                val preprocessed = try {
+                    preprocessScript(rawCode, deadlineCheck)
+                } finally {
+                    ppMs = ppStart.elapsedNow().inWholeMilliseconds
+                }
+                devToolsAgent.onScriptExecuted(sourceId, rawCode, isInline = srcAttr.isNullOrEmpty(), cacheHit = preprocessedHit)
+                if (stopRequested.load()) return true
+                if (deadlineCheck?.invoke() == true) {
+                    executedScripts?.remove(scriptEl)
+                    return false
+                }
+                traceStage("start-compile")
+                val compStart = TimeSource.Monotonic.markNow()
+                val compiled = try {
+                    NjsCompileSync.withLock {
+                        global.compiler?.compile(preprocessed, sourceId, false)
+                    }
+                } finally {
+                    compMs = compStart.elapsedNow().inWholeMilliseconds
+                }
+                if (stopRequested.load()) return true
+                if (deadlineCheck?.invoke() == true) {
+                    executedScripts?.remove(scriptEl)
+                    return false
+                }
+                traceStage("start-exec")
+                val execStart = TimeSource.Monotonic.markNow()
+                try {
+                    withExecutionDeadline(deadlineCheck) {
+                        compiled?.exec(global, pageScriptScope)
+                        if (!stopRequested.load()) {
+                            scheduler.drainMicrotasks()
+                        }
+                    }
+                } finally {
+                    execMs = execStart.elapsedNow().inWholeMilliseconds
+                }
+            } finally {
+                Global.activeCompileDeadlineCheck = prevCompileDeadline
             }
         } catch (t: Throwable) {
-            emitJsError(formatJsThrowable(t))
+            if (isBudgetExceededThrowable(t)) {
+                executedScripts?.remove(scriptEl)
+                onConsoleMessage("warn", "Aborted script '$sourceId' after page script budget", sourceId, 0)
+                return false
+            }
+            val formatted = formatJsThrowable(t)
+            esModuleLoader.dispatchWindowError(formatted, sourceId, 0, 0, (t as? JSError.Thrown)?.what ?: Undefined)
+            emitJsError(formatted)
         } finally {
+            if (ppMs > SCRIPT_PERF_WARN_THRESHOLD_MS ||
+                compMs > SCRIPT_PERF_WARN_THRESHOLD_MS ||
+                execMs > SCRIPT_PERF_WARN_THRESHOLD_MS ||
+                fetchMs > SCRIPT_PERF_WARN_THRESHOLD_MS
+            ) {
+                onConsoleMessage(
+                    "warn",
+                    "[ScriptPerf] $sourceId rawLen=${rawCode.length} fetch=${fetchMs}ms preprocess=${ppMs}ms compile=${compMs}ms exec=${execMs}ms",
+                    sourceId,
+                    0
+                )
+            }
             engine.document.currentScript = prevCurrentScript
         }
         if (!srcAttr.isNullOrEmpty() && !stopRequested.load()) {
+            traceStage("start-load")
+            val prevLoadCompileDeadline = Global.activeCompileDeadlineCheck
+            Global.activeCompileDeadlineCheck = deadlineCheck
             try {
-                events.dispatchSimpleEvent(scriptEl, "load", bubbles = false, cancelable = false)
+                withExecutionDeadline(deadlineCheck) {
+                    events.dispatchSimpleEvent(scriptEl, "load", bubbles = false, cancelable = false)
+                }
             } catch (t: Throwable) {
+                if (isBudgetExceededThrowable(t)) {
+                    onConsoleMessage("warn", "Aborted script load event '$sourceId' after page script budget", sourceId, 0)
+                    return false
+                }
                 onJavaScriptError(formatJsThrowable(t))
+            } finally {
+                Global.activeCompileDeadlineCheck = prevLoadCompileDeadline
             }
         }
+        return true
     }
 
     private fun pumpAndRenderDirtyTiles(deltaMs: Float): List<AlienDirtyTile> {
@@ -939,21 +2040,203 @@ class WebViewWorkerRuntime(
         }
     }
 
-    private fun pumpCycle(deltaMs: Float, pumpIterations: Int) {
+    private fun syncLayoutAndEvaluateObservers() {
+        val syncStart = TimeSource.Monotonic.markNow()
+        engine.ensureLayoutSynced()
+        val syncMs = syncStart.elapsedNow().inWholeMilliseconds
+        if (syncMs >= 500L && slowTaskDiagCount < 35) {
+            slowTaskDiagCount++
+            onConsoleMessage(
+                "warn",
+                "[TimerDiag] slow-pump-step step=ensureLayoutSynced duration=${syncMs}ms initialLoad=$initialPageLoadActive",
+                lastLoadedUrl ?: engine.document.url,
+                0
+            )
+        }
+        val obsStart = TimeSource.Monotonic.markNow()
+        bom.evaluateObservers()
+        val obsMs = obsStart.elapsedNow().inWholeMilliseconds
+        if (obsMs >= 500L && slowTaskDiagCount < 35) {
+            slowTaskDiagCount++
+            onConsoleMessage(
+                "warn",
+                "[TimerDiag] slow-pump-step step=evaluateObservers duration=${obsMs}ms initialLoad=$initialPageLoadActive",
+                lastLoadedUrl ?: engine.document.url,
+                0
+            )
+        }
+    }
+
+    private fun runPumpIteration(
+        iterationIndex: Int,
+        maxTimersPerIteration: Int,
+        cycleStart: TimeSource.Monotonic.ValueTimeMark?,
+        budgetMs: Long,
+        softYield: () -> Boolean,
+        hardYield: () -> Boolean = { stopRequested.load() },
+        onWorkRan: () -> Unit,
+        onTaskStart: () -> Unit = {}
+    ): Boolean {
+        if (softYield()) return true
+        scheduler.drainMicrotasks(onTaskStart)
+        sseAndBeaconBridge.pump()
+        webWorkersBridge.pump()
+        val fetchPumpStart = TimeSource.Monotonic.markNow()
+        val settledFetches = networkAndBridge.pumpAsyncFetches(onTaskStart)
+        val fetchPumpMs = fetchPumpStart.elapsedNow().inWholeMilliseconds
+        if (fetchPumpMs >= 500L && slowTaskDiagCount < 35) {
+            slowTaskDiagCount++
+            onConsoleMessage(
+                "warn",
+                "[TimerDiag] slow-pump-step step=pumpAsyncFetches duration=${fetchPumpMs}ms initialLoad=$initialPageLoadActive",
+                lastLoadedUrl ?: engine.document.url,
+                0
+            )
+        }
+        for (plugin in WebViewFeaturePluginRegistry.all()) {
+            plugin.pumpAsyncWork(this)
+        }
+        resourceHintsAndPerfBridge.flushObserverDeliveries()
+        val remainingBudgetMs = if (cycleStart == null) {
+            Long.MAX_VALUE
+        } else {
+            (budgetMs - cycleStart.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+        }
+        var ranWork = settledFetches
+        val allowTimerFlush = !softYield() || (iterationIndex == 0 && !hardYield())
+        if (allowTimerFlush) {
+            val effectiveBudgetMs = if (iterationIndex == 0 && cycleStart != null) {
+                maxOf(remainingBudgetMs, 250L)
+            } else {
+                remainingBudgetMs
+            }
+            val effectiveYield: () -> Boolean = if (iterationIndex == 0 && softYield()) hardYield else softYield
+            val postRafYield: () -> Boolean = hardYield
+            ranWork += scheduler.flushReadyTimersAndPump(
+                maxTimers = maxTimersPerIteration,
+                budgetMs = effectiveBudgetMs,
+                shouldYield = effectiveYield,
+                postRafShouldYield = postRafYield,
+                onTaskStart = onTaskStart,
+                ensureRafRunsBeforeFrame = (iterationIndex == 0)
+            )
+        }
+        if (ranWork > 0) {
+            onWorkRan()
+        }
+        if (!softYield()) {
+            networkAndBridge.loadOutstandingIframes(
+                deferHiddenIframes = initialPageLoadActive,
+                shouldStop = softYield
+            )
+        }
+        return iterationIndex > 0 && ranWork == 0 && !scheduler.hasPendingAnimationFrames() && !scheduler.hasImminentTimers(0.0)
+    }
+
+    private fun pumpCycle(
+        deltaMs: Float,
+        pumpIterations: Int,
+        maxTimersPerIteration: Int = 64,
+        budgetMs: Long = Long.MAX_VALUE,
+        shouldYield: () -> Boolean = { false },
+        hardAbortOnBudget: Boolean = true,
+        hardBudgetMsOverride: Long? = null
+    ) {
+        val cycleStart = if (budgetMs < Long.MAX_VALUE) TimeSource.Monotonic.markNow() else null
         if (deltaMs > 0f) {
-            engine.stepAlienAnimationsAndLayout(deltaMs)
-            engine.stepActiveMediaPlayback(deltaMs)
+            engine.stepAlienAnimationsAndLayout(deltaMs, syncLayout = false)
             cssomAndGeometry.stepTransitionsAndKeyframes(deltaMs)
+            webAnimations.stepAnimationsByDelta(deltaMs)
         }
-        for (i in 0 until pumpIterations) {
-            networkAndBridge.pollPendingAsyncNetworkCallbacks()
-            scheduler.drainMicrotasks()
-            engine.ensureLayoutSynced()
-            bom.evaluateObservers()
-            scheduler.flushReadyTimersAndPump(maxTimers = 64)
-            networkAndBridge.loadOutstandingIframes()
+        val hardYield: () -> Boolean = {
+            shouldYield() || stopRequested.load()
         }
-        scheduler.drainMicrotasks()
+        val softYield: () -> Boolean = {
+            hardYield() ||
+                (cycleStart != null && cycleStart.elapsedNow().inWholeMilliseconds >= budgetMs)
+        }
+        val hardBudgetMs: Long = hardBudgetMsOverride ?: if (hardAbortOnBudget) budgetMs else maxOf(budgetMs * 2L, 6_000L)
+        val cycleDeadline: (() -> Boolean)? = if (cycleStart != null) {
+            {
+                stopRequested.load() ||
+                    (hardAbortOnBudget && shouldYield()) ||
+                    cycleStart.elapsedNow().inWholeMilliseconds >= hardBudgetMs
+            }
+        } else {
+            null
+        }
+        try {
+            var anyWorkRan = false
+            if (!hardAbortOnBudget && cycleStart != null) {
+                for (i in 0 until pumpIterations) {
+                    if (softYield()) break
+                    var iterTaskMark = TimeSource.Monotonic.markNow()
+                    val resetIterTask: () -> Unit = { iterTaskMark = TimeSource.Monotonic.markNow() }
+                    val iterDeadline: () -> Boolean = {
+                        stopRequested.load() || iterTaskMark.elapsedNow().inWholeMilliseconds >= hardBudgetMs
+                    }
+                    val shouldBreak = withExecutionDeadline(iterDeadline) {
+                        runPumpIteration(
+                            iterationIndex = i,
+                            maxTimersPerIteration = maxTimersPerIteration,
+                            cycleStart = cycleStart,
+                            budgetMs = budgetMs,
+                            softYield = softYield,
+                            hardYield = hardYield,
+                            onWorkRan = { anyWorkRan = true },
+                            onTaskStart = resetIterTask
+                        )
+                    }
+                    if (shouldBreak) break
+                }
+                var cleanupTaskMark = TimeSource.Monotonic.markNow()
+                val resetCleanupTask: () -> Unit = { cleanupTaskMark = TimeSource.Monotonic.markNow() }
+                val cleanupDeadline: () -> Boolean = {
+                    stopRequested.load() || cleanupTaskMark.elapsedNow().inWholeMilliseconds >= hardBudgetMs
+                }
+                withExecutionDeadline(cleanupDeadline) {
+                    if (!hardYield() && bom.hasLayoutObservers()) {
+                        syncLayoutAndEvaluateObservers()
+                        scheduler.drainMicrotasks(resetCleanupTask)
+                        networkAndBridge.pumpAsyncFetches(resetCleanupTask)
+                    } else {
+                        scheduler.drainMicrotasks(resetCleanupTask)
+                    }
+                }
+            } else {
+                withExecutionDeadline(cycleDeadline) {
+                    for (i in 0 until pumpIterations) {
+                        if (runPumpIteration(
+                                iterationIndex = i,
+                                maxTimersPerIteration = maxTimersPerIteration,
+                                cycleStart = cycleStart,
+                                budgetMs = budgetMs,
+                                softYield = softYield,
+                                hardYield = hardYield,
+                                onWorkRan = { anyWorkRan = true }
+                            )
+                        ) {
+                            break
+                        }
+                    }
+                    if (!softYield() && bom.hasLayoutObservers()) {
+                        syncLayoutAndEvaluateObservers()
+                    }
+                    scheduler.drainMicrotasks()
+                }
+            }
+        } catch (t: Throwable) {
+            if (!isBudgetExceededThrowable(t)) throw t
+            // Periodic/pump cycle hit budget limit; yield gracefully to host tick loop
+            if (!initialPageLoadActive) {
+                onConsoleMessage(
+                    "warn",
+                    "[TimerDiag] periodic pump hit hard budget (${hardBudgetMs}ms)",
+                    lastLoadedUrl ?: engine.document.url,
+                    0
+                )
+            }
+        }
         if (faviconCheckNeeded) {
             refreshFaviconIfChanged(forceNotify = false)
         }
@@ -984,7 +2267,7 @@ class WebViewWorkerRuntime(
             val t = (el.getAttribute("type") ?: "text").trim().lowercase()
             if (t == "checkbox" || t == "radio" || t == "button" || t == "submit" || t == "reset") return
         }
-        val cur = el.value
+        val cur = WebFormInputValidator.getValue(el)
         val updated = when (key) {
             "Backspace" -> if (cur.isNotEmpty()) cur.dropLast(1) else cur
             "Enter" -> if (tag == "textarea") "$cur\n" else cur
@@ -994,6 +2277,7 @@ class WebViewWorkerRuntime(
             }
         }
         if (updated != cur) {
+            WebFormInputValidator.setValue(el, updated)
             el.value = updated
             events.dispatchInput(el, updated)
         }
@@ -1031,15 +2315,23 @@ class WebViewWorkerRuntime(
     }
 
     private fun formatJsThrowable(t: Throwable): String {
-        if (t is JSError.Thrown) {
-            val obj = t.what
-            val msg = obj.get("message", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
-            val name = obj.get("name", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
-            return if (!name.isNullOrEmpty() && !msg.isNullOrEmpty()) "$name: $msg" else obj.toString()
+        val base = when (t) {
+            is JSError.Thrown -> {
+                val obj = t.what
+                val msg = obj.get("message", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
+                val name = obj.get("name", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
+                if (!name.isNullOrEmpty() && !msg.isNullOrEmpty()) "$name: $msg" else obj.toString()
+            }
+            is JSError.JavaException -> t.message ?: "JavaScriptError"
+            else -> t.message ?: t::class.simpleName ?: "JavaScriptError"
         }
-        if (t is JSError.JavaException) {
-            return t.message
-        }
-        return t.message ?: t::class.simpleName ?: "JavaScriptError"
+        val stack = (t as? JSError.ConvertedException)?.jsStackTrace?.trim().orEmpty()
+        if (stack.isEmpty()) return base
+        val topFrames = stack.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(5)
+            .joinToString(" <- ")
+        return if (topFrames.isNotEmpty()) "$base [$topFrames]" else base
     }
 }

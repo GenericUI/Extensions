@@ -453,18 +453,28 @@ class WebImageBuffer(
         )
     }
 
-    override fun toRgba8888(): com.nexustools.genericui.image.ImageBuffer {
-        if (pixelFormat == PixelFormat.RGBA_8888) return copy()
+    override fun toImageBuffer(): com.nexustools.genericui.image.ImageBuffer {
         ensureCpuBytesAllocated()
         syncCpuFromCanvasIfNeeded()
-        return WebImageBuffer(
+        return com.nexustools.genericui.image.ImageBuffer(
             width = width,
             height = height,
-            doubleBuffer = doubleBuffer,
-            initialAntialias = initialAntialias,
+            pixelFormat = pixelFormat,
+            colorSpace = colorSpace,
+            bytes = super.bytes.copyOf()
+        )
+    }
+
+    override fun toRgba8888(): com.nexustools.genericui.image.ImageBuffer {
+        if (pixelFormat == PixelFormat.RGBA_8888) return toImageBuffer()
+        ensureCpuBytesAllocated()
+        syncCpuFromCanvasIfNeeded()
+        return com.nexustools.genericui.image.ImageBuffer(
+            width = width,
+            height = height,
             pixelFormat = PixelFormat.RGBA_8888,
             colorSpace = colorSpace,
-            initialBytes = encodeCpuBytesToRgba()
+            bytes = encodeCpuBytesToRgba()
         )
     }
 

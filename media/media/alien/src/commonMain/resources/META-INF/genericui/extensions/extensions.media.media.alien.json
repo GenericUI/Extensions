@@ -1,0 +1,18 @@
+{
+  "id": "extensions.media.media.alien",
+  "modulePath": ":extensions:media:media:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:media:media",
+    ":extensions:ui:alien",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.media.alien.MediaAlienExtension.register()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.media.alien.MediaAlienExtension.register()"
+    ]
+  }
+}

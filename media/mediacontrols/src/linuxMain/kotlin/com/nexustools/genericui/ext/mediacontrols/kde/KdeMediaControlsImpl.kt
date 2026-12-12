@@ -1,17 +1,19 @@
 package com.nexustools.genericui.ext.mediacontrols.kde
 
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.ext.mediacontrols.MediaControlAction
 import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlEventSource
 import com.nexustools.genericui.ext.mediacontrols.MediaControlListener
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
+import com.nexustools.genericui.ext.mediacontrols.MediaControlSurface
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsCapabilities
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsNativeImpl
 import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
 import com.nexustools.genericui.ext.mediacontrols.linux.LinuxMprisDbusBridge
-import com.nexustools.genericui.kde.KdeWindowNativeImpl
+import com.nexustools.genericui.system.input.WindowInputHooks
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.IWindow
 
@@ -36,17 +38,14 @@ class KdeMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
-        supportsSystemTransportControls = true,
-        supportsTaskbarThumbnailButtons = false,
-        supportsKeyboardMediaKeyHook = true
+        supportedSurfaces = setOf(
+            MediaControlSurface.SYSTEM_TRANSPORT,
+            MediaControlSurface.HARDWARE_KEYS
+        )
     )
 
     private val state = MediaControlsStateSupport(capabilities)
-    private var windowHookRegistered: Boolean = false
-
-    private val windowMediaKeyHook: (KdeWindowNativeImpl, KeyEvent) -> Boolean = { _, event ->
-        interceptWindowKeyEvent(event)
-    }
+    private var windowKeyInterceptorHandle: Disposable? = null
 
     private val mprisBridge = LinuxMprisDbusBridge(
         identity = "GenericUI (KDE)",
@@ -87,13 +86,9 @@ class KdeMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun isActive(): Boolean = state.isActive()
 
-    override fun setKeyboardMediaKeysEnabled(enabled: Boolean) {
-        state.setKeyboardMediaKeysEnabled(enabled)
+    override fun setEnabledSurfaces(surfaces: Set<MediaControlSurface>) {
+        state.setEnabledSurfaces(surfaces)
         syncWindowMediaKeyHook()
-    }
-
-    override fun setTaskbarPreviewControlsEnabled(enabled: Boolean) {
-        state.setTaskbarPreviewControlsEnabled(enabled)
     }
 
     override fun updateMetadata(metadata: MediaControlMetadata) {
@@ -139,19 +134,19 @@ class KdeMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     fun handleKdeKeyCode(keyCode: Int): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = mapKdeKeyCode(keyCode) ?: return false
         return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
 
     fun handleXf86AudioKeyName(keyName: String): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = mapXf86AudioKeyName(keyName) ?: return false
         return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
 
     fun handleWindowKeyEvent(event: KeyEvent): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled || event.isRepeat) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS) || event.isRepeat) return false
         val action = resolveWindowKeyAction(event) ?: return false
         return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
@@ -167,7 +162,7 @@ class KdeMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     private fun interceptWindowKeyEvent(event: KeyEvent): Boolean {
-        if (!isActive() || !state.keyboardMediaKeysEnabled || event.isRepeat) return false
+        if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS) || event.isRepeat) return false
         val action = resolveWindowKeyAction(event) ?: return false
         GenericUiThreading.runOnLogic {
             state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
@@ -210,18 +205,18 @@ class KdeMediaControlsImpl : MediaControlsNativeImpl {
     }
 
     private fun syncWindowMediaKeyHook() {
-        val shouldHook = isActive() && state.keyboardMediaKeysEnabled
-        if (shouldHook && !windowHookRegistered) {
-            KdeWindowNativeImpl.addGlobalMediaKeyHook(windowMediaKeyHook)
-            windowHookRegistered = true
-        } else if (!shouldHook && windowHookRegistered) {
+        val shouldHook = isActive() && state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
+        if (shouldHook && windowKeyInterceptorHandle == null) {
+            windowKeyInterceptorHandle = WindowInputHooks.addGlobalKeyInterceptor { event ->
+                interceptWindowKeyEvent(event)
+            }
+        } else if (!shouldHook && windowKeyInterceptorHandle != null) {
             unregisterWindowMediaKeyHook()
         }
     }
 
     private fun unregisterWindowMediaKeyHook() {
-        if (!windowHookRegistered) return
-        KdeWindowNativeImpl.removeGlobalMediaKeyHook(windowMediaKeyHook)
-        windowHookRegistered = false
+        windowKeyInterceptorHandle?.dispose()
+        windowKeyInterceptorHandle = null
     }
 }

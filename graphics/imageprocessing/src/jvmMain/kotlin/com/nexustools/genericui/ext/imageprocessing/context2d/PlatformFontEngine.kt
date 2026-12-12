@@ -130,6 +130,9 @@ actual object PlatformFontEngine {
         fontStretch: ImageBufferFontStretch
     ): FontLineMetrics {
         val safeSize = fontSizePx.coerceAtLeast(1f)
+        if (shouldDelegateToFallbackRegisteredFont(fontFamily, fontWeight, fontStyle)) {
+            return FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+        }
         val resolved = runCatching {
             resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         }.getOrNull() ?: return FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
@@ -162,6 +165,12 @@ actual object PlatformFontEngine {
         textBaseline: ImageBufferTextBaseline
     ): ImageBufferTextMetrics {
         val safeSize = fontSizePx.coerceAtLeast(1f)
+        if (shouldDelegateToFallbackRegisteredFont(fontFamily, fontWeight, fontStyle)) {
+            return FallbackPlatformFontEngine.measureText(
+                text, fontFamily, safeSize, fontWeight, fontStyle, fontStretch,
+                fontVariantCaps, letterSpacingPx, wordSpacingPx, textAlign, textBaseline
+            )
+        }
         val primary = runCatching {
             resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         }.getOrNull() ?: return FallbackPlatformFontEngine.measureText(
@@ -271,6 +280,15 @@ actual object PlatformFontEngine {
     ) {
         if (text.isEmpty() || surfaceWidth <= 0 || surfaceHeight <= 0) return
         val safeSize = fontSizePx.coerceAtLeast(1f)
+        if (shouldDelegateToFallbackRegisteredFont(fontFamily, fontWeight, fontStyle)) {
+            FallbackPlatformFontEngine.renderText(
+                text, x, y, maxWidth, fontFamily, safeSize, fontWeight, fontStyle, fontStretch,
+                fontVariantCaps, letterSpacingPx, wordSpacingPx, textAlign, textBaseline, direction,
+                transform, strokeMode, strokeLineWidth, antialias, shadowBlur, shadowColor,
+                shadowOffsetX, shadowOffsetY, surfaceWidth, surfaceHeight, plotPixel
+            )
+            return
+        }
         val primary = runCatching {
             resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         }.getOrNull()
@@ -712,6 +730,20 @@ actual object PlatformFontEngine {
             }
         }
         return primaryFont
+    }
+
+    private fun shouldDelegateToFallbackRegisteredFont(
+        fontFamily: String,
+        fontWeight: Int,
+        fontStyle: ImageBufferFontStyle
+    ): Boolean {
+        val tokens = fontFamily.split(',').map { normalizeFamilyToken(it) }.filter { it.isNotEmpty() }
+        val wantItalic = fontStyle != ImageBufferFontStyle.NORMAL
+        for (token in tokens) {
+            if (findRegisteredFont(token, fontWeight, wantItalic) != null) return false
+            if (resolveOsFamilyCandidate(token) != null) return false
+        }
+        return FallbackPlatformFontEngine.hasRegisteredFont(fontFamily, fontWeight, wantItalic)
     }
 
     private fun resolveFont(

@@ -1,6 +1,24 @@
 // Theme-independent default styling and chrome fade rules for `:extensions:ui:pip`.
 // Consumer theme overrides live separately in the raw theme stylesheet template.
 
+@keyframes pipFadeIn {
+    0% {
+        opacity: 0;
+    }
+    100% {
+        opacity: 1;
+    }
+}
+
+@keyframes pipFadeOut {
+    0% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
 .gui-pip-overlay {
     width: 100%;
     height: 100%;
@@ -31,17 +49,17 @@
 .gui-pip-chrome:not(.hidden) {
     opacity: 1;
     pointer-events: none !important;
-    animation: overlayFadeIn 200ms ease-out forwards;
+    animation: pipFadeIn 200ms ease-out forwards;
 }
 
 .gui-pip-chrome.hidden {
     opacity: 0;
     pointer-events: none !important;
-    animation: overlayFadeOut 280ms ease-in-out forwards;
+    animation: pipFadeOut 280ms ease-in-out forwards;
 }
 
-.gui-pip-chrome.overlay-instant-fade:not(.hidden),
-.gui-pip-chrome.overlay-instant-fade.hidden {
+.gui-pip-chrome.pip-instant-fade:not(.hidden),
+.gui-pip-chrome.pip-instant-fade.hidden {
     animation-duration: 0ms;
 }
 
@@ -78,7 +96,7 @@
 
 .gui-pip-chrome.hidden .pip-top-bar,
 .gui-pip-chrome.hidden .pip-bottom-bar,
-.gui-pip-chrome.hidden .gui-overlay-titlebar,
+.gui-pip-chrome.hidden .pip-overlay-window-titlebar,
 .pip-bar-inactive {
     pointer-events: none !important;
 }
@@ -108,6 +126,89 @@
 }
 
 @desktop {
+    .pip-overlay-window-titlebar {
+        position: relative;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        height: 32px;
+        min-height: 32px;
+        max-height: 32px;
+        border-radius: 0px;
+        border-style: solid;
+        border-top-width: 0px;
+        border-right-width: 0px;
+        border-left-width: 0px;
+        border-bottom-width: 1px;
+        pointer-events: auto;
+        backdrop-filter: none;
+    }
+
+    .pip-overlay-window-titlebar-dark {
+        backdrop-filter: none;
+        background-color: rgba(16, 18, 24, 0.78);
+        border-color: rgba(255, 255, 255, 0.14);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .pip-overlay-window-titlebar-dark.pip-overlay-window-titlebar-blurred {
+        backdrop-filter: blur(22px) saturate(1.4);
+        background-color: rgba(16, 18, 24, 0.68);
+        border-color: rgba(255, 255, 255, 0.20);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.20);
+    }
+
+    .pip-overlay-window-titlebar-inactive {
+        height: 0px;
+        min-height: 0px;
+        max-height: 0px;
+        pointer-events: none !important;
+        opacity: 0;
+        overflow: hidden;
+        border-bottom-width: 0px;
+    }
+
+    .pip-window-controls,
+    .pip-window-titlebar-leading,
+    .pip-window-titlebar-trailing {
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .pip-window-titlebar-leading-placement .pip-window-controls {
+        padding: 0px 4px 0px 8px;
+    }
+
+    .pip-window-titlebar-trailing-placement .pip-window-controls {
+        padding: 0px 8px 0px 4px;
+    }
+
+    .pip-window-title-text {
+        color: rgba(255, 255, 255, 1.0);
+        pointer-events: none;
+        font-size: 12px;
+    }
+
+    .pip-window-titlebar-btn {
+        color: #ffffff;
+        background-color: rgba(255, 255, 255, 0.08);
+        border-radius: 6px;
+        border-width: 0px;
+        border-style: none;
+        width: 24px;
+        height: 22px;
+        padding: 0px;
+        cursor: pointer;
+    }
+
+    .pip-window-titlebar-close:hover {
+        background-color: rgba(220, 53, 69, 0.85);
+    }
+
     .pip-restore-btn-titlebar {
         width: 24px;
         height: 22px;
@@ -127,14 +228,33 @@
 
 @web {
     .pip-web-floating-root {
+        display: block;
+        position: relative;
         width: 100%;
         height: 100%;
+        overflow: hidden;
+        box-sizing: border-box;
         background-color: #000000;
         border-radius: 0px;
     }
 
     .pip-web-floating-root.pip-web-floating-pip {
         border-radius: 12px;
+    }
+
+    .pip-content-slot,
+    genericui\:pip-content {
+        display: block;
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+    }
+
+    .pip-content-slot > * {
+        display: block;
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
     }
 }
 

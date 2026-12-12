@@ -1,6 +1,6 @@
 package com.nexustools.genericui.ext.engine.scene
 
-import com.nexustools.genericui.ext.gamepad.GamepadManager
+import com.nexustools.knode.gamepad.GamepadManager
 import com.nexustools.genericui.ext.engine.math.Vec2f
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent

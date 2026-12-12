@@ -4,13 +4,17 @@ package com.nexustools.genericui.ext.remote.client
 
 import com.nexustools.genericui.component.navigation.BottomNavigationBar
 import com.nexustools.genericui.component.navigation.Navbar
+import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.component.shell.MenuBar
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
 import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
+import com.nexustools.genericui.ext.remote.peer.RemoteApplicationNativeImpl
 import com.nexustools.genericui.ext.remote.protocol.RemoteCapabilitiesMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteCreateComponentMessage
+import com.nexustools.genericui.ext.remote.protocol.RemoteEventKind
 import com.nexustools.genericui.ext.remote.protocol.RemoteEventMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteExtensionCommandMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteGoodbyeMessage
@@ -18,6 +22,7 @@ import com.nexustools.genericui.ext.remote.protocol.RemoteHelloAckMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteHelloMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteMessageCodec
+import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.protocol.RemoteTitleBarSnapshot
 import com.nexustools.genericui.ext.remote.protocol.RemoteTreeMutationMessage
 import com.nexustools.genericui.ext.remote.protocol.RemoteUpdatePropsMessage
@@ -57,6 +62,9 @@ class RemoteUiClient(
     private var rootComponent: AbstractComponent? = null
     private var latestChrome: RemoteWindowChromeMessage? = null
     private var disconnected: Boolean = false
+    private val appliedStyleSheets = linkedMapOf<String, String>()
+    private var remoteThemeMode: ThemeMode? = null
+    private var remoteThemeColorHex: String? = null
 
     var sessionId: String = ""
         private set
@@ -75,6 +83,26 @@ class RemoteUiClient(
 
     val latestWindowChrome: RemoteWindowChromeMessage?
         get() = latestChrome
+
+    val activeRemoteStyleSheets: Map<String, String>
+        get() = lock.withLock { LinkedHashMap(appliedStyleSheets) }
+
+    val activeRemoteThemeMode: ThemeMode?
+        get() = remoteThemeMode
+
+    val activeRemoteThemeColorHex: String?
+        get() = remoteThemeColorHex
+
+    fun reportConnectivity(offline: Boolean) {
+        sendEvent(
+            RemoteEventMessage(
+                componentId = RemoteApplicationNativeImpl.APP_COMPONENT_ID,
+                eventKind = RemoteEventKind.EXTENSION_EVENT,
+                stringValue = "connectivity",
+                boolValue = offline
+            )
+        )
+    }
 
     fun componentCount(): Int = lock.withLock { componentMap.size }
 
@@ -136,6 +164,7 @@ class RemoteUiClient(
         sessionId = ack.sessionId
         serverName = ack.serverName
         send(RemoteCapabilitiesMessage(capabilities))
+        RemoteComponentRegistry.notifyClientConnected(this)
         return this
     }
 
@@ -184,8 +213,12 @@ class RemoteUiClient(
             }
             is RemoteUpdatePropsMessage -> {
                 runOnClientUi {
-                    val target = findComponent(message.componentId) ?: return@runOnClientUi
-                    RemoteClientComponentFactory.applyProps(message.componentId, target, message.props, this)
+                    if (message.componentId == RemoteApplicationNativeImpl.APP_COMPONENT_ID) {
+                        applyAppProps(message.props)
+                    } else {
+                        val target = findComponent(message.componentId) ?: return@runOnClientUi
+                        RemoteClientComponentFactory.applyProps(message.componentId, target, message.props, this)
+                    }
                 }
             }
             is RemoteUpdateStyleMessage -> {
@@ -211,14 +244,23 @@ class RemoteUiClient(
             }
             is RemoteExtensionCommandMessage -> {
                 runOnClientUi {
-                    val comp = findComponent(message.componentId) ?: return@runOnClientUi
-                    RemoteComponentRegistry.dispatchClientCommand(
-                        extensionKey = message.extensionKey,
-                        componentId = message.componentId,
-                        component = comp,
-                        payload = message.commandPayload,
-                        session = this
-                    )
+                    val comp = findComponent(message.componentId)
+                    if (comp != null) {
+                        RemoteComponentRegistry.dispatchClientCommand(
+                            extensionKey = message.extensionKey,
+                            componentId = message.componentId,
+                            component = comp,
+                            payload = message.commandPayload,
+                            session = this
+                        )
+                    } else {
+                        RemoteComponentRegistry.dispatchClientServiceCommand(
+                            extensionKey = message.extensionKey,
+                            serviceId = message.componentId,
+                            payload = message.commandPayload,
+                            session = this
+                        )
+                    }
                 }
             }
             is RemoteGoodbyeMessage -> {
@@ -227,6 +269,38 @@ class RemoteUiClient(
                 close(sendGoodbye = false)
             }
             else -> Unit
+        }
+    }
+
+    private fun applyAppProps(props: List<RemotePropEntry>) {
+        val byKey = props.associateBy { it.key }
+        byKey["themeMode"]?.stringValue?.let { modeName ->
+            ThemeMode.entries.firstOrNull { it.name == modeName }?.let { mode ->
+                remoteThemeMode = mode
+                Application.current?.setThemeMode(mode)
+            }
+        }
+        if ("themeColorHex" in byKey) {
+            val hex = byKey["themeColorHex"]?.stringValue
+            remoteThemeColorHex = hex
+            Application.current?.setThemeColor(hex)
+        }
+        val addPath = byKey["addStyleSheetPath"]?.stringValue
+        val addName = byKey["addStyleSheetName"]?.stringValue
+        val addCss = byKey["addStyleSheetCss"]?.stringValue
+        if (addPath != null || addName != null) {
+            val key = (addPath ?: addName).orEmpty()
+            lock.withLock {
+                appliedStyleSheets[key] = addCss.orEmpty()
+            }
+        }
+        val removePath = byKey["removeStyleSheetPath"]?.stringValue
+        val removeName = byKey["removeStyleSheetName"]?.stringValue
+        if (removePath != null || removeName != null) {
+            val key = (removePath ?: removeName).orEmpty()
+            lock.withLock {
+                appliedStyleSheets.remove(key)
+            }
         }
     }
 
@@ -305,6 +379,7 @@ class RemoteUiClient(
             runCatching { send(RemoteGoodbyeMessage(reason = reason, clean = true)) }
         }
         disconnected = true
+        RemoteComponentRegistry.notifyClientDisconnected(this)
         runCatching { conn?.close() }
         connection = null
         lock.withLock {

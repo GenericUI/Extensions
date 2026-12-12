@@ -1,0 +1,15 @@
+{
+  "id": "extensions.system.payments",
+  "modulePath": ":extensions:system:payments",
+  "dslAlias": "payments",
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:system:payments:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enablePayments",
+    "specProperty": "enablePayments",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:system:payments:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.payments.webview.PaymentsWebViewExtension"
+  }
+}

@@ -219,8 +219,9 @@ class AlienTransitionAnimator {
         if (prev == null) {
             previousTargetStyle = targetStyle
             startStyleSnapshot = targetStyle
-            currentInterpolatedStyle = targetStyle
-            return targetStyle
+            val withKeyframes = applyActiveKeyframeAnimations(targetStyle)
+            currentInterpolatedStyle = withKeyframes
+            return withKeyframes
         }
 
         if (prev != targetStyle) {
@@ -354,8 +355,9 @@ class AlienTransitionAnimator {
         }
 
         if (activeTransitions.isEmpty()) {
-            currentInterpolatedStyle = targetStyle
-            return targetStyle
+            val withKeyframes = applyActiveKeyframeAnimations(targetStyle)
+            currentInterpolatedStyle = withKeyframes
+            return withKeyframes
         }
 
         val start = startStyleSnapshot ?: targetStyle

@@ -41,6 +41,7 @@ import com.nexustools.genericui.enums.css.CssWhiteSpace
 import com.nexustools.genericui.enums.css.CssWordBreak
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.ext.webview.desktop.css.cache.WebCssEnumSchemaHash
+import com.nexustools.genericui.ext.webview.desktop.engine.WebCssMathEvaluator
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.CssAnimationSpec
@@ -67,16 +68,24 @@ import com.nexustools.genericui.style.css.CssProperty
 import com.nexustools.genericui.style.css.CssShadowList
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.css.CssTransitionProperty
+import com.nexustools.genericui.style.gradient.Gradient.Gradient
+import com.nexustools.genericui.style.gradient.Gradient.GradientStop
+import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
+import com.nexustools.genericui.style.gradient.Gradient.RadialGradient
+import com.nexustools.genericui.style.gradient.Gradient.RadialGradientShape
 import com.nexustools.genericui.style.transition.CssTimingFunction
 import com.nexustools.genericui.style.transition.CssTransitionSpec
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Compiles CSS stylesheet text, `@import` trees, `@media` blocks, `@keyframes`, Selectors L4 chains,
@@ -87,17 +96,41 @@ object WebCssStylesheetCompiler {
 
     private const val MAX_IMPORT_DEPTH = 8
 
-    private val CSS_COMMENTS_REGEX = Regex("""/\*[\s\S]*?\*/""")
     private val IMPORT_RULE_REGEX = Regex(
         """@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);""",
         RegexOption.IGNORE_CASE
     )
     private val IMPORTANT_SUFFIX_REGEX = Regex("""!\s*important\s*$""", RegexOption.IGNORE_CASE)
     private val HAS_VAR_REGEX = Regex("""\bvar\s*\(""", RegexOption.IGNORE_CASE)
+    private val HAS_LIGHT_DARK_REGEX = Regex("""\blight-dark\s*\(""", RegexOption.IGNORE_CASE)
     private val HAS_MATH_REGEX = Regex("""\b(calc|min|max|clamp)\s*\(""", RegexOption.IGNORE_CASE)
     private val KEYFRAME_SPLIT_REGEX = Regex("""\s*,\s*""")
 
     private val DEFERRED_KEYWORDS = setOf("inherit", "initial", "unset", "revert")
+    internal val SYSTEM_COLOR_KEYWORDS = setOf(
+        "canvas", "canvastext", "field", "fieldtext", "buttonface", "buttontext",
+        "linktext", "visitedtext", "activetext", "highlight", "highlighttext",
+        "graytext", "mark", "marktext"
+    )
+    private val HAS_SYSTEM_COLOR_REGEX = Regex(
+        """\b(canvas|canvastext|field|fieldtext|buttonface|buttontext|linktext|visitedtext|activetext|highlight|highlighttext|graytext|mark|marktext)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun requiresDynamicThemeEvaluation(cleanVal: String): Boolean {
+        if (cleanVal.length < 4) return false
+        val lower = cleanVal.lowercase()
+        if ('(' in lower && lower.contains("light-dark") && HAS_LIGHT_DARK_REGEX.containsMatchIn(lower)) {
+            return true
+        }
+        val maybeSystemColor = lower.contains("canvas") ||
+            lower.contains("field") ||
+            lower.contains("button") ||
+            lower.contains("text") ||
+            lower.contains("highlight") ||
+            lower.contains("mark")
+        return maybeSystemColor && HAS_SYSTEM_COLOR_REGEX.containsMatchIn(lower)
+    }
 
     private val KNOWN_SUPPORTED_EXTRA_PROPS = setOf(
         "appearance", "-webkit-appearance", "object-position", "fill", "stroke",
@@ -106,7 +139,8 @@ object WebCssStylesheetCompiler {
         "border-top-left-radius", "border-top-right-radius",
         "border-bottom-right-radius", "border-bottom-left-radius",
         "text-decoration", "text-decoration-line", "user-select", "-webkit-user-select",
-        "aspect-ratio", "backdrop-filter", "-webkit-backdrop-filter"
+        "aspect-ratio", "backdrop-filter", "-webkit-backdrop-filter",
+        "mask", "mask-image", "-webkit-mask-image", "clip", "clip-path", "-webkit-clip-path"
     )
 
     private val NAMED_COLORS: Map<String, Int> = mapOf(
@@ -310,6 +344,159 @@ object WebCssStylesheetCompiler {
         }
     }
 
+    private sealed interface NestedBodyItem {
+        data class Decls(val text: String) : NestedBodyItem
+        data class Block(val header: String, val body: String) : NestedBodyItem
+    }
+
+    private fun emitCompiledRuleForDecls(
+        declsText: String,
+        compiledSelectors: List<WebCompiledSelector>,
+        mediaQuery: CssMediaQuery?,
+        ctx: CompileContext,
+        activeLayerName: String?,
+        activeLayerOrder: Int,
+        activeContainerQuery: String?
+    ) {
+        if (declsText.isBlank() || compiledSelectors.isEmpty()) return
+        val staticStyle = ComponentStyle()
+        val deferredDecls = ArrayList<WebDeferredVarDecl>()
+        val customProps = LinkedHashMap<String, String>()
+        val extraDecls = LinkedHashMap<String, String>()
+        val extraImportant = LinkedHashSet<String>()
+        compileInlineDeclarations(
+            declsText,
+            staticStyle,
+            deferredDecls,
+            customProps,
+            extraDecls,
+            extraImportant
+        )
+        if (!staticStyle.isEmpty() ||
+            deferredDecls.isNotEmpty() ||
+            customProps.isNotEmpty() ||
+            extraDecls.isNotEmpty()
+        ) {
+            ctx.rulesOut.add(
+                WebCompiledRule(
+                    selectors = compiledSelectors,
+                    staticStyle = staticStyle,
+                    deferredDecls = deferredDecls,
+                    customProperties = customProps,
+                    extraDecls = extraDecls,
+                    extraImportantProps = extraImportant,
+                    mediaQuery = mediaQuery,
+                    originOrder = ctx.originOrder,
+                    scopeId = ctx.scopeId,
+                    layerName = activeLayerName,
+                    layerOrder = activeLayerOrder,
+                    containerQuery = activeContainerQuery
+                )
+            )
+        }
+    }
+
+    private fun dispatchAtRuleBlock(
+        header: String,
+        body: String,
+        mediaHeader: String?,
+        parsedMediaQuery: CssMediaQuery?,
+        ctx: CompileContext,
+        parentSelectors: List<String>,
+        activeLayerName: String?,
+        activeLayerOrder: Int,
+        activeContainerQuery: String?
+    ) {
+        val lowerHeader = header.lowercase()
+        when {
+            lowerHeader.startsWith("@media") -> {
+                val subMedia = header.substring(6).trim()
+                val combined = combineMediaHeaders(mediaHeader, subMedia)
+                val combinedMq = combined?.takeIf { it.isNotBlank() }?.let { CssMediaQuery.parse(it) }
+                parseBlocks(
+                    css = body,
+                    mediaHeader = combined,
+                    parsedMediaQuery = combinedMq,
+                    ctx = ctx,
+                    parentSelectors = parentSelectors,
+                    activeLayerName = activeLayerName,
+                    activeLayerOrder = activeLayerOrder,
+                    activeContainerQuery = activeContainerQuery
+                )
+            }
+            lowerHeader.startsWith("@-webkit-keyframes") || lowerHeader.startsWith("@keyframes") -> {
+                val prefixLen = if (lowerHeader.startsWith("@-webkit-keyframes")) 18 else 10
+                val kfName = header.substring(prefixLen).trim().trim('"', '\'')
+                if (kfName.isNotEmpty()) {
+                    parseKeyframeBlock(kfName, body)?.let { ctx.keyframesOut[kfName] = it }
+                }
+            }
+            lowerHeader.startsWith("@supports") -> {
+                val cond = header.substring(9).trim()
+                if (evaluateSupportsCondition(cond)) {
+                    parseBlocks(
+                        css = body,
+                        mediaHeader = mediaHeader,
+                        parsedMediaQuery = parsedMediaQuery,
+                        ctx = ctx,
+                        parentSelectors = parentSelectors,
+                        activeLayerName = activeLayerName,
+                        activeLayerOrder = activeLayerOrder,
+                        activeContainerQuery = activeContainerQuery
+                    )
+                }
+            }
+            lowerHeader.startsWith("@layer") -> {
+                val rawLayer = header.substring(6).trim()
+                val (nextName, nextOrder) = if (rawLayer.isEmpty()) {
+                    ctx.allocateAnonLayer()
+                } else {
+                    val fullName = if (activeLayerName != null) "$activeLayerName.$rawLayer" else rawLayer
+                    fullName to ctx.registerLayer(fullName)
+                }
+                parseBlocks(
+                    css = body,
+                    mediaHeader = mediaHeader,
+                    parsedMediaQuery = parsedMediaQuery,
+                    ctx = ctx,
+                    parentSelectors = parentSelectors,
+                    activeLayerName = nextName,
+                    activeLayerOrder = nextOrder,
+                    activeContainerQuery = activeContainerQuery
+                )
+            }
+            lowerHeader.startsWith("@container") -> {
+                val subContainer = header.substring(10).trim()
+                val combinedContainer = combineContainerQueries(activeContainerQuery, subContainer)
+                parseBlocks(
+                    css = body,
+                    mediaHeader = mediaHeader,
+                    parsedMediaQuery = parsedMediaQuery,
+                    ctx = ctx,
+                    parentSelectors = parentSelectors,
+                    activeLayerName = activeLayerName,
+                    activeLayerOrder = activeLayerOrder,
+                    activeContainerQuery = combinedContainer
+                )
+            }
+            lowerHeader == "@font-face" -> {
+                val descriptors = parseDescriptorMap(body)
+                if (descriptors.isNotEmpty()) {
+                    ctx.fontFacesOut.add(descriptors)
+                }
+            }
+            lowerHeader.startsWith("@property") -> {
+                val propName = header.substring(9).trim()
+                if (propName.startsWith("--")) {
+                    val descriptors = LinkedHashMap<String, String>()
+                    descriptors["name"] = propName
+                    descriptors.putAll(parseDescriptorMap(body))
+                    ctx.registeredPropertiesOut.add(descriptors)
+                }
+            }
+        }
+    }
+
     private fun parseBlocks(
         css: String,
         mediaHeader: String?,
@@ -317,9 +504,74 @@ object WebCssStylesheetCompiler {
         parentSelectors: List<String> = emptyList(),
         activeLayerName: String? = null,
         activeLayerOrder: Int = Int.MAX_VALUE,
-        activeContainerQuery: String? = null
+        activeContainerQuery: String? = null,
+        parsedMediaQuery: CssMediaQuery? = mediaHeader?.takeIf { it.isNotBlank() }?.let { CssMediaQuery.parse(it) }
     ) {
-        val mediaQuery = mediaHeader?.takeIf { it.isNotBlank() }?.let { CssMediaQuery.parse(it) }
+        val mediaQuery = parsedMediaQuery
+        if (parentSelectors.isNotEmpty()) {
+            val compiledParents = if (parentSelectors.size == 1) {
+                compileSelectorList(parentSelectors[0])
+            } else {
+                parentSelectors.flatMap { compileSelectorList(it) }
+            }
+            if ('{' !in css) {
+                emitCompiledRuleForDecls(
+                    declsText = css,
+                    compiledSelectors = compiledParents,
+                    mediaQuery = mediaQuery,
+                    ctx = ctx,
+                    activeLayerName = activeLayerName,
+                    activeLayerOrder = activeLayerOrder,
+                    activeContainerQuery = activeContainerQuery
+                )
+                return
+            }
+            val items = splitNestedBodyItems(css)
+            for (item in items) {
+                when (item) {
+                    is NestedBodyItem.Decls -> emitCompiledRuleForDecls(
+                        declsText = item.text,
+                        compiledSelectors = compiledParents,
+                        mediaQuery = mediaQuery,
+                        ctx = ctx,
+                        activeLayerName = activeLayerName,
+                        activeLayerOrder = activeLayerOrder,
+                        activeContainerQuery = activeContainerQuery
+                    )
+                    is NestedBodyItem.Block -> {
+                        if (item.header.startsWith("@")) {
+                            dispatchAtRuleBlock(
+                                header = item.header,
+                                body = item.body,
+                                mediaHeader = mediaHeader,
+                                parsedMediaQuery = mediaQuery,
+                                ctx = ctx,
+                                parentSelectors = parentSelectors,
+                                activeLayerName = activeLayerName,
+                                activeLayerOrder = activeLayerOrder,
+                                activeContainerQuery = activeContainerQuery
+                            )
+                        } else {
+                            val expandedSelectors = expandNestedSelectorHeaders(parentSelectors, item.header)
+                            if (expandedSelectors.isNotEmpty()) {
+                                parseBlocks(
+                                    css = item.body,
+                                    mediaHeader = mediaHeader,
+                                    parsedMediaQuery = mediaQuery,
+                                    ctx = ctx,
+                                    parentSelectors = expandedSelectors,
+                                    activeLayerName = activeLayerName,
+                                    activeLayerOrder = activeLayerOrder,
+                                    activeContainerQuery = activeContainerQuery
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         val len = css.length
         var i = 0
         while (i < len) {
@@ -334,9 +586,9 @@ object WebCssStylesheetCompiler {
             while (j < len) {
                 val ch = css[j]
                 when {
-                    ch == '\\' && (inSingle || inDouble) -> j++
-                    ch == '\'' && !inDouble -> inSingle = !inSingle
-                    ch == '"' && !inSingle -> inDouble = !inDouble
+                    ch == '\\' -> j += if (j + 1 < len) 2 else 1
+                    ch == '\'' && !inDouble -> { inSingle = !inSingle; j++ }
+                    ch == '"' && !inSingle -> { inDouble = !inDouble; j++ }
                     !inSingle && !inDouble && ch == '{' -> {
                         braceIdx = j
                         break
@@ -345,8 +597,8 @@ object WebCssStylesheetCompiler {
                         semiIdx = j
                         break
                     }
+                    else -> j++
                 }
-                j++
             }
             if (braceIdx == -1) {
                 if (semiIdx != -1) {
@@ -375,164 +627,55 @@ object WebCssStylesheetCompiler {
 
             if (header.isEmpty()) continue
             if (header.startsWith("@")) {
-                val lowerHeader = header.lowercase()
-                when {
-                    lowerHeader.startsWith("@media") -> {
-                        val subMedia = header.substring(6).trim()
-                        val combined = combineMediaHeaders(mediaHeader, subMedia)
-                        parseBlocks(
-                            css = body,
-                            mediaHeader = combined,
-                            ctx = ctx,
-                            parentSelectors = parentSelectors,
-                            activeLayerName = activeLayerName,
-                            activeLayerOrder = activeLayerOrder,
-                            activeContainerQuery = activeContainerQuery
-                        )
-                    }
-                    lowerHeader.startsWith("@-webkit-keyframes") || lowerHeader.startsWith("@keyframes") -> {
-                        val prefixLen = if (lowerHeader.startsWith("@-webkit-keyframes")) 18 else 10
-                        val kfName = header.substring(prefixLen).trim().trim('"', '\'')
-                        if (kfName.isNotEmpty()) {
-                            parseKeyframeBlock(kfName, body)?.let { ctx.keyframesOut[kfName] = it }
-                        }
-                    }
-                    lowerHeader.startsWith("@supports") -> {
-                        val cond = header.substring(9).trim()
-                        if (evaluateSupportsCondition(cond)) {
-                            parseBlocks(
-                                css = body,
-                                mediaHeader = mediaHeader,
-                                ctx = ctx,
-                                parentSelectors = parentSelectors,
-                                activeLayerName = activeLayerName,
-                                activeLayerOrder = activeLayerOrder,
-                                activeContainerQuery = activeContainerQuery
-                            )
-                        }
-                    }
-                    lowerHeader.startsWith("@layer") -> {
-                        val rawLayer = header.substring(6).trim()
-                        val (nextName, nextOrder) = if (rawLayer.isEmpty()) {
-                            ctx.allocateAnonLayer()
-                        } else {
-                            val fullName = if (activeLayerName != null) "$activeLayerName.$rawLayer" else rawLayer
-                            fullName to ctx.registerLayer(fullName)
-                        }
-                        parseBlocks(
-                            css = body,
-                            mediaHeader = mediaHeader,
-                            ctx = ctx,
-                            parentSelectors = parentSelectors,
-                            activeLayerName = nextName,
-                            activeLayerOrder = nextOrder,
-                            activeContainerQuery = activeContainerQuery
-                        )
-                    }
-                    lowerHeader.startsWith("@container") -> {
-                        val subContainer = header.substring(10).trim()
-                        val combinedContainer = combineContainerQueries(activeContainerQuery, subContainer)
-                        parseBlocks(
-                            css = body,
-                            mediaHeader = mediaHeader,
-                            ctx = ctx,
-                            parentSelectors = parentSelectors,
-                            activeLayerName = activeLayerName,
-                            activeLayerOrder = activeLayerOrder,
-                            activeContainerQuery = combinedContainer
-                        )
-                    }
-                    lowerHeader == "@font-face" -> {
-                        val descriptors = parseDescriptorMap(body)
-                        if (descriptors.isNotEmpty()) {
-                            ctx.fontFacesOut.add(descriptors)
-                        }
-                    }
-                    lowerHeader.startsWith("@property") -> {
-                        val propName = header.substring(9).trim()
-                        if (propName.startsWith("--")) {
-                            val descriptors = LinkedHashMap<String, String>()
-                            descriptors["name"] = propName
-                            descriptors.putAll(parseDescriptorMap(body))
-                            ctx.registeredPropertiesOut.add(descriptors)
-                        }
-                    }
-                    else -> Unit
-                }
-                continue
-            }
-
-            val expandedSelectors = expandNestedSelectorHeaders(parentSelectors, header)
-            val compiledSelectors = expandedSelectors.flatMap { compileSelectorList(it) }
-            if (compiledSelectors.isEmpty()) continue
-
-            val (declsText, nestedBlocks) = splitDeclarationsAndNestedRules(body)
-            if (declsText.isNotBlank()) {
-                val staticStyle = ComponentStyle()
-                val deferredDecls = ArrayList<WebDeferredVarDecl>()
-                val customProps = LinkedHashMap<String, String>()
-                val extraDecls = LinkedHashMap<String, String>()
-                val extraImportant = LinkedHashSet<String>()
-                compileInlineDeclarations(
-                    declsText,
-                    staticStyle,
-                    deferredDecls,
-                    customProps,
-                    extraDecls,
-                    extraImportant
-                )
-                if (!staticStyle.isEmpty() ||
-                    deferredDecls.isNotEmpty() ||
-                    customProps.isNotEmpty() ||
-                    extraDecls.isNotEmpty()
-                ) {
-                    ctx.rulesOut.add(
-                        WebCompiledRule(
-                            selectors = compiledSelectors,
-                            staticStyle = staticStyle,
-                            deferredDecls = deferredDecls,
-                            customProperties = customProps,
-                            extraDecls = extraDecls,
-                            extraImportantProps = extraImportant,
-                            mediaQuery = mediaQuery,
-                            originOrder = ctx.originOrder,
-                            scopeId = ctx.scopeId,
-                            layerName = activeLayerName,
-                            layerOrder = activeLayerOrder,
-                            containerQuery = activeContainerQuery
-                        )
-                    )
-                }
-            }
-            if (nestedBlocks.isNotEmpty()) {
-                val rebuiltNestedCss = buildString {
-                    for ((nHeader, nBody) in nestedBlocks) {
-                        append(nHeader).append(" { ").append(nBody).append(" }\n")
-                    }
-                }
-                parseBlocks(
-                    css = rebuiltNestedCss,
+                dispatchAtRuleBlock(
+                    header = header,
+                    body = body,
                     mediaHeader = mediaHeader,
+                    parsedMediaQuery = mediaQuery,
                     ctx = ctx,
-                    parentSelectors = expandedSelectors,
+                    parentSelectors = parentSelectors,
                     activeLayerName = activeLayerName,
                     activeLayerOrder = activeLayerOrder,
                     activeContainerQuery = activeContainerQuery
                 )
+                continue
             }
+
+            val expandedSelectors = expandNestedSelectorHeaders(parentSelectors, header)
+            if (expandedSelectors.isEmpty()) continue
+            parseBlocks(
+                css = body,
+                mediaHeader = mediaHeader,
+                parsedMediaQuery = mediaQuery,
+                ctx = ctx,
+                parentSelectors = expandedSelectors,
+                activeLayerName = activeLayerName,
+                activeLayerOrder = activeLayerOrder,
+                activeContainerQuery = activeContainerQuery
+            )
         }
     }
 
     private fun expandNestedSelectorHeaders(parentSelectors: List<String>, rawHeader: String): List<String> {
         val ownSelectors = splitTopLevelCommas(rawHeader).map { it.trim() }.filter { it.isNotEmpty() }
         if (parentSelectors.isEmpty()) return ownSelectors
+        val parentHasPseudoElement = parentSelectors.any { "::" in it }
+        if (parentSelectors.size > 1 && !parentHasPseudoElement) {
+            val isWrapper = ":is(${parentSelectors.joinToString(", ")})"
+            return ownSelectors.map { n ->
+                if ('&' in n) n.replace("&", isWrapper) else "$isWrapper $n"
+            }
+        }
         val out = ArrayList<String>(parentSelectors.size * ownSelectors.size)
         for (p in parentSelectors) {
             for (n in ownSelectors) {
-                if (n.contains('&')) {
-                    out.add(n.replace("&", p))
-                } else if (n.startsWith(">") || n.startsWith("+") || n.startsWith("~")) {
-                    out.add("$p $n")
+                if ('&' in n) {
+                    val needsIsWrap = p.firstOrNull()?.isLetter() == true && run {
+                        val idx = n.indexOf('&')
+                        idx > 0 && (n[idx - 1].isLetterOrDigit() || n[idx - 1] == '-' || n[idx - 1] == '_')
+                    }
+                    val replacement = if (needsIsWrap) ":is($p)" else p
+                    out.add(n.replace("&", replacement))
                 } else {
                     out.add("$p $n")
                 }
@@ -541,11 +684,18 @@ object WebCssStylesheetCompiler {
         return out
     }
 
-    private fun splitDeclarationsAndNestedRules(body: String): Pair<String, List<Pair<String, String>>> {
-        val decls = StringBuilder()
-        val nested = ArrayList<Pair<String, String>>()
+    private fun splitNestedBodyItems(body: String): List<NestedBodyItem> {
+        val items = ArrayList<NestedBodyItem>()
+        val pendingDecls = StringBuilder()
         var i = 0
         val len = body.length
+        fun flushDecls() {
+            val text = pendingDecls.toString()
+            if (text.isNotBlank()) {
+                items.add(NestedBodyItem.Decls(text))
+            }
+            pendingDecls.setLength(0)
+        }
         while (i < len) {
             while (i < len && (body[i].isWhitespace() || body[i] == ';')) i++
             if (i >= len) break
@@ -558,11 +708,11 @@ object WebCssStylesheetCompiler {
             while (j < len) {
                 val ch = body[j]
                 when {
-                    ch == '\\' && (inSingle || inDouble) -> j++
-                    ch == '\'' && !inDouble -> inSingle = !inSingle
-                    ch == '"' && !inSingle -> inDouble = !inDouble
-                    !inSingle && !inDouble && ch == '(' -> paren++
-                    !inSingle && !inDouble && ch == ')' -> if (paren > 0) paren--
+                    ch == '\\' -> j += if (j + 1 < len) 2 else 1
+                    ch == '\'' && !inDouble -> { inSingle = !inSingle; j++ }
+                    ch == '"' && !inSingle -> { inDouble = !inDouble; j++ }
+                    !inSingle && !inDouble && ch == '(' -> { paren++; j++ }
+                    !inSingle && !inDouble && ch == ')' -> { if (paren > 0) paren--; j++ }
                     !inSingle && !inDouble && paren == 0 && ch == '{' -> {
                         braceIdx = j
                         break
@@ -571,25 +721,29 @@ object WebCssStylesheetCompiler {
                         semiIdx = j
                         break
                     }
+                    else -> j++
                 }
-                j++
             }
             if (braceIdx != -1) {
                 val nHeader = body.substring(i, braceIdx).trim()
                 val close = findMatchingBrace(body, braceIdx)
                 val nBody = if (close > braceIdx) body.substring(braceIdx + 1, close) else ""
-                if (nHeader.isNotEmpty()) nested.add(nHeader to nBody)
+                if (nHeader.isNotEmpty()) {
+                    flushDecls()
+                    items.add(NestedBodyItem.Block(nHeader, nBody))
+                }
                 i = if (close != -1) close + 1 else len
             } else {
                 val end = if (semiIdx != -1) semiIdx else len
                 val stmt = body.substring(i, end).trim()
                 if (stmt.isNotEmpty()) {
-                    decls.append(stmt).append(';')
+                    pendingDecls.append(stmt).append(';')
                 }
                 i = if (semiIdx != -1) semiIdx + 1 else len
             }
         }
-        return decls.toString() to nested
+        flushDecls()
+        return items
     }
 
     private fun parseDescriptorMap(body: String): Map<String, String> {
@@ -599,16 +753,17 @@ object WebCssStylesheetCompiler {
         var paren = 0
         var inSingle = false
         var inDouble = false
-        for (i in 0..len) {
+        var i = 0
+        while (i <= len) {
             val atEnd = i == len
             val ch = if (!atEnd) body[i] else ';'
             if (!atEnd) {
-                if (ch == '\\' && (inSingle || inDouble)) continue
-                if (ch == '\'' && !inDouble) { inSingle = !inSingle; continue }
-                if (ch == '"' && !inSingle) { inDouble = !inDouble; continue }
+                if (ch == '\\') { i += if (i + 1 < len) 2 else 1; continue }
+                if (ch == '\'' && !inDouble) { inSingle = !inSingle; i++; continue }
+                if (ch == '"' && !inSingle) { inDouble = !inDouble; i++; continue }
                 if (!inSingle && !inDouble) {
-                    if (ch == '(') { paren++; continue }
-                    if (ch == ')' && paren > 0) { paren--; continue }
+                    if (ch == '(') { paren++; i++; continue }
+                    if (ch == ')' && paren > 0) { paren--; i++; continue }
                 }
             }
             if ((ch == ';' && !inSingle && !inDouble && paren == 0) || atEnd) {
@@ -623,6 +778,7 @@ object WebCssStylesheetCompiler {
                     }
                 }
             }
+            i++
         }
         return out
     }
@@ -906,9 +1062,9 @@ object WebCssStylesheetCompiler {
         var pseudoMask = 0L
         val nthMatchers = ArrayList<WebCompiledNthMatcher>()
         val notSelectors = ArrayList<WebCompiledSelector>()
-        val isSelectors = ArrayList<WebCompiledSelector>()
-        val whereSelectors = ArrayList<WebCompiledSelector>()
-        val hasSelectors = ArrayList<WebCompiledSelector>()
+        val isSelectorGroups = ArrayList<List<WebCompiledSelector>>()
+        val whereSelectorGroups = ArrayList<List<WebCompiledSelector>>()
+        val hasSelectorGroups = ArrayList<List<WebCompiledSelector>>()
         val hostSelectors = ArrayList<WebCompiledSelector>()
         val slottedSelectors = ArrayList<WebCompiledSelector>()
         var pseudoElement: String? = null
@@ -917,12 +1073,48 @@ object WebCssStylesheetCompiler {
         var specAttrs = 0
         var specTypes = 0
 
+        fun compileFunctionalInner(
+            rawArg: String?,
+            allowLeadingCombinator: Boolean = false,
+            addSpecificity: Boolean = true
+        ): List<WebCompiledSelector>? {
+            val inner = rawArg?.let {
+                compileSelectorList(it, allowLeadingCombinator = allowLeadingCombinator)
+            }.orEmpty()
+            if (inner.isEmpty()) {
+                pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_UNKNOWN_NEVER
+                return null
+            }
+            if (addSpecificity) {
+                val maxInner = inner.maxOrNull()
+                if (maxInner != null) {
+                    specIds += maxInner.specificityIds
+                    specAttrs += maxInner.specificityAttrs
+                    specTypes += maxInner.specificityTypes
+                }
+            }
+            return inner
+        }
+
+        fun compileFunctionalSelectorArg(
+            rawArg: String?,
+            target: MutableList<WebCompiledSelector>,
+            allowLeadingCombinator: Boolean = false,
+            addSpecificity: Boolean = true
+        ) {
+            compileFunctionalInner(rawArg, allowLeadingCombinator, addSpecificity)?.let(target::addAll)
+        }
+
         if (rawCompound[0] == '*') {
             i = 1
-        } else if (rawCompound[0].isLetter() || rawCompound[0] == '_' || rawCompound[0] == '-') {
+        } else if (rawCompound[0].isLetter() || rawCompound[0] == '_' || rawCompound[0] == '-' ||
+            rawCompound[0] == '\\' || rawCompound[0].code >= 0x80
+        ) {
             val start = i
-            while (i < len && (rawCompound[i].isLetterOrDigit() || rawCompound[i] == '-' || rawCompound[i] == '_')) i++
-            tagName = rawCompound.substring(start, i).lowercase()
+            i = scanCssIdent(rawCompound, i)
+            val parsedTag = unescapeIdent(rawCompound.substring(start, i)).lowercase()
+            if (parsedTag.isEmpty()) return null
+            tagName = parsedTag
             specTypes += 1
         }
 
@@ -931,7 +1123,7 @@ object WebCssStylesheetCompiler {
                 '#' -> {
                     i++
                     val start = i
-                    while (i < len && isIdentChar(rawCompound[i])) i++
+                    i = scanCssIdent(rawCompound, i)
                     val idVal = unescapeIdent(rawCompound.substring(start, i))
                     if (idVal.isEmpty()) return null
                     ids.add(idVal)
@@ -940,7 +1132,7 @@ object WebCssStylesheetCompiler {
                 '.' -> {
                     i++
                     val start = i
-                    while (i < len && isIdentChar(rawCompound[i])) i++
+                    i = scanCssIdent(rawCompound, i)
                     val clsVal = unescapeIdent(rawCompound.substring(start, i))
                     if (clsVal.isEmpty()) return null
                     classes.add(clsVal)
@@ -963,8 +1155,8 @@ object WebCssStylesheetCompiler {
                         i++
                     }
                     val start = i
-                    while (i < len && (rawCompound[i].isLetterOrDigit() || rawCompound[i] == '-' || rawCompound[i] == '_')) i++
-                    val pseudoName = rawCompound.substring(start, i).lowercase()
+                    i = scanCssIdent(rawCompound, i)
+                    val pseudoName = unescapeIdent(rawCompound.substring(start, i)).lowercase()
                     if (pseudoName.isEmpty()) return null
 
                     var arg: String? = null
@@ -977,15 +1169,8 @@ object WebCssStylesheetCompiler {
 
                     if (doubleColon && pseudoName == "slotted") {
                         pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_SLOTTED
-                        val inner = arg?.let { compileSelectorList(it) }.orEmpty()
-                        slottedSelectors.addAll(inner)
                         specAttrs += 1
-                        val maxInner = inner.maxOrNull()
-                        if (maxInner != null) {
-                            specIds += maxInner.specificityIds
-                            specAttrs += maxInner.specificityAttrs
-                            specTypes += maxInner.specificityTypes
-                        }
+                        compileFunctionalSelectorArg(arg, slottedSelectors)
                         continue
                     }
 
@@ -1062,6 +1247,22 @@ object WebCssStylesheetCompiler {
                             pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_INVALID
                             specAttrs += 1
                         }
+                        "in-range" -> {
+                            pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_IN_RANGE
+                            specAttrs += 1
+                        }
+                        "out-of-range" -> {
+                            pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_OUT_OF_RANGE
+                            specAttrs += 1
+                        }
+                        "read-write" -> {
+                            pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_READ_WRITE
+                            specAttrs += 1
+                        }
+                        "read-only" -> {
+                            pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_READ_ONLY
+                            specAttrs += 1
+                        }
                         "link" -> {
                             pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_LINK
                             specAttrs += 1
@@ -1093,15 +1294,8 @@ object WebCssStylesheetCompiler {
                         "host" -> {
                             pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_HOST
                             specAttrs += 1
-                            if (!arg.isNullOrBlank()) {
-                                val inner = compileSelectorList(arg)
-                                hostSelectors.addAll(inner)
-                                val maxInner = inner.maxOrNull()
-                                if (maxInner != null) {
-                                    specIds += maxInner.specificityIds
-                                    specAttrs += maxInner.specificityAttrs
-                                    specTypes += maxInner.specificityTypes
-                                }
+                            if (arg != null) {
+                                compileFunctionalSelectorArg(arg, hostSelectors)
                             }
                         }
                         "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type" -> {
@@ -1121,41 +1315,10 @@ object WebCssStylesheetCompiler {
                                 pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_UNKNOWN_NEVER
                             }
                         }
-                        "not" -> {
-                            val inner = arg?.let { compileSelectorList(it) }.orEmpty()
-                            notSelectors.addAll(inner)
-                            val maxInner = inner.maxOrNull()
-                            if (maxInner != null) {
-                                specIds += maxInner.specificityIds
-                                specAttrs += maxInner.specificityAttrs
-                                specTypes += maxInner.specificityTypes
-                            }
-                        }
-                        "is" -> {
-                            val inner = arg?.let { compileSelectorList(it) }.orEmpty()
-                            isSelectors.addAll(inner)
-                            val maxInner = inner.maxOrNull()
-                            if (maxInner != null) {
-                                specIds += maxInner.specificityIds
-                                specAttrs += maxInner.specificityAttrs
-                                specTypes += maxInner.specificityTypes
-                            }
-                        }
-                        "where" -> {
-                            val inner = arg?.let { compileSelectorList(it) }.orEmpty()
-                            whereSelectors.addAll(inner)
-                            // :where() always contributes 0 specificity
-                        }
-                        "has" -> {
-                            val inner = arg?.let { compileSelectorList(it, allowLeadingCombinator = true) }.orEmpty()
-                            hasSelectors.addAll(inner)
-                            val maxInner = inner.maxOrNull()
-                            if (maxInner != null) {
-                                specIds += maxInner.specificityIds
-                                specAttrs += maxInner.specificityAttrs
-                                specTypes += maxInner.specificityTypes
-                            }
-                        }
+                        "not" -> compileFunctionalSelectorArg(arg, notSelectors)
+                        "is" -> compileFunctionalInner(arg)?.let(isSelectorGroups::add)
+                        "where" -> compileFunctionalInner(arg, addSpecificity = false)?.let(whereSelectorGroups::add)
+                        "has" -> compileFunctionalInner(arg, allowLeadingCombinator = true)?.let(hasSelectorGroups::add)
                         else -> {
                             pseudoMask = pseudoMask or WebCompiledCompound.PSEUDO_UNKNOWN_NEVER
                             specAttrs += 1
@@ -1175,9 +1338,9 @@ object WebCssStylesheetCompiler {
                 pseudoMask = pseudoMask,
                 nthMatchers = nthMatchers,
                 notSelectors = notSelectors,
-                isSelectors = isSelectors,
-                whereSelectors = whereSelectors,
-                hasSelectors = hasSelectors,
+                isSelectorGroups = isSelectorGroups,
+                whereSelectorGroups = whereSelectorGroups,
+                hasSelectorGroups = hasSelectorGroups,
                 hostSelectors = hostSelectors,
                 slottedSelectors = slottedSelectors,
                 pseudoElement = pseudoElement
@@ -1228,6 +1391,10 @@ object WebCssStylesheetCompiler {
         while (i < expr.length) {
             val ch = expr[i]
             when {
+                ch == '\\' -> {
+                    i += if (i + 1 < expr.length) 2 else 1
+                    continue
+                }
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '(' -> paren++
@@ -1291,26 +1458,34 @@ object WebCssStylesheetCompiler {
         var inSingle = false
         var inDouble = false
         val len = stripped.length
-        for (i in 0..len) {
+        var i = 0
+        while (i <= len) {
             val atEnd = i == len
             val ch = if (!atEnd) stripped[i] else ';'
             if (!atEnd) {
-                if (ch == '\\' && (inSingle || inDouble)) continue
+                if (ch == '\\') {
+                    i += if (i + 1 < len) 2 else 1
+                    continue
+                }
                 if (ch == '\'' && !inDouble) {
                     inSingle = !inSingle
+                    i++
                     continue
                 }
                 if (ch == '"' && !inSingle) {
                     inDouble = !inDouble
+                    i++
                     continue
                 }
                 if (!inSingle && !inDouble) {
                     if (ch == '(') {
                         paren++
+                        i++
                         continue
                     }
                     if (ch == ')' && paren > 0) {
                         paren--
+                        i++
                         continue
                     }
                 }
@@ -1318,37 +1493,56 @@ object WebCssStylesheetCompiler {
             if ((ch == ';' && !inSingle && !inDouble && paren == 0) || atEnd) {
                 val decl = stripped.substring(start, i).trim()
                 start = i + 1
-                if (decl.isEmpty()) continue
+                if (decl.isEmpty()) {
+                    i++
+                    continue
+                }
                 val colon = decl.indexOf(':')
-                if (colon <= 0) continue
+                if (colon <= 0) {
+                    i++
+                    continue
+                }
                 val rawName = decl.substring(0, colon).trim()
                 val rawValWithImp = decl.substring(colon + 1).trim()
-                if (rawName.isEmpty() || rawValWithImp.isEmpty()) continue
+                if (rawName.isEmpty() || rawValWithImp.isEmpty()) {
+                    i++
+                    continue
+                }
 
-                val important = IMPORTANT_SUFFIX_REGEX.containsMatchIn(rawValWithImp)
+                val important = '!' in rawValWithImp && IMPORTANT_SUFFIX_REGEX.containsMatchIn(rawValWithImp)
                 val cleanVal = if (important) {
                     rawValWithImp.replace(IMPORTANT_SUFFIX_REGEX, "").trim()
                 } else {
                     rawValWithImp
                 }
-                if (cleanVal.isEmpty()) continue
+                if (cleanVal.isEmpty()) {
+                    i++
+                    continue
+                }
 
                 if (rawName.startsWith("--")) {
                     customPropsOut[rawName] = cleanVal
+                    i++
                     continue
                 }
 
                 val normName = rawName.lowercase()
                 val lowerVal = cleanVal.lowercase()
-                val needsDefer = HAS_VAR_REGEX.containsMatchIn(cleanVal) ||
+                val hasParens = '(' in cleanVal
+                val hasVar = hasParens && "var" in lowerVal && HAS_VAR_REGEX.containsMatchIn(cleanVal)
+                val needsDefer = hasVar ||
                     lowerVal in DEFERRED_KEYWORDS ||
-                    (lowerVal.contains("currentcolor") && normName != "color")
+                    "currentcolor" in lowerVal ||
+                    requiresDynamicThemeEvaluation(cleanVal)
                 if (needsDefer) {
-                    val tokens = if (HAS_VAR_REGEX.containsMatchIn(cleanVal)) {
+                    val tokens = if (hasVar) {
                         tokenizeVarExpression(cleanVal)
                     } else {
                         listOf(WebDeferredVarToken.Literal(cleanVal))
                     }
+                    val hasMath = hasParens &&
+                        ("calc" in lowerVal || "min" in lowerVal || "max" in lowerVal || "clamp" in lowerVal) &&
+                        HAS_MATH_REGEX.containsMatchIn(cleanVal)
                     deferredOut.add(
                         WebDeferredVarDecl(
                             propertyName = normName,
@@ -1356,7 +1550,7 @@ object WebCssStylesheetCompiler {
                             important = important,
                             rawValue = cleanVal,
                             tokens = tokens,
-                            hasMathFunc = HAS_MATH_REGEX.containsMatchIn(cleanVal)
+                            hasMathFunc = hasMath
                         )
                     )
                 } else {
@@ -1370,6 +1564,7 @@ object WebCssStylesheetCompiler {
                     )
                 }
             }
+            i++
         }
     }
 
@@ -1747,10 +1942,40 @@ object WebCssStylesheetCompiler {
             }
             "filter" -> CssFilter.parse(value)?.let { applyBlock { filter = it } } ?: run { appliedToTyped = false }
             "backdrop-filter", "-webkit-backdrop-filter" -> CssFilter.parse(value)?.let { applyBlock { backdropFilter = it } } ?: run { appliedToTyped = false }
-            "list-style-type" -> CssListStyleType.fromCss(value)?.let { applyBlock { listStyleType = it } } ?: run { appliedToTyped = false }
+            "list-style-type" -> parseListStyleType(value)?.let { applyBlock { listStyleType = it } } ?: run { appliedToTyped = false }
+            "fill", "stroke" -> {
+                val lowerSvgPaint = value.lowercase()
+                if (lowerSvgPaint != "none" && lowerSvgPaint != "currentcolor" && !lowerSvgPaint.startsWith("url(")) {
+                    val col = parseCssColor(value)
+                    if (col != null) {
+                        recordExtra(name, formatRgbaCss(col))
+                    } else {
+                        appliedToTyped = false
+                    }
+                } else {
+                    appliedToTyped = false
+                }
+            }
             "content" -> {
-                CssContentValue.parse(value)?.let { applyBlock { content = it } }
-                recordExtra("content", value)
+                val (parsedContent, normalizedExtra) = parseCssContentExpression(value)
+                if (parsedContent != null) {
+                    applyBlock { content = parsedContent }
+                } else {
+                    appliedToTyped = false
+                }
+                recordExtra("content", normalizedExtra)
+            }
+            "mask" -> {
+                recordExtra("mask", value)
+                val extractedMaskImg = extractMaskImageFromShorthand(value)
+                if (extractedMaskImg != null) {
+                    recordExtra("mask-image", extractedMaskImg)
+                }
+                appliedToTyped = true
+            }
+            "mask-image", "-webkit-mask-image" -> {
+                recordExtra(name, value)
+                appliedToTyped = true
             }
             "border-collapse" -> CssBorderCollapse.fromCss(value)?.let { applyBlock { borderCollapse = it } } ?: run { appliedToTyped = false }
             "border-spacing" -> parseLengthValue(value)?.let { applyBlock { borderSpacing = it } } ?: run { appliedToTyped = false }
@@ -1967,46 +2192,63 @@ object WebCssStylesheetCompiler {
                     return true
                 }
                 var parsedAny = false
-                val parsedImg = parseBackgroundImageValue(value)
-                if (parsedImg != null) {
-                    applyBlock { backgroundImage = parsedImg }
-                    parsedAny = true
-                }
-                val tokens = splitWhitespacePreservingParens(value)
-                var slashPrevIsPos = false
-                for (tok in tokens) {
-                    val col = parseCssColor(tok)
-                    if (col != null) {
-                        applyBlock { backgroundColor = col }
-                        parsedAny = true
-                        slashPrevIsPos = false
-                        continue
-                    }
-                    val rep = CssBackgroundRepeat.fromCss(tok)
-                    if (rep != null) {
-                        applyBlock { backgroundRepeat = rep }
-                        parsedAny = true
-                        slashPrevIsPos = false
-                        continue
-                    }
-                    val att = CssBackgroundAttachment.fromCss(tok)
-                    if (att != null) {
-                        applyBlock { backgroundAttachment = att }
-                        parsedAny = true
-                        slashPrevIsPos = false
-                        continue
-                    }
-                    if (tok == "/") {
-                        slashPrevIsPos = true
-                        continue
-                    }
-                    if (slashPrevIsPos) {
-                        CssBackgroundSize.parse(tok)?.let {
-                            applyBlock { backgroundSize = it }
-                            parsedAny = true
+                val bgCommaLayers = splitTopLevelCommas(value)
+                val parsedLayerImages = ArrayList<CssBackgroundImage>(bgCommaLayers.size)
+                for (layerText in bgCommaLayers) {
+                    val tokens = splitWhitespacePreservingParens(layerText)
+                    var layerImg: CssBackgroundImage? = null
+                    var slashPrevIsPos = false
+                    for (tok in tokens) {
+                        if (layerImg == null) {
+                            val candidateImg = parseSingleBackgroundImageLayer(tok)
+                            if (candidateImg != null) {
+                                layerImg = candidateImg
+                                parsedAny = true
+                                slashPrevIsPos = false
+                                continue
+                            }
                         }
-                        slashPrevIsPos = false
+                        val col = parseCssColor(tok)
+                        if (col != null) {
+                            applyBlock { backgroundColor = col }
+                            parsedAny = true
+                            slashPrevIsPos = false
+                            continue
+                        }
+                        val rep = CssBackgroundRepeat.fromCss(tok)
+                        if (rep != null) {
+                            applyBlock { backgroundRepeat = rep }
+                            parsedAny = true
+                            slashPrevIsPos = false
+                            continue
+                        }
+                        val att = CssBackgroundAttachment.fromCss(tok)
+                        if (att != null) {
+                            applyBlock { backgroundAttachment = att }
+                            parsedAny = true
+                            slashPrevIsPos = false
+                            continue
+                        }
+                        if (tok == "/") {
+                            slashPrevIsPos = true
+                            continue
+                        }
+                        if (slashPrevIsPos) {
+                            CssBackgroundSize.parse(tok)?.let {
+                                applyBlock { backgroundSize = it }
+                                parsedAny = true
+                            }
+                            slashPrevIsPos = false
+                        }
                     }
+                    if (layerImg != null) {
+                        parsedLayerImages.add(layerImg)
+                    }
+                }
+                if (parsedLayerImages.size == 1) {
+                    applyBlock { backgroundImage = parsedLayerImages[0] }
+                } else if (parsedLayerImages.size > 1) {
+                    applyBlock { backgroundImage = CssBackgroundImage.layered(parsedLayerImages) }
                 }
                 if (!parsedAny) {
                     recordExtra("background", value)
@@ -2044,14 +2286,34 @@ object WebCssStylesheetCompiler {
                 ac != null || jc != null
             }
             "list-style" -> {
-                val first = splitWhitespacePreservingParens(value).firstOrNull()
-                val lst = first?.let { CssListStyleType.fromCss(it) }
-                if (lst != null) {
-                    applyBlock { listStyleType = lst }
-                    true
-                } else {
-                    false
+                val tokens = splitWhitespacePreservingParens(value)
+                var matchedType: CssListStyleType? = null
+                var matchedPos: String? = null
+                var hasUrlImage = false
+                for (tok in tokens) {
+                    val lt = tok.lowercase()
+                    if (lt == "inside" || lt == "outside") {
+                        matchedPos = lt
+                        continue
+                    }
+                    if (lt.startsWith("url(")) {
+                        hasUrlImage = true
+                        continue
+                    }
+                    if (matchedType == null) {
+                        matchedType = parseListStyleType(lt)
+                    }
                 }
+                if (matchedType != null) {
+                    applyBlock { listStyleType = matchedType }
+                }
+                if (matchedPos != null) {
+                    recordExtra("list-style-position", matchedPos)
+                }
+                if (hasUrlImage) {
+                    recordExtra("list-style", value)
+                }
+                matchedType != null || matchedPos != null || hasUrlImage
             }
             "inset" -> {
                 val edges = CssEdgeLengths.parse(value) ?: return false
@@ -2252,6 +2514,10 @@ object WebCssStylesheetCompiler {
 
     private fun parseOpacityFloat(value: String): Float? {
         val t = value.trim()
+        val tl = t.lowercase()
+        if (tl.startsWith("calc(") || tl.startsWith("min(") || tl.startsWith("max(") || tl.startsWith("clamp(")) {
+            return WebCssMathEvaluator.evaluateLengthPx(t, percentBasePx = 1f)?.coerceIn(0f, 1f)
+        }
         return if (t.endsWith("%")) {
             t.dropLast(1).toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
         } else {
@@ -2259,10 +2525,582 @@ object WebCssStylesheetCompiler {
         }
     }
 
+    internal fun stripContentAltText(rawValue: String): String {
+        val len = rawValue.length
+        var inSingle = false
+        var inDouble = false
+        var paren = 0
+        var i = 0
+        while (i < len) {
+            val ch = rawValue[i]
+            when {
+                ch == '\\' -> i += if (i + 1 < len) 2 else 1
+                ch == '\'' && !inDouble -> { inSingle = !inSingle; i++ }
+                ch == '"' && !inSingle -> { inDouble = !inDouble; i++ }
+                !inSingle && !inDouble && ch == '(' -> { paren++; i++ }
+                !inSingle && !inDouble && ch == ')' -> { if (paren > 0) paren--; i++ }
+                !inSingle && !inDouble && paren == 0 && ch == '/' -> {
+                    return rawValue.substring(0, i).trim()
+                }
+                else -> i++
+            }
+        }
+        return rawValue.trim()
+    }
+
+    internal fun decodeCssStringEscapes(rawText: String): String {
+        if ('\\' !in rawText) return rawText
+        val sb = StringBuilder(rawText.length)
+        val len = rawText.length
+        var i = 0
+        while (i < len) {
+            val ch = rawText[i]
+            if (ch != '\\') {
+                sb.append(ch)
+                i++
+                continue
+            }
+            if (i + 1 >= len) {
+                sb.append('\uFFFD')
+                i++
+                continue
+            }
+            val next = rawText[i + 1]
+            if (next == '\n' || next == '\u000C') {
+                i += 2
+                continue
+            }
+            if (next == '\r') {
+                i += if (i + 2 < len && rawText[i + 2] == '\n') 3 else 2
+                continue
+            }
+            if (isCssHexDigit(next)) {
+                var hexEnd = i + 1
+                while (hexEnd < len && hexEnd - (i + 1) < 6 && isCssHexDigit(rawText[hexEnd])) {
+                    hexEnd++
+                }
+                val codePoint = rawText.substring(i + 1, hexEnd).toIntOrNull(16) ?: 0xFFFD
+                // CSS Syntax L3 §4.3.7: consume a single trailing whitespace character after hex escape
+                var nextIdx = hexEnd
+                if (nextIdx < len) {
+                    val ws = rawText[nextIdx]
+                    if (ws == ' ' || ws == '\t' || ws == '\n' || ws == '\u000C') {
+                        nextIdx++
+                    } else if (ws == '\r') {
+                        nextIdx += if (nextIdx + 1 < len && rawText[nextIdx + 1] == '\n') 2 else 1
+                    }
+                }
+                appendCssCodePoint(sb, codePoint)
+                i = nextIdx
+                continue
+            }
+            sb.append(next)
+            i += 2
+        }
+        return sb.toString()
+    }
+
+    private fun isCssHexDigit(ch: Char): Boolean =
+        ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+
+    private fun appendCssCodePoint(sb: StringBuilder, codePoint: Int) {
+        if (codePoint <= 0 || codePoint > 0x10FFFF || codePoint in 0xD800..0xDFFF) {
+            sb.append('\uFFFD')
+        } else if (codePoint <= 0xFFFF) {
+            sb.append(codePoint.toChar())
+        } else {
+            val cp = codePoint - 0x10000
+            sb.append((0xD800 + (cp ushr 10)).toChar())
+            sb.append((0xDC00 + (cp and 0x3FF)).toChar())
+        }
+    }
+
+    private fun formatCssQuotedString(text: String): String = buildString(text.length + 2) {
+        append('"')
+        for (ch in text) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\a ")
+                '\r' -> append("\\d ")
+                else -> append(ch)
+            }
+        }
+        append('"')
+    }
+
+    private sealed interface ContentItem {
+        data class Text(val text: String) : ContentItem
+        data class Attr(val attrName: String) : ContentItem
+        data class Raw(val token: String) : ContentItem
+    }
+
+    internal fun parseCssContentExpression(
+        rawValue: String,
+        attrResolver: ((String) -> String)? = null
+    ): Pair<CssContentValue?, String> {
+        val stripped = stripContentAltText(rawValue)
+        if (stripped.isEmpty()) return null to ""
+        val lower = stripped.lowercase()
+        if (lower == "none") return CssContentValue.None to "none"
+        if (lower == "normal") return CssContentValue.Normal to "normal"
+
+        val items = ArrayList<ContentItem>()
+        val len = stripped.length
+        var i = 0
+        while (i < len) {
+            while (i < len && stripped[i].isWhitespace()) i++
+            if (i >= len) break
+            val ch = stripped[i]
+            if (ch == '"' || ch == '\'') {
+                val quote = ch
+                var j = i + 1
+                while (j < len) {
+                    val c = stripped[j]
+                    if (c == '\\') {
+                        j += if (j + 1 < len) 2 else 1
+                        continue
+                    }
+                    if (c == quote) break
+                    j++
+                }
+                val rawInner = stripped.substring(i + 1, j.coerceAtMost(len))
+                items.add(ContentItem.Text(decodeCssStringEscapes(rawInner)))
+                i = if (j < len) j + 1 else len
+                continue
+            }
+            if (stripped.regionMatches(i, "attr(", 0, 5, ignoreCase = true)) {
+                val close = findMatchingParen(stripped, i + 4)
+                if (close != -1) {
+                    val attrInner = stripped.substring(i + 5, close).trim()
+                    val attrName = attrInner.substringBefore(',').trim().split(Regex("""\s+""")).firstOrNull()
+                        ?.removeSurrounding("\"")?.removeSurrounding("'").orEmpty()
+                    if (attrName.isNotEmpty()) {
+                        if (attrResolver != null) {
+                            items.add(ContentItem.Text(attrResolver(attrName)))
+                        } else {
+                            items.add(ContentItem.Attr(attrName))
+                        }
+                    }
+                    i = close + 1
+                    continue
+                }
+            }
+            var j = i
+            var paren = 0
+            var inS = false
+            var inD = false
+            while (j < len) {
+                val c = stripped[j]
+                when {
+                    c == '\\' -> j += if (j + 1 < len) 2 else 1
+                    c == '\'' && !inD -> { inS = !inS; j++ }
+                    c == '"' && !inS -> { inD = !inD; j++ }
+                    !inS && !inD && c == '(' -> { paren++; j++ }
+                    !inS && !inD && c == ')' -> { if (paren > 0) paren--; j++ }
+                    !inS && !inD && paren == 0 && (c.isWhitespace() || c == '"' || c == '\'') -> break
+                    else -> j++
+                }
+            }
+            val tok = stripped.substring(i, j).trim()
+            if (tok.isNotEmpty()) {
+                items.add(ContentItem.Raw(tok))
+            }
+            i = j
+        }
+
+        if (items.isEmpty()) return null to stripped
+        if (items.size == 1) {
+            when (val only = items[0]) {
+                is ContentItem.Attr -> return CssContentValue.Attr(only.attrName) to stripped
+                is ContentItem.Raw -> return CssContentValue.parse(only.token) to stripped
+                is ContentItem.Text -> return CssContentValue.Text(only.text) to formatCssQuotedString(only.text)
+            }
+        }
+        if (items.all { it is ContentItem.Text }) {
+            val combined = buildString {
+                for (item in items) append((item as ContentItem.Text).text)
+            }
+            return CssContentValue.Text(combined) to formatCssQuotedString(combined)
+        }
+        return null to stripped
+    }
+
+    private fun extractMaskImageFromShorthand(value: String): String? {
+        val layers = splitTopLevelCommas(value)
+        if (layers.isEmpty()) return null
+        val extracted = ArrayList<String>(layers.size)
+        for (layer in layers) {
+            val toks = splitWhitespacePreservingParens(layer)
+            val urlTok = toks.firstOrNull {
+                val lt = it.lowercase()
+                lt.startsWith("url(") || lt.startsWith("linear-gradient(") ||
+                    lt.startsWith("radial-gradient(") || lt.startsWith("repeating-linear-gradient(") ||
+                    lt.startsWith("repeating-radial-gradient(") || lt.startsWith("conic-gradient(")
+            }
+            if (urlTok != null) {
+                extracted.add(urlTok)
+            } else if (toks.any { it.equals("none", ignoreCase = true) }) {
+                extracted.add("none")
+            }
+        }
+        return extracted.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
     private fun parseBackgroundImageValue(value: String): CssBackgroundImage? {
         val trimmed = value.trim()
         if (trimmed.equals("none", ignoreCase = true)) return CssBackgroundImage.NONE
+        val layers = splitTopLevelCommas(trimmed)
+        if (layers.isEmpty()) return null
+        if (layers.size == 1) {
+            return parseSingleBackgroundImageLayer(layers[0])
+        }
+        val parsedLayers = ArrayList<CssBackgroundImage>(layers.size)
+        for (layer in layers) {
+            val parsed = parseSingleBackgroundImageLayer(layer) ?: return null
+            parsedLayers.add(parsed)
+        }
+        return CssBackgroundImage.layered(parsedLayers)
+    }
+
+    private fun parseSingleBackgroundImageLayer(rawLayer: String): CssBackgroundImage? {
+        val trimmed = rawLayer.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.equals("none", ignoreCase = true)) return CssBackgroundImage.NONE
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("linear-gradient(") ||
+            lower.startsWith("repeating-linear-gradient(") ||
+            lower.startsWith("radial-gradient(") ||
+            lower.startsWith("repeating-radial-gradient(")
+        ) {
+            parseCssGradient(trimmed)?.let { return CssBackgroundImage.fromGradient(it) }
+        }
         return CssBackgroundImage.parse(trimmed)
+    }
+
+    private fun parseCssGradient(rawToken: String): Gradient? {
+        val trimmed = rawToken.trim()
+        val open = trimmed.indexOf('(')
+        val close = trimmed.lastIndexOf(')')
+        if (open <= 0 || close <= open) return null
+        val fnName = trimmed.substring(0, open).trim().lowercase()
+        val inner = trimmed.substring(open + 1, close).trim()
+        val args = splitTopLevelCommas(inner)
+        if (args.isEmpty()) return null
+
+        return when (fnName) {
+            "linear-gradient", "repeating-linear-gradient" -> {
+                val repeating = fnName.startsWith("repeating-")
+                val firstArg = args[0].trim()
+                val dirAngle = parseLinearDirectionOrAngle(firstArg)
+                val stopArgs = if (dirAngle != null) args.drop(1) else args
+                val stops = parseGradientStopsWithCssColors(stopArgs)
+                if (stops.isEmpty()) null else LinearGradient(
+                    angleDegrees = dirAngle ?: 180f,
+                    stops = stops,
+                    repeating = repeating
+                )
+            }
+            "radial-gradient", "repeating-radial-gradient" -> {
+                val repeating = fnName.startsWith("repeating-")
+                val firstArg = args[0].trim()
+                val radialSpec = parseRadialHeaderSpec(firstArg)
+                val stopArgs = if (radialSpec != null) args.drop(1) else args
+                val stops = parseGradientStopsWithCssColors(stopArgs)
+                if (stops.isEmpty()) null else RadialGradient(
+                    centerX = radialSpec?.centerX ?: 0.5f,
+                    centerY = radialSpec?.centerY ?: 0.5f,
+                    radiusX = radialSpec?.radiusX ?: 0.70710677f,
+                    radiusY = radialSpec?.radiusY ?: 0.70710677f,
+                    shape = radialSpec?.shape ?: RadialGradientShape.ELLIPSE,
+                    stops = stops,
+                    repeating = repeating
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun stripGradientColorInterpolation(rawArg: String): String {
+        val toks = splitWhitespacePreservingParens(rawArg.trim())
+        val out = ArrayList<String>(toks.size)
+        var i = 0
+        while (i < toks.size) {
+            if (toks[i].equals("in", ignoreCase = true)) {
+                i += 2
+                if (i + 1 < toks.size && toks[i + 1].equals("hue", ignoreCase = true)) {
+                    i += 2
+                }
+                continue
+            }
+            out.add(toks[i])
+            i++
+        }
+        return out.joinToString(" ")
+    }
+
+    private fun parseLinearDirectionOrAngle(rawFirstArg: String): Float? {
+        val cleaned = stripGradientColorInterpolation(rawFirstArg).trim().lowercase().replace(Regex("""\s+"""), " ")
+        if (cleaned.isEmpty()) return null
+        return when {
+            cleaned.endsWith("deg") -> cleaned.dropLast(3).trim().toFloatOrNull()
+            cleaned.endsWith("turn") -> cleaned.dropLast(4).trim().toFloatOrNull()?.times(360f)
+            cleaned.endsWith("grad") -> cleaned.dropLast(4).trim().toFloatOrNull()?.times(0.9f)
+            cleaned.endsWith("rad") -> cleaned.dropLast(3).trim().toFloatOrNull()?.times((180.0 / PI).toFloat())
+            cleaned == "to top" -> 0f
+            cleaned == "to top right" || cleaned == "to right top" -> 45f
+            cleaned == "to right" -> 90f
+            cleaned == "to bottom right" || cleaned == "to right bottom" -> 135f
+            cleaned == "to bottom" -> 180f
+            cleaned == "to bottom left" || cleaned == "to left bottom" -> 225f
+            cleaned == "to left" -> 270f
+            cleaned == "to top left" || cleaned == "to left top" -> 315f
+            else -> null
+        }
+    }
+
+    private data class ParsedRadialHeaderSpec(
+        val centerX: Float,
+        val centerY: Float,
+        val radiusX: Float,
+        val radiusY: Float,
+        val shape: RadialGradientShape
+    )
+
+    private fun parseRadialHeaderSpec(rawFirstArg: String): ParsedRadialHeaderSpec? {
+        val cleaned = stripGradientColorInterpolation(rawFirstArg).trim()
+        if (cleaned.isEmpty()) return null
+        if (parseCssColor(cleaned) != null) return null
+        val lower = cleaned.lowercase()
+        val toks = splitWhitespacePreservingParens(lower)
+        if (toks.isEmpty()) return null
+
+        val hasShapeOrExtentOrAt = toks.any {
+            it == "circle" || it == "ellipse" || it == "at" ||
+                it == "closest-side" || it == "farthest-side" ||
+                it == "closest-corner" || it == "farthest-corner"
+        }
+        if (!hasShapeOrExtentOrAt) {
+            // Check if tokens are purely sizes (e.g. `50% 50%`) without a color
+            val firstTokIsColor = parseCssColor(toks[0]) != null
+            if (firstTokIsColor || !toks.all { it.endsWith("%") || it.endsWith("px") || it.endsWith("em") || it.endsWith("rem") }) {
+                return null
+            }
+        }
+
+        val atIndex = toks.indexOf("at")
+        val shapeAndSizeToks = if (atIndex >= 0) toks.subList(0, atIndex) else toks
+        val posToks = if (atIndex >= 0 && atIndex + 1 < toks.size) toks.subList(atIndex + 1, toks.size) else emptyList()
+
+        val (cx, cy) = parseRadialPosition(posToks)
+        var shape: RadialGradientShape? = null
+        var extentKeyword: String? = null
+        val explicitLengths = ArrayList<String>()
+
+        for (tok in shapeAndSizeToks) {
+            when (tok) {
+                "circle" -> shape = RadialGradientShape.CIRCLE
+                "ellipse" -> shape = RadialGradientShape.ELLIPSE
+                "closest-side", "farthest-side", "closest-corner", "farthest-corner" -> extentKeyword = tok
+                else -> explicitLengths.add(tok)
+            }
+        }
+        val finalShape = shape ?: if (explicitLengths.size == 1) RadialGradientShape.CIRCLE else RadialGradientShape.ELLIPSE
+
+        var rx: Float
+        var ry: Float
+        if (explicitLengths.isNotEmpty()) {
+            val l0 = parseNormalizedGradientRadius(explicitLengths[0]) ?: 0.5f
+            val l1 = explicitLengths.getOrNull(1)?.let { parseNormalizedGradientRadius(it) } ?: l0
+            rx = l0.coerceAtLeast(0.001f)
+            ry = if (finalShape == RadialGradientShape.CIRCLE) rx else l1.coerceAtLeast(0.001f)
+        } else {
+            when (extentKeyword ?: "farthest-corner") {
+                "closest-side" -> {
+                    val dx = min(cx, 1f - cx).coerceAtLeast(0.001f)
+                    val dy = min(cy, 1f - cy).coerceAtLeast(0.001f)
+                    if (finalShape == RadialGradientShape.CIRCLE) {
+                        val r = min(dx, dy)
+                        rx = r; ry = r
+                    } else {
+                        rx = dx; ry = dy
+                    }
+                }
+                "farthest-side" -> {
+                    val dx = max(cx, 1f - cx).coerceAtLeast(0.001f)
+                    val dy = max(cy, 1f - cy).coerceAtLeast(0.001f)
+                    if (finalShape == RadialGradientShape.CIRCLE) {
+                        val r = max(dx, dy)
+                        rx = r; ry = r
+                    } else {
+                        rx = dx; ry = dy
+                    }
+                }
+                "closest-corner" -> {
+                    val dx = min(cx, 1f - cx).coerceAtLeast(0.001f)
+                    val dy = min(cy, 1f - cy).coerceAtLeast(0.001f)
+                    if (finalShape == RadialGradientShape.CIRCLE) {
+                        val r = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(0.001f)
+                        rx = r; ry = r
+                    } else {
+                        val root2 = sqrt(2.0).toFloat()
+                        rx = (dx * root2).coerceAtLeast(0.001f)
+                        ry = (dy * root2).coerceAtLeast(0.001f)
+                    }
+                }
+                else -> {
+                    // farthest-corner (W3C default)
+                    val dx = max(cx, 1f - cx).coerceAtLeast(0.001f)
+                    val dy = max(cy, 1f - cy).coerceAtLeast(0.001f)
+                    if (finalShape == RadialGradientShape.CIRCLE) {
+                        val r = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(0.001f)
+                        rx = r; ry = r
+                    } else {
+                        val root2 = sqrt(2.0).toFloat()
+                        rx = (dx * root2).coerceAtLeast(0.001f)
+                        ry = (dy * root2).coerceAtLeast(0.001f)
+                    }
+                }
+            }
+        }
+        return ParsedRadialHeaderSpec(cx, cy, rx, ry, finalShape)
+    }
+
+    private fun parseRadialPosition(posToks: List<String>): Pair<Float, Float> {
+        if (posToks.isEmpty()) return 0.5f to 0.5f
+        fun parsePosAxis(tok: String): Float = when (tok) {
+            "left", "top" -> 0f
+            "center" -> 0.5f
+            "right", "bottom" -> 1f
+            else -> parseNormalizedGradientPosition(tok) ?: 0.5f
+        }
+        if (posToks.size == 1) {
+            val t = posToks[0]
+            return when (t) {
+                "top" -> 0.5f to 0f
+                "bottom" -> 0.5f to 1f
+                "left" -> 0f to 0.5f
+                "right" -> 1f to 0.5f
+                "center" -> 0.5f to 0.5f
+                else -> parsePosAxis(t) to 0.5f
+            }
+        }
+        if (posToks.size == 2) {
+            val t0 = posToks[0]
+            val t1 = posToks[1]
+            return if ((t0 == "top" || t0 == "bottom") || (t1 == "left" || t1 == "right")) {
+                parsePosAxis(t1) to parsePosAxis(t0)
+            } else {
+                parsePosAxis(t0) to parsePosAxis(t1)
+            }
+        }
+        // 3 or 4 token CSS background-position e.g. `right 10% bottom 20%`
+        var cx = 0.5f
+        var cy = 0.5f
+        var idx = 0
+        while (idx < posToks.size) {
+            val kw = posToks[idx]
+            val next = posToks.getOrNull(idx + 1)
+            val offset = next?.let { parseNormalizedGradientPosition(it) }
+            when (kw) {
+                "left" -> {
+                    cx = offset ?: 0f
+                    idx += if (offset != null) 2 else 1
+                }
+                "right" -> {
+                    cx = if (offset != null) (1f - offset) else 1f
+                    idx += if (offset != null) 2 else 1
+                }
+                "top" -> {
+                    cy = offset ?: 0f
+                    idx += if (offset != null) 2 else 1
+                }
+                "bottom" -> {
+                    cy = if (offset != null) (1f - offset) else 1f
+                    idx += if (offset != null) 2 else 1
+                }
+                "center" -> {
+                    idx++
+                }
+                else -> idx++
+            }
+        }
+        return cx.coerceIn(0f, 1f) to cy.coerceIn(0f, 1f)
+    }
+
+    private fun parseNormalizedGradientRadius(tok: String): Float? {
+        val s = tok.trim().lowercase()
+        return when {
+            s.endsWith("%") -> s.dropLast(1).toFloatOrNull()?.div(100f)
+            s.endsWith("px") -> s.dropLast(2).toFloatOrNull()?.div(200f)
+            s.endsWith("rem") || s.endsWith("em") -> {
+                val num = s.removeSuffix("rem").removeSuffix("em").toFloatOrNull() ?: return null
+                (num * 16f) / 200f
+            }
+            s == "0" -> 0f
+            else -> s.toFloatOrNull()
+        }
+    }
+
+    private fun parseNormalizedGradientPosition(tok: String): Float? {
+        val s = tok.trim().lowercase()
+        if (s.startsWith("calc(") || s.startsWith("min(") || s.startsWith("max(") || s.startsWith("clamp(")) {
+            return WebCssMathEvaluator.evaluateLengthPx(s, percentBasePx = 100f)?.div(100f)
+        }
+        return when {
+            s.endsWith("%") -> s.dropLast(1).toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
+            s.endsWith("px") -> s.dropLast(2).toFloatOrNull()?.div(200f)?.coerceIn(0f, 1f)
+            s.endsWith("rem") || s.endsWith("em") -> {
+                val num = s.removeSuffix("rem").removeSuffix("em").toFloatOrNull() ?: return null
+                ((num * 16f) / 200f).coerceIn(0f, 1f)
+            }
+            s == "0" -> 0f
+            else -> s.toFloatOrNull()?.coerceIn(0f, 1f)
+        }
+    }
+
+    private fun parseGradientStopsWithCssColors(rawStops: List<String>): List<GradientStop> {
+        val out = ArrayList<GradientStop>(rawStops.size)
+        for (rawStop in rawStops) {
+            val trimmed = rawStop.trim()
+            if (trimmed.isEmpty()) continue
+            parseCssColor(trimmed)?.let {
+                out.add(GradientStop(it, null))
+                continue
+            }
+            val toks = splitWhitespacePreservingParens(trimmed)
+            if (toks.isEmpty()) continue
+            var color: RgbaColor? = null
+            var colorEndIdx = toks.size
+            // Try matching longest prefix as color, else last tokens might be positions
+            for (endIdx in toks.size downTo 1) {
+                val candidate = toks.subList(0, endIdx).joinToString(" ")
+                val parsed = parseCssColor(candidate)
+                if (parsed != null) {
+                    color = parsed
+                    colorEndIdx = endIdx
+                    break
+                }
+            }
+            val resolvedColor = color ?: continue
+            val posToks = toks.subList(colorEndIdx, toks.size)
+            if (posToks.isEmpty()) {
+                out.add(GradientStop(resolvedColor, null))
+            } else {
+                var addedAnyPos = false
+                for (pt in posToks) {
+                    val pos = parseNormalizedGradientPosition(pt)
+                    if (pos != null) {
+                        out.add(GradientStop(resolvedColor, pos))
+                        addedAnyPos = true
+                    }
+                }
+                if (!addedAnyPos) {
+                    out.add(GradientStop(resolvedColor, null))
+                }
+            }
+        }
+        return out
     }
 
     private fun parseCursorValue(value: String): com.nexustools.genericui.style.css.CssCursorValue? {
@@ -2481,20 +3319,54 @@ object WebCssStylesheetCompiler {
         }
     }
 
+    private fun findTopLevelSlash(inner: String): Int {
+        var paren = 0
+        for (i in inner.indices) {
+            when (inner[i]) {
+                '(' -> paren++
+                ')' -> if (paren > 0) paren--
+                '/' -> if (paren == 0) return i
+            }
+        }
+        return -1
+    }
+
+    private fun splitSpaceOrCommaPreservingParens(text: String): List<String> {
+        val result = ArrayList<String>()
+        val cur = StringBuilder()
+        var paren = 0
+        for (ch in text) {
+            when {
+                ch == '(' -> { paren++; cur.append(ch) }
+                ch == ')' -> { if (paren > 0) paren--; cur.append(ch) }
+                paren == 0 && (ch.isWhitespace() || ch == ',') -> {
+                    if (cur.isNotEmpty()) {
+                        result.add(cur.toString())
+                        cur.setLength(0)
+                    }
+                }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) result.add(cur.toString())
+        return result
+    }
+
     private fun parseRgbColor(raw: String): RgbaColor? {
         val open = raw.indexOf('(')
         val close = raw.lastIndexOf(')')
         if (open == -1 || close <= open) return null
         val inner = raw.substring(open + 1, close).trim()
-        val slashSplit = inner.split('/')
-        val mainArgs = if (slashSplit.size == 2) {
-            slashSplit[0].trim().split(Regex("""[\s,]+""")).filter { it.isNotEmpty() } + slashSplit[1].trim()
+        val slashIdx = findTopLevelSlash(inner)
+        val mainArgs = if (slashIdx >= 0) {
+            splitSpaceOrCommaPreservingParens(inner.substring(0, slashIdx)) + inner.substring(slashIdx + 1).trim()
         } else {
-            inner.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
+            splitSpaceOrCommaPreservingParens(inner)
         }
         if (mainArgs.size < 3) return null
         fun parseChan(tok: String): Int? {
-            val s = tok.trim()
+            val s = tok.trim().lowercase()
+            if (s == "none") return 0
             return if (s.endsWith("%")) {
                 s.dropLast(1).toFloatOrNull()?.let { ((it / 100f) * 255f).roundToInt().coerceIn(0, 255) }
             } else {
@@ -2509,7 +3381,8 @@ object WebCssStylesheetCompiler {
     }
 
     private fun parseAlphaFloat(raw: String): Float {
-        val s = raw.trim()
+        val s = raw.trim().lowercase()
+        if (s == "none") return 0f
         return if (s.endsWith("%")) {
             s.dropLast(1).toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f) ?: 1f
         } else {
@@ -2519,6 +3392,7 @@ object WebCssStylesheetCompiler {
 
     private fun parseAngleDegrees(raw: String): Float? {
         val hRaw = raw.trim().lowercase()
+        if (hRaw == "none") return 0f
         return when {
             hRaw.endsWith("deg") -> hRaw.dropLast(3).toFloatOrNull()
             hRaw.endsWith("turn") -> hRaw.dropLast(4).toFloatOrNull()?.times(360f)
@@ -2533,21 +3407,33 @@ object WebCssStylesheetCompiler {
         val close = raw.lastIndexOf(')')
         if (open == -1 || close <= open) return null
         val inner = raw.substring(open + 1, close).trim()
-        val slashSplit = inner.split('/')
-        val args = (if (slashSplit.size == 2) {
-            slashSplit[0].trim().split(Regex("""\s+""")).filter { it.isNotEmpty() } + slashSplit[1].trim()
+        val slashIdx = findTopLevelSlash(inner)
+        val args = if (slashIdx >= 0) {
+            splitWhitespacePreservingParens(inner.substring(0, slashIdx)) + inner.substring(slashIdx + 1).trim()
         } else {
-            inner.split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        })
+            splitWhitespacePreservingParens(inner)
+        }
         if (args.size < 3) return null
-        val l = args[0].let {
-            if (it.endsWith("%")) it.dropLast(1).toDoubleOrNull()?.div(100.0) else it.toDoubleOrNull()
+        val l = args[0].trim().lowercase().let {
+            when {
+                it == "none" -> 0.0
+                it.endsWith("%") -> it.dropLast(1).toDoubleOrNull()?.div(100.0)
+                else -> it.toDoubleOrNull()
+            }
+        }?.coerceIn(0.0, 1.0) ?: return null
+        val a = args[1].trim().lowercase().let {
+            when {
+                it == "none" -> 0.0
+                it.endsWith("%") -> it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4)
+                else -> it.toDoubleOrNull()
+            }
         } ?: return null
-        val a = args[1].let {
-            if (it.endsWith("%")) it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4) else it.toDoubleOrNull()
-        } ?: return null
-        val b = args[2].let {
-            if (it.endsWith("%")) it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4) else it.toDoubleOrNull()
+        val b = args[2].trim().lowercase().let {
+            when {
+                it == "none" -> 0.0
+                it.endsWith("%") -> it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4)
+                else -> it.toDoubleOrNull()
+            }
         } ?: return null
         val alpha = if (args.size >= 4) parseAlphaFloat(args[3]) else 1f
         return oklabToSrgb(l, a, b, alpha)
@@ -2558,23 +3444,58 @@ object WebCssStylesheetCompiler {
         val close = raw.lastIndexOf(')')
         if (open == -1 || close <= open) return null
         val inner = raw.substring(open + 1, close).trim()
-        val slashSplit = inner.split('/')
-        val args = (if (slashSplit.size == 2) {
-            slashSplit[0].trim().split(Regex("""\s+""")).filter { it.isNotEmpty() } + slashSplit[1].trim()
+        val slashIdx = findTopLevelSlash(inner)
+        val args = if (slashIdx >= 0) {
+            splitWhitespacePreservingParens(inner.substring(0, slashIdx)) + inner.substring(slashIdx + 1).trim()
         } else {
-            inner.split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        })
+            splitWhitespacePreservingParens(inner)
+        }
         if (args.size < 3) return null
-        val l = args[0].let {
-            if (it.endsWith("%")) it.dropLast(1).toDoubleOrNull()?.div(100.0) else it.toDoubleOrNull()
-        } ?: return null
-        val c = args[1].let {
-            if (it.endsWith("%")) it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4) else it.toDoubleOrNull()
+        val l = args[0].trim().lowercase().let {
+            when {
+                it == "none" -> 0.0
+                it.endsWith("%") -> it.dropLast(1).toDoubleOrNull()?.div(100.0)
+                else -> it.toDoubleOrNull()
+            }
+        }?.coerceIn(0.0, 1.0) ?: return null
+        val c = args[1].trim().lowercase().let {
+            when {
+                it == "none" -> 0.0
+                it.endsWith("%") -> it.dropLast(1).toDoubleOrNull()?.div(100.0)?.times(0.4)
+                else -> it.toDoubleOrNull()
+            }
         }?.coerceAtLeast(0.0) ?: return null
         val hDeg = parseAngleDegrees(args[2])?.toDouble() ?: return null
         val hRad = hDeg * PI / 180.0
         val alpha = if (args.size >= 4) parseAlphaFloat(args[3]) else 1f
         return oklabToSrgb(l, c * cos(hRad), c * sin(hRad), alpha)
+    }
+
+    private fun srgbChannelToLinear(byteVal: Int): Double {
+        val c = (byteVal.coerceIn(0, 255)) / 255.0
+        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+
+    private fun linearChannelToSrgbByte(v: Double): Int {
+        val c = v.coerceIn(0.0, 1.0)
+        val srgb = if (c <= 0.0031308) 12.92 * c else 1.055 * c.pow(1.0 / 2.4) - 0.055
+        return (srgb * 255.0).roundToInt().coerceIn(0, 255)
+    }
+
+    private fun srgbToOklab(color: RgbaColor): Triple<Double, Double, Double> {
+        val r = srgbChannelToLinear(color.r)
+        val g = srgbChannelToLinear(color.g)
+        val b = srgbChannelToLinear(color.b)
+        val l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
+        val m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
+        val s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
+        val l_ = kotlin.math.cbrt(l)
+        val m_ = kotlin.math.cbrt(m)
+        val s_ = kotlin.math.cbrt(s)
+        val okL = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+        val okA = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+        val okB = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+        return Triple(okL, okA, okB)
     }
 
     private fun oklabToSrgb(L: Double, a: Double, b: Double, alpha: Float): RgbaColor {
@@ -2590,16 +3511,10 @@ object WebCssStylesheetCompiler {
         val linG = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
         val linB = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
 
-        fun linearToSrgbByte(v: Double): Int {
-            val c = v.coerceIn(0.0, 1.0)
-            val srgb = if (c <= 0.0031308) 12.92 * c else 1.055 * c.pow(1.0 / 2.4) - 0.055
-            return (srgb * 255.0).roundToInt().coerceIn(0, 255)
-        }
-
         return RgbaColor(
-            linearToSrgbByte(linR),
-            linearToSrgbByte(linG),
-            linearToSrgbByte(linB),
+            linearChannelToSrgbByte(linR),
+            linearChannelToSrgbByte(linG),
+            linearChannelToSrgbByte(linB),
             (alpha * 255f).roundToInt().coerceIn(0, 255)
         )
     }
@@ -2610,81 +3525,171 @@ object WebCssStylesheetCompiler {
         if (open == -1 || close <= open) return null
         val args = splitTopLevelCommas(raw.substring(open + 1, close))
         if (args.size != 3) return null
+
+        val methodToks = splitWhitespacePreservingParens(args[0].trim().lowercase())
+        if (methodToks.size < 2 || methodToks[0] != "in") return null
+        val colorSpace = methodToks[1]
+        val hueMethod = if (methodToks.size >= 4 && methodToks[3] == "hue") methodToks[2] else "shorter"
+
         fun parseStop(rawStop: String): Pair<RgbaColor, Float?>? {
             val parts = splitWhitespacePreservingParens(rawStop.trim())
             if (parts.isEmpty()) return null
             var pct: Float? = null
             val colParts = ArrayList<String>(parts.size)
             for (tok in parts) {
-                if (tok.endsWith("%") && tok.dropLast(1).toFloatOrNull() != null && colParts.isNotEmpty()) {
+                if (pct == null && tok.endsWith("%") && tok.dropLast(1).toFloatOrNull() != null) {
                     pct = tok.dropLast(1).toFloat() / 100f
                 } else {
                     colParts.add(tok)
                 }
             }
+            if (colParts.isEmpty()) return null
             val color = parseCssColor(colParts.joinToString(" ")) ?: return null
             return color to pct
         }
         val (c1, p1Opt) = parseStop(args[1]) ?: return null
         val (c2, p2Opt) = parseStop(args[2]) ?: return null
-        var w1: Float
-        var w2: Float
-        var alphaMult = 1f
+        if (p1Opt != null && (p1Opt < 0f || p1Opt > 1f)) return null
+        if (p2Opt != null && (p2Opt < 0f || p2Opt > 1f)) return null
+        val w1: Double
+        val w2: Double
+        var alphaMult = 1.0
         when {
             p1Opt != null && p2Opt != null -> {
-                val sum = p1Opt + p2Opt
-                if (sum <= 0f) return null
-                alphaMult = if (sum < 1f) sum else 1f
-                w1 = p1Opt / sum
-                w2 = p2Opt / sum
+                val sum = (p1Opt + p2Opt).toDouble()
+                if (sum <= 0.0) return null
+                alphaMult = if (sum < 1.0) sum else 1.0
+                w1 = p1Opt.toDouble() / sum
+                w2 = p2Opt.toDouble() / sum
             }
             p1Opt != null -> {
-                w1 = p1Opt.coerceIn(0f, 1f)
-                w2 = 1f - w1
+                w1 = p1Opt.toDouble().coerceIn(0.0, 1.0)
+                w2 = 1.0 - w1
             }
             p2Opt != null -> {
-                w2 = p2Opt.coerceIn(0f, 1f)
-                w1 = 1f - w2
+                w2 = p2Opt.toDouble().coerceIn(0.0, 1.0)
+                w1 = 1.0 - w2
             }
             else -> {
-                w1 = 0.5f
-                w2 = 0.5f
+                w1 = 0.5
+                w2 = 0.5
             }
         }
-        val a1 = (c1.a / 255f) * w1
-        val a2 = (c2.a / 255f) * w2
-        val outA = ((a1 + a2) * alphaMult).coerceIn(0f, 1f)
-        val r = if (a1 + a2 > 0f) ((c1.r * a1 + c2.r * a2) / (a1 + a2)).roundToInt().coerceIn(0, 255) else 0
-        val g = if (a1 + a2 > 0f) ((c1.g * a1 + c2.g * a2) / (a1 + a2)).roundToInt().coerceIn(0, 255) else 0
-        val b = if (a1 + a2 > 0f) ((c1.b * a1 + c2.b * a2) / (a1 + a2)).roundToInt().coerceIn(0, 255) else 0
-        return RgbaColor(r, g, b, (outA * 255f).roundToInt().coerceIn(0, 255))
+
+        val alpha1 = c1.a / 255.0
+        val alpha2 = c2.a / 255.0
+        val a1 = alpha1 * w1
+        val a2 = alpha2 * w2
+        val premulAlpha = a1 + a2
+        val outAlpha = (premulAlpha * alphaMult).coerceIn(0.0, 1.0)
+        if (premulAlpha <= 1e-9) {
+            return RgbaColor(0, 0, 0, 0)
+        }
+
+        return when (colorSpace) {
+            "srgb" -> {
+                val r = ((c1.r * a1 + c2.r * a2) / premulAlpha).roundToInt().coerceIn(0, 255)
+                val g = ((c1.g * a1 + c2.g * a2) / premulAlpha).roundToInt().coerceIn(0, 255)
+                val b = ((c1.b * a1 + c2.b * a2) / premulAlpha).roundToInt().coerceIn(0, 255)
+                RgbaColor(r, g, b, (outAlpha * 255.0).roundToInt().coerceIn(0, 255))
+            }
+            "srgb-linear" -> {
+                val r1 = srgbChannelToLinear(c1.r)
+                val g1 = srgbChannelToLinear(c1.g)
+                val b1 = srgbChannelToLinear(c1.b)
+                val r2 = srgbChannelToLinear(c2.r)
+                val g2 = srgbChannelToLinear(c2.g)
+                val b2 = srgbChannelToLinear(c2.b)
+                val linR = (r1 * a1 + r2 * a2) / premulAlpha
+                val linG = (g1 * a1 + g2 * a2) / premulAlpha
+                val linB = (b1 * a1 + b2 * a2) / premulAlpha
+                RgbaColor(
+                    linearChannelToSrgbByte(linR),
+                    linearChannelToSrgbByte(linG),
+                    linearChannelToSrgbByte(linB),
+                    (outAlpha * 255.0).roundToInt().coerceIn(0, 255)
+                )
+            }
+            "oklab" -> {
+                val (l1, oa1, ob1) = srgbToOklab(c1)
+                val (l2, oa2, ob2) = srgbToOklab(c2)
+                val mixL = (l1 * a1 + l2 * a2) / premulAlpha
+                val mixA = (oa1 * a1 + oa2 * a2) / premulAlpha
+                val mixB = (ob1 * a1 + ob2 * a2) / premulAlpha
+                oklabToSrgb(mixL, mixA, mixB, outAlpha.toFloat())
+            }
+            "oklch" -> {
+                val (l1, oa1, ob1) = srgbToOklab(c1)
+                val (l2, oa2, ob2) = srgbToOklab(c2)
+                val ch1 = hypot(oa1, ob1)
+                val ch2 = hypot(oa2, ob2)
+                val hasHue1 = ch1 > 1e-6 && alpha1 > 1e-6
+                val hasHue2 = ch2 > 1e-6 && alpha2 > 1e-6
+                val h1 = if (hasHue1) ((atan2(ob1, oa1) * 180.0 / PI) + 360.0) % 360.0 else Double.NaN
+                val h2 = if (hasHue2) ((atan2(ob2, oa2) * 180.0 / PI) + 360.0) % 360.0 else Double.NaN
+                val mixL = (l1 * a1 + l2 * a2) / premulAlpha
+                val mixC = (ch1 * a1 + ch2 * a2) / premulAlpha
+                val mixH = interpolatePolarHue(h1, h2, w2, hueMethod)
+                val rad = mixH * PI / 180.0
+                oklabToSrgb(mixL, mixC * cos(rad), mixC * sin(rad), outAlpha.toFloat())
+            }
+            "hsl" -> {
+                val (h1, s1, l1) = srgbToHsl(c1)
+                val (h2, s2, l2) = srgbToHsl(c2)
+                val hasHue1 = s1 > 1e-5 && alpha1 > 1e-6
+                val hasHue2 = s2 > 1e-5 && alpha2 > 1e-6
+                val eh1 = if (hasHue1) h1 else Double.NaN
+                val eh2 = if (hasHue2) h2 else Double.NaN
+                val mixH = interpolatePolarHue(eh1, eh2, w2, hueMethod).toFloat()
+                val mixS = ((s1 * a1 + s2 * a2) / premulAlpha).toFloat().coerceIn(0f, 1f)
+                val mixL = ((l1 * a1 + l2 * a2) / premulAlpha).toFloat().coerceIn(0f, 1f)
+                hslToRgba(mixH, mixS, mixL, outAlpha.toFloat())
+            }
+            else -> null
+        }
     }
 
-    private fun parseHslColor(raw: String): RgbaColor? {
-        val open = raw.indexOf('(')
-        val close = raw.lastIndexOf(')')
-        if (open == -1 || close <= open) return null
-        val inner = raw.substring(open + 1, close).trim()
-        val slashSplit = inner.split('/')
-        val mainArgs = if (slashSplit.size == 2) {
-            slashSplit[0].trim().split(Regex("""[\s,]+""")).filter { it.isNotEmpty() } + slashSplit[1].trim()
-        } else {
-            inner.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
-        }
-        if (mainArgs.size < 3) return null
-        val hDeg = parseAngleDegrees(mainArgs[0]) ?: return null
-        val s = mainArgs[1].removeSuffix("%").toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f) ?: return null
-        val l = mainArgs[2].removeSuffix("%").toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f) ?: return null
-        val a = if (mainArgs.size >= 4) {
-            val aStr = mainArgs[3].trim()
-            if (aStr.endsWith("%")) {
-                aStr.dropLast(1).toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f) ?: 1f
-            } else {
-                aStr.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+    private fun interpolatePolarHue(h1: Double, h2: Double, t: Double, hueMethod: String): Double {
+        if (h1.isNaN() && h2.isNaN()) return 0.0
+        if (h1.isNaN()) return h2
+        if (h2.isNaN()) return h1
+        var a = ((h1 % 360.0) + 360.0) % 360.0
+        var b = ((h2 % 360.0) + 360.0) % 360.0
+        when (hueMethod) {
+            "shorter" -> {
+                val diff = b - a
+                if (diff > 180.0) a += 360.0 else if (diff < -180.0) b += 360.0
             }
-        } else {
-            1f
+            "longer" -> {
+                val diff = b - a
+                if (diff in 0.0..180.0) a += 360.0
+                else if (diff in -180.0..0.0) b += 360.0
+            }
+            "increasing" -> if (b < a) b += 360.0
+            "decreasing" -> if (a < b) a += 360.0
         }
+        return (((a + (b - a) * t) % 360.0) + 360.0) % 360.0
+    }
+
+    private fun srgbToHsl(c: RgbaColor): Triple<Double, Double, Double> {
+        val r = c.r / 255.0
+        val g = c.g / 255.0
+        val b = c.b / 255.0
+        val mx = max(r, max(g, b))
+        val mn = min(r, min(g, b))
+        val l = (mx + mn) * 0.5
+        val d = mx - mn
+        if (d < 1e-9) return Triple(0.0, 0.0, l)
+        val s = if (l > 0.5) d / (2.0 - mx - mn) else d / (mx + mn)
+        val h = when (mx) {
+            r -> ((g - b) / d + (if (g < b) 6.0 else 0.0)) * 60.0
+            g -> ((b - r) / d + 2.0) * 60.0
+            else -> ((r - g) / d + 4.0) * 60.0
+        }
+        return Triple(h, s, l)
+    }
+
+    private fun hslToRgba(hDeg: Float, s: Float, l: Float, a: Float): RgbaColor {
         val hue = ((hDeg % 360f) + 360f) % 360f
         val c = (1f - abs(2f * l - 1f)) * s
         val x = c * (1f - abs(((hue / 60f) % 2f) - 1f))
@@ -2703,6 +3708,29 @@ object WebCssStylesheetCompiler {
             ((bf + m) * 255f).roundToInt().coerceIn(0, 255),
             (a * 255f).roundToInt().coerceIn(0, 255)
         )
+    }
+
+    private fun parseHslColor(raw: String): RgbaColor? {
+        val open = raw.indexOf('(')
+        val close = raw.lastIndexOf(')')
+        if (open == -1 || close <= open) return null
+        val inner = raw.substring(open + 1, close).trim()
+        val slashIdx = findTopLevelSlash(inner)
+        val mainArgs = if (slashIdx >= 0) {
+            splitSpaceOrCommaPreservingParens(inner.substring(0, slashIdx)) + inner.substring(slashIdx + 1).trim()
+        } else {
+            splitSpaceOrCommaPreservingParens(inner)
+        }
+        if (mainArgs.size < 3) return null
+        val hDeg = parseAngleDegrees(mainArgs[0]) ?: return null
+        val s = mainArgs[1].trim().lowercase().let {
+            if (it == "none") 0f else it.removeSuffix("%").toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
+        } ?: return null
+        val l = mainArgs[2].trim().lowercase().let {
+            if (it == "none") 0f else it.removeSuffix("%").toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
+        } ?: return null
+        val a = if (mainArgs.size >= 4) parseAlphaFloat(mainArgs[3]) else 1f
+        return hslToRgba(hDeg, s, l, a)
     }
 
     /**
@@ -2785,7 +3813,42 @@ object WebCssStylesheetCompiler {
         return sb.toString().trim()
     }
 
-    private fun stripComments(css: String): String = CSS_COMMENTS_REGEX.replace(css, "")
+    private fun stripComments(css: String): String {
+        if (!css.contains("/*")) return css
+        val sb = StringBuilder(css.length)
+        var i = 0
+        val len = css.length
+        var inQuote: Char? = null
+        while (i < len) {
+            val c = css[i]
+            if (inQuote != null) {
+                sb.append(c)
+                if (c == '\\' && i + 1 < len) {
+                    sb.append(css[i + 1])
+                    i += 2
+                    continue
+                }
+                if (c == inQuote) inQuote = null
+                i++
+            } else if (c == '\\') {
+                sb.append(c)
+                if (i + 1 < len) {
+                    sb.append(css[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+            } else if (c == '/' && i + 1 < len && css[i + 1] == '*') {
+                val end = css.indexOf("*/", i + 2)
+                i = if (end < 0) len else end + 2
+            } else {
+                if (c == '\'' || c == '"') inQuote = c
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
 
     private fun combineMediaHeaders(parent: String?, child: String?): String? {
         val p = parent?.trim()?.takeIf { it.isNotEmpty() }
@@ -2793,7 +3856,21 @@ object WebCssStylesheetCompiler {
         return when {
             p == null -> c
             c == null -> p
-            else -> "$p and $c"
+            else -> {
+                val pBranches = splitTopLevelCommas(p)
+                val cBranches = splitTopLevelCommas(c)
+                if (pBranches.size <= 1 && cBranches.size <= 1) {
+                    "$p and $c"
+                } else {
+                    val combined = ArrayList<String>(pBranches.size * cBranches.size)
+                    for (pb in pBranches) {
+                        for (cb in cBranches) {
+                            combined.add("$pb and $cb")
+                        }
+                    }
+                    combined.joinToString(", ")
+                }
+            }
         }
     }
 
@@ -2805,7 +3882,7 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> i++
+                ch == '\\' -> if (i + 1 < text.length) i++
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '{' -> depth++
@@ -2827,7 +3904,7 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> i++
+                ch == '\\' -> if (i + 1 < text.length) i++
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '(' -> depth++
@@ -2849,7 +3926,7 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> i++
+                ch == '\\' -> if (i + 1 < text.length) i++
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '[' -> depth++
@@ -2872,7 +3949,7 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> i++
+                ch == '\\' -> if (i + 1 < text.length) i++
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '(' -> paren++
@@ -2897,7 +3974,7 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> i++
+                ch == '\\' -> if (i + 1 < text.length) i++
                 ch == '\'' && !inDouble -> inSingle = !inSingle
                 ch == '"' && !inSingle -> inDouble = !inDouble
                 !inSingle && !inDouble && ch == '(' -> paren++
@@ -2927,9 +4004,11 @@ object WebCssStylesheetCompiler {
         while (i < text.length) {
             val ch = text[i]
             when {
-                ch == '\\' && (inSingle || inDouble) -> {
-                    cur.append(ch)
-                    if (i + 1 < text.length) cur.append(text[++i])
+                ch == '\\' -> {
+                    val escEnd = scanCssEscapeEnd(text, i)
+                    cur.append(text, i, escEnd)
+                    i = escEnd
+                    continue
                 }
                 ch == '\'' && !inDouble -> {
                     inSingle = !inSingle
@@ -2973,8 +4052,10 @@ object WebCssStylesheetCompiler {
             val ch = selector[i]
             when {
                 ch == '\\' -> {
-                    cur.append(ch)
-                    if (i + 1 < selector.length) cur.append(selector[++i])
+                    val escEnd = scanCssEscapeEnd(selector, i)
+                    cur.append(selector, i, escEnd)
+                    i = escEnd
+                    continue
                 }
                 ch == '\'' && !inDouble -> {
                     inSingle = !inSingle
@@ -3024,24 +4105,68 @@ object WebCssStylesheetCompiler {
         return tokens
     }
 
-    private fun isIdentChar(ch: Char): Boolean {
-        return ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '\\' || ch.code >= 0x80
+    internal fun scanCssEscapeEnd(text: String, backslashIdx: Int): Int {
+        val len = text.length
+        if (backslashIdx + 1 >= len) return len
+        val next = text[backslashIdx + 1]
+        if (next == '\n' || next == '\u000C') return backslashIdx + 2
+        if (next == '\r') {
+            return if (backslashIdx + 2 < len && text[backslashIdx + 2] == '\n') backslashIdx + 3 else backslashIdx + 2
+        }
+        if (isCssHexDigit(next)) {
+            var hexEnd = backslashIdx + 1
+            while (hexEnd < len && hexEnd - (backslashIdx + 1) < 6 && isCssHexDigit(text[hexEnd])) {
+                hexEnd++
+            }
+            if (hexEnd < len) {
+                val ws = text[hexEnd]
+                if (ws == ' ' || ws == '\t' || ws == '\n' || ws == '\u000C') {
+                    hexEnd++
+                } else if (ws == '\r') {
+                    hexEnd += if (hexEnd + 1 < len && text[hexEnd + 1] == '\n') 2 else 1
+                }
+            }
+            return hexEnd
+        }
+        return backslashIdx + 2
     }
 
-    private fun unescapeIdent(raw: String): String {
-        if ('\\' !in raw) return raw
-        val sb = StringBuilder(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '\\' && i + 1 < raw.length) {
-                sb.append(raw[i + 1])
-                i += 2
-            } else {
-                sb.append(ch)
+    internal fun scanCssIdent(text: String, start: Int): Int {
+        var i = start
+        val len = text.length
+        while (i < len) {
+            val c = text[i]
+            if (c == '\\') {
+                if (i + 1 < len) {
+                    val next = text[i + 1]
+                    if (next == '\n' || next == '\r' || next == '\u000C') break
+                }
+                i = scanCssEscapeEnd(text, i)
+                continue
+            }
+            if (c.isLetterOrDigit() || c == '-' || c == '_' || c.code >= 0x80) {
                 i++
+            } else {
+                break
             }
         }
-        return sb.toString()
+        return i
     }
+
+    private fun parseListStyleType(raw: String): CssListStyleType? {
+        val trimmed = raw.trim()
+        if (trimmed == "\"\"" || trimmed == "''") return CssListStyleType.NONE
+        return CssListStyleType.fromCss(trimmed)
+    }
+
+    private fun formatRgbaCss(c: RgbaColor): String {
+        return if (c.a >= 255) {
+            "rgb(${c.r}, ${c.g}, ${c.b})"
+        } else {
+            val alphaRounded = ((c.a / 255f) * 1000f).roundToInt() / 1000f
+            "rgba(${c.r}, ${c.g}, ${c.b}, $alphaRounded)"
+        }
+    }
+
+    private fun unescapeIdent(raw: String): String = decodeCssStringEscapes(raw)
 }

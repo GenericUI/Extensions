@@ -7,6 +7,7 @@ import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.JustifyContent
 import com.nexustools.genericui.enums.css.CssAlignContent
 import com.nexustools.genericui.enums.css.CssBoxSizing
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import kotlin.math.max
@@ -64,7 +65,9 @@ internal object AlienFlexLayoutSolver {
         innerAvailW: Int,
         innerAvailH: Int,
         gapRow: Int,
-        gapCol: Int
+        gapCol: Int,
+        hasDefiniteHeight: Boolean = true,
+        resolvedPadding: EdgeInsets = style.padding
     ): Size {
         val dir = style.flexDirection
         val isRow = dir == FlexDirection.ROW || dir == FlexDirection.ROW_REVERSE
@@ -73,26 +76,74 @@ internal object AlienFlexLayoutSolver {
         val mainAvail = if (isRow) innerAvailW else innerAvailH
         val crossAvail = if (isRow) innerAvailH else innerAvailW
         val isWrap = style.flexWrap != FlexWrap.NOWRAP && mainAvail > 0
+        val isInlineFlex = style.display == "inline-flex" ||
+            node.styleSnapshot.display == com.nexustools.genericui.enums.bootstrap.DisplayMode.INLINE_FLEX
 
-        val items = buildItems(engine, flowChildren, isRow, mainAvail, crossAvail)
+        val items = buildItems(
+            engine = engine,
+            flowChildren = flowChildren,
+            isRow = isRow,
+            mainAvail = mainAvail,
+            crossAvail = crossAvail,
+            hasDefiniteMain = if (isRow) innerAvailW > 0 else hasDefiniteHeight,
+            hasDefiniteCross = if (isRow) hasDefiniteHeight else innerAvailW > 0
+        )
         val lines = breakIntoLines(items, isWrap, mainAvail, mainGap)
 
         var maxLineMain = 0
         var totalCross = 0
         for ((idx, line) in lines.withIndex()) {
             var lineMain = 0
-            var lineCross = 0
             for ((iIdx, item) in line.items.withIndex()) {
-                lineMain += item.baseMain + item.marginMainStart + item.marginMainEnd + (if (iIdx > 0) mainGap else 0)
-                lineCross = max(lineCross, item.baseCross + item.marginCrossStart + item.marginCrossEnd)
+                val intrinsicMain = if (item.style.flexGrow > 0f) {
+                    val measuredMain = if (isRow) item.node.measuredSize.width else item.node.measuredSize.height
+                    val unclamped = max(item.baseMain, measuredMain)
+                    clampAxis(unclamped, item.minMain, item.maxMain)
+                } else {
+                    item.baseMain
+                }
+                lineMain += intrinsicMain + item.marginMainStart + item.marginMainEnd + (if (iIdx > 0) mainGap else 0)
             }
-            maxLineMain = max(maxLineMain, lineMain)
+            if (isRow && mainAvail > 0) {
+                val hasFlexGrow = line.items.any { it.style.flexGrow > 0f }
+                if (!isInlineFlex && (lineMain > mainAvail || hasFlexGrow)) {
+                    resolveLineMainSizes(line, mainAvail, mainGap, shrinkOnly = false)
+                } else if (lineMain > mainAvail) {
+                    resolveLineMainSizes(line, mainAvail, mainGap, shrinkOnly = true)
+                }
+            }
+            var lineCross = 0
+            for (item in line.items) {
+                var itemCross = item.baseCross
+                val skipCollapsedGrowProbe = item.resolvedMain <= 0 && item.baseMain <= 0 && item.style.flexGrow > 0f
+                if (isRow && mainAvail > 0 && !skipCollapsedGrowProbe && item.resolvedMain != item.node.measuredSize.width && isAutoCssLength(item.style.heightCss)) {
+                    val savedSize = item.node.measuredSize
+                    val mSize = engine.measureNode(
+                        node = item.node,
+                        availableWidth = item.resolvedMain.coerceAtLeast(1),
+                        availableHeight = crossAvail,
+                        hasDefiniteParentHeight = hasDefiniteHeight,
+                        hasDefiniteParentWidth = true,
+                        shrinkToFitWidth = false
+                    )
+                    item.node.measuredSize = savedSize
+                    itemCross = clampAxis(mSize.height, item.minCross, item.maxCross)
+                }
+                lineCross = max(lineCross, itemCross + item.marginCrossStart + item.marginCrossEnd)
+            }
+            val effectiveLineMain = if (isRow && isWrap && mainAvail > 0 && lineMain > mainAvail) {
+                line.items.sumOf { it.resolvedMain + it.marginMainStart + it.marginMainEnd } +
+                    mainGap * (line.items.size - 1).coerceAtLeast(0)
+            } else {
+                lineMain
+            }
+            maxLineMain = max(maxLineMain, effectiveLineMain)
             totalCross += lineCross + (if (idx > 0) crossGap else 0)
         }
 
-        val padH = style.padding.left + style.padding.right +
+        val padH = resolvedPadding.left + resolvedPadding.right +
             style.borderLeftWidthPx.roundToInt() + style.borderRightWidthPx.roundToInt()
-        val padV = style.padding.top + style.padding.bottom +
+        val padV = resolvedPadding.top + resolvedPadding.bottom +
             style.borderTopWidthPx.roundToInt() + style.borderBottomWidthPx.roundToInt()
 
         return if (isRow) {
@@ -133,13 +184,20 @@ internal object AlienFlexLayoutSolver {
         // 1. Resolve flexible main-axis lengths (flex-grow / flex-shrink) per line
         for (line in lines) {
             resolveLineMainSizes(line, mainAvail, mainGap)
-            // Re-measure items if row-flex changed main width and cross height is auto
+            // Re-measure items if row-flex changed main width so descendants and auto heights are accurate
             for (item in line.items) {
-                if (isRow && item.resolvedMain != item.node.measuredSize.width &&
-                    item.style.heightCss == null && item.node.customMeasure != null
-                ) {
-                    val mSize = item.node.customMeasure!!.invoke(item.resolvedMain, crossAvail, item.style)
-                    item.resolvedCross = clampAxis(mSize.height, item.minCross, item.maxCross)
+                if (isRow && item.resolvedMain != item.node.measuredSize.width) {
+                    val mSize = engine.measureNode(
+                        node = item.node,
+                        availableWidth = item.resolvedMain.coerceAtLeast(1),
+                        availableHeight = crossAvail,
+                        hasDefiniteParentHeight = false,
+                        hasDefiniteParentWidth = true,
+                        shrinkToFitWidth = false
+                    )
+                    if (isAutoCssLength(item.style.heightCss)) {
+                        item.resolvedCross = clampAxis(mSize.height, item.minCross, item.maxCross)
+                    }
                 }
             }
             var maxCross = 0
@@ -151,7 +209,8 @@ internal object AlienFlexLayoutSolver {
 
         // 2. Compute line cross sizes & align-content positions
         val sumLinesCross = lines.sumOf { it.crossSizePx } + crossGap * (lines.size - 1).coerceAtLeast(0)
-        if (lines.size == 1 && crossAvail > lines[0].crossSizePx) {
+        // W3C Flexbox §9.4: single-line flex containers clamp line cross size to the container's inner cross size
+        if (lines.size == 1 && (style.flexWrap == FlexWrap.NOWRAP || crossAvail > lines[0].crossSizePx)) {
             lines[0].crossSizePx = crossAvail
         }
 
@@ -238,7 +297,8 @@ internal object AlienFlexLayoutSolver {
             val orderedItems = if (isMainReversed) line.items.asReversed() else line.items
             val usedMain = orderedItems.sumOf { it.resolvedMain + it.marginMainStart + it.marginMainEnd } +
                 mainGap * (orderedItems.size - 1).coerceAtLeast(0)
-            val freeMain = (mainAvail - usedMain).coerceAtLeast(0)
+            val signedFreeMain = mainAvail - usedMain
+            val freeMain = signedFreeMain.coerceAtLeast(0)
 
             var mainAutoCount = 0
             for (item in orderedItems) {
@@ -250,7 +310,7 @@ internal object AlienFlexLayoutSolver {
             var initialOffset = 0
             var betweenExtra = 0f
 
-            if (mainAutoCount == 0 && freeMain > 0) {
+            if (mainAutoCount == 0 && signedFreeMain != 0) {
                 val effectiveJustify = if (isMainReversed) {
                     when (style.justifyContent) {
                         JustifyContent.START -> JustifyContent.END
@@ -261,22 +321,30 @@ internal object AlienFlexLayoutSolver {
                     style.justifyContent
                 }
                 when (effectiveJustify) {
-                    JustifyContent.CENTER -> initialOffset = freeMain / 2
-                    JustifyContent.END -> initialOffset = freeMain
+                    JustifyContent.CENTER -> initialOffset = signedFreeMain / 2
+                    JustifyContent.END -> initialOffset = signedFreeMain
                     JustifyContent.BETWEEN -> {
-                        if (orderedItems.size > 1) {
+                        if (freeMain > 0 && orderedItems.size > 1) {
                             betweenExtra = freeMain.toFloat() / (orderedItems.size - 1)
                         }
                     }
                     JustifyContent.AROUND -> {
-                        val step = freeMain.toFloat() / orderedItems.size
-                        initialOffset = (step * 0.5f).roundToInt()
-                        betweenExtra = step
+                        if (freeMain > 0) {
+                            val step = freeMain.toFloat() / orderedItems.size
+                            initialOffset = (step * 0.5f).roundToInt()
+                            betweenExtra = step
+                        } else {
+                            initialOffset = signedFreeMain / 2
+                        }
                     }
                     JustifyContent.EVENLY -> {
-                        val step = freeMain.toFloat() / (orderedItems.size + 1)
-                        initialOffset = step.roundToInt()
-                        betweenExtra = step
+                        if (freeMain > 0) {
+                            val step = freeMain.toFloat() / (orderedItems.size + 1)
+                            initialOffset = step.roundToInt()
+                            betweenExtra = step
+                        } else {
+                            initialOffset = signedFreeMain / 2
+                        }
                     }
                     else -> {}
                 }
@@ -294,25 +362,29 @@ internal object AlienFlexLayoutSolver {
                 cursorMain += item.resolvedMain + msEnd + (if (autoEnd) autoMainShare else 0) + mainGap + betweenExtra
 
                 val alignMode = resolveEffectiveItemAlign(style.alignItems, item.style.alignSelf)
-                val hasFixedCrossSize = if (isRow) item.style.heightCss != null else item.style.widthCss != null
-                val availItemCross = (lineCrossH - item.marginCrossStart - item.marginCrossEnd).coerceAtLeast(1)
+                val hasFixedCrossSize = !isAutoCssLength(if (isRow) item.style.heightCss else item.style.widthCss)
+                val availItemCross = (lineCrossH - item.marginCrossStart - item.marginCrossEnd).coerceAtLeast(0)
                 val crossHasAutoMargin = item.marginCrossStartAuto || item.marginCrossEndAuto
+                val isReplacedIntrinsic = AlienLayoutEngine.hasIntrinsicReplacedSize(item.node)
                 val finalCross = when {
-                    !crossHasAutoMargin && alignMode == AlignItems.STRETCH && !hasFixedCrossSize ->
+                    !crossHasAutoMargin && alignMode == AlignItems.STRETCH && !hasFixedCrossSize && !isReplacedIntrinsic ->
                         clampAxis(availItemCross, item.minCross, item.maxCross)
-                    else -> item.resolvedCross.coerceAtLeast(1)
+                    isReplacedIntrinsic && !hasFixedCrossSize ->
+                        min(availItemCross, item.resolvedCross).coerceAtLeast(0)
+                    else -> item.resolvedCross.coerceAtLeast(0)
                 }
 
-                val freeItemCross = (lineCrossH - finalCross - item.marginCrossStart - item.marginCrossEnd).coerceAtLeast(0)
+                val signedFreeItemCross = lineCrossH - finalCross - item.marginCrossStart - item.marginCrossEnd
+                val autoFreeItemCross = signedFreeItemCross.coerceAtLeast(0)
                 val itemCrossOffset = when {
                     item.marginCrossStartAuto && item.marginCrossEndAuto ->
-                        baseCrossPos + item.marginCrossStart + freeItemCross / 2
+                        baseCrossPos + item.marginCrossStart + autoFreeItemCross / 2
                     item.marginCrossStartAuto ->
-                        baseCrossPos + item.marginCrossStart + freeItemCross
+                        baseCrossPos + item.marginCrossStart + autoFreeItemCross
                     item.marginCrossEndAuto ->
                         baseCrossPos + item.marginCrossStart
-                    alignMode == AlignItems.CENTER -> baseCrossPos + item.marginCrossStart + ((availItemCross - finalCross) / 2).coerceAtLeast(0)
-                    alignMode == AlignItems.END -> baseCrossPos + (lineCrossH - item.marginCrossEnd - finalCross).coerceAtLeast(item.marginCrossStart)
+                    alignMode == AlignItems.CENTER -> baseCrossPos + item.marginCrossStart + signedFreeItemCross / 2
+                    alignMode == AlignItems.END -> baseCrossPos + item.marginCrossStart + signedFreeItemCross
                     else -> baseCrossPos + item.marginCrossStart
                 }
 
@@ -320,15 +392,15 @@ internal object AlienFlexLayoutSolver {
                     Rect(
                         x = contentX + itemMainPos,
                         y = contentY + itemCrossOffset,
-                        width = item.resolvedMain.coerceAtLeast(1),
-                        height = finalCross.coerceAtLeast(1)
+                        width = item.resolvedMain.coerceAtLeast(0),
+                        height = finalCross.coerceAtLeast(0)
                     )
                 } else {
                     Rect(
                         x = contentX + itemCrossOffset,
                         y = contentY + itemMainPos,
-                        width = finalCross.coerceAtLeast(1),
-                        height = item.resolvedMain.coerceAtLeast(1)
+                        width = finalCross.coerceAtLeast(0),
+                        height = item.resolvedMain.coerceAtLeast(0)
                     )
                 }
                 engine.arrangeNode(item.node, rect, updateTracker)
@@ -341,49 +413,52 @@ internal object AlienFlexLayoutSolver {
         flowChildren: List<AlienWidgetNode>,
         isRow: Boolean,
         mainAvail: Int,
-        crossAvail: Int
+        crossAvail: Int,
+        hasDefiniteMain: Boolean = true,
+        hasDefiniteCross: Boolean = true
     ): List<FlexItem> {
         val sorted = flowChildren.sortedBy { it.resolveVisualStyle().order }
+        val cbW = if (isRow) mainAvail else crossAvail
         return sorted.map { child ->
             val cs = child.resolveVisualStyle()
-            val m = cs.margin
+            val m = cs.resolveMargin(cbW)
+            val cPad = cs.resolvePadding(cbW)
             val padBorderMain = if (isRow) {
-                cs.padding.left + cs.padding.right + cs.borderLeftWidthPx.roundToInt() + cs.borderRightWidthPx.roundToInt()
+                cPad.left + cPad.right + cs.borderLeftWidthPx.roundToInt() + cs.borderRightWidthPx.roundToInt()
             } else {
-                cs.padding.top + cs.padding.bottom + cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
+                cPad.top + cPad.bottom + cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
             }
             val padBorderCross = if (isRow) {
-                cs.padding.top + cs.padding.bottom + cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
+                cPad.top + cPad.bottom + cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
             } else {
-                cs.padding.left + cs.padding.right + cs.borderLeftWidthPx.roundToInt() + cs.borderRightWidthPx.roundToInt()
+                cPad.left + cPad.right + cs.borderLeftWidthPx.roundToInt() + cs.borderRightWidthPx.roundToInt()
             }
 
             val rawBasis = cs.flexBasisCss?.trim()?.lowercase()
             val basisPx = when {
                 rawBasis != null && rawBasis != "auto" && rawBasis != "content" ->
-                    resolveOuterAxisDim(engine, rawBasis, mainAvail, cs, padBorderMain)
+                    resolveOuterAxisDim(engine, rawBasis, mainAvail, cs, padBorderMain, hasDefiniteMain)
                 else -> {
                     val mainCss = if (isRow) cs.widthCss else cs.heightCss
                     if (mainCss != null && !mainCss.equals("auto", ignoreCase = true)) {
-                        resolveOuterAxisDim(engine, mainCss, mainAvail, cs, padBorderMain)
+                        resolveOuterAxisDim(engine, mainCss, mainAvail, cs, padBorderMain, hasDefiniteMain)
                     } else {
                         if (isRow) child.measuredSize.width else child.measuredSize.height
                     }
                 }
             } ?: if (isRow) child.measuredSize.width else child.measuredSize.height
 
-            val explicitMinMain = resolveOuterAxisDim(engine, if (isRow) cs.minWidthCss else cs.minHeightCss, mainAvail, cs, padBorderMain)
-            val explicitMainCss = if (isRow) cs.widthCss else cs.heightCss
-            val minMain = explicitMinMain ?: computeAutoMinMain(child, cs, isRow, basisPx, padBorderMain)
-            val maxMain = resolveOuterAxisDim(engine, if (isRow) cs.maxWidthCss else cs.maxHeightCss, mainAvail, cs, padBorderMain)
+            val explicitMinMain = resolveOuterAxisDim(engine, if (isRow) cs.minWidthCss else cs.minHeightCss, mainAvail, cs, padBorderMain, hasDefiniteMain)
+            val minMain = explicitMinMain ?: computeAutoMinMain(engine, child, cs, isRow, basisPx)
+            val maxMain = resolveOuterAxisDim(engine, if (isRow) cs.maxWidthCss else cs.maxHeightCss, mainAvail, cs, padBorderMain, hasDefiniteMain)
             val clampedMain = clampAxis(basisPx, minMain, maxMain).coerceAtLeast(0)
 
             val crossCss = if (isRow) cs.heightCss else cs.widthCss
-            val rawCross = resolveOuterAxisDim(engine, crossCss, crossAvail, cs, padBorderCross)
+            val rawCross = resolveOuterAxisDim(engine, crossCss, crossAvail, cs, padBorderCross, hasDefiniteCross)
                 ?: if (isRow) child.measuredSize.height else child.measuredSize.width
-            val minCross = resolveOuterAxisDim(engine, if (isRow) cs.minHeightCss else cs.minWidthCss, crossAvail, cs, padBorderCross) ?: 0
-            val maxCross = resolveOuterAxisDim(engine, if (isRow) cs.maxHeightCss else cs.maxWidthCss, crossAvail, cs, padBorderCross)
-            val clampedCross = clampAxis(rawCross, minCross, maxCross).coerceAtLeast(1)
+            val minCross = resolveOuterAxisDim(engine, if (isRow) cs.minHeightCss else cs.minWidthCss, crossAvail, cs, padBorderCross, hasDefiniteCross) ?: 0
+            val maxCross = resolveOuterAxisDim(engine, if (isRow) cs.maxHeightCss else cs.maxWidthCss, crossAvail, cs, padBorderCross, hasDefiniteCross)
+            val clampedCross = clampAxis(rawCross, minCross, maxCross).coerceAtLeast(0)
 
             FlexItem(
                 node = child,
@@ -413,9 +488,11 @@ internal object AlienFlexLayoutSolver {
         css: String?,
         availPx: Int,
         style: AlienResolvedVisualStyle,
-        padBorderPx: Int
+        padBorderPx: Int,
+        hasDefiniteAxis: Boolean = true
     ): Int? {
         if (css.isNullOrBlank() || css.trim().equals("auto", ignoreCase = true)) return null
+        if (!hasDefiniteAxis && '%' in css) return null
         val px = engine.resolveCssDimensionPx(css, availPx, style.fontSizePx) ?: return null
         return if (style.boxSizing == CssBoxSizing.CONTENT_BOX) px + padBorderPx else px
     }
@@ -446,28 +523,105 @@ internal object AlienFlexLayoutSolver {
     }
 
     private fun computeAutoMinMain(
+        engine: AlienLayoutEngine,
         child: AlienWidgetNode,
         cs: AlienResolvedVisualStyle,
         isRow: Boolean,
-        basisPx: Int,
-        padBorderMain: Int
+        basisPx: Int
     ): Int {
         // W3C Flexbox §4.5: automatic minimum size only applies when overflow on main axis is visible
         val overflowMain = if (isRow) cs.overflowX else cs.overflowY
         if (overflowMain != com.nexustools.genericui.enums.bootstrap.OverflowBehavior.VISIBLE) return 0
-        val explicitBasis = cs.flexBasisCss?.trim()?.lowercase()
-        // If explicit flex-basis: 0 / 0% / fixed < content, min(content, specified) allows shrinking down to 0
+        val minContentSuggestion = computeMinContentMain(engine, child, isRow, isRootFlexItem = true, depth = 0)
+        // W3C Flexbox §4.5: min(content size suggestion, specified size suggestion)
+        return min(minContentSuggestion, basisPx).coerceAtLeast(0)
+    }
+
+    private fun computeMinContentMain(
+        engine: AlienLayoutEngine,
+        node: AlienWidgetNode,
+        isRow: Boolean,
+        isRootFlexItem: Boolean,
+        depth: Int
+    ): Int {
+        if (depth > 16) return 0
+        val ns = node.resolveVisualStyle()
+        val padBorder = if (isRow) {
+            ns.padding.left + ns.padding.right + ns.borderLeftWidthPx.roundToInt() + ns.borderRightWidthPx.roundToInt()
+        } else {
+            ns.padding.top + ns.padding.bottom + ns.borderTopWidthPx.roundToInt() + ns.borderBottomWidthPx.roundToInt()
+        }
+        // For descendants inside a flex item (not the flex item itself), a definite non-percentage
+        // main-axis length (e.g. width: 24px on an icon wrapper) contributes its fixed size.
+        if (!isRootFlexItem) {
+            val mainCss = (if (isRow) ns.widthCss else ns.heightCss)?.trim()?.lowercase()
+            if (mainCss != null && mainCss != "auto" && !mainCss.endsWith("%")) {
+                val fixed = resolveOuterAxisDim(engine, mainCss, 0, ns, padBorder, hasDefiniteAxis = false)
+                if (fixed != null && fixed > 0) return fixed
+            }
+        }
         val intrinsic = if (isRow) {
-            child.intrinsicWidth.roundToInt().coerceAtLeast(0)
+            node.intrinsicWidth.roundToInt().coerceAtLeast(0)
         } else {
-            child.intrinsicHeight.roundToInt().coerceAtLeast(0)
+            node.intrinsicHeight.roundToInt().coerceAtLeast(0)
         }
-        val minContentSuggestion = if (intrinsic > 0) intrinsic + padBorderMain else 0
-        return if (explicitBasis != null && explicitBasis != "auto" && explicitBasis != "content") {
-            min(basisPx, minContentSuggestion)
+        if (intrinsic > 0) {
+            return intrinsic + padBorder
+        }
+        val pref = node.preferredSize
+        if (pref != null && node.children.isEmpty()) {
+            val prefMain = if (isRow) pref.width else pref.height
+            if (prefMain > 0) return prefMain + padBorder
+        }
+        if (node.children.isEmpty()) {
+            if (node.tagName == "#text") {
+                val ws = node.parent?.resolveVisualStyle()?.whiteSpace ?: ns.whiteSpace
+                val nowrap = ws.equals("nowrap", ignoreCase = true) || ws.equals("pre", ignoreCase = true)
+                return if (!isRow || nowrap) {
+                    (if (isRow) node.measuredSize.width else node.measuredSize.height).coerceAtLeast(0)
+                } else {
+                    0
+                }
+            }
+            return padBorder
+        }
+        val overflowMain = if (isRow) ns.overflowX else ns.overflowY
+        if (!isRootFlexItem && overflowMain != com.nexustools.genericui.enums.bootstrap.OverflowBehavior.VISIBLE) {
+            return padBorder
+        }
+        val isFlex = isFlexContainer(ns, node)
+        val isFlexCol = ns.flexDirection == FlexDirection.COLUMN || ns.flexDirection == FlexDirection.COLUMN_REVERSE
+        val stackAlongMain = if (isRow) {
+            isFlex && !isFlexCol && ns.flexWrap == FlexWrap.NOWRAP
         } else {
-            min(minContentSuggestion, basisPx).coerceAtLeast(0)
+            !isFlex || isFlexCol
         }
+        val gap = if (isFlex) {
+            val rawGap = if (isRow) {
+                if (ns.columnGapPx > 0f) ns.columnGapPx else ns.gapPx
+            } else {
+                if (ns.rowGapPx > 0f) ns.rowGapPx else ns.gapPx
+            }
+            rawGap.roundToInt().coerceAtLeast(0)
+        } else 0
+        var agg = 0
+        var count = 0
+        for (c in node.children) {
+            if (!c.visible) continue
+            val cs = c.resolveVisualStyle()
+            if (cs.display == "none" || cs.position == "absolute" || cs.position == "fixed") continue
+            val m = cs.margin
+            val childMargin = if (isRow) (m.left + m.right) else (m.top + m.bottom)
+            val contrib = (computeMinContentMain(engine, c, isRow, isRootFlexItem = false, depth = depth + 1) + childMargin).coerceAtLeast(0)
+            if (stackAlongMain) {
+                if (count > 0) agg += gap
+                agg += contrib
+            } else {
+                agg = max(agg, contrib)
+            }
+            count++
+        }
+        return agg + padBorder
     }
 
     /**
@@ -475,7 +629,7 @@ internal object AlienFlexLayoutSolver {
      * resolves flexible main sizes while properly redistributing surplus/deficit left over whenever
      * any item hits its `minMain` or `maxMain` clamp bound.
      */
-    private fun resolveLineMainSizes(line: FlexLine, mainAvail: Int, mainGap: Int) {
+    private fun resolveLineMainSizes(line: FlexLine, mainAvail: Int, mainGap: Int, shrinkOnly: Boolean = false) {
         val items = line.items
         if (items.isEmpty()) return
         val n = items.size
@@ -487,6 +641,7 @@ internal object AlienFlexLayoutSolver {
         val initialFree = targetMainSum - baseOuterTotal
         if (initialFree == 0) return
         val growing = initialFree > 0
+        if (shrinkOnly && growing) return
 
         val frozen = BooleanArray(n)
         for (i in 0 until n) {
@@ -591,6 +746,9 @@ internal object AlienFlexLayoutSolver {
         AlignSelf.STRETCH -> AlignItems.STRETCH
         AlignSelf.AUTO -> containerAlign
     }
+
+    private fun isAutoCssLength(raw: String?): Boolean =
+        raw.isNullOrBlank() || raw.trim().equals("auto", ignoreCase = true)
 
     private fun clampAxis(value: Int, minV: Int, maxV: Int?): Int {
         var r = max(value, minV)

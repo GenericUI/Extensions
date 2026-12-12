@@ -296,12 +296,17 @@ class GpuAcceleratedContext2DBackend(
     override fun getLineDash(): FloatArray = lineDashSegments.copyOf()
 
     override fun clearRect(x: Float, y: Float, width: Float, height: Float) {
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(this.width, clipMaxX)
+        val cMaxY = min(this.height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
         val (tx0, ty0) = currentMatrix.transformPoint(x, y)
         val (tx1, ty1) = currentMatrix.transformPoint(x + width, y + height)
-        val sx0 = floor(min(tx0, tx1)).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-        val sy0 = floor(min(ty0, ty1)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
-        val sx1 = ceil(max(tx0, tx1)).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-        val sy1 = ceil(max(ty0, ty1)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
+        val sx0 = floor(min(tx0, tx1)).toInt().coerceIn(cMinX, cMaxX)
+        val sy0 = floor(min(ty0, ty1)).toInt().coerceIn(cMinY, cMaxY)
+        val sx1 = ceil(max(tx0, tx1)).toInt().coerceIn(cMinX, cMaxX)
+        val sy1 = ceil(max(ty0, ty1)).toInt().coerceIn(cMinY, cMaxY)
         if (sx1 <= sx0 || sy1 <= sy0) return
         if (!clipMask.hasNonRectMask) {
             imageBuffer.clearRectDirect(sx0, sy0, sx1, sy1, RgbaColor.TRANSPARENT)
@@ -336,10 +341,15 @@ class GpuAcceleratedContext2DBackend(
             fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR &&
             shadowColor.a == 0
         ) {
-            val sx0 = floor(min(x, x + width)).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-            val sy0 = floor(min(y, y + height)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
-            val sx1 = ceil(max(x, x + width)).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-            val sy1 = ceil(max(y, y + height)).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
+            val cMinX = max(0, clipMinX)
+            val cMinY = max(0, clipMinY)
+            val cMaxX = min(this.width, clipMaxX)
+            val cMaxY = min(this.height, clipMaxY)
+            if (cMaxX <= cMinX || cMaxY <= cMinY) return
+            val sx0 = floor(min(x, x + width)).toInt().coerceIn(cMinX, cMaxX)
+            val sy0 = floor(min(y, y + height)).toInt().coerceIn(cMinY, cMaxY)
+            val sx1 = ceil(max(x, x + width)).toInt().coerceIn(cMinX, cMaxX)
+            val sy1 = ceil(max(y, y + height)).toInt().coerceIn(cMinY, cMaxY)
             if (sx1 <= sx0 || sy1 <= sy0) return
 
             val c = fillStyle.color
@@ -481,10 +491,15 @@ class GpuAcceleratedContext2DBackend(
         val maxCornerR = max(max(rTl, rTr), max(rBr, rBl))
         val feather = if (antialias) 0.75f else 0.01f
 
-        val ix0 = floor(minX - 1f).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-        val iy0 = floor(minY - 1f).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
-        val ix1 = ceil(maxX + 1f).toInt().coerceIn(max(0, clipMinX), min(this.width, clipMaxX))
-        val iy1 = ceil(maxY + 1f).toInt().coerceIn(max(0, clipMinY), min(this.height, clipMaxY))
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(this.width, clipMaxX)
+        val cMaxY = min(this.height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
+        val ix0 = floor(minX - 1f).toInt().coerceIn(cMinX, cMaxX)
+        val iy0 = floor(minY - 1f).toInt().coerceIn(cMinY, cMaxY)
+        val ix1 = ceil(maxX + 1f).toInt().coerceIn(cMinX, cMaxX)
+        val iy1 = ceil(maxY + 1f).toInt().coerceIn(cMinY, cMaxY)
         if (ix1 <= ix0 || iy1 <= iy0) return
 
         val isSolid = fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
@@ -619,11 +634,16 @@ class GpuAcceleratedContext2DBackend(
             }
         }
         if (totalEdges == 0) return
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(width, clipMaxX)
+        val cMaxY = min(height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
 
-        val sx = floor(minX - 1f).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val sy = floor(minY - 1f).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
-        val ex = ceil(maxX + 1f).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val ey = ceil(maxY + 1f).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
+        val sx = floor(minX - 1f).toInt().coerceIn(cMinX, cMaxX)
+        val sy = floor(minY - 1f).toInt().coerceIn(cMinY, cMaxY)
+        val ex = ceil(maxX + 1f).toInt().coerceIn(cMinX, cMaxX)
+        val ey = ceil(maxY + 1f).toInt().coerceIn(cMinY, cMaxY)
         if (ex <= sx || ey <= sy) return
 
         val isSolid = fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
@@ -946,10 +966,15 @@ class GpuAcceleratedContext2DBackend(
         val (tx1, ty1) = currentMatrix.transformPoint(dx + dWidth, dy + dHeight)
         val minTx = min(tx0, tx1)
         val minTy = min(ty0, ty1)
-        val startX = floor(minTx).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val startY = floor(minTy).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
-        val endX = ceil(max(tx0, tx1)).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val endY = ceil(max(ty0, ty1)).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(width, clipMaxX)
+        val cMaxY = min(height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
+        val startX = floor(minTx).toInt().coerceIn(cMinX, cMaxX)
+        val startY = floor(minTy).toInt().coerceIn(cMinY, cMaxY)
+        val endX = ceil(max(tx0, tx1)).toInt().coerceIn(cMinX, cMaxX)
+        val endY = ceil(max(ty0, ty1)).toInt().coerceIn(cMinY, cMaxY)
         if (endX <= startX || endY <= startY) return
 
         val invSpanX = 1f / max(1f, abs(tx1 - tx0))
@@ -1300,10 +1325,15 @@ class GpuAcceleratedContext2DBackend(
         val feather = if (antialias) 0.75f else 0.05f
         val outerR = halfW + feather
         val pad = ceil(outerR + 1f).toInt()
-        val ix0 = (min(x0, x1) - pad).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val iy0 = (min(y0, y1) - pad).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
-        val ix1 = (max(x0, x1) + pad + 1).toInt().coerceIn(max(0, clipMinX), min(width, clipMaxX))
-        val iy1 = (max(y0, y1) + pad + 1).toInt().coerceIn(max(0, clipMinY), min(height, clipMaxY))
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(width, clipMaxX)
+        val cMaxY = min(height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
+        val ix0 = (min(x0, x1) - pad).toInt().coerceIn(cMinX, cMaxX)
+        val iy0 = (min(y0, y1) - pad).toInt().coerceIn(cMinY, cMaxY)
+        val ix1 = (max(x0, x1) + pad + 1).toInt().coerceIn(cMinX, cMaxX)
+        val iy1 = (max(y0, y1) + pad + 1).toInt().coerceIn(cMinY, cMaxY)
         if (ix1 <= ix0 || iy1 <= iy0) return
 
         val baX = x1 - x0

@@ -70,3 +70,56 @@
 .ai-chat-markdown-prose {
     white-space: normal;
 }
+
+.ai-chat-code-block {
+    padding: 8px;
+    margin: 4px 0;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.ai-chat-code-language {
+    font-family: monospace;
+    font-size: 12px;
+    opacity: 0.75;
+    margin-bottom: 4px;
+}
+
+.ai-chat-monospace-code {
+    font-family: monospace;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow: auto;
+    margin: 0;
+}
+
+.ai-reasoning-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ai-tool-arg-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ai-tool-arg-pill {
+    font-family: monospace;
+    font-size: 12px;
+}
+
+.ai-tool-preview-image {
+    border-radius: 6px;
+    margin-top: 4px;
+}
+
+.ai-chat-unconfigured-banner {
+    padding: 8px;
+    border-radius: 6px;
+}
+
+.ai-provider-setup-panel {
+    padding: 8px;
+}

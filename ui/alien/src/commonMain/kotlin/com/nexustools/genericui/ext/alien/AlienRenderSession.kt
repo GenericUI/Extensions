@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.component.media.Canvas2D
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.ext.alien.impl.AlienUnderlayExtensionSlotNode
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.geometry.Rect
@@ -63,6 +64,21 @@ class AlienRenderSession(
     val styleSheets: MutableList<PrecompiledStyleSheet> = mutableListOf(AlienPrecompiledBootstrapStyleSheet)
 
     var insertApplicationStyleSheets: Int = 1
+
+    var themeMode: ThemeMode? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                bumpStyleTreeVersion()
+            }
+        }
+
+    internal var styleTreeVersion: Long = 1L
+        private set
+
+    internal fun bumpStyleTreeVersion() {
+        styleTreeVersion++
+    }
 
     val hasBootstrapStyleSheet: Boolean
         get() = styleSheets.any {
@@ -149,6 +165,7 @@ class AlienRenderSession(
         ) return
         viewportWidth = safeW
         viewportHeight = safeH
+        bumpStyleTreeVersion()
         rootNode.bounds = Rect(0, 0, safeW, safeH)
         canvas2D.style.width = CssLength.px(safeW)
         canvas2D.style.height = CssLength.px(safeH)

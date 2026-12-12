@@ -1,0 +1,14 @@
+{
+  "id": "extensions.media.media.remote",
+  "modulePath": ":extensions:media:media:remote",
+  "requiredExtensionModulePaths": [
+    ":extensions:media:media",
+    ":extensions:ui:remote",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "providerInstallersByScope": {
+    "common": [
+      "com.nexustools.genericui.ext.media.remote.MediaRemoteExtension.install()"
+    ]
+  }
+}

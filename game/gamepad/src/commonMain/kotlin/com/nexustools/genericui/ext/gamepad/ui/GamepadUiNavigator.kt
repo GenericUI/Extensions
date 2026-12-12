@@ -4,9 +4,9 @@ import com.nexustools.genericui.animation.Animator
 import com.nexustools.genericui.component.form.Slider
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
-import com.nexustools.genericui.ext.gamepad.GamepadButton
-import com.nexustools.genericui.ext.gamepad.GamepadFrameSnapshot
-import com.nexustools.genericui.ext.gamepad.GamepadManager
+import com.nexustools.knode.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadFrameSnapshot
+import com.nexustools.knode.gamepad.GamepadManager
 import kotlin.math.abs
 
 /**

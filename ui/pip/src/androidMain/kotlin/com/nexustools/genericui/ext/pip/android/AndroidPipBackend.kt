@@ -14,7 +14,7 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
-import com.nexustools.genericui.ext.pip.PipContentType
+import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.IWindow
 
@@ -31,10 +31,10 @@ class AndroidPipBackend : PipBackend {
     override val capabilities: PipCapabilities
         get() = PipCapabilities(
             isSupported = isDevicePipSupported(),
-            supportedContentTypes = setOf(
-                PipContentType.VIDEO,
-                PipContentType.CANVAS,
-                PipContentType.ANY_COMPONENT
+            supportedContentKinds = setOf(
+                PipContentKind.VIDEO,
+                PipContentKind.CANVAS,
+                PipContentKind.GENERIC
             ),
             supportsCustomControlOverlay = false,
             supportsInPlaceWindowPip = true,

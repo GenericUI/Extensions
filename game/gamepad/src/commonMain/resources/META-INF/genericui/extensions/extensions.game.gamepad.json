@@ -1,0 +1,16 @@
+{
+  "id": "extensions.game.gamepad",
+  "modulePath": ":extensions:game:gamepad",
+  "dslAlias": "gamepad",
+  "requiredKNodeExtensions": ["gamepad"],
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:game:gamepad:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableGamepad",
+    "specProperty": "enableGamepad",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:game:gamepad:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.gamepad.webview.GamepadWebViewExtension"
+  }
+}

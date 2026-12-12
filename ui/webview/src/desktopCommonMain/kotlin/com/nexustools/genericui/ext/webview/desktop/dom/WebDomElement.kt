@@ -3,9 +3,6 @@
 package com.nexustools.genericui.ext.webview.desktop.dom
 
 import com.nexustools.genericui.component.media.Canvas2D
-import com.nexustools.genericui.component.media.Canvas3D
-import com.nexustools.genericui.component.media.VideoPlayer
-import com.nexustools.genericui.ext.svg.Svg
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.css.CssSelectorNode
 import kotlin.concurrent.atomics.AtomicLong
@@ -14,8 +11,7 @@ import kotlin.math.abs
 /**
  * W3C DOM Element (`nodeType = 1`) implementing [CssSelectorNode] and encapsulating HTML/SVG
  * attributes, inline CSS declarations, form constraint validation state, tables, templates,
- * Shadow DOM attachments, and live references to Alien companion components (`Svg`, `Canvas2D`,
- * `Canvas3D`, `VideoPlayer`, decoded `ImageBuffer`).
+ * Shadow DOM attachments, plugin attachments, and live references to `Canvas2D` / `ImageBuffer`.
  */
 class WebDomElement(
     rawTagName: String,
@@ -47,9 +43,40 @@ class WebDomElement(
 
     // Interactive / CSS pseudo-state
     var isHoveredState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
     var isFocusedState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
     var isActiveState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
     var isIndeterminateState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
+    var isFullscreenState: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+            }
+        }
     var scrollLeftPx: Double = 0.0
     var scrollTopPx: Double = 0.0
 
@@ -58,23 +85,43 @@ class WebDomElement(
 
     // Template & Shadow DOM
     val isTemplateTag: Boolean get() = lowerTagName == "template"
-    val templateContent: WebDomDocumentFragment by lazy { WebDomDocumentFragment(ownerDocument) }
+    private var templateContentBacking: WebDomDocumentFragment? = null
+    internal val hasInitializedTemplateContent: Boolean
+        get() = templateContentBacking != null
+    val templateContent: WebDomDocumentFragment
+        get() = templateContentBacking ?: WebDomDocumentFragment(
+            ownerDocument?.associatedInertTemplateDocument
+        ).apply { isInertTemplateContent = true }.also { templateContentBacking = it }
     var shadowRoot: WebDomShadowRoot? = null
         internal set
 
     // Form control state
     private var valueState: String? = null
+    internal val explicitValueState: String? get() = valueState
     private var checkedState: Boolean? = null
+    private var selectNoSelectionState: Boolean = false
     private var customValidityMessage: String = ""
     var selectionStartPos: Int = 0
     var selectionEndPos: Int = 0
 
-    // Companion extension attachments (genuine Alien backing instances)
+    // Companion extension attachments (Canvas2D, ImageBuffer, and dynamic plugin attachments)
     internal var backingCanvas2D: Canvas2D? = null
-    internal var backingCanvas3D: Canvas3D? = null
-    internal var backingSvg: Svg? = null
-    internal var backingVideoPlayer: VideoPlayer? = null
     internal var backingImageBuffer: ImageBuffer? = null
+    private var pluginAttachments: MutableMap<String, Any>? = null
+
+    fun getPluginAttachment(key: String): Any? = pluginAttachments?.get(key)
+
+    fun setPluginAttachment(key: String, value: Any?) {
+        if (value == null) {
+            pluginAttachments?.remove(key)
+        } else {
+            val map = pluginAttachments ?: LinkedHashMap<String, Any>().also { pluginAttachments = it }
+            map[key] = value
+        }
+    }
+
+    fun removePluginAttachment(key: String): Any? = pluginAttachments?.remove(key)
+
     internal var imageLoadedComplete: Boolean = false
     internal var imageNaturalWidth: Int = 0
     internal var imageNaturalHeight: Int = 0
@@ -98,6 +145,18 @@ class WebDomElement(
     internal var cachedResolvedViewportW: Int = -1
     internal var cachedResolvedViewportH: Int = -1
     internal var cachedResolvedElementInlineRev: Long = -1L
+    internal var cachedBeforePseudoStyle: com.nexustools.genericui.ext.webview.desktop.css.WebResolvedElementStyle? = null
+    internal var cachedBeforePseudoSheetEpoch: Long = -1L
+    internal var cachedBeforePseudoViewportW: Int = -1
+    internal var cachedBeforePseudoViewportH: Int = -1
+    internal var cachedBeforePseudoInlineRev: Long = -1L
+    internal var cachedBeforePseudoValid: Boolean = false
+    internal var cachedAfterPseudoStyle: com.nexustools.genericui.ext.webview.desktop.css.WebResolvedElementStyle? = null
+    internal var cachedAfterPseudoSheetEpoch: Long = -1L
+    internal var cachedAfterPseudoViewportW: Int = -1
+    internal var cachedAfterPseudoViewportH: Int = -1
+    internal var cachedAfterPseudoInlineRev: Long = -1L
+    internal var cachedAfterPseudoValid: Boolean = false
 
     // CssSelectorNode implementation
     override val selectorTagName: String get() = lowerTagName
@@ -143,8 +202,14 @@ class WebDomElement(
             for (c in targetContainer.childNodes.toList()) {
                 targetContainer.removeChild(c)
             }
-            if (doc != null && value.isNotEmpty()) {
-                val parsed = WebDomHtmlParser.parseFragment(value, this, doc)
+            val parseDoc = if (isTemplateTag) {
+                doc?.associatedInertTemplateDocument
+                    ?: (targetContainer.ownerDocument ?: WebDomDocument(allowStorage = false, isInertTemplateDocument = true))
+            } else {
+                doc
+            }
+            if (parseDoc != null && (value.isNotEmpty() || lowerTagName == "html")) {
+                val parsed = WebDomHtmlParser.parseFragment(value, this, parseDoc)
                 for (n in parsed) {
                     targetContainer.appendChild(n)
                 }
@@ -199,6 +264,7 @@ class WebDomElement(
             )
         )
         ownerDocument?.onAttributeChanged?.invoke(this, key, oldVal, value)
+        invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
         if (isConnected) {
             ownerDocument?.notifyDomChanged()
         }
@@ -225,6 +291,7 @@ class WebDomElement(
             )
         )
         ownerDocument?.onAttributeChanged?.invoke(this, key, oldVal, null)
+        invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
         if (isConnected) {
             ownerDocument?.notifyDomChanged()
         }
@@ -404,8 +471,61 @@ class WebDomElement(
         }
         val sr = WebDomShadowRoot(this, normalizedMode, delegatesFocus, ownerDocument)
         shadowRoot = sr
+        invalidateResolvedStyleSubtree()
         if (isConnected) ownerDocument?.notifyDomChanged()
         return sr
+    }
+
+    internal fun invalidateResolvedStyleSubtree() {
+        val stack = ArrayList<WebDomNode>()
+        stack.add(this)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeAt(stack.size - 1)
+            if (cur is WebDomElement) {
+                cur.cachedResolvedElementStyle = null
+                cur.cachedBeforePseudoValid = false
+                cur.cachedBeforePseudoStyle = null
+                cur.cachedAfterPseudoValid = false
+                cur.cachedAfterPseudoStyle = null
+                cur.shadowRoot?.let { sr ->
+                    for (sc in sr.childNodes) {
+                        stack.add(sc)
+                    }
+                }
+            }
+            for (c in cur.childNodes) {
+                stack.add(c)
+            }
+        }
+    }
+
+    internal fun invalidateResolvedStyleForMutation(
+        includeFollowingSiblings: Boolean,
+        includeAncestorsIfHasRules: Boolean
+    ) {
+        invalidateResolvedStyleSubtree()
+        if (includeFollowingSiblings) {
+            val siblings = parentNode?.childNodes
+            if (siblings != null) {
+                val idx = siblings.indexOf(this)
+                if (idx >= 0) {
+                    for (i in (idx + 1) until siblings.size) {
+                        (siblings[i] as? WebDomElement)?.invalidateResolvedStyleSubtree()
+                    }
+                }
+            }
+        }
+        if (includeAncestorsIfHasRules && ownerDocument?.hasAnyHasStyleRule == true) {
+            var p = parentElement
+            while (p != null) {
+                p.cachedResolvedElementStyle = null
+                p.cachedBeforePseudoValid = false
+                p.cachedBeforePseudoStyle = null
+                p.cachedAfterPseudoValid = false
+                p.cachedAfterPseudoStyle = null
+                p = p.parentElement
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -430,7 +550,7 @@ class WebDomElement(
             "option" -> valueState ?: getAttribute("value") ?: textContent
             "select" -> {
                 val opts = collectOptions()
-                val sel = opts.firstOrNull { it.checked } ?: if (!hasAttribute("multiple")) opts.firstOrNull() else null
+                val sel = opts.firstOrNull { it.checked } ?: if (!hasAttribute("multiple") && !selectNoSelectionState) opts.firstOrNull() else null
                 sel?.value.orEmpty()
             }
             "input" -> valueState ?: getAttribute("value") ?: if (inputType == "checkbox" || inputType == "radio") "on" else ""
@@ -440,14 +560,22 @@ class WebDomElement(
             when (lowerTagName) {
                 "select" -> {
                     val opts = collectOptions()
+                    var matchedAny = false
                     for (opt in opts) {
-                        opt.checkedState = (opt.value == newValue)
+                        val nextChecked = (opt.value == newValue)
+                        if (nextChecked) matchedAny = true
+                        if (opt.checkedState != nextChecked) {
+                            opt.checkedState = nextChecked
+                            opt.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+                        }
                     }
+                    selectNoSelectionState = !matchedAny
                 }
                 else -> {
                     valueState = newValue
                 }
             }
+            invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
             if (isConnected) ownerDocument?.notifyDomChanged()
         }
 
@@ -469,11 +597,15 @@ class WebDomElement(
         }
         set(v) {
             if (lowerTagName == "option") {
+                val parentSelect = findAncestorSelect()
                 if (v) {
-                    val parentSelect = findAncestorSelect()
+                    parentSelect?.selectNoSelectionState = false
                     if (parentSelect != null && !parentSelect.hasAttribute("multiple")) {
                         for (opt in parentSelect.collectOptions()) {
-                            opt.checkedState = false
+                            if (opt.checkedState != false) {
+                                opt.checkedState = false
+                                opt.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+                            }
                         }
                     }
                 }
@@ -484,6 +616,7 @@ class WebDomElement(
                     uncheckSiblingRadios()
                 }
             }
+            invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
             if (isConnected) ownerDocument?.notifyDomChanged()
         }
 
@@ -497,14 +630,17 @@ class WebDomElement(
     fun resetFormControl() {
         valueState = null
         checkedState = null
+        selectNoSelectionState = false
         isIndeterminateState = false
         customValidityMessage = ""
         if (lowerTagName == "select") {
             val opts = collectOptions()
             for (opt in opts) {
                 opt.checkedState = null
+                opt.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
             }
         }
+        invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
     }
 
     fun isEffectivelyDisabled(): Boolean {
@@ -572,7 +708,10 @@ class WebDomElement(
             for (c in node.childNodes) {
                 if (c is WebDomElement) {
                     if (c !== this && c.lowerTagName == "input" && c.inputType == "radio" && c.getAttribute("name") == radioName) {
-                        c.checkedState = false
+                        if (c.checkedState != false) {
+                            c.checkedState = false
+                            c.invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+                        }
                     }
                     walk(c)
                 }
@@ -582,7 +721,10 @@ class WebDomElement(
     }
 
     fun setCustomValidity(message: String) {
-        customValidityMessage = message
+        if (customValidityMessage != message) {
+            customValidityMessage = message
+            invalidateResolvedStyleForMutation(includeFollowingSiblings = true, includeAncestorsIfHasRules = true)
+        }
     }
 
     fun computeValidityFlags(): Map<String, Boolean> {
@@ -762,6 +904,7 @@ class WebDomElement(
         copy.inlineImportantProps.addAll(inlineImportantProps)
         copy.valueState = valueState
         copy.checkedState = checkedState
+        copy.selectNoSelectionState = selectNoSelectionState
         return copy
     }
 
@@ -822,6 +965,7 @@ class WebDomElement(
             if (isImportant) inlineImportantProps.add(prop)
         }
         inlineStyleRevision++
+        invalidateResolvedStyleSubtree()
     }
 
     private fun serializeInlineStyleToAttribute() {
@@ -832,6 +976,7 @@ class WebDomElement(
         } else {
             attributesMap["style"] = text
         }
+        invalidateResolvedStyleSubtree()
         if (isConnected) ownerDocument?.notifyDomChanged()
     }
 

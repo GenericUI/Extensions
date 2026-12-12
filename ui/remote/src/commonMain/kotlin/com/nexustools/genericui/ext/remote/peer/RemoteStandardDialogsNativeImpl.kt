@@ -1,14 +1,18 @@
 package com.nexustools.genericui.ext.remote.peer
 
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 
 /**
- * Server-side [StandardDialogsNativeImpl] delegating fallback responses cleanly on headless sessions.
+ * Server-side [StandardDialogsNativeImpl] failing honestly when the Remote UI host does not relay
+ * standard OS dialogs.
  */
-class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
+class RemoteStandardDialogsNativeImpl(
+    private val backendName: String = "Remote"
+) : StandardDialogsNativeImpl {
     override fun showAlert(
         owner: WindowNativeImpl<*>?,
         title: String,
@@ -17,7 +21,7 @@ class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
         okButtonText: String,
         onDismissed: () -> Unit
     ) {
-        onDismissed()
+        throw UnsupportedBackendCapabilityException("standardDialogs", backendName)
     }
 
     override fun showConfirm(
@@ -29,7 +33,7 @@ class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
         type: BootstrapType,
         onResult: (Boolean) -> Unit
     ) {
-        onResult(true)
+        throw UnsupportedBackendCapabilityException("standardDialogs", backendName)
     }
 
     override fun showPrompt(
@@ -42,7 +46,7 @@ class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
         cancelText: String,
         onResult: (String?) -> Unit
     ) {
-        onResult(defaultValue)
+        throw UnsupportedBackendCapabilityException("standardDialogs", backendName)
     }
 
     override fun showChoice(
@@ -53,7 +57,7 @@ class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
         selectedIndex: Int,
         onResult: (Int?) -> Unit
     ) {
-        onResult(selectedIndex.takeIf { it in options.indices })
+        throw UnsupportedBackendCapabilityException("standardDialogs", backendName)
     }
 
     override fun showColorChooser(
@@ -62,7 +66,7 @@ class RemoteStandardDialogsNativeImpl : StandardDialogsNativeImpl {
         initialColor: RgbaColor,
         onResult: (RgbaColor?) -> Unit
     ) {
-        onResult(initialColor)
+        throw UnsupportedBackendCapabilityException("standardDialogs", backendName)
     }
 
     override fun dispose() {}

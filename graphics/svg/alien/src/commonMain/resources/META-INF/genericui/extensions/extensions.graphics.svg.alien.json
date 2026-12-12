@@ -1,0 +1,18 @@
+{
+  "id": "extensions.graphics.svg.alien",
+  "modulePath": ":extensions:graphics:svg:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:graphics:svg",
+    ":extensions:ui:alien",
+    ":extensions:graphics:imageprocessing"
+  ],
+  "providerInstallersByScope": {
+    "systemCommon": [
+      "com.nexustools.genericui.ext.svg.alien.SvgAlienExtension.register()"
+    ],
+    "curses": [],
+    "web": [
+      "com.nexustools.genericui.ext.svg.alien.SvgAlienExtension.register()"
+    ]
+  }
+}

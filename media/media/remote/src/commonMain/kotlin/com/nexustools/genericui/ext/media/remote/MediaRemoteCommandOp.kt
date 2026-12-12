@@ -28,7 +28,8 @@ enum class MediaRemoteCommandOp(val code: Byte) {
     TELEMETRY_BUFFERING_STATE(53),
     TELEMETRY_MEDIA_READY(54),
     TELEMETRY_ENDED(55),
-    TELEMETRY_ERROR(56);
+    TELEMETRY_ERROR(56),
+    TELEMETRY_FRAME_PRESENTED(57);
 
     companion object {
         fun fromCode(code: Byte): MediaRemoteCommandOp =

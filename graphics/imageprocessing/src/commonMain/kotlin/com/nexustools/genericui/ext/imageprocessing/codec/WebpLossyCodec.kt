@@ -90,6 +90,8 @@ object WebpLossyCodec {
 
         val frames = mutableListOf<ImageFrame>()
         var canvasBytes: ByteArray? = null
+        var canvasBufW = 0
+        var canvasBufH = 0
 
         var offset = 12
         while (offset + 8 <= riffEnd) {
@@ -147,8 +149,30 @@ object WebpLossyCodec {
 
                         val cw = max(canvasW, fx + fw).coerceAtLeast(1)
                         val ch = max(canvasH, fy + fh).coerceAtLeast(1)
-                        if (canvasBytes == null) {
-                            canvasBytes = ByteArray(cw * ch * 4)
+                        val newW = max(cw, canvasBufW)
+                        val newH = max(ch, canvasBufH)
+                        val existingCanvas = canvasBytes
+                        if (existingCanvas == null) {
+                            canvasBytes = ByteArray(newW * newH * 4)
+                            canvasBufW = newW
+                            canvasBufH = newH
+                            canvasW = newW
+                            canvasH = newH
+                        } else if (newW > canvasBufW || newH > canvasBufH) {
+                            val grown = ByteArray(newW * newH * 4)
+                            for (row in 0 until canvasBufH) {
+                                existingCanvas.copyInto(
+                                    destination = grown,
+                                    destinationOffset = row * newW * 4,
+                                    startIndex = row * canvasBufW * 4,
+                                    endIndex = (row + 1) * canvasBufW * 4
+                                )
+                            }
+                            canvasBytes = grown
+                            canvasBufW = newW
+                            canvasBufH = newH
+                            canvasW = newW
+                            canvasH = newH
                         }
 
                         var subPos = dataStart + 16
@@ -180,11 +204,11 @@ object WebpLossyCodec {
                                 applyAlphaPlane(frameImg, alphaPlane)
                             }
                             val canvas = canvasBytes!!
-                            compositeSubFrame(canvas, cw, ch, frameImg, fx, fy, noBlend)
-                            val snap = ImageBuffer(cw, ch, PixelFormat.RGBA_8888, bytes = canvas.copyOf())
+                            compositeSubFrame(canvas, canvasBufW, canvasBufH, frameImg, fx, fy, noBlend)
+                            val snap = ImageBuffer(canvasBufW, canvasBufH, PixelFormat.RGBA_8888, bytes = canvas.copyOf())
                             frames.add(ImageFrame(frames.size, snap, duration, fx, fy))
                             if (disposeBg) {
-                                clearCanvasRect(canvas, cw, ch, fx, fy, fw, fh, bgArgb)
+                                clearCanvasRect(canvas, canvasBufW, canvasBufH, fx, fy, fw, fh, bgArgb)
                             }
                         }
                     }
@@ -388,14 +412,16 @@ object WebpLossyCodec {
 
         // Segmentation (Section 9.3)
         val segEnabled = p0.readBit()
-        val segAbsDelta = if (segEnabled) {
-            val updateMap = p0.readBit()
+        var segUpdateMap = false
+        var segAbsDelta = false
+        val segQ = IntArray(4)
+        val segLf = IntArray(4)
+        val segMapProbs = IntArray(3) { 255 }
+        if (segEnabled) {
+            segUpdateMap = p0.readBit()
             val updateData = p0.readBit()
-            var absFlag = false
-            val segQ = IntArray(4)
-            val segLf = IntArray(4)
             if (updateData) {
-                absFlag = p0.readBit()
+                segAbsDelta = p0.readBit()
                 for (i in 0 until 4) {
                     if (p0.readBit()) {
                         val mag = p0.readLiteral(7)
@@ -409,24 +435,26 @@ object WebpLossyCodec {
                     }
                 }
             }
-            if (updateMap) {
+            if (segUpdateMap) {
                 for (i in 0 until 3) {
-                    if (p0.readBit()) p0.readLiteral(8)
+                    if (p0.readBit()) {
+                        segMapProbs[i] = p0.readLiteral(8)
+                    }
                 }
             }
-            Pair(segQ, segLf)
-        } else {
-            null
         }
 
         // Loop filter header (Section 9.4)
-        p0.readBit() // filterType
-        p0.readLiteral(6) // loopFilterLevel
-        p0.readLiteral(3) // sharpnessLevel
-        if (p0.readBit()) { // mode_ref_lf_delta_enabled
+        val filterType = p0.readBit() // false = normal, true = simple
+        val loopFilterLevel = p0.readLiteral(6)
+        val sharpnessLevel = p0.readLiteral(3)
+        val lfDeltaEnabled = p0.readBit()
+        val refLfDeltas = IntArray(4)
+        val modeLfDeltas = IntArray(4)
+        if (lfDeltaEnabled) {
             if (p0.readBit()) { // mode_ref_lf_delta_update
-                for (i in 0 until 4) if (p0.readBit()) p0.readLiteral(7)
-                for (i in 0 until 4) if (p0.readBit()) p0.readLiteral(7)
+                for (i in 0 until 4) if (p0.readBit()) refLfDeltas[i] = readSignedLiteral(p0, 6)
+                for (i in 0 until 4) if (p0.readBit()) modeLfDeltas[i] = readSignedLiteral(p0, 6)
             }
         }
 
@@ -463,12 +491,25 @@ object WebpLossyCodec {
         val uvDcDelta = if (p0.readBit()) readSignedLiteral(p0, 4) else 0
         val uvAcDelta = if (p0.readBit()) readSignedLiteral(p0, 4) else 0
 
-        val y1DcQ = VP8_DC_QLOOKUP[(baseYAcQi + yDcDelta).coerceIn(0, 127)]
-        val y1AcQ = VP8_AC_QLOOKUP[baseYAcQi.coerceIn(0, 127)]
-        val y2DcQ = VP8_DC_QLOOKUP[(baseYAcQi + y2DcDelta).coerceIn(0, 127)] * 2
-        val y2AcQ = max(8, (VP8_AC_QLOOKUP[(baseYAcQi + y2AcDelta).coerceIn(0, 127)] * 155) / 100)
-        val uvDcQ = min(132, VP8_DC_QLOOKUP[(baseYAcQi + uvDcDelta).coerceIn(0, 127)])
-        val uvAcQ = VP8_AC_QLOOKUP[(baseYAcQi + uvAcDelta).coerceIn(0, 127)]
+        val segY1DcQ = IntArray(4)
+        val segY1AcQ = IntArray(4)
+        val segY2DcQ = IntArray(4)
+        val segY2AcQ = IntArray(4)
+        val segUvDcQ = IntArray(4)
+        val segUvAcQ = IntArray(4)
+        for (s in 0 until 4) {
+            val qi = if (segEnabled) {
+                (if (segAbsDelta) segQ[s] else baseYAcQi + segQ[s]).coerceIn(0, 127)
+            } else {
+                baseYAcQi.coerceIn(0, 127)
+            }
+            segY1DcQ[s] = VP8_DC_QLOOKUP[(qi + yDcDelta).coerceIn(0, 127)]
+            segY1AcQ[s] = VP8_AC_QLOOKUP[qi]
+            segY2DcQ[s] = VP8_DC_QLOOKUP[(qi + y2DcDelta).coerceIn(0, 127)] * 2
+            segY2AcQ[s] = max(8, (VP8_AC_QLOOKUP[(qi + y2AcDelta).coerceIn(0, 127)] * 155) / 100)
+            segUvDcQ[s] = min(132, VP8_DC_QLOOKUP[(qi + uvDcDelta).coerceIn(0, 127)])
+            segUvAcQ[s] = VP8_AC_QLOOKUP[(qi + uvAcDelta).coerceIn(0, 127)]
+        }
 
         // Golden / Altref refresh flags
         p0.readBit()
@@ -514,7 +555,10 @@ object WebpLossyCodec {
         val topVNonZero = IntArray(mbCols * 2)
         val topY2NonZero = IntArray(mbCols)
 
-        val segMapProbs = IntArray(3) { 255 }
+        val mbLfLevels = IntArray(mbCols * mbRows)
+        val mbSkipInner = BooleanArray(mbCols * mbRows)
+        var anyLoopFilter = false
+
         val subBlockModes = IntArray(16)
         val coeffs = IntArray(16)
         val y2Coeffs = IntArray(16)
@@ -530,6 +574,11 @@ object WebpLossyCodec {
 
             val yBaseRow = 1 + mby * 16
             val uvBaseRow = 1 + mby * 8
+            if (mby > 0) {
+                val aboveRightEdgeVal = yPlane[(yBaseRow - 1) * yStride + mbCols * 16]
+                val aboveRightEdgeStart = (yBaseRow - 1) * yStride + 1 + mbCols * 16
+                for (k in 0 until 4) yPlane[aboveRightEdgeStart + k] = aboveRightEdgeVal
+            }
             for (yOff in 0 until 16) yPlane[(yBaseRow + yOff) * yStride] = 129
             for (uvOff in 0 until 8) {
                 uPlane[(uvBaseRow + uvOff) * uvStride] = 129
@@ -537,8 +586,10 @@ object WebpLossyCodec {
             }
 
             for (mbx in 0 until mbCols) {
-                if (segEnabled) {
+                val segId = if (segEnabled && segUpdateMap) {
                     p0.readTree(SEGMENT_TREE, segMapProbs)
+                } else {
+                    0
                 }
                 val skipCoeff = if (mbNoSkipCoeff) (p0.readBool(probSkipFalse) != 0) else false
                 val yMode = p0.readTree(KF_YMODE_TREE, VP8_KF_YMODE_PROBS)
@@ -566,6 +617,22 @@ object WebpLossyCodec {
                 }
                 val uvMode = p0.readTree(UV_MODE_TREE, VP8_KF_UV_MODE_PROBS)
 
+                var lf = if (segEnabled) {
+                    if (segAbsDelta) segLf[segId] else loopFilterLevel + segLf[segId]
+                } else {
+                    loopFilterLevel
+                }
+                lf = lf.coerceIn(0, 63)
+                if (lfDeltaEnabled) {
+                    lf += refLfDeltas[0]
+                    if (yMode == B_PRED) lf += modeLfDeltas[0]
+                    lf = lf.coerceIn(0, 63)
+                }
+                val mbIndex = mby * mbCols + mbx
+                mbLfLevels[mbIndex] = lf
+                mbSkipInner[mbIndex] = skipCoeff && yMode != B_PRED
+                if (lf > 0) anyLoopFilter = true
+
                 val yBaseCol = 1 + mbx * 16
                 val uvBaseCol = 1 + mbx * 8
 
@@ -579,7 +646,14 @@ object WebpLossyCodec {
 
                 // Decode tokens & add residuals
                 if (!skipCoeff) {
-                    var hasY2 = yMode != B_PRED
+                    val y1DcQ = segY1DcQ[segId]
+                    val y1AcQ = segY1AcQ[segId]
+                    val y2DcQ = segY2DcQ[segId]
+                    val y2AcQ = segY2AcQ[segId]
+                    val uvDcQ = segUvDcQ[segId]
+                    val uvAcQ = segUvAcQ[segId]
+
+                    val hasY2 = yMode != B_PRED
                     if (hasY2) {
                         y2Coeffs.fill(0)
                         val nzY2 = decodeTokenBlock(
@@ -604,11 +678,17 @@ object WebpLossyCodec {
                         for (sbX in 0 until 4) {
                             val sbIdx = sbY * 4 + sbX
                             if (yMode == B_PRED) {
+                                val aboveRightOff = if (sbX == 3 && sbY > 0) {
+                                    (yBaseRow - 1) * yStride + yBaseCol + 16
+                                } else {
+                                    (yBaseRow + sbY * 4 - 1) * yStride + yBaseCol + sbX * 4 + 4
+                                }
                                 predict4x4(
                                     plane = yPlane,
                                     stride = yStride,
                                     bx = yBaseCol + sbX * 4,
                                     by = yBaseRow + sbY * 4,
+                                    aboveRightOff = aboveRightOff,
                                     mode = subBlockModes[sbIdx]
                                 )
                             }
@@ -667,11 +747,17 @@ object WebpLossyCodec {
                     } else {
                         for (sbY in 0 until 4) {
                             for (sbX in 0 until 4) {
+                                val aboveRightOff = if (sbX == 3 && sbY > 0) {
+                                    (yBaseRow - 1) * yStride + yBaseCol + 16
+                                } else {
+                                    (yBaseRow + sbY * 4 - 1) * yStride + yBaseCol + sbX * 4 + 4
+                                }
                                 predict4x4(
                                     plane = yPlane,
                                     stride = yStride,
                                     bx = yBaseCol + sbX * 4,
                                     by = yBaseRow + sbY * 4,
+                                    aboveRightOff = aboveRightOff,
                                     mode = subBlockModes[sbY * 4 + sbX]
                                 )
                             }
@@ -687,6 +773,22 @@ object WebpLossyCodec {
                     }
                 }
             }
+        }
+
+        if (anyLoopFilter) {
+            applyLoopFilter(
+                yPlane = yPlane,
+                uPlane = uPlane,
+                vPlane = vPlane,
+                yStride = yStride,
+                uvStride = uvStride,
+                mbCols = mbCols,
+                mbRows = mbRows,
+                mbLfLevels = mbLfLevels,
+                mbSkipInner = mbSkipInner,
+                sharpness = sharpnessLevel,
+                simpleFilter = filterType
+            )
         }
 
         // Convert YUV 4:2:0 -> RGBA8888
@@ -949,10 +1051,10 @@ object WebpLossyCodec {
         }
     }
 
-    private fun predict4x4(plane: IntArray, stride: Int, bx: Int, by: Int, mode: Int) {
+    private fun predict4x4(plane: IntArray, stride: Int, bx: Int, by: Int, aboveRightOff: Int, mode: Int) {
         val above = (by - 1) * stride + bx
         val a0 = plane[above]; val a1 = plane[above + 1]; val a2 = plane[above + 2]; val a3 = plane[above + 3]
-        val a4 = plane[above + 4]; val a5 = plane[above + 5]; val a6 = plane[above + 6]; val a7 = plane[above + 7]
+        val a4 = plane[aboveRightOff]; val a5 = plane[aboveRightOff + 1]; val a6 = plane[aboveRightOff + 2]; val a7 = plane[aboveRightOff + 3]
         val tl = plane[above - 1]
         val l0 = plane[by * stride + bx - 1]
         val l1 = plane[(by + 1) * stride + bx - 1]
@@ -1027,11 +1129,12 @@ object WebpLossyCodec {
                 plane[p0 + 1] = avg2(a1, a2); plane[p2] = plane[p0 + 1]
                 plane[p0 + 2] = avg2(a2, a3); plane[p2 + 1] = plane[p0 + 2]
                 plane[p0 + 3] = avg2(a3, a4); plane[p2 + 2] = plane[p0 + 3]
-                plane[p1] = avg3(a0, a1, a2); plane[p3] = plane[p1]
-                plane[p1 + 1] = avg3(a1, a2, a3); plane[p3 + 1] = plane[p1 + 1]
-                plane[p1 + 2] = avg3(a2, a3, a4); plane[p3 + 2] = plane[p1 + 2]
-                plane[p1 + 3] = avg3(a3, a4, a5); plane[p3 + 3] = plane[p1 + 3]
+                plane[p1] = avg3(a0, a1, a2)
+                plane[p1 + 1] = avg3(a1, a2, a3); plane[p3] = plane[p1 + 1]
+                plane[p1 + 2] = avg3(a2, a3, a4); plane[p3 + 1] = plane[p1 + 2]
+                plane[p1 + 3] = avg3(a3, a4, a5); plane[p3 + 2] = plane[p1 + 3]
                 plane[p2 + 3] = avg3(a4, a5, a6)
+                plane[p3 + 3] = avg3(a5, a6, a7)
             }
             B_HD_PRED -> {
                 plane[p0] = avg2(l0, tl); plane[p1 + 2] = plane[p0]
@@ -1055,6 +1158,150 @@ object WebpLossyCodec {
                 plane[p1 + 3] = avg3(l2, l3, l3); plane[p2 + 1] = plane[p1 + 3]
                 plane[p2 + 2] = l3; plane[p2 + 3] = l3
                 plane[p3] = l3; plane[p3 + 1] = l3; plane[p3 + 2] = l3; plane[p3 + 3] = l3
+            }
+        }
+    }
+
+    private fun clipS8(v: Int): Int = v.coerceIn(-128, 127)
+
+    private fun clipU8(v: Int): Int = v.coerceIn(0, 255)
+
+    private fun applyLoopFilter(
+        yPlane: IntArray,
+        uPlane: IntArray,
+        vPlane: IntArray,
+        yStride: Int,
+        uvStride: Int,
+        mbCols: Int,
+        mbRows: Int,
+        mbLfLevels: IntArray,
+        mbSkipInner: BooleanArray,
+        sharpness: Int,
+        simpleFilter: Boolean
+    ) {
+        fun interiorLimit(level: Int): Int {
+            var il = level
+            if (sharpness > 0) {
+                il = il shr (if (sharpness > 4) 2 else 1)
+                if (il > 9 - sharpness) il = 9 - sharpness
+            }
+            return if (il < 1) 1 else il
+        }
+
+        fun filterEdge(
+            plane: IntArray,
+            base: Int,
+            step: Int,
+            orthoStride: Int,
+            count: Int,
+            blim: Int,
+            il: Int,
+            hevThresh: Int,
+            isMbEdge: Boolean
+        ) {
+            for (k in 0 until count) {
+                val c = base + k * orthoStride
+                val p1 = plane[c - 2 * step]
+                val p0 = plane[c - step]
+                val q0 = plane[c]
+                val q1 = plane[c + step]
+                if (simpleFilter) {
+                    if (abs(p0 - q0) * 2 + (abs(p1 - q1) ushr 1) <= blim) {
+                        val f = clipS8(clipS8(p1 - q1) + 3 * (q0 - p0))
+                        val f1 = clipS8(f + 4) shr 3
+                        val f2 = clipS8(f + 3) shr 3
+                        plane[c - step] = clipU8(p0 + f2)
+                        plane[c] = clipU8(q0 - f1)
+                    }
+                    continue
+                }
+                val p3 = plane[c - 4 * step]
+                val p2 = plane[c - 3 * step]
+                val q2 = plane[c + 2 * step]
+                val q3 = plane[c + 3 * step]
+                val mask = abs(p0 - q0) * 2 + (abs(p1 - q1) ushr 1) <= blim &&
+                    abs(p3 - p2) <= il &&
+                    abs(p2 - p1) <= il &&
+                    abs(p1 - p0) <= il &&
+                    abs(q3 - q2) <= il &&
+                    abs(q2 - q1) <= il &&
+                    abs(q1 - q0) <= il
+                if (!mask) continue
+                val hev = abs(p1 - p0) > hevThresh || abs(q1 - q0) > hevThresh
+                if (hev) {
+                    val f = clipS8(clipS8(p1 - q1) + 3 * (q0 - p0))
+                    val f1 = clipS8(f + 4) shr 3
+                    val f2 = clipS8(f + 3) shr 3
+                    plane[c - step] = clipU8(p0 + f2)
+                    plane[c] = clipU8(q0 - f1)
+                } else if (isMbEdge) {
+                    val f = clipS8(clipS8(p1 - q1) + 3 * (q0 - p0))
+                    plane[c - step] = clipU8(p0 + ((27 * f + 63) shr 7))
+                    plane[c] = clipU8(q0 - ((27 * f + 63) shr 7))
+                    plane[c - 2 * step] = clipU8(p1 + ((18 * f + 63) shr 7))
+                    plane[c + step] = clipU8(q1 - ((18 * f + 63) shr 7))
+                    plane[c - 3 * step] = clipU8(p2 + ((9 * f + 63) shr 7))
+                    plane[c + 2 * step] = clipU8(q2 - ((9 * f + 63) shr 7))
+                } else {
+                    val f = clipS8(3 * (q0 - p0))
+                    val f1 = clipS8(f + 4) shr 3
+                    val f2 = clipS8(f + 3) shr 3
+                    val outer = (f1 + 1) shr 1
+                    plane[c - step] = clipU8(p0 + f2)
+                    plane[c] = clipU8(q0 - f1)
+                    plane[c - 2 * step] = clipU8(p1 + outer)
+                    plane[c + step] = clipU8(q1 - outer)
+                }
+            }
+        }
+
+        for (mby in 0 until mbRows) {
+            val yBaseRow = 1 + mby * 16
+            val uvBaseRow = 1 + mby * 8
+            for (mbx in 0 until mbCols) {
+                val mbIdx = mby * mbCols + mbx
+                val level = mbLfLevels[mbIdx]
+                if (level <= 0) continue
+                val il = interiorLimit(level)
+                val blimMb = 2 * level + il + 4
+                val blimSub = 2 * level + il
+                val hevThresh = if (level >= 40) 2 else if (level >= 15) 1 else 0
+                val skipInner = mbSkipInner[mbIdx]
+                val yBaseCol = 1 + mbx * 16
+                val uvBaseCol = 1 + mbx * 8
+
+                if (mbx > 0) {
+                    filterEdge(yPlane, yBaseRow * yStride + yBaseCol, 1, yStride, 16, blimMb, il, hevThresh, isMbEdge = true)
+                    if (!simpleFilter) {
+                        filterEdge(uPlane, uvBaseRow * uvStride + uvBaseCol, 1, uvStride, 8, blimMb, il, hevThresh, isMbEdge = true)
+                        filterEdge(vPlane, uvBaseRow * uvStride + uvBaseCol, 1, uvStride, 8, blimMb, il, hevThresh, isMbEdge = true)
+                    }
+                }
+                if (!skipInner) {
+                    filterEdge(yPlane, yBaseRow * yStride + yBaseCol + 4, 1, yStride, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    filterEdge(yPlane, yBaseRow * yStride + yBaseCol + 8, 1, yStride, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    filterEdge(yPlane, yBaseRow * yStride + yBaseCol + 12, 1, yStride, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    if (!simpleFilter) {
+                        filterEdge(uPlane, uvBaseRow * uvStride + uvBaseCol + 4, 1, uvStride, 8, blimSub, il, hevThresh, isMbEdge = false)
+                        filterEdge(vPlane, uvBaseRow * uvStride + uvBaseCol + 4, 1, uvStride, 8, blimSub, il, hevThresh, isMbEdge = false)
+                    }
+                }
+                if (mby > 0) {
+                    filterEdge(yPlane, yBaseRow * yStride + yBaseCol, yStride, 1, 16, blimMb, il, hevThresh, isMbEdge = true)
+                    if (!simpleFilter) {
+                        filterEdge(uPlane, uvBaseRow * uvStride + uvBaseCol, uvStride, 1, 8, blimMb, il, hevThresh, isMbEdge = true)
+                        filterEdge(vPlane, uvBaseRow * uvStride + uvBaseCol, uvStride, 1, 8, blimMb, il, hevThresh, isMbEdge = true)
+                    }
+                }
+                if (!skipInner) {
+                    filterEdge(yPlane, (yBaseRow + 4) * yStride + yBaseCol, yStride, 1, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    filterEdge(yPlane, (yBaseRow + 8) * yStride + yBaseCol, yStride, 1, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    filterEdge(yPlane, (yBaseRow + 12) * yStride + yBaseCol, yStride, 1, 16, blimSub, il, hevThresh, isMbEdge = false)
+                    if (!simpleFilter) {
+                        filterEdge(uPlane, (uvBaseRow + 4) * uvStride + uvBaseCol, uvStride, 1, 8, blimSub, il, hevThresh, isMbEdge = false)
+                        filterEdge(vPlane, (uvBaseRow + 4) * uvStride + uvBaseCol, uvStride, 1, 8, blimSub, il, hevThresh, isMbEdge = false)
+                    }
+                }
             }
         }
     }

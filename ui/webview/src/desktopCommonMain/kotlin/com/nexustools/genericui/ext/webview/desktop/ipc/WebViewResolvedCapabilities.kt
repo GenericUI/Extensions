@@ -1,53 +1,89 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
+import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.knode.codecs.BinaryValue
 
 /**
- * Resolved feature capability flags transmitted to a worker OS process during `webview.init`
- * and exposed to guest content via feature inspection APIs.
+ * Open, map-driven resolved feature capability flags transmitted to a worker OS process during
+ * `webview.init` and exposed to guest content via feature inspection APIs.
  */
 data class WebViewResolvedCapabilities(
-    val canvas2d: Boolean = true,
-    val webgl: Boolean = true,
-    val media: Boolean = true,
-    val svg: Boolean = true,
-    val webAudio: Boolean = true,
-    val webSockets: Boolean = true,
-    val storage: Boolean = true,
-    val shadowDom: Boolean = true,
-    val iframes: Boolean = true,
-    val workers: Boolean = true
+    val enabledFeatures: Map<String, Boolean> = DEFAULT_FEATURES
 ) {
-    fun toBinaryValue(): BinaryValue = BinaryValue.ofObject(
-        linkedMapOf(
-            "canvas2d" to BinaryValue.ofBoolean(canvas2d),
-            "webgl" to BinaryValue.ofBoolean(webgl),
-            "media" to BinaryValue.ofBoolean(media),
-            "svg" to BinaryValue.ofBoolean(svg),
-            "webAudio" to BinaryValue.ofBoolean(webAudio),
-            "webSockets" to BinaryValue.ofBoolean(webSockets),
-            "storage" to BinaryValue.ofBoolean(storage),
-            "shadowDom" to BinaryValue.ofBoolean(shadowDom),
-            "iframes" to BinaryValue.ofBoolean(iframes),
-            "workers" to BinaryValue.ofBoolean(workers)
-        )
-    )
+    fun isEnabled(
+        capabilityKey: String,
+        defaultValue: Boolean = DEFAULT_FEATURES[capabilityKey] ?: false
+    ): Boolean = enabledFeatures[capabilityKey] ?: defaultValue
+
+    operator fun get(capabilityKey: String): Boolean = isEnabled(capabilityKey)
+
+    fun withFeature(capabilityKey: String, enabled: Boolean): WebViewResolvedCapabilities {
+        val next = LinkedHashMap(enabledFeatures)
+        next[capabilityKey] = enabled
+        return copy(enabledFeatures = next)
+    }
+
+    fun toBinaryValue(): BinaryValue {
+        val obj = LinkedHashMap<String, BinaryValue>(enabledFeatures.size)
+        for ((key, value) in enabledFeatures) {
+            obj[key] = BinaryValue.ofBoolean(value)
+        }
+        return BinaryValue.ofObject(obj)
+    }
 
     companion object {
+        val DEFAULT_FEATURES: Map<String, Boolean> = linkedMapOf(
+            WebViewCapabilities.FEATURE_CANVAS2D to true,
+            WebViewCapabilities.FEATURE_WEBGL to false,
+            WebViewCapabilities.FEATURE_MEDIA to false,
+            WebViewCapabilities.FEATURE_SVG to true,
+            WebViewCapabilities.FEATURE_WEB_SOCKETS to false,
+            WebViewCapabilities.FEATURE_NOTIFICATIONS to false,
+            WebViewCapabilities.FEATURE_STORAGE to true,
+            WebViewCapabilities.FEATURE_SHADOW_DOM to true,
+            WebViewCapabilities.FEATURE_IFRAMES to true,
+            WebViewCapabilities.FEATURE_WORKERS to true,
+            WebViewCapabilities.FEATURE_GAMEPAD to false,
+            WebViewCapabilities.FEATURE_TEXT_TO_SPEECH to false,
+            WebViewCapabilities.FEATURE_SERVICE_WORKER to false,
+            WebViewCapabilities.FEATURE_PUSH_NOTIFICATIONS to false,
+            WebViewCapabilities.FEATURE_LOCATION to false,
+            WebViewCapabilities.FEATURE_BLUETOOTH to false,
+            WebViewCapabilities.FEATURE_USB to false,
+            WebViewCapabilities.FEATURE_MEDIA_CAPTURE to false,
+            WebViewCapabilities.FEATURE_SPEECH2TEXT to false,
+            WebViewCapabilities.FEATURE_WEBRTC to false,
+            WebViewCapabilities.FEATURE_XR to false,
+            WebViewCapabilities.FEATURE_WEBAUTHN to false,
+            WebViewCapabilities.FEATURE_PAYMENTS to false
+        )
+
+        fun withOverrides(vararg overrides: Pair<String, Boolean>): WebViewResolvedCapabilities {
+            val map = LinkedHashMap(DEFAULT_FEATURES)
+            for ((key, value) in overrides) {
+                map[key] = value
+            }
+            return WebViewResolvedCapabilities(map)
+        }
+
         fun fromBinaryValue(element: BinaryValue?): WebViewResolvedCapabilities {
             if (element == null || element.isNull) return WebViewResolvedCapabilities()
-            return WebViewResolvedCapabilities(
-                canvas2d = element["canvas2d"]?.asBoolean(true) ?: true,
-                webgl = element["webgl"]?.asBoolean(true) ?: true,
-                media = element["media"]?.asBoolean(true) ?: true,
-                svg = element["svg"]?.asBoolean(true) ?: true,
-                webAudio = element["webAudio"]?.asBoolean(true) ?: true,
-                webSockets = element["webSockets"]?.asBoolean(true) ?: true,
-                storage = element["storage"]?.asBoolean(true) ?: true,
-                shadowDom = element["shadowDom"]?.asBoolean(true) ?: true,
-                iframes = element["iframes"]?.asBoolean(true) ?: true,
-                workers = element["workers"]?.asBoolean(true) ?: true
-            )
+            val merged = LinkedHashMap(DEFAULT_FEATURES)
+            if (element.isObject || element.isMap) {
+                for ((key, value) in element.mapEntries) {
+                    if (!value.isNull) {
+                        merged[key] = value.asBoolean(merged[key] ?: false)
+                    }
+                }
+            } else {
+                for ((key, fallback) in DEFAULT_FEATURES) {
+                    val value = element[key]
+                    if (value != null && !value.isNull) {
+                        merged[key] = value.asBoolean(fallback)
+                    }
+                }
+            }
+            return WebViewResolvedCapabilities(merged)
         }
     }
 }

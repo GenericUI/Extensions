@@ -134,6 +134,9 @@ object AndroidServiceWorkerController {
     private var registeredServiceClass: Class<out Service>? = null
 
     @Volatile
+    private var registeredBootReceiverClass: Class<*>? = null
+
+    @Volatile
     private var workerInstance: ServiceWorker? = null
 
     @Volatile
@@ -169,6 +172,22 @@ object AndroidServiceWorkerController {
 
     fun registerServiceClass(serviceClass: Class<out Service>) {
         registeredServiceClass = serviceClass
+    }
+
+    /**
+     * Explicitly registers Android service and optional boot receiver classes (typically invoked
+     * during generated startup wiring without runtime `Class.forName` reflection).
+     */
+    fun registerGeneratedComponents(
+        serviceClass: Class<out Service>? = null,
+        bootReceiverClass: Class<*>? = null
+    ) {
+        if (serviceClass != null) {
+            registeredServiceClass = serviceClass
+        }
+        if (bootReceiverClass != null) {
+            registeredBootReceiverClass = bootReceiverClass
+        }
     }
 
     fun installLifecycleObserverIfNeeded() {
@@ -685,6 +704,7 @@ object AndroidServiceWorkerController {
         workerInstance = null
         serviceInstance = null
         registeredServiceClass = null
+        registeredBootReceiverClass = null
         serviceBound = false
         lastNotification = null
         clientEnvelopeListener = null
@@ -758,7 +778,7 @@ object AndroidServiceWorkerController {
     ): Notification {
         val smallIconRes = AndroidExtensionRuntimeBridge.resolveSmallIconResource(
             context,
-            icon?.toResourceUri() ?: currentOptions.trayIcon
+            icon?.flatName ?: currentOptions.trayIcon
         )
         val specs = actions.mapIndexed { index, action ->
             val btnIntent = Intent(context, serviceClass).apply {
@@ -770,7 +790,7 @@ object AndroidServiceWorkerController {
                 putExtra(EXTRA_ACTION_ID, action.id)
             }
             val btnIcon = if (action.icon != null) {
-                AndroidExtensionRuntimeBridge.resolveSmallIconResource(context, action.icon.toResourceUri())
+                AndroidExtensionRuntimeBridge.resolveSmallIconResource(context, action.icon.flatName)
             } else {
                 0
             }
@@ -820,41 +840,9 @@ object AndroidServiceWorkerController {
         return mask
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun resolveRegisteredServiceClass(context: Context): Class<out Service>? {
-        registeredServiceClass?.let { return it }
-        val candidates = listOf(
-            "${currentOptions.appId}.GeneratedAndroidServiceWorkerService",
-            "${context.packageName}.GeneratedAndroidServiceWorkerService"
-        ).distinct()
-        for (fqn in candidates) {
-            val loaded = try {
-                Class.forName(fqn)
-            } catch (_: ClassNotFoundException) {
-                null
-            }
-            if (loaded != null && Service::class.java.isAssignableFrom(loaded)) {
-                val cls = loaded as Class<out Service>
-                registeredServiceClass = cls
-                return cls
-            }
-        }
-        return null
-    }
+    private fun resolveRegisteredServiceClass(context: Context): Class<out Service>? =
+        registeredServiceClass
 
-    private fun resolveBootReceiverClass(context: Context): Class<*>? {
-        val candidates = listOf(
-            "${currentOptions.appId}.GeneratedAndroidServiceWorkerBootReceiver",
-            "${context.packageName}.GeneratedAndroidServiceWorkerBootReceiver"
-        ).distinct()
-        for (fqn in candidates) {
-            val loaded = try {
-                Class.forName(fqn)
-            } catch (_: ClassNotFoundException) {
-                null
-            }
-            if (loaded != null) return loaded
-        }
-        return null
-    }
+    private fun resolveBootReceiverClass(context: Context): Class<*>? =
+        registeredBootReceiverClass
 }

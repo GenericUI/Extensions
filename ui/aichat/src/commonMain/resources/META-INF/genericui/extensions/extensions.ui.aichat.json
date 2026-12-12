@@ -1,0 +1,17 @@
+{
+  "id": "extensions.ui.aichat",
+  "modulePath": ":extensions:ui:aichat",
+  "dslAlias": "aiChat",
+  "dslAliases": [
+    "aiChat",
+    "aichat"
+  ],
+  "dslModulePath": ":extensions:ui:aichat:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:data:schema"
+  ],
+  "requiredKNodeExtensions": [
+    "aitooling",
+    "schema"
+  ]
+}

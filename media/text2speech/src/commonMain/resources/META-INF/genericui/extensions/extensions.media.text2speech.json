@@ -1,0 +1,62 @@
+{
+  "id": "extensions.media.text2speech",
+  "modulePath": ":extensions:media:text2speech",
+  "dslAlias": "text2speech",
+  "dslAliases": [
+    "text2speech",
+    "textToSpeech"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.Text2SpeechExtensionContributor",
+  "companionModules": {
+    ":extensions:ui:remote": ":extensions:media:text2speech:remote",
+    ":extensions:ui:webview": ":extensions:media:text2speech:webview"
+  },
+  "requiredKNodeBuiltins": [
+    "child_process",
+    "os",
+    "path",
+    "fs"
+  ],
+  "androidQueryIntentActions": [
+    "android.intent.action.TTS_SERVICE"
+  ],
+  "providerInstallersByScope": {
+    "windows": [
+      "com.nexustools.genericui.ext.text2speech.windows.WindowsText2SpeechProvider.register()"
+    ],
+    "macos": [
+      "com.nexustools.genericui.ext.text2speech.macos.MacosText2SpeechProvider.register()"
+    ],
+    "gtk": [
+      "com.nexustools.genericui.ext.text2speech.linux.LinuxText2SpeechProvider.register()"
+    ],
+    "kde": [
+      "com.nexustools.genericui.ext.text2speech.linux.LinuxText2SpeechProvider.register()"
+    ],
+    "linuxCommon": [
+      "com.nexustools.genericui.ext.text2speech.linux.LinuxText2SpeechProvider.register()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.text2speech.swing.SwingText2SpeechProvider.register()"
+    ],
+    "curses": [
+      "com.nexustools.genericui.ext.text2speech.UnsupportedText2SpeechProvider.register(\"curses\", \"Terminal Curses backend does not support audio text-to-speech.\")"
+    ],
+    "android": [
+      "com.nexustools.genericui.ext.text2speech.android.AndroidText2SpeechProvider.register()"
+    ],
+    "iosCommon": [
+      "com.nexustools.genericui.ext.text2speech.ios.IosText2SpeechProvider.register()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.text2speech.web.WebText2SpeechProvider.register()"
+    ]
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableText2Speech",
+    "specProperty": "enableText2Speech",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:media:text2speech:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.text2speech.webview.Text2SpeechWebViewExtension"
+  }
+}

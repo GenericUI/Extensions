@@ -4,7 +4,6 @@ import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentContainer
 import com.nexustools.genericui.component.layout.HStack
-import com.nexustools.genericui.component.layout.Spacer
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.component.shell.Window
@@ -30,6 +29,7 @@ import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import com.nexustools.genericui.style.theme.ThemeConfig
 import com.nexustools.genericui.window.IWindow
+import com.nexustools.genericui.window.WindowChromeRole
 import kotlin.math.roundToInt
 
 /**
@@ -42,12 +42,12 @@ import kotlin.math.roundToInt
  * (`isFullscreen()` or `WindowState.FULLSCREEN`), and never on mobile/web browser tabs where
  * `isTitleBarRequired == false`.
  *
- * On macOS (`prefersBlurredTranslucentOverlayTitleBar == true`), adopts `22px` backdrop blur with
+ * On macOS (`prefersTranslucentCustomTitleBarBackdrop == true`), adopts `22px` backdrop blur with
  * `1.4` saturation (`backdrop-filter: blur(22px) saturate(1.4)`), translucent frosted-glass fill
  * (`rgba(16, 18, 24, 0.22)` dark / `rgba(244, 246, 250, 0.28)` light), subtle `1px` bottom hairline,
  * and leading (`LEADING`) `12×12` traffic-light controls (`[close, minimize, maximize]`) with
  * group-hover glyphs (`×`, `–`, `+`) (or native macOS traffic lights when
- * `usesNativeOverlayTitleBarControls == true`), unfocused dimming, and a full-width centered title.
+ * `usesNativeClientTitleBarControls == true`), unfocused dimming, and a full-width centered title.
  * On Windows and supported replicable Linux WMs (`TRAILING`), uses `backdrop-filter: none`,
  * semi-transparent flat fill (`rgba(16, 18, 24, 0.42)` dark / `rgba(244, 246, 250, 0.48)` light),
  * and trailing caption controls (`[minimize, maximize, close]`).
@@ -152,15 +152,15 @@ open class OverlayWindowTitleBar(
         get() = resolveEffectiveThemeMode()
 
     val titleLabel: Text = Text("").apply {
-        id = "overlay-window-title-text"
         addClass("gui-overlay-window-title-text fw-semibold text-truncate")
+        windowChromeRole = WindowChromeRole.TITLE_TEXT
         bootstrap.fontWeight = FontWeight.SEMIBOLD
         bootstrap.textOverflow = TextOverflow.ELLIPSIS
     }
 
     val closeButton: StyledButton = createWindowButton(
-        id = "overlay-window-close-btn",
         className = "gui-overlay-titlebar-btn gui-overlay-titlebar-close",
+        chromeRole = WindowChromeRole.CLOSE_BUTTON,
         controlRole = "close",
         symbol = "✕"
     ) {
@@ -173,8 +173,8 @@ open class OverlayWindowTitleBar(
     }
 
     val minimizeButton: StyledButton = createWindowButton(
-        id = "overlay-window-minimize-btn",
         className = "gui-overlay-titlebar-btn gui-overlay-titlebar-minimize",
+        chromeRole = WindowChromeRole.MINIMIZE_BUTTON,
         controlRole = "minimize",
         symbol = "—"
     ) {
@@ -189,8 +189,8 @@ open class OverlayWindowTitleBar(
     }
 
     val maximizeButton: StyledButton = createWindowButton(
-        id = "overlay-window-maximize-btn",
         className = "gui-overlay-titlebar-btn gui-overlay-titlebar-maximize",
+        chromeRole = WindowChromeRole.MAXIMIZE_BUTTON,
         controlRole = "maximize",
         symbol = "□"
     ) {
@@ -203,47 +203,46 @@ open class OverlayWindowTitleBar(
     }
 
     val controlsContainer: HStack = HStack(gapPx = 6).apply {
-        id = "overlay-window-controls"
         addClass("gui-overlay-window-controls")
+        windowChromeRole = WindowChromeRole.CONTROLS_GROUP
         bootstrap.alignItems = AlignItems.CENTER
     }
 
     val leadingAccessorySlot: HStack = HStack(gapPx = 4).apply {
-        id = "overlay-window-leading-accessories"
         addClass("gui-overlay-window-leading-accessories")
         bootstrap.alignItems = AlignItems.CENTER
     }
 
     val trailingAccessorySlot: HStack = HStack(gapPx = 4).apply {
-        id = "overlay-window-trailing-accessories"
         addClass("gui-overlay-window-trailing-accessories")
         bootstrap.alignItems = AlignItems.CENTER
     }
 
     val leadingSlot: HStack = HStack(gapPx = 8).apply {
-        id = "overlay-window-titlebar-leading"
         addClass("gui-overlay-titlebar-leading")
+        windowChromeRole = WindowChromeRole.LEADING_SLOT
         bootstrap.alignItems = AlignItems.CENTER
     }
 
     val centerSlot: HStack = HStack(gapPx = 6).apply {
-        id = "overlay-window-titlebar-center"
         addClass("gui-overlay-titlebar-center")
+        windowChromeRole = WindowChromeRole.CENTER_SLOT
         bootstrap.alignItems = AlignItems.CENTER
         bootstrap.justifyContent = JustifyContent.CENTER
     }
 
     val trailingSlot: HStack = HStack(gapPx = 6).apply {
-        id = "overlay-window-titlebar-trailing"
         addClass("gui-overlay-titlebar-trailing")
+        windowChromeRole = WindowChromeRole.TRAILING_SLOT
         bootstrap.alignItems = AlignItems.CENTER
         bootstrap.justifyContent = JustifyContent.END
     }
 
     init {
         OverlayExtension.ensureStyleSheetRegistered()
-        id = "overlay-window-title-bar"
         addClass("gui-overlay-window-title-bar gui-overlay-titlebar")
+        windowChromeRole = WindowChromeRole.TITLE_BAR
+        isWindowDragRegion = true
         setAttribute("data-overlay-role", "window-title-bar")
         bootstrap.display = DisplayMode.FLEX
         bootstrap.flexDirection = FlexDirection.ROW
@@ -404,8 +403,8 @@ open class OverlayWindowTitleBar(
         val req = caps?.isTitleBarRequired
         val customBar = caps?.supportsCustomTitleBar
         val canEmbed = caps?.canEmbedComponentsInTitleBar
-        val blur = caps?.prefersBlurredTranslucentOverlayTitleBar
-        val usesNative = caps?.usesNativeOverlayTitleBarControls
+        val blur = caps?.prefersTranslucentCustomTitleBarBackdrop
+        val usesNative = caps?.usesNativeClientTitleBarControls
         val defaultPlace = caps?.defaultControlsPlacement
         val cfgTheme = config.themeMode
         val effTheme = resolveEffectiveThemeMode()
@@ -459,8 +458,8 @@ open class OverlayWindowTitleBar(
             lastObservedTitleBarRequired = caps?.isTitleBarRequired
             lastObservedSupportsCustomTitleBar = caps?.supportsCustomTitleBar
             lastObservedCanEmbedComponents = caps?.canEmbedComponentsInTitleBar
-            lastObservedPrefersBlur = caps?.prefersBlurredTranslucentOverlayTitleBar
-            lastObservedUsesNativeControls = caps?.usesNativeOverlayTitleBarControls
+            lastObservedPrefersBlur = caps?.prefersTranslucentCustomTitleBarBackdrop
+            lastObservedUsesNativeControls = caps?.usesNativeClientTitleBarControls
             lastObservedControlsPlacement = caps?.defaultControlsPlacement
             lastObservedConfigThemeMode = config.themeMode
             lastObservedEffectiveTheme = effectiveTheme
@@ -471,8 +470,8 @@ open class OverlayWindowTitleBar(
 
             val active = evaluateWindowedTitleBarActive(resolved)
             val placement = resolvePlacement(resolved)
-            val prefersBlur = caps?.prefersBlurredTranslucentOverlayTitleBar == true
-            val usesNativeControls = caps?.usesNativeOverlayTitleBarControls == true
+            val prefersBlur = caps?.prefersTranslucentCustomTitleBarBackdrop == true
+            val usesNativeControls = caps?.usesNativeClientTitleBarControls == true
             val styleModeChanged = appliedBlurredStyle != prefersBlur || appliedEffectiveTheme != effectiveTheme
             val barHeight = resolveBarHeightPx(resolved)
             val isMaximized = resolved?.getWindowState() == WindowState.MAXIMIZED
@@ -647,7 +646,7 @@ open class OverlayWindowTitleBar(
     }
 
     private fun resolveBarHeightPx(window: IWindow?): Int {
-        val usesNative = window?.titleCapabilities?.usesNativeOverlayTitleBarControls == true
+        val usesNative = window?.titleCapabilities?.usesNativeClientTitleBarControls == true
         return if (usesNative && config.heightPx == OverlayWindowTitleBarConfig.DEFAULT_HEIGHT_PX) {
             MACOS_NATIVE_HEIGHT_PX
         } else {
@@ -913,8 +912,8 @@ open class OverlayWindowTitleBar(
     }
 
     private fun createWindowButton(
-        id: String,
         className: String,
+        chromeRole: WindowChromeRole,
         controlRole: String,
         symbol: String,
         action: () -> Unit
@@ -925,7 +924,7 @@ open class OverlayWindowTitleBar(
         size = BootstrapSize.SM,
         outline = false
     ).apply {
-        this.id = id
+        windowChromeRole = chromeRole
         addClass(className)
         setAttribute("data-window-control", controlRole)
         onPointerDown = {

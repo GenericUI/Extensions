@@ -30,6 +30,7 @@ data class YoutubeOverlayConfig(
     val showCenterPreviousNext: Boolean = false,
     val showCenterStop: Boolean = false,
     val skipDeltaSeconds: Double = 10.0,
+    val doubleTapSeekDeltaSeconds: Double = 10.0,
     val showTopBar: Boolean = true,
     val showTimePill: Boolean = true
 ) {

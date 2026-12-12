@@ -1,0 +1,45 @@
+{
+  "id": "extensions.ui.webviewdevtools",
+  "modulePath": ":extensions:ui:webviewdevtools",
+  "dslAlias": "webViewDevTools",
+  "dslAliases": [
+    "webViewDevTools",
+    "webviewdevtools",
+    "devtools"
+  ],
+  "contributorClass": "com.nexustools.genericui.plugin.spi.WebViewDevToolsExtensionContributor",
+  "optionPropertyRules": [
+    {
+      "propertyName": "webviewdevtools.enabled",
+      "optionKey": "webviewdevtools.enabled",
+      "valueType": "boolean",
+      "defaultValue": "true"
+    },
+    {
+      "propertyName": "webviewdevtools.defaultDockMode",
+      "optionKey": "webviewdevtools.defaultDockMode",
+      "valueType": "string",
+      "defaultValue": "RIGHT"
+    },
+    {
+      "propertyName": "webviewdevtools.enableInspectContextMenu",
+      "optionKey": "webviewdevtools.enableInspectContextMenu",
+      "valueType": "boolean",
+      "defaultValue": "true"
+    },
+    {
+      "propertyName": "webview.enableDevTools",
+      "optionKey": "webviewdevtools.enabled",
+      "valueType": "boolean",
+      "defaultValue": "true",
+      "requiredActiveModulePath": ":extensions:ui:webview"
+    }
+  ],
+  "webViewCapability": {
+    "optionKey": "webView.enableDevTools",
+    "specProperty": "enableDevTools",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:ui:webviewdevtools",
+    "enableTriggerOnWebViewOptIn": true
+  }
+}

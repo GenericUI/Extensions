@@ -1,0 +1,72 @@
+{
+  "id": "extensions.media.media",
+  "modulePath": ":extensions:media:media",
+  "dslAlias": "media",
+  "dslModulePath": ":extensions:media:media:dsl",
+  "alienModulePath": ":extensions:media:media:alien",
+  "requiredExtensionModulePaths": [
+    ":extensions:media:mediacontrols",
+    ":extensions:data:schema"
+  ],
+  "companionModules": {
+    ":extensions:ui:alien": ":extensions:media:media:alien",
+    ":extensions:ui:overlay": ":extensions:media:media:overlay",
+    ":extensions:ui:remote": ":extensions:media:media:remote",
+    ":extensions:ui:webview": ":extensions:media:media:webview"
+  },
+  "providerInstallersByScope": {
+    "desktopCommon": [
+      "com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider.install()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider.install()"
+    ],
+    "android": [
+      "com.nexustools.genericui.android.AndroidMediaProvider.install()"
+    ],
+    "iosCommon": [
+      "com.nexustools.genericui.ios.IosMediaProvider.install()"
+    ],
+    "mobileCommon": [
+      "com.nexustools.genericui.ext.media.mobile.MobileMediaExtensionProvider.install()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.media.web.WebMediaExtensionProvider.install()"
+    ]
+  },
+  "appleBackgroundModes": [
+    "audio"
+  ],
+  "nativeBundles": [
+    {
+      "id": "vlc",
+      "taskName": "bundleGenericUiVlc",
+      "kind": "vlc",
+      "outputRelativeDir": "generated/genericui/nativeBundle/vlc",
+      "stageSubdir": "vlc",
+      "description": "Stages LibVLC native runtime libraries (libvlc, libvlccore, plugins/) for desktop media targets.",
+      "targetScopes": [
+        "desktopCommon"
+      ],
+      "windowsLibraries": [
+        "libvlccore.dll",
+        "libvlc.dll"
+      ],
+      "appleLibraries": [
+        "libvlccore.9.dylib",
+        "libvlc.5.dylib"
+      ],
+      "linuxLibraries": [
+        "libvlccore.so.9",
+        "libvlc.so.5"
+      ]
+    }
+  ],
+  "webViewCapability": {
+    "optionKey": "webView.enableMedia",
+    "specProperty": "enableMedia",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:media:media:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.media.webview.MediaWebViewExtension"
+  }
+}

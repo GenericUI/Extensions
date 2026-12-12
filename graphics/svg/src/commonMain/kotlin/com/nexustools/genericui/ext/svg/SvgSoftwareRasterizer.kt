@@ -8,6 +8,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
@@ -28,7 +29,12 @@ import kotlin.math.sqrt
  */
 object SvgSoftwareRasterizer {
 
-    fun render(svg: Svg, widthPx: Int, heightPx: Int): ImageBuffer {
+    fun render(
+        svg: Svg,
+        widthPx: Int,
+        heightPx: Int,
+        foreignObjectRenderer: ((SvgForeignObject, Int, Int) -> ImageBuffer?)? = null
+    ): ImageBuffer {
         val safeW = widthPx.coerceAtLeast(1)
         val safeH = heightPx.coerceAtLeast(1)
         val pixels = ByteArray(safeW * safeH * 4)
@@ -46,7 +52,9 @@ object SvgSoftwareRasterizer {
                 widthPx = safeW,
                 heightPx = safeH,
                 activeClipMask = null,
-                visitedUseIds = visitedUseIds
+                visitedUseIds = visitedUseIds,
+                foreignObjectRenderer = foreignObjectRenderer,
+                applyFilters = true
             )
         }
 
@@ -190,14 +198,45 @@ object SvgSoftwareRasterizer {
         widthPx: Int,
         heightPx: Int,
         activeClipMask: FloatArray?,
-        visitedUseIds: MutableSet<String>
+        visitedUseIds: MutableSet<String>,
+        foreignObjectRenderer: ((SvgForeignObject, Int, Int) -> ImageBuffer?)? = null,
+        applyFilters: Boolean = true
     ) {
         if (!element.visible || element.opacity <= 0.001f) return
-        if (element is SvgDefs || element is SvgClipPath || element is SvgLinearGradient || element is SvgRadialGradient) {
+        if (element is SvgDefs ||
+            element is SvgClipPath ||
+            element is SvgLinearGradient ||
+            element is SvgRadialGradient ||
+            element is SvgFilter ||
+            element is SvgFilterPrimitive
+        ) {
             return
         }
 
         val ctm = parentMatrix.multiply(element.directTransformMatrix())
+        if (applyFilters && element.filterRef != null) {
+            val filterDef = svg.findById(element.filterRef!!) as? SvgFilter
+            if (filterDef != null) {
+                val srcGraphic = ByteArray(widthPx * heightPx * 4)
+                renderNode(
+                    svg = svg,
+                    element = element,
+                    parentMatrix = parentMatrix,
+                    inherited = inherited,
+                    targetBytes = srcGraphic,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    activeClipMask = null,
+                    visitedUseIds = visitedUseIds,
+                    foreignObjectRenderer = foreignObjectRenderer,
+                    applyFilters = false
+                )
+                val filtered = applySvgFilter(filterDef, srcGraphic, widthPx, heightPx, ctm)
+                compositeBufferOver(filtered, targetBytes, widthPx, heightPx, 1f, activeClipMask)
+                return
+            }
+        }
+
         val style = inherited.resolveWith(element)
 
         if (element is SvgGroup) {
@@ -214,12 +253,12 @@ object SvgSoftwareRasterizer {
             if (element.opacity < 0.999f) {
                 val temp = ByteArray(widthPx * heightPx * 4)
                 for (child in element.children) {
-                    renderNode(svg, child, ctm, style, temp, widthPx, heightPx, groupClipMask, visitedUseIds)
+                    renderNode(svg, child, ctm, style, temp, widthPx, heightPx, groupClipMask, visitedUseIds, foreignObjectRenderer, applyFilters = true)
                 }
                 compositeBufferOver(temp, targetBytes, widthPx, heightPx, element.opacity)
             } else {
                 for (child in element.children) {
-                    renderNode(svg, child, ctm, style, targetBytes, widthPx, heightPx, groupClipMask, visitedUseIds)
+                    renderNode(svg, child, ctm, style, targetBytes, widthPx, heightPx, groupClipMask, visitedUseIds, foreignObjectRenderer, applyFilters = true)
                 }
             }
             return
@@ -248,14 +287,29 @@ object SvgSoftwareRasterizer {
                 )
                 if (element.opacity < 0.999f) {
                     val temp = ByteArray(widthPx * heightPx * 4)
-                    renderNode(svg, referenced, useMatrix, style, temp, widthPx, heightPx, useClipMask, visitedUseIds)
+                    renderNode(svg, referenced, useMatrix, style, temp, widthPx, heightPx, useClipMask, visitedUseIds, foreignObjectRenderer, applyFilters = true)
                     compositeBufferOver(temp, targetBytes, widthPx, heightPx, element.opacity)
                 } else {
-                    renderNode(svg, referenced, useMatrix, style, targetBytes, widthPx, heightPx, useClipMask, visitedUseIds)
+                    renderNode(svg, referenced, useMatrix, style, targetBytes, widthPx, heightPx, useClipMask, visitedUseIds, foreignObjectRenderer, applyFilters = true)
                 }
             } finally {
                 visitedUseIds.remove(targetId)
             }
+            return
+        }
+
+        if (element is SvgForeignObject) {
+            renderForeignObjectElement(
+                svg = svg,
+                fo = element,
+                ctm = ctm,
+                targetBytes = targetBytes,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                activeClipMask = activeClipMask,
+                visitedUseIds = visitedUseIds,
+                foreignObjectRenderer = foreignObjectRenderer
+            )
             return
         }
 
@@ -1425,7 +1479,8 @@ object SvgSoftwareRasterizer {
         dstBytes: ByteArray,
         widthPx: Int,
         heightPx: Int,
-        groupOpacity: Float
+        groupOpacity: Float,
+        clipMask: FloatArray? = null
     ) {
         val op = groupOpacity.coerceIn(0f, 1f)
         if (op <= 0.001f) return
@@ -1434,16 +1489,490 @@ object SvgSoftwareRasterizer {
         for (i in 0 until total) {
             val saByte = srcBytes[idx + 3].toInt() and 0xFF
             if (saByte > 0) {
-                val srcColor = RgbaColor(
-                    r = srcBytes[idx].toInt() and 0xFF,
-                    g = srcBytes[idx + 1].toInt() and 0xFF,
-                    b = srcBytes[idx + 2].toInt() and 0xFF,
-                    a = saByte
-                )
-                blendPixel(dstBytes, idx, srcColor, op)
+                val cov = if (clipMask != null) op * clipMask[i] else op
+                if (cov > 0.001f) {
+                    val srcColor = RgbaColor(
+                        r = srcBytes[idx].toInt() and 0xFF,
+                        g = srcBytes[idx + 1].toInt() and 0xFF,
+                        b = srcBytes[idx + 2].toInt() and 0xFF,
+                        a = saByte
+                    )
+                    blendPixel(dstBytes, idx, srcColor, cov)
+                }
             }
             idx += 4
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // <foreignObject> & <filter> Pixel Execution
+    // -------------------------------------------------------------------------
+
+    private fun renderForeignObjectElement(
+        svg: Svg,
+        fo: SvgForeignObject,
+        ctm: SvgTransform.AffineMatrix,
+        targetBytes: ByteArray,
+        widthPx: Int,
+        heightPx: Int,
+        activeClipMask: FloatArray?,
+        visitedUseIds: MutableSet<String>,
+        foreignObjectRenderer: ((SvgForeignObject, Int, Int) -> ImageBuffer?)?
+    ) {
+        if (fo.width <= 0f || fo.height <= 0f || foreignObjectRenderer == null) return
+        val sx = hypot(ctm.a.toDouble(), ctm.b.toDouble()).toFloat().coerceAtLeast(1e-3f)
+        val sy = hypot(ctm.c.toDouble(), ctm.d.toDouble()).toFloat().coerceAtLeast(1e-3f)
+        val renderW = (fo.width * sx).roundToInt().coerceIn(1, 4096)
+        val renderH = (fo.height * sy).roundToInt().coerceIn(1, 4096)
+        val rendered = foreignObjectRenderer.invoke(fo, renderW, renderH)?.asRgba8888() ?: return
+        val inv = ctm.inverse() ?: return
+
+        val p0 = ctm.mapPoint(SvgPoint(fo.x, fo.y))
+        val p1 = ctm.mapPoint(SvgPoint(fo.x + fo.width, fo.y))
+        val p2 = ctm.mapPoint(SvgPoint(fo.x + fo.width, fo.y + fo.height))
+        val p3 = ctm.mapPoint(SvgPoint(fo.x, fo.y + fo.height))
+        val minX = floor(min(min(p0.x, p1.x), min(p2.x, p3.x))).toInt().coerceIn(0, widthPx - 1)
+        val maxX = ceil(max(max(p0.x, p1.x), max(p2.x, p3.x))).toInt().coerceIn(0, widthPx - 1)
+        val minY = floor(min(min(p0.y, p1.y), min(p2.y, p3.y))).toInt().coerceIn(0, heightPx - 1)
+        val maxY = ceil(max(max(p0.y, p1.y), max(p2.y, p3.y))).toInt().coerceIn(0, heightPx - 1)
+        if (minX > maxX || minY > maxY) return
+
+        val foGeom = LocalGeometry(
+            subpaths = listOf(
+                SvgPathParser.Subpath(
+                    listOf(
+                        SvgPoint(fo.x, fo.y),
+                        SvgPoint(fo.x + fo.width, fo.y),
+                        SvgPoint(fo.x + fo.width, fo.y + fo.height),
+                        SvgPoint(fo.x, fo.y + fo.height)
+                    ),
+                    closed = true
+                )
+            ),
+            fillable = true,
+            bboxMinX = fo.x,
+            bboxMinY = fo.y,
+            bboxMaxX = fo.x + fo.width,
+            bboxMaxY = fo.y + fo.height
+        )
+        val clipMask = resolveClipMask(
+            svg = svg,
+            clipPathId = fo.clipPathId,
+            elementCtm = ctm,
+            localBbox = foGeom,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            parentClipMask = activeClipMask,
+            visitedUseIds = visitedUseIds
+        )
+
+        val srcBytes = rendered.bytes
+        val srcW = rendered.width
+        val srcH = rendered.height
+        val opacity = fo.opacity.coerceIn(0f, 1f)
+
+        for (py in minY..maxY) {
+            val rowOff = py * widthPx
+            for (px in minX..maxX) {
+                val lx = inv.mapX(px + 0.5f, py + 0.5f)
+                val ly = inv.mapY(px + 0.5f, py + 0.5f)
+                if (lx < fo.x || lx >= fo.x + fo.width || ly < fo.y || ly >= fo.y + fo.height) continue
+                val u = (((lx - fo.x) / fo.width) * srcW).toInt().coerceIn(0, srcW - 1)
+                val v = (((ly - fo.y) / fo.height) * srcH).toInt().coerceIn(0, srcH - 1)
+                val sIdx = (v * srcW + u) shl 2
+                val sa = srcBytes[sIdx + 3].toInt() and 0xFF
+                if (sa == 0) continue
+                val cov = (clipMask?.get(rowOff + px) ?: 1f) * opacity
+                if (cov <= 0.001f) continue
+                val color = RgbaColor(
+                    r = srcBytes[sIdx].toInt() and 0xFF,
+                    g = srcBytes[sIdx + 1].toInt() and 0xFF,
+                    b = srcBytes[sIdx + 2].toInt() and 0xFF,
+                    a = sa
+                )
+                blendPixel(targetBytes, (rowOff + px) shl 2, color, cov)
+            }
+        }
+    }
+
+    private fun applySvgFilter(
+        filter: SvgFilter,
+        sourceGraphic: ByteArray,
+        widthPx: Int,
+        heightPx: Int,
+        ctm: SvgTransform.AffineMatrix
+    ): ByteArray {
+        val results = LinkedHashMap<String, ByteArray>()
+        results["SourceGraphic"] = sourceGraphic
+        var cachedSourceAlpha: ByteArray? = null
+        var lastResult = sourceGraphic
+
+        fun getSourceAlpha(): ByteArray {
+            cachedSourceAlpha?.let { return it }
+            val alphaBuf = ByteArray(sourceGraphic.size)
+            var i = 3
+            while (i < sourceGraphic.size) {
+                alphaBuf[i] = sourceGraphic[i]
+                i += 4
+            }
+            cachedSourceAlpha = alphaBuf
+            return alphaBuf
+        }
+
+        fun resolveInput(inName: String): ByteArray = when (inName) {
+            "SourceGraphic" -> sourceGraphic
+            "SourceAlpha" -> getSourceAlpha()
+            "BackgroundImage", "BackgroundAlpha" -> ByteArray(sourceGraphic.size)
+            else -> results[inName] ?: lastResult
+        }
+
+        val scaleX = hypot(ctm.a.toDouble(), ctm.b.toDouble()).toFloat().coerceAtLeast(1e-3f)
+        val scaleY = hypot(ctm.c.toDouble(), ctm.d.toDouble()).toFloat().coerceAtLeast(1e-3f)
+
+        for (child in filter.children) {
+            if (child !is SvgFilterPrimitive) continue
+            val out: ByteArray = when (child) {
+                is SvgFeGaussianBlur -> {
+                    val src = resolveInput(child.inSource)
+                    executeGaussianBlur(src, widthPx, heightPx, child.stdDeviationX * scaleX, child.stdDeviationY * scaleY)
+                }
+                is SvgFeColorMatrix -> {
+                    val src = resolveInput(child.inSource)
+                    executeColorMatrix(src, child)
+                }
+                is SvgFeOffset -> {
+                    val src = resolveInput(child.inSource)
+                    executeOffset(src, widthPx, heightPx, (child.dx * scaleX).roundToInt(), (child.dy * scaleY).roundToInt())
+                }
+                is SvgFeFlood -> {
+                    executeFlood(sourceGraphic, filter, child, widthPx, heightPx)
+                }
+                is SvgFeDropShadow -> {
+                    val src = resolveInput(child.inSource)
+                    executeDropShadow(
+                        src = src,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        dxPx = (child.dx * scaleX).roundToInt(),
+                        dyPx = (child.dy * scaleY).roundToInt(),
+                        sigmaX = child.stdDeviationX * scaleX,
+                        sigmaY = child.stdDeviationY * scaleY,
+                        floodColor = child.floodColor,
+                        floodOpacity = child.floodOpacity
+                    )
+                }
+            }
+            lastResult = out
+            child.result?.let { results[it] = out }
+        }
+        return lastResult
+    }
+
+    private fun executeGaussianBlur(
+        src: ByteArray,
+        widthPx: Int,
+        heightPx: Int,
+        sigmaX: Float,
+        sigmaY: Float
+    ): ByteArray {
+        val sx = sigmaX.coerceIn(0f, 32f)
+        val sy = sigmaY.coerceIn(0f, 32f)
+        if (sx < 0.05f && sy < 0.05f) return src.copyOf()
+
+        // Premultiply alpha before blur so transparent regions do not bleed dark fringes
+        val premul = FloatArray(widthPx * heightPx * 4)
+        for (i in 0 until widthPx * heightPx) {
+            val base = i shl 2
+            val a = (src[base + 3].toInt() and 0xFF) / 255f
+            premul[base] = (src[base].toInt() and 0xFF) * a
+            premul[base + 1] = (src[base + 1].toInt() and 0xFF) * a
+            premul[base + 2] = (src[base + 2].toInt() and 0xFF) * a
+            premul[base + 3] = a * 255f
+        }
+
+        val horiz = if (sx >= 0.05f) {
+            val rx = ceil(sx * 3f).toInt().coerceIn(1, 48)
+            val kx = buildGaussianKernel(rx, sx)
+            val dst = FloatArray(premul.size)
+            for (y in 0 until heightPx) {
+                val rowOff = y * widthPx
+                for (x in 0 until widthPx) {
+                    var r = 0f; var g = 0f; var b = 0f; var a = 0f
+                    for (k in -rx..rx) {
+                        val cx = x + k
+                        if (cx !in 0 until widthPx) continue
+                        val idx = (rowOff + cx) shl 2
+                        val w = kx[k + rx]
+                        r += premul[idx] * w
+                        g += premul[idx + 1] * w
+                        b += premul[idx + 2] * w
+                        a += premul[idx + 3] * w
+                    }
+                    val dIdx = (rowOff + x) shl 2
+                    dst[dIdx] = r; dst[dIdx + 1] = g; dst[dIdx + 2] = b; dst[dIdx + 3] = a
+                }
+            }
+            dst
+        } else premul
+
+        val vert = if (sy >= 0.05f) {
+            val ry = ceil(sy * 3f).toInt().coerceIn(1, 48)
+            val ky = buildGaussianKernel(ry, sy)
+            val dst = FloatArray(horiz.size)
+            for (y in 0 until heightPx) {
+                for (x in 0 until widthPx) {
+                    var r = 0f; var g = 0f; var b = 0f; var a = 0f
+                    for (k in -ry..ry) {
+                        val cy = y + k
+                        if (cy !in 0 until heightPx) continue
+                        val idx = (cy * widthPx + x) shl 2
+                        val w = ky[k + ry]
+                        r += horiz[idx] * w
+                        g += horiz[idx + 1] * w
+                        b += horiz[idx + 2] * w
+                        a += horiz[idx + 3] * w
+                    }
+                    val dIdx = (y * widthPx + x) shl 2
+                    dst[dIdx] = r; dst[dIdx + 1] = g; dst[dIdx + 2] = b; dst[dIdx + 3] = a
+                }
+            }
+            dst
+        } else horiz
+
+        val out = ByteArray(src.size)
+        for (i in 0 until widthPx * heightPx) {
+            val base = i shl 2
+            val a255 = vert[base + 3].coerceIn(0f, 255f)
+            if (a255 <= 0.01f) continue
+            val invA = 255f / a255
+            out[base] = (vert[base] * invA).roundToInt().coerceIn(0, 255).toByte()
+            out[base + 1] = (vert[base + 1] * invA).roundToInt().coerceIn(0, 255).toByte()
+            out[base + 2] = (vert[base + 2] * invA).roundToInt().coerceIn(0, 255).toByte()
+            out[base + 3] = a255.roundToInt().coerceIn(0, 255).toByte()
+        }
+        return out
+    }
+
+    private fun buildGaussianKernel(radius: Int, sigma: Float): FloatArray {
+        val weights = FloatArray(radius * 2 + 1)
+        val twoSigmaSq = 2f * sigma * sigma
+        var sum = 0f
+        for (k in -radius..radius) {
+            val w = exp(-(k * k).toFloat() / twoSigmaSq)
+            weights[k + radius] = w
+            sum += w
+        }
+        if (sum > 0f) {
+            for (i in weights.indices) weights[i] /= sum
+        }
+        return weights
+    }
+
+    private fun executeColorMatrix(src: ByteArray, node: SvgFeColorMatrix): ByteArray {
+        val vals = node.parsedValues()
+        val m: FloatArray = when (node.type) {
+            "saturate" -> {
+                val s = vals.firstOrNull() ?: 1f
+                floatArrayOf(
+                    0.213f + 0.787f * s, 0.715f - 0.715f * s, 0.072f - 0.072f * s, 0f, 0f,
+                    0.213f - 0.213f * s, 0.715f + 0.285f * s, 0.072f - 0.072f * s, 0f, 0f,
+                    0.213f - 0.213f * s, 0.715f - 0.715f * s, 0.072f + 0.928f * s, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            }
+            "hueRotate" -> {
+                val rad = (vals.firstOrNull() ?: 0f) * (PI.toFloat() / 180f)
+                val cosA = cos(rad)
+                val sinA = sin(rad)
+                floatArrayOf(
+                    0.213f + cosA * 0.787f - sinA * 0.213f, 0.715f - cosA * 0.715f - sinA * 0.715f, 0.072f - cosA * 0.072f + sinA * 0.928f, 0f, 0f,
+                    0.213f - cosA * 0.213f + sinA * 0.143f, 0.715f + cosA * 0.285f + sinA * 0.140f, 0.072f - cosA * 0.072f - sinA * 0.283f, 0f, 0f,
+                    0.213f - cosA * 0.213f - sinA * 0.787f, 0.715f - cosA * 0.715f + sinA * 0.715f, 0.072f + cosA * 0.928f + sinA * 0.072f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            }
+            "luminanceToAlpha" -> floatArrayOf(
+                0f, 0f, 0f, 0f, 0f,
+                0f, 0f, 0f, 0f, 0f,
+                0f, 0f, 0f, 0f, 0f,
+                0.2125f, 0.7154f, 0.0721f, 0f, 0f
+            )
+            else -> {
+                if (vals.size >= 20) {
+                    FloatArray(20) { vals[it] }
+                } else {
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, 0f,
+                        0f, 1f, 0f, 0f, 0f,
+                        0f, 0f, 1f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                }
+            }
+        }
+
+        val out = ByteArray(src.size)
+        var i = 0
+        while (i + 3 < src.size) {
+            val r = (src[i].toInt() and 0xFF) / 255f
+            val g = (src[i + 1].toInt() and 0xFF) / 255f
+            val b = (src[i + 2].toInt() and 0xFF) / 255f
+            val a = (src[i + 3].toInt() and 0xFF) / 255f
+            if (a > 0f || m[19] != 0f || node.type == "luminanceToAlpha") {
+                val nr = (m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]).coerceIn(0f, 1f)
+                val ng = (m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]).coerceIn(0f, 1f)
+                val nb = (m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]).coerceIn(0f, 1f)
+                val na = (m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]).coerceIn(0f, 1f)
+                out[i] = (nr * 255f).roundToInt().toByte()
+                out[i + 1] = (ng * 255f).roundToInt().toByte()
+                out[i + 2] = (nb * 255f).roundToInt().toByte()
+                out[i + 3] = (na * 255f).roundToInt().toByte()
+            }
+            i += 4
+        }
+        return out
+    }
+
+    private fun executeOffset(
+        src: ByteArray,
+        widthPx: Int,
+        heightPx: Int,
+        dxPx: Int,
+        dyPx: Int
+    ): ByteArray {
+        val out = ByteArray(src.size)
+        for (y in 0 until heightPx) {
+            val sy = y - dyPx
+            if (sy !in 0 until heightPx) continue
+            for (x in 0 until widthPx) {
+                val sx = x - dxPx
+                if (sx !in 0 until widthPx) continue
+                val sIdx = (sy * widthPx + sx) shl 2
+                val dIdx = (y * widthPx + x) shl 2
+                out[dIdx] = src[sIdx]
+                out[dIdx + 1] = src[sIdx + 1]
+                out[dIdx + 2] = src[sIdx + 2]
+                out[dIdx + 3] = src[sIdx + 3]
+            }
+        }
+        return out
+    }
+
+    private fun executeFlood(
+        sourceGraphic: ByteArray,
+        filter: SvgFilter,
+        prim: SvgFeFlood,
+        widthPx: Int,
+        heightPx: Int
+    ): ByteArray {
+        val out = ByteArray(widthPx * heightPx * 4)
+        var minX = widthPx
+        var minY = heightPx
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until heightPx) {
+            val rowOff = y * widthPx
+            for (x in 0 until widthPx) {
+                if ((sourceGraphic[((rowOff + x) shl 2) + 3].toInt() and 0xFF) > 0) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val rx0: Int
+        val ry0: Int
+        val rx1: Int
+        val ry1: Int
+        if (maxX >= minX && maxY >= minY) {
+            val bw = (maxX - minX + 1).toFloat()
+            val bh = (maxY - minY + 1).toFloat()
+            if (prim.x != null || prim.y != null || prim.width != null || prim.height != null) {
+                val px = prim.x ?: 0f
+                val py = prim.y ?: 0f
+                val pw = prim.width ?: widthPx.toFloat()
+                val ph = prim.height ?: heightPx.toFloat()
+                if (filter.primitiveUnits == SvgGradientUnits.OBJECT_BOUNDING_BOX) {
+                    rx0 = floor(minX + px * bw).toInt().coerceIn(0, widthPx)
+                    ry0 = floor(minY + py * bh).toInt().coerceIn(0, heightPx)
+                    rx1 = ceil(minX + (px + pw) * bw).toInt().coerceIn(rx0, widthPx)
+                    ry1 = ceil(minY + (py + ph) * bh).toInt().coerceIn(ry0, heightPx)
+                } else {
+                    rx0 = floor(px).toInt().coerceIn(0, widthPx)
+                    ry0 = floor(py).toInt().coerceIn(0, heightPx)
+                    rx1 = ceil(px + pw).toInt().coerceIn(rx0, widthPx)
+                    ry1 = ceil(py + ph).toInt().coerceIn(ry0, heightPx)
+                }
+            } else if (filter.filterUnits == SvgGradientUnits.OBJECT_BOUNDING_BOX) {
+                rx0 = floor(minX + filter.x * bw).toInt().coerceIn(0, widthPx)
+                ry0 = floor(minY + filter.y * bh).toInt().coerceIn(0, heightPx)
+                rx1 = ceil(minX + (filter.x + filter.width) * bw).toInt().coerceIn(rx0, widthPx)
+                ry1 = ceil(minY + (filter.y + filter.height) * bh).toInt().coerceIn(ry0, heightPx)
+            } else {
+                rx0 = floor(filter.x).toInt().coerceIn(0, widthPx)
+                ry0 = floor(filter.y).toInt().coerceIn(0, heightPx)
+                rx1 = ceil(filter.x + filter.width).toInt().coerceIn(rx0, widthPx)
+                ry1 = ceil(filter.y + filter.height).toInt().coerceIn(ry0, heightPx)
+            }
+        } else {
+            rx0 = 0
+            ry0 = 0
+            rx1 = widthPx
+            ry1 = heightPx
+        }
+        val color = prim.floodColor
+        val effA = ((color.a / 255f) * prim.floodOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255).toByte()
+        val rB = color.r.toByte()
+        val gB = color.g.toByte()
+        val bB = color.b.toByte()
+        for (y in ry0 until ry1) {
+            val rowOff = y * widthPx
+            for (x in rx0 until rx1) {
+                val i = (rowOff + x) shl 2
+                out[i] = rB
+                out[i + 1] = gB
+                out[i + 2] = bB
+                out[i + 3] = effA
+            }
+        }
+        return out
+    }
+
+    private fun executeDropShadow(
+        src: ByteArray,
+        widthPx: Int,
+        heightPx: Int,
+        dxPx: Int,
+        dyPx: Int,
+        sigmaX: Float,
+        sigmaY: Float,
+        floodColor: RgbaColor,
+        floodOpacity: Float
+    ): ByteArray {
+        val shadow = ByteArray(src.size)
+        val effOp = (floodColor.a / 255f) * floodOpacity.coerceIn(0f, 1f)
+        val rB = floodColor.r.toByte()
+        val gB = floodColor.g.toByte()
+        val bB = floodColor.b.toByte()
+        for (y in 0 until heightPx) {
+            val sy = y - dyPx
+            if (sy !in 0 until heightPx) continue
+            for (x in 0 until widthPx) {
+                val sx = x - dxPx
+                if (sx !in 0 until widthPx) continue
+                val sa = src[((sy * widthPx + sx) shl 2) + 3].toInt() and 0xFF
+                if (sa == 0) continue
+                val dIdx = (y * widthPx + x) shl 2
+                shadow[dIdx] = rB
+                shadow[dIdx + 1] = gB
+                shadow[dIdx + 2] = bB
+                shadow[dIdx + 3] = (sa * effOp).roundToInt().coerceIn(0, 255).toByte()
+            }
+        }
+        val blurredShadow = executeGaussianBlur(shadow, widthPx, heightPx, sigmaX, sigmaY)
+        compositeBufferOver(src, blurredShadow, widthPx, heightPx, 1f)
+        return blurredShadow
     }
 
     // -------------------------------------------------------------------------
@@ -1477,7 +2006,13 @@ object SvgSoftwareRasterizer {
         visitedUseIds: MutableSet<String>
     ): SvgElement? {
         if (!element.visible) return null
-        if (element is SvgDefs || element is SvgClipPath || element is SvgLinearGradient || element is SvgRadialGradient) {
+        if (element is SvgDefs ||
+            element is SvgClipPath ||
+            element is SvgLinearGradient ||
+            element is SvgRadialGradient ||
+            element is SvgFilter ||
+            element is SvgFilterPrimitive
+        ) {
             return null
         }
 
@@ -1512,6 +2047,14 @@ object SvgSoftwareRasterizer {
         val inv = ctm.inverse() ?: return null
         val lx = inv.mapX(vx, vy)
         val ly = inv.mapY(vx, vy)
+
+        if (element is SvgForeignObject) {
+            if (!hitTestClipPath(svg, element.clipPathId, ctm, null, vx, vy, visitedUseIds)) {
+                return null
+            }
+            val hit = lx in element.x..(element.x + element.width) && ly in element.y..(element.y + element.height)
+            return if (hit) element else null
+        }
 
         if (element is SvgText) {
             if (!hitTestClipPath(svg, element.clipPathId, ctm, null, vx, vy, visitedUseIds)) {

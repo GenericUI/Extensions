@@ -2,6 +2,9 @@ package com.nexustools.genericui.ext.daemongui
 
 import com.nexustools.genericui.component.fragment.helper.FragmentHostFragment
 import com.nexustools.genericui.core.Disposable
+import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
+import com.nexustools.knode.daemon.DaemonIpcBridge
+import com.nexustools.knode.schema.ObjectSchema
 
 /**
  * Headless / direct terminal TUI attach helper creating a `:common` [FragmentHostFragment]
@@ -11,12 +14,13 @@ import com.nexustools.genericui.core.Disposable
 class DaemonCursesSession(
     val supervisor: DaemonSupervisor,
     val ipcBridge: DaemonIpcBridge? = null,
-    appTitle: String = supervisor.currentSpec?.displayName ?: "DaemonGui Console"
+    appTitle: String = supervisor.currentSpec?.displayName ?: "DaemonGui Console",
+    settingsSchema: ObjectSchema? = DaemonGuiExtension.resolveSettingsSchema()
 ) : Disposable {
 
     val dashboardFragment: DaemonDashboardFragment = DaemonDashboardFragment(supervisor)
     val settingsFragment: DaemonSettingsFragment = DaemonSettingsFragment(
-        initialSchema = supervisor.currentSpec?.settingsSchema,
+        initialSchema = settingsSchema,
         initialValues = supervisor.currentSettingsSnapshot(),
         ipcBridge = ipcBridge
     )

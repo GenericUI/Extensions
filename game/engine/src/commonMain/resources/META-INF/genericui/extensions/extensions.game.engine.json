@@ -1,0 +1,9 @@
+{
+  "id": "extensions.game.engine",
+  "modulePath": ":extensions:game:engine",
+  "dslAlias": "engine",
+  "dslModulePath": ":extensions:game:engine:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:game:gamepad"
+  ]
+}

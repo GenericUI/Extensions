@@ -118,7 +118,9 @@ class SwingCanvas2DImpl(
         presentedFrameCounter++
         val nowMs = System.nanoTime() / 1_000_000.0
         onBeforeFramePresentListener?.invoke(presentedFrameCounter, nowMs)
-        context2D.swapBuffers()
+        if (context2D.imageBuffer.isDirty) {
+            context2D.swapBuffers()
+        }
     }
 
     override fun captureFrameToRgba(): ByteArray =

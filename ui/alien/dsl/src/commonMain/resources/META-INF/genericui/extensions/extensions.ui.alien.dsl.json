@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.alien.dsl",
+  "modulePath": ":extensions:ui:alien:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:alien"
+  ]
+}

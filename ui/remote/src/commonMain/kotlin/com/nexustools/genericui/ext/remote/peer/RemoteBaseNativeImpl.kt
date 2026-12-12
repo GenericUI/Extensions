@@ -293,7 +293,13 @@ open class RemoteBaseNativeImpl(
     fun dispatchRemoteEvent(event: RemoteEventMessage) {
         if (disposed) return
         when (event.eventKind) {
-            RemoteEventKind.CLICK -> onClickListener?.invoke()
+            RemoteEventKind.CLICK -> {
+                if (event.stringValue != null) {
+                    handleSpecificEvent(event)
+                } else {
+                    onClickListener?.invoke()
+                }
+            }
             RemoteEventKind.DOUBLE_CLICK -> onDoubleClickListener?.invoke()
             RemoteEventKind.CONTEXT_MENU -> onContextMenuListener?.invoke(toPointerEvent(event))
             RemoteEventKind.POINTER_DOWN -> onPointerDownListener?.invoke(toPointerEvent(event))

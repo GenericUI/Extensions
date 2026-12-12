@@ -7,12 +7,17 @@ import com.nexustools.genericui.component.typography.Label
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
+import com.nexustools.knode.schema.CubicBezierFieldSpec
+import com.nexustools.knode.schema.DoubleFieldSpec
+import com.nexustools.knode.schema.SchemaEvalContext
+import com.nexustools.knode.schema.SchemaValueCodec
 import kotlin.math.abs
 
 internal class CubicBezierSchemaFieldController(
     private val bezierSpec: CubicBezierFieldSpec,
     initialLabel: String,
-    compactInline: Boolean
+    compactInline: Boolean,
+    previewFactory: ((values: List<Float>, onUpdate: (List<Float>) -> Unit) -> AbstractComponent)? = null
 ) : SchemaBaseFieldController(bezierSpec, initialLabel, compactInline) {
 
     private val coords = FloatArray(4).apply {
@@ -63,9 +68,8 @@ internal class CubicBezierSchemaFieldController(
         val body = VStack(SpacingScale.S2).apply {
             addChild(row)
         }
-        val factory = bezierSpec.previewFactory
-        if (factory != null) {
-            val preview = factory.invoke(coords.toList()) { updated ->
+        if (previewFactory != null) {
+            val preview = previewFactory.invoke(coords.toList()) { updated ->
                 value = updated
             }
             previewComponent = preview

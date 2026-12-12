@@ -4,8 +4,7 @@ package com.nexustools.genericui.ext.webview.desktop.process
 
 import com.nexustools.genericui.ext.alien.AlienDirtyTile
 import com.nexustools.genericui.ext.alien.AlienExtension
-import com.nexustools.genericui.ext.canvas2d.alien.Canvas2DAlienExtension
-import com.nexustools.genericui.ext.canvas3d.alien.Canvas3DAlienExtension
+import com.nexustools.genericui.ext.webview.WebViewHttpCacheConfig
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.ipc.IpcChannelAddress
 import com.nexustools.knode.ipc.IpcClient
@@ -13,8 +12,6 @@ import com.nexustools.knode.ipc.IpcConfig
 import com.nexustools.knode.ipc.IpcConnection
 import com.nexustools.knode.ipc.IpcExtension
 import com.nexustools.knode.ipc.IpcPacket
-import com.nexustools.genericui.ext.media.alien.MediaAlienExtension
-import com.nexustools.genericui.ext.svg.alien.SvgAlienExtension
 import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
@@ -22,6 +19,8 @@ import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewIpcPacketTypes
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilities
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerLauncher
 import com.nexustools.genericui.ext.webview.desktop.njs.WebViewWorkerRuntime
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
+import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,9 +41,10 @@ import kotlin.jvm.JvmStatic
  * Isolated OS worker process entry point shared by Native Desktop (`webviewProcess` executable)
  * and JVM Swing (`java -cp <classpath> WebViewWorkerMain`).
  *
- * Registers IPC + Alien + companion extensions (`svg`, `canvas2d`, `canvas3d`, `media`), connects
- * over `knode:extensions:ipc` BinaryJson, executes commands single-threadedly inside a dedicated
- * [WebViewWorkerRuntime], and streams dirty RGBA8888 viewport tiles directly as raw binary chunks.
+ * Registers IPC + Alien + `canvas2d` + registered [WebViewFeaturePluginRegistry] extensions,
+ * connects over `knode:extensions:ipc` BinaryJson, executes commands single-threadedly inside a
+ * dedicated [WebViewWorkerRuntime], and streams dirty RGBA8888 viewport tiles directly as raw
+ * binary chunks.
  */
 object WebViewWorkerMain {
     private const val IPC_CONNECT_TIMEOUT_MS: Int = 15_000
@@ -72,10 +72,8 @@ object WebViewWorkerMain {
 
         IpcExtension.registerProviders()
         WorkerPlatformServices.configureKNodeRuntime()
-        SvgAlienExtension.register()
-        Canvas2DAlienExtension.register()
-        Canvas3DAlienExtension.register()
-        MediaAlienExtension.register()
+        WebViewCoreFeaturePlugins.ensureRegistered()
+        WebViewFeaturePluginRegistry.all().forEach { it.registerAlienExtensions() }
         AlienExtension.useSystemCanvasRenderer()
         val sharedNjsCache = WebViewDiskNjsCompilationCache()
         NjsPlatformCompilerBootstrap.ensureInitialized(sharedNjsCache)
@@ -137,7 +135,8 @@ object WebViewWorkerMain {
                     while (!shutdownFlag.load() && !connection.isClosed) {
                         val packet = connection.receivePacket(timeoutMs = 150) ?: continue
                         when (packet.type) {
-                            WebViewIpcPacketTypes.RES_BRIDGE_CALL -> {
+                            WebViewIpcPacketTypes.RES_BRIDGE_CALL,
+                            WebViewIpcPacketTypes.RES_PLUGIN_REQUEST -> {
                                 val replyTo = packet.replyToId ?: continue
                                 val waiter = withPendingLock { pendingBridgeReplies.remove(replyTo) }
                                 waiter?.complete(packet)
@@ -181,7 +180,10 @@ object WebViewWorkerMain {
                         activeCommandId = 0L
                         bufferedPageFinished = null
                         val dirty = try {
-                            rt.stepPeriodicTick(null)
+                            rt.stepPeriodicTick(
+                                explicitDeltaMs = null,
+                                shouldYield = { shutdownFlag.load() || withQueueLock { inboundCommands.isNotEmpty() } }
+                            )
                         } catch (t: Throwable) {
                             emitJsError("Worker tick error: ${t.message ?: t::class.simpleName}")
                             emptyList()
@@ -222,7 +224,24 @@ object WebViewWorkerMain {
                         val enableJs = cmd.payload["enableJavaScript"]?.asBoolean(true) ?: true
                         val allowFileAccess = cmd.payload["allowFileAccess"]?.asBoolean(false) ?: false
                         val uaOverride = cmd.payload["userAgentOverride"]?.asString()
+                        val prefersDark = cmd.payload["prefersDarkColorScheme"]?.asBoolean(false) ?: false
                         val caps = WebViewResolvedCapabilities.fromBinaryValue(cmd.payload["capabilities"])
+                        val httpCacheDefaults = WebViewHttpCacheConfig()
+                        val httpCacheCfg = WebViewHttpCacheConfig(
+                            enabled = cmd.payload["httpCacheEnabled"]?.asBoolean(httpCacheDefaults.enabled) ?: httpCacheDefaults.enabled,
+                            maxTotalBytes = cmd.payload["httpCacheMaxTotalBytes"]?.asLong(httpCacheDefaults.maxTotalBytes) ?: httpCacheDefaults.maxTotalBytes,
+                            maxEntryBytes = cmd.payload["httpCacheMaxEntryBytes"]?.asLong(httpCacheDefaults.maxEntryBytes) ?: httpCacheDefaults.maxEntryBytes,
+                            maxEntries = cmd.payload["httpCacheMaxEntries"]?.asInt(httpCacheDefaults.maxEntries) ?: httpCacheDefaults.maxEntries,
+                            heuristicFreshnessPercent = cmd.payload["httpCacheHeuristicFreshnessPercent"]?.asInt(httpCacheDefaults.heuristicFreshnessPercent)
+                                ?: httpCacheDefaults.heuristicFreshnessPercent,
+                            maxHeuristicFreshnessSeconds = cmd.payload["httpCacheMaxHeuristicFreshnessSeconds"]?.asLong(httpCacheDefaults.maxHeuristicFreshnessSeconds)
+                                ?: httpCacheDefaults.maxHeuristicFreshnessSeconds,
+                            staleWhileRevalidate = cmd.payload["httpCacheStaleWhileRevalidate"]?.asBoolean(httpCacheDefaults.staleWhileRevalidate)
+                                ?: httpCacheDefaults.staleWhileRevalidate,
+                            staleIfError = cmd.payload["httpCacheStaleIfError"]?.asBoolean(httpCacheDefaults.staleIfError)
+                                ?: httpCacheDefaults.staleIfError
+                        )
+                        val httpCacheDirPath = cmd.payload["httpCacheDirectoryPath"]?.asString().orEmpty()
 
                         runtime?.dispose()
                         val rt = WebViewWorkerRuntime(
@@ -232,6 +251,9 @@ object WebViewWorkerMain {
                             allowFileAccess = allowFileAccess,
                             capabilities = caps,
                             userAgentOverride = uaOverride,
+                            initialPrefersDark = prefersDark,
+                            httpCacheConfig = httpCacheCfg,
+                            httpCacheDirectoryPath = httpCacheDirPath,
                             onConsoleMessage = { lvl, msg, srcId, line ->
                                 sendEvent(
                                     WebViewIpcPacketTypes.EVT_CONSOLE_MESSAGE,
@@ -293,6 +315,9 @@ object WebViewWorkerMain {
                                         )
                                     )
                                 )
+                            },
+                            onHostPluginRequest = { pluginId, command, payload ->
+                                callHostPluginRequestSynchronously(pluginId, command, payload)
                             }
                         )
                         rt.onProgressiveFrame = { progTiles ->
@@ -426,11 +451,30 @@ object WebViewWorkerMain {
                         runtime?.unregisterHostBridgeName(cmd.payload["name"]?.asString().orEmpty())
                         sendOk(cmd, BinaryValue.Null)
                     }
+                    WebViewIpcPacketTypes.CMD_ADD_USER_SCRIPT -> {
+                        runtime?.addUserScript(cmd.payload["script"]?.asString().orEmpty())
+                        sendOk(cmd, BinaryValue.Null)
+                    }
+                    WebViewIpcPacketTypes.CMD_CLEAR_USER_SCRIPTS -> {
+                        runtime?.clearUserScripts()
+                        sendOk(cmd, BinaryValue.Null)
+                    }
+                    WebViewIpcPacketTypes.CMD_CLEAR_HTTP_CACHE -> {
+                        val rt = requireRuntime()
+                        runBlocking { rt.clearHttpCache() }
+                        sendOk(cmd, BinaryValue.Null)
+                    }
                     WebViewIpcPacketTypes.CMD_RESIZE -> {
                         val rt = requireRuntime()
                         val w = cmd.payload["width"]?.asInt(rt.viewportWidth) ?: rt.viewportWidth
                         val h = cmd.payload["height"]?.asInt(rt.viewportHeight) ?: rt.viewportHeight
                         val tiles = rt.resizeViewport(w, h)
+                        sendOk(cmd, buildTilesPayload(rt, tiles))
+                    }
+                    WebViewIpcPacketTypes.CMD_SET_COLOR_SCHEME -> {
+                        val rt = requireRuntime()
+                        val prefersDark = cmd.payload["prefersDarkColorScheme"]?.asBoolean(false) ?: false
+                        val tiles = rt.setPrefersDarkColorScheme(prefersDark)
                         sendOk(cmd, buildTilesPayload(rt, tiles))
                     }
                     WebViewIpcPacketTypes.CMD_POINTER_EVENT -> {
@@ -528,6 +572,17 @@ object WebViewWorkerMain {
                             )
                         )
                     }
+                    WebViewIpcPacketTypes.EVT_PLUGIN_EVENT -> {
+                        val rt = requireRuntime()
+                        val pluginId = cmd.payload["pluginId"]?.asString().orEmpty()
+                        val eventName = cmd.payload["eventName"]?.asString().orEmpty()
+                        val eventPayload = cmd.payload["payload"]?.takeIf { !it.isNull }
+                        rt.dispatchWorkerPluginEvent(pluginId, eventName, eventPayload)
+                        val tiles = rt.renderDirtyTiles()
+                        if (tiles.isNotEmpty()) emitDirtyFrameTiles(rt, tiles)
+                        emitTitleChangedIfNeeded(rt)
+                        emitFaviconChangedIfNeeded(rt)
+                    }
                     WebViewIpcPacketTypes.CMD_PING -> {
                         sendOk(cmd, BinaryValue.ofObject(mapOf("alive" to BinaryValue.ofBoolean(true))))
                     }
@@ -545,6 +600,46 @@ object WebViewWorkerMain {
         }
 
         private fun callHostBridgeSynchronously(name: String, payloadJson: String): String {
+            val reply = sendHostRpcSynchronously(
+                type = WebViewIpcPacketTypes.EVT_BRIDGE_CALL,
+                payload = BinaryValue.ofObject(
+                    linkedMapOf(
+                        "name" to BinaryValue.ofString(name),
+                        "payloadJson" to BinaryValue.ofString(payloadJson)
+                    )
+                ),
+                label = "bridge call '$name'"
+            )
+            return reply.payload["result"]?.asString().orEmpty()
+        }
+
+        private fun callHostPluginRequestSynchronously(
+            pluginId: String,
+            command: String,
+            payload: BinaryValue?
+        ): BinaryValue? {
+            val reply = sendHostRpcSynchronously(
+                type = WebViewIpcPacketTypes.CMD_PLUGIN_REQUEST,
+                payload = BinaryValue.ofObject(
+                    linkedMapOf(
+                        "pluginId" to BinaryValue.ofString(pluginId),
+                        "command" to BinaryValue.ofString(command),
+                        "payload" to (payload ?: BinaryValue.Null)
+                    )
+                ),
+                label = "plugin request '$pluginId.$command'"
+            )
+            if (reply.error != null) {
+                throw IllegalStateException(reply.error)
+            }
+            return reply.payload["result"]?.takeIf { !it.isNull }
+        }
+
+        private fun sendHostRpcSynchronously(
+            type: String,
+            payload: BinaryValue,
+            label: String
+        ): IpcPacket {
             val reqId = nextPacketId.fetchAndAdd(1L)
             val deferred = CompletableDeferred<IpcPacket>()
             withPendingLock { pendingBridgeReplies[reqId] = deferred }
@@ -552,26 +647,21 @@ object WebViewWorkerMain {
                 connection.sendPacket(
                     IpcPacket(
                         id = reqId,
-                        type = WebViewIpcPacketTypes.EVT_BRIDGE_CALL,
-                        payload = BinaryValue.ofObject(
-                            linkedMapOf(
-                                "name" to BinaryValue.ofString(name),
-                                "payloadJson" to BinaryValue.ofString(payloadJson)
-                            )
-                        )
+                        type = type,
+                        payload = payload
                     )
                 )
             }
             if (!sent) {
                 withPendingLock { pendingBridgeReplies.remove(reqId) }
-                throw IllegalStateException("Failed to transmit host bridge call '$name'")
+                throw IllegalStateException("Failed to transmit host $label")
             }
             val reply = runBlocking { withTimeoutOrNull(BRIDGE_RPC_TIMEOUT_MS) { deferred.await() } }
             if (reply == null) {
                 withPendingLock { pendingBridgeReplies.remove(reqId) }
-                throw IllegalStateException("Timed out waiting for host bridge reply to '$name'")
+                throw IllegalStateException("Timed out waiting for host reply to $label")
             }
-            return reply.payload["result"]?.asString().orEmpty()
+            return reply
         }
 
         private fun emitDirtyFrameTiles(rt: WebViewWorkerRuntime, tiles: List<AlienDirtyTile>) {

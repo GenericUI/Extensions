@@ -1,0 +1,35 @@
+{
+  "id": "extensions.media.mediacontrols",
+  "modulePath": ":extensions:media:mediacontrols",
+  "dslAlias": "mediaControls",
+  "dslAliases": [
+    "mediaControls",
+    "mediacontrols"
+  ],
+  "providerInstallersByScope": {
+    "windows": [
+      "com.nexustools.genericui.ext.mediacontrols.windows.WindowsMediaControlsProvider.register()"
+    ],
+    "macos": [
+      "com.nexustools.genericui.ext.mediacontrols.macos.MacosMediaControlsProvider.register()"
+    ],
+    "gtk": [
+      "com.nexustools.genericui.ext.mediacontrols.gtk.GtkMediaControlsProvider.register()"
+    ],
+    "kde": [
+      "com.nexustools.genericui.ext.mediacontrols.kde.KdeMediaControlsProvider.register()"
+    ],
+    "swing": [
+      "com.nexustools.genericui.ext.mediacontrols.swing.SwingMediaControlsProvider.register()"
+    ],
+    "android": [
+      "com.nexustools.genericui.ext.mediacontrols.android.AndroidMediaControlsProvider.register()"
+    ],
+    "iosCommon": [
+      "com.nexustools.genericui.ext.mediacontrols.ios.IosMediaControlsProvider.register()"
+    ],
+    "web": [
+      "com.nexustools.genericui.ext.mediacontrols.web.WebMediaControlsProvider.register()"
+    ]
+  }
+}

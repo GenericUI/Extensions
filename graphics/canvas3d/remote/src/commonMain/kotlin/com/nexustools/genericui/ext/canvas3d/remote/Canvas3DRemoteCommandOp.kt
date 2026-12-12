@@ -54,7 +54,12 @@ enum class Canvas3DRemoteCommandOp(val code: Byte) {
     DRAW_ARRAYS_INSTANCED(48),
     DRAW_ELEMENTS_INSTANCED(49),
     FLUSH(50),
-    FINISH(51);
+    FINISH(51),
+    REGISTER_ATTRIB(52),
+    CREATE_FRAMEBUFFER(53),
+    BIND_FRAMEBUFFER(54),
+    FRAMEBUFFER_TEXTURE_2D(55),
+    DELETE_FRAMEBUFFER(56);
 
     companion object {
         fun fromCode(code: Byte): Canvas3DRemoteCommandOp =

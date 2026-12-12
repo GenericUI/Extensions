@@ -52,7 +52,7 @@ class CharacterController3D(
             }
         }
 
-        body.boundObject3D?.let { body.syncToThreeObject3D(it) }
+        body.notifyTransformUpdated()
         return body.position - startPos
     }
 }

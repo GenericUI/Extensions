@@ -37,7 +37,7 @@ abstract class MvcController<M : Any, V : MvcView<M>>(
     /**
      * Mutates [model] in-place and notifies listeners (or refreshes [view] directly if [model] is not an [MvcModel]).
      */
-    inline fun updateModel(mutator: M.() -> Unit) {
+    fun updateModel(mutator: M.() -> Unit) {
         model.mutator()
         val mvcModel = model as? MvcModel
         if (mvcModel != null) {

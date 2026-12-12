@@ -2,20 +2,17 @@ package com.nexustools.genericui.ext.canvas2d
 
 import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.component.media.Canvas2D
-import com.nexustools.genericui.enums.bootstrap.TextAlignment
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageBuffer
-import com.nexustools.genericui.style.color.RgbaColor
 
 /**
- * Multi-page high-resolution printable 2D canvas document (default A4 `2480 x 3508`
- * sheet & handout card generator).
+ * Multi-page high-resolution printable 2D canvas document (default A4 `2480 x 3508`).
  *
  * Supports:
  * - Creating fixed and dynamic overflow pages ([createPage], [createOverflowTextPages]).
- * - Rendering 4-up (`2x2`) [CanvasHandoutCardSpec] grids with automatic overflow continuation cards
- *   ([renderHandoutCardPages]).
+ * - Rendering generic multi-up `columns x rows` grid layouts with optional continuation items
+ *   ([renderMultiUpGrid]).
  * - Triggering document print ([printDocument]).
  */
 open class PrintableCanvasDocument(
@@ -50,7 +47,7 @@ open class PrintableCanvasDocument(
         renderBlock: ((ImageBuffer2DContext) -> Unit)? = null
     ): Canvas2D {
         val surface = Canvas2D(pageWidthPx, pageHeightPx).apply {
-            addClass("d-block w-100 printable-page")
+            addClass("printable-page")
         }
         val ctx = surface.resolveRenderingContext()
         if (ctx != null) {
@@ -99,91 +96,43 @@ open class PrintableCanvasDocument(
     }
 
     /**
-     * Renders [cards] in a multi-up grid (default `2x2` = 4 cards per page), automatically generating
-     * continuation cards when a card's `description` overflows its description box.
+     * Renders [items] across multi-up grid pages (`columns x rows` cells per page), invoking
+     * [renderCell] with each cell's [ImageBuffer2DContext], cell [Rect] bounds, and current item.
+     *
+     * When [renderCell] returns a non-null continuation item, that continuation item is scheduled
+     * immediately into the next grid cell before advancing to subsequent items in [items].
      */
-    fun renderHandoutCardPages(
-        cards: List<CanvasHandoutCardSpec>,
+    fun <T> renderMultiUpGrid(
+        items: List<T>,
         columns: Int = 2,
         rows: Int = 2,
-        fontFamily: String = "serif"
+        renderCell: (ImageBuffer2DContext, Rect, T) -> T?
     ): List<Canvas2D> {
-        if (cards.isEmpty()) return emptyList()
+        if (items.isEmpty()) return emptyList()
         val safeCols = columns.coerceAtLeast(1)
         val safeRows = rows.coerceAtLeast(1)
-        val cardsPerPage = safeCols * safeRows
-        val cellW = pageWidthPx / safeCols
-        val cellH = pageHeightPx / safeRows
+        val cellsPerPage = safeCols * safeRows
+        val cellW = (pageWidthPx / safeCols).coerceAtLeast(1)
+        val cellH = (pageHeightPx / safeRows).coerceAtLeast(1)
 
-        val expandedQueue = ArrayDeque<CanvasHandoutCardSpec>(cards)
+        val queue = ArrayDeque<T>(items)
         val createdPages = mutableListOf<Canvas2D>()
 
-        while (expandedQueue.isNotEmpty()) {
+        while (queue.isNotEmpty()) {
             val page = createPage { ctx ->
-                for (slot in 0 until cardsPerPage) {
-                    val card = expandedQueue.removeFirstOrNull() ?: break
+                for (slot in 0 until cellsPerPage) {
+                    val item = queue.removeFirstOrNull() ?: break
                     val col = slot % safeCols
                     val row = slot / safeCols
-                    val originX = col * cellW
-                    val originY = row * cellH
-
-                    card.backgroundImage?.let {
-                        Canvas2DExtension.drawImage(ctx, it, originX.toFloat(), originY.toFloat())
-                    }
-                    card.iconImage?.let {
-                        Canvas2DExtension.drawImage(ctx, it, (originX + 40).toFloat(), (originY + 40).toFloat())
-                    }
-                    card.sideImage?.let {
-                        Canvas2DExtension.drawImage(ctx, it, (originX + cellW - it.width - 40).toFloat(), (originY + 40).toFloat())
-                    }
-
-                    CanvasTextLayoutHelper.fillTextFitted(
-                        ctx = ctx,
-                        text = card.title,
-                        bounds = Rect(originX + 60, originY + 50, cellW - 120, 64),
-                        fontFamily = fontFamily,
-                        initialFontSizePx = 48f,
-                        horizontalAlign = TextAlignment.CENTER
+                    val cellBounds = Rect(
+                        x = col * cellW,
+                        y = row * cellH,
+                        width = cellW,
+                        height = cellH
                     )
-
-                    if (card.categoryTag.isNotEmpty()) {
-                        CanvasTextLayoutHelper.fillTextFitted(
-                            ctx = ctx,
-                            text = card.categoryTag,
-                            bounds = Rect(originX + 60, originY + 120, cellW - 120, 40),
-                            fontFamily = fontFamily,
-                            initialFontSizePx = 30f,
-                            horizontalAlign = TextAlignment.CENTER
-                        )
-                    }
-                    if (card.subHeader.isNotEmpty()) {
-                        CanvasTextLayoutHelper.fillTextFitted(
-                            ctx = ctx,
-                            text = card.subHeader,
-                            bounds = Rect(originX + 60, originY + 170, cellW - 120, 40),
-                            fontFamily = fontFamily,
-                            initialFontSizePx = 28f,
-                            italic = true,
-                            horizontalAlign = TextAlignment.START
-                        )
-                    }
-
-                    val descBounds = Rect(originX + 60, originY + 230, cellW - 120, cellH - 320)
-                    val overflow = CanvasTextLayoutHelper.fillTextAreaWithOverflow(
-                        ctx = ctx,
-                        text = card.description,
-                        bounds = descBounds,
-                        fontFamily = fontFamily,
-                        fontSizePx = 30f,
-                        color = RgbaColor.BLACK
-                    )
-                    if (overflow.isNotEmpty() && overflow != card.description) {
-                        expandedQueue.addFirst(
-                            card.copy(
-                                subHeader = "(Continued)",
-                                description = overflow
-                            )
-                        )
+                    val continuation = renderCell(ctx, cellBounds, item)
+                    if (continuation != null) {
+                        queue.addFirst(continuation)
                     }
                 }
             }

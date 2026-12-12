@@ -98,7 +98,7 @@ class WebViewSwingPanel(
             override fun keyPressed(e: KeyEvent) {
                 val keyName = swingKeyToDom(e)
                 session.dispatchKeyEventSmart(
-                    kind = "down",
+                    kind = "keydown",
                     key = keyName,
                     code = KeyEvent.getKeyText(e.keyCode),
                     keyCode = e.keyCode,
@@ -112,7 +112,7 @@ class WebViewSwingPanel(
             override fun keyReleased(e: KeyEvent) {
                 val keyName = swingKeyToDom(e)
                 session.dispatchKeyEventSmart(
-                    kind = "up",
+                    kind = "keyup",
                     key = keyName,
                     code = KeyEvent.getKeyText(e.keyCode),
                     keyCode = e.keyCode,

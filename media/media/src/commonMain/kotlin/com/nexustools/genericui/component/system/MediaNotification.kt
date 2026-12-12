@@ -2,6 +2,7 @@ package com.nexustools.genericui.component.system
 
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.ext.media.MediaExtension
+import com.nexustools.genericui.ext.mediacontrols.MediaControlAction
 import com.nexustools.genericui.nativeimpl.system.MediaNotificationNativeImpl
 
 /**
@@ -15,6 +16,8 @@ class MediaNotification(
     initialChannelName: String = "Media Playback",
     initialDescription: String = "Ongoing media playback and casting controls"
 ) : Disposable {
+
+    private var disposed: Boolean = false
 
     private var nativeImpl: MediaNotificationNativeImpl? =
         MediaExtension.createMediaNotificationNative()
@@ -108,7 +111,7 @@ class MediaNotification(
         this.channelId = channelId
         this.channelName = channelName
         this.channelDescription = description
-        nativeImpl?.configureChannel(channelId, channelName, description)
+        ensureNativeImpl()?.configureChannel(channelId, channelName, description)
     }
 
     fun updateMetadata(metadata: MediaSessionMetadata, durationSeconds: Double = this.durationSeconds) {
@@ -116,7 +119,7 @@ class MediaNotification(
         if (durationSeconds >= 0.0) {
             this.durationSeconds = durationSeconds
         }
-        nativeImpl?.updateMetadata(metadata, this.durationSeconds)
+        ensureNativeImpl()?.updateMetadata(metadata, this.durationSeconds)
     }
 
     fun updatePlaybackState(
@@ -129,7 +132,7 @@ class MediaNotification(
         this.isBuffering = isBuffering
         this.positionSeconds = positionSeconds.coerceAtLeast(0.0)
         this.durationSeconds = durationSeconds.coerceAtLeast(0.0)
-        nativeImpl?.updatePlaybackState(
+        ensureNativeImpl()?.updatePlaybackState(
             isPlaying = this.isPlaying,
             isBuffering = this.isBuffering,
             positionSeconds = this.positionSeconds,
@@ -139,7 +142,7 @@ class MediaNotification(
 
     fun setActions(actions: List<MediaNotificationAction>) {
         this.actions = actions.toList()
-        nativeImpl?.setActions(this.actions)
+        ensureNativeImpl()?.setActions(this.actions)
     }
 
     fun setCallbacks(
@@ -166,13 +169,14 @@ class MediaNotification(
     fun show(notificationId: Int = activeNotificationId) {
         activeNotificationId = notificationId
         isShowing = true
-        nativeImpl?.show(notificationId)
+        ensureNativeImpl()?.show(notificationId)
     }
 
-    fun bindForegroundService(service: Any, notificationId: Int = activeNotificationId) {
+    internal fun internalNativeImpl(): MediaNotificationNativeImpl? = ensureNativeImpl()
+
+    internal fun markForegroundAttached(notificationId: Int) {
         activeNotificationId = notificationId
         isShowing = true
-        nativeImpl?.bindForegroundService(service, notificationId)
     }
 
     fun cancel(notificationId: Int = activeNotificationId) {
@@ -182,13 +186,16 @@ class MediaNotification(
 
     /**
      * Triggers an action by its [actionId], invoking both the matching standard transport callback
-     * and [onAction] if registered.
+     * (via [MediaNotificationAction.standardAction] or canonical transport IDs) and [onAction] if registered.
      */
     fun triggerAction(actionId: String) {
-        when (actionId.lowercase()) {
-            "play" -> (onPlay ?: onTogglePlayPause)?.invoke()
-            "pause" -> (onPause ?: onTogglePlayPause)?.invoke()
-            "play_pause", "toggle_play_pause", "toggle" -> {
+        val resolvedAction = actions.firstOrNull { it.id.equals(actionId, ignoreCase = true) }
+            ?.standardAction
+            ?: resolveStandardControlAction(actionId)
+        when (resolvedAction) {
+            MediaControlAction.PLAY -> (onPlay ?: onTogglePlayPause)?.invoke()
+            MediaControlAction.PAUSE -> (onPause ?: onTogglePlayPause)?.invoke()
+            MediaControlAction.PLAY_PAUSE -> {
                 val toggle = onTogglePlayPause
                 if (toggle != null) {
                     toggle.invoke()
@@ -198,15 +205,57 @@ class MediaNotification(
                     onPlay?.invoke()
                 }
             }
-            "next", "skip_next" -> onNext?.invoke()
-            "prev", "previous", "skip_previous" -> onPrevious?.invoke()
-            "stop", "disconnect" -> onStop?.invoke()
+            MediaControlAction.NEXT -> onNext?.invoke()
+            MediaControlAction.PREVIOUS -> onPrevious?.invoke()
+            MediaControlAction.STOP -> onStop?.invoke()
+            else -> Unit
         }
         onAction?.invoke(actionId)
     }
 
+    private fun ensureNativeImpl(): MediaNotificationNativeImpl? {
+        if (disposed) return null
+        nativeImpl?.let { return it }
+        val created = MediaExtension.createMediaNotificationNative() ?: return null
+        nativeImpl = created
+        syncStateToNative(created)
+        return created
+    }
+
+    private fun syncStateToNative(target: MediaNotificationNativeImpl) {
+        target.configureChannel(channelId, channelName, channelDescription)
+        target.setCallbacks(
+            onPlay = onPlay,
+            onPause = onPause,
+            onTogglePlayPause = onTogglePlayPause,
+            onNext = onNext,
+            onPrevious = onPrevious,
+            onStop = onStop,
+            onSeekTo = onSeekTo,
+            onAction = onAction
+        )
+        if (actions.isNotEmpty()) {
+            target.setActions(actions)
+        }
+        if (metadata.title.isNotEmpty() ||
+            metadata.artist.isNotEmpty() ||
+            metadata.album.isNotEmpty() ||
+            metadata.artworkUrl != null
+        ) {
+            target.updateMetadata(metadata, durationSeconds)
+        }
+        if (isPlaying || isBuffering || positionSeconds > 0.0 || durationSeconds > 0.0) {
+            target.updatePlaybackState(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds
+            )
+        }
+    }
+
     private fun syncCallbacksToNative() {
-        nativeImpl?.setCallbacks(
+        ensureNativeImpl()?.setCallbacks(
             onPlay = onPlay,
             onPause = onPause,
             onTogglePlayPause = onTogglePlayPause,
@@ -219,8 +268,21 @@ class MediaNotification(
     }
 
     override fun dispose() {
+        disposed = true
         isShowing = false
         nativeImpl?.dispose()
         nativeImpl = null
+    }
+
+    companion object {
+        internal fun resolveStandardControlAction(actionId: String): MediaControlAction? = when (actionId.lowercase()) {
+            "play" -> MediaControlAction.PLAY
+            "pause" -> MediaControlAction.PAUSE
+            "play_pause", "toggle_play_pause", "toggle" -> MediaControlAction.PLAY_PAUSE
+            "next", "skip_next" -> MediaControlAction.NEXT
+            "prev", "previous", "skip_previous" -> MediaControlAction.PREVIOUS
+            "stop" -> MediaControlAction.STOP
+            else -> null
+        }
     }
 }

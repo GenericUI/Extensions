@@ -1,0 +1,8 @@
+{
+  "id": "extensions.ui.codeeditor.dsl",
+  "modulePath": ":extensions:ui:codeeditor:dsl",
+  "requiredExtensionModulePaths": [
+    ":extensions:ui:dsl",
+    ":extensions:ui:codeeditor"
+  ]
+}

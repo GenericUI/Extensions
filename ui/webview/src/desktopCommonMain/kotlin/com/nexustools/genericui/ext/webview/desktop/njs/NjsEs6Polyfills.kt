@@ -1,7 +1,9 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.njs.compiler.NjsDynamoRuntimeHooks
 import com.nexustools.njs.runtime.AbstractArray
 import com.nexustools.njs.runtime.AbstractFunction
+import com.nexustools.njs.runtime.ArrayBuffer
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.Date
@@ -38,6 +40,67 @@ import com.nexustools.njs.runtime.Undefined
  */
 object NjsEs6Polyfills {
 
+    private class SameValueZeroKey(val raw: BaseObject) {
+        private val kind: Int
+        private val boolVal: Boolean
+        private val numBits: Long
+        private val strVal: String?
+        private val hash: Int
+
+        init {
+            when {
+                raw === Undefined -> {
+                    kind = 0; boolVal = false; numBits = 0L; strVal = null; hash = 0
+                }
+                raw === Null -> {
+                    kind = 1; boolVal = false; numBits = 0L; strVal = null; hash = 1
+                }
+                raw is JSBoolean.Instance -> {
+                    kind = 2; boolVal = raw.value; numBits = 0L; strVal = null
+                    hash = if (boolVal) 1231 else 1237
+                }
+                raw is JSNumber.Instance -> {
+                    kind = 3; boolVal = false; strVal = null
+                    val d = raw.value
+                    numBits = when {
+                        d.isNaN() -> Double.NaN.toBits()
+                        d == 0.0 -> 0L
+                        else -> d.toBits()
+                    }
+                    hash = (numBits xor (numBits ushr 32)).toInt()
+                }
+                raw is JSString.Instance -> {
+                    kind = 4; boolVal = false; numBits = 0L; strVal = raw.string
+                    hash = 31 + strVal.hashCode()
+                }
+                else -> {
+                    kind = 5; boolVal = false; numBits = 0L; strVal = null
+                    hash = raw.hashCode()
+                }
+            }
+        }
+
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is SameValueZeroKey || kind != other.kind) return false
+            return when (kind) {
+                0, 1 -> true
+                2 -> boolVal == other.boolVal
+                3 -> numBits == other.numBits
+                4 -> strVal == other.strVal
+                else -> raw === other.raw
+            }
+        }
+    }
+
+    private class IdentityKey(val raw: BaseObject) {
+        private val hash: Int = raw.hashCode()
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean = other is IdentityKey && other.raw === raw
+    }
+
     fun install(global: Global, scheduler: NjsEventScheduler) {
         installErrorTypes(global)
         installSymbolExtensions(global)
@@ -55,46 +118,84 @@ object NjsEs6Polyfills {
 
     private fun installErrorTypes(global: Global) {
         val baseError = global.Error
+        fun configureSubtype(ctor: AbstractFunction, subtypeName: String) {
+            ctor.setPrototypeOf(baseError)
+            (ctor.prototype() as? GenericObject)?.let { p ->
+                p.setPrototypeOf(baseError.prototype())
+                p.setHidden("name", global.wrap(subtypeName))
+                p.setHidden("message", global.wrap(""))
+            }
+        }
+        fun createErrorInstance(
+            proto: BaseObject,
+            defaultName: String,
+            instanceName: String,
+            msgArg: BaseObject?
+        ): JSError.Instance {
+            val stackSuffix = global.activeStackTraceProvider?.invoke()?.let { "\n$it" }.orEmpty()
+            val msg = msgArg?.takeIf { it !== Undefined }?.toString()
+            val header = if (msg != null) "$instanceName: $msg" else instanceName
+            return JSError.Instance(
+                global.String!!, baseError, global.Symbol.iteratorSymbol, global.Number!!,
+                defaultName, msg, "$header$stackSuffix", proto
+            )
+        }
+
         for (errType in listOf("TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError")) {
             val ctor = object : AbstractFunction(global) {
                 override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
-                override fun construct(vararg params: BaseObject): BaseObject {
-                    val msg = params.getOrNull(0)?.takeIf { it !== Undefined }?.toString().orEmpty()
-                    return JSError.Instance(
-                        global.String!!, baseError, global.Symbol.iteratorSymbol, global.Number!!,
-                        errType, msg, "$errType: $msg"
-                    )
-                }
+                override fun construct(vararg params: BaseObject): BaseObject =
+                    createErrorInstance(prototype(), errType, errType, params.getOrNull(0))
                 override fun name(): String = errType
             }
+            configureSubtype(ctor, errType)
             global.setHidden(errType, ctor)
         }
         val domExceptionCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                val msg = params.getOrNull(0)?.takeIf { it !== Undefined }?.toString().orEmpty()
                 val exName = params.getOrNull(1)?.takeIf { it !== Undefined }?.toString() ?: "Error"
-                return JSError.Instance(
-                    global.String!!, baseError, global.Symbol.iteratorSymbol, global.Number!!,
-                    exName, msg, "$exName: $msg"
-                ).apply {
-                    set("name", global.wrap(exName))
-                    set("message", global.wrap(msg))
+                return createErrorInstance(prototype(), exName, exName, params.getOrNull(0)).apply {
+                    if (exName != "DOMException") {
+                        set("name", global.wrap(exName))
+                    }
+                    params.getOrNull(0)?.takeIf { it !== Undefined }?.let {
+                        set("message", global.wrap(it.toString()))
+                    }
                 }
             }
             override fun name(): String = "DOMException"
         }
+        configureSubtype(domExceptionCtor, "DOMException")
         global.setHidden("DOMException", domExceptionCtor)
+
+        val aggregateErrorCtor = object : AbstractFunction(global) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val errArg = params.getOrNull(0)
+                val errList = errArg?.let { consumeIterable(global, it) } ?: emptyList()
+                val errorsArr = GenericArray(global, global.Array, errList.map { it as BaseObject? }.toTypedArray())
+                return createErrorInstance(prototype(), "AggregateError", "AggregateError", params.getOrNull(1)).apply {
+                    set("errors", errorsArr)
+                }
+            }
+            override fun name(): String = "AggregateError"
+        }
+        configureSubtype(aggregateErrorCtor, "AggregateError")
+        global.setHidden("AggregateError", aggregateErrorCtor)
     }
 
     private fun installSymbolExtensions(global: Global) {
         val sym = global.Symbol
         val registry = LinkedHashMap<String, Symbol.Instance>()
-        if (sym.get("toStringTag", Scopable.OR_NULL) == null) {
-            sym.setHidden("toStringTag", sym.create("Symbol.toStringTag"))
-        }
-        if (sym.get("species", Scopable.OR_NULL) == null) {
-            sym.setHidden("species", sym.create("Symbol.species"))
+        for (wellKnown in listOf(
+            "toStringTag", "species", "asyncIterator", "hasInstance",
+            "isConcatSpreadable", "match", "replace", "search",
+            "split", "toPrimitive", "dispose", "observable"
+        )) {
+            if (sym.get(wellKnown, Scopable.OR_NULL) == null) {
+                sym.setHidden(wellKnown, sym.create("Symbol.$wellKnown"))
+            }
         }
         sym.setHidden("for", object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
@@ -115,19 +216,19 @@ object NjsEs6Polyfills {
         val proto = global.String!!.prototype() as? GenericObject ?: return
         proto.setHidden("startsWith", fn(global, "startsWith") { _this, params ->
             val s = _this.toString()
-            val prefix = params.getOrNull(0)?.toString().orEmpty()
+            val prefix = (params.getOrNull(0) ?: Undefined).toString()
             val pos = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt()?.coerceAtLeast(0) ?: 0
             global.wrap(s.regionMatches(pos, prefix, 0, prefix.length))
         })
         proto.setHidden("endsWith", fn(global, "endsWith") { _this, params ->
             val s = _this.toString()
-            val suffix = params.getOrNull(0)?.toString().orEmpty()
+            val suffix = (params.getOrNull(0) ?: Undefined).toString()
             val endLen = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt()?.coerceIn(0, s.length) ?: s.length
             global.wrap(endLen >= suffix.length && s.regionMatches(endLen - suffix.length, suffix, 0, suffix.length))
         })
         proto.setHidden("includes", fn(global, "includes") { _this, params ->
             val s = _this.toString()
-            val needle = params.getOrNull(0)?.toString().orEmpty()
+            val needle = (params.getOrNull(0) ?: Undefined).toString()
             val pos = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt()?.coerceAtLeast(0) ?: 0
             global.wrap(s.indexOf(needle, pos) >= 0)
         })
@@ -197,7 +298,18 @@ object NjsEs6Polyfills {
             for (p in params) sb.append(p.toString())
             global.wrap(sb.toString())
         })
+        proto.set(global.Symbol.iteratorSymbol, fn(global, "[Symbol.iterator]") { _this, _ ->
+            val s = _this.toString()
+            createJsIterator(global, s.map { global.wrap(it.toString()) })
+        })
     }
+
+    private fun hasArrayIndex(arr: BaseObject, index: Int): Boolean =
+        if (arr is AbstractArray<*>) {
+            arr.hasIndex(index)
+        } else {
+            arr.hasOwnProperty(index.toString()) || arr.`in`(index.toString())
+        }
 
     private fun installArrayExtensions(global: Global) {
         val proto = global.Array.prototype() as? GenericObject ?: return
@@ -205,7 +317,8 @@ object NjsEs6Polyfills {
         proto.setHidden("includes", fn(global, "includes") { _this, params ->
             val target = params.getOrNull(0) ?: Undefined
             val len = _this.get("length").toInt()
-            val from = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0).coerceAtLeast(0)
+            val rawFrom = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0
+            val from = if (rawFrom < 0) (len + rawFrom).coerceAtLeast(0) else rawFrom
             for (i in from until len) {
                 if (sameValueZero(_this.get(i), target)) return@fn global.wrap(true)
             }
@@ -214,8 +327,10 @@ object NjsEs6Polyfills {
         proto.setHidden("indexOf", fn(global, "indexOf") { _this, params ->
             val target = params.getOrNull(0) ?: Undefined
             val len = _this.get("length").toInt()
-            val from = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0).coerceAtLeast(0)
+            val rawFrom = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0
+            val from = if (rawFrom < 0) (len + rawFrom).coerceAtLeast(0) else rawFrom
             for (i in from until len) {
+                if (!hasArrayIndex(_this, i)) continue
                 if (strictEq(_this.get(i), target)) return@fn global.wrap(i.toDouble())
             }
             global.wrap(-1.0)
@@ -223,8 +338,11 @@ object NjsEs6Polyfills {
         proto.setHidden("lastIndexOf", fn(global, "lastIndexOf") { _this, params ->
             val target = params.getOrNull(0) ?: Undefined
             val len = _this.get("length").toInt()
-            val from = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: (len - 1)).coerceAtMost(len - 1)
+            if (len == 0) return@fn global.wrap(-1.0)
+            val rawFrom = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: (len - 1)
+            val from = if (rawFrom < 0) len + rawFrom else rawFrom.coerceAtMost(len - 1)
             for (i in from downTo 0) {
+                if (!hasArrayIndex(_this, i)) continue
                 if (strictEq(_this.get(i), target)) return@fn global.wrap(i.toDouble())
             }
             global.wrap(-1.0)
@@ -235,6 +353,7 @@ object NjsEs6Polyfills {
             val len = _this.get("length").toInt()
             val out = ArrayList<BaseObject?>()
             for (i in 0 until len) {
+                if (!hasArrayIndex(_this, i)) continue
                 val item = _this.get(i)
                 if (cb.call(thisArg, item, global.wrap(i.toDouble()), _this).toBool()) {
                     out.add(item)
@@ -267,6 +386,7 @@ object NjsEs6Polyfills {
             val thisArg = params.getOrNull(1) ?: Undefined
             val len = _this.get("length").toInt()
             for (i in 0 until len) {
+                if (!hasArrayIndex(_this, i)) continue
                 if (cb.call(thisArg, _this.get(i), global.wrap(i.toDouble()), _this).toBool()) return@fn global.wrap(true)
             }
             global.wrap(false)
@@ -276,6 +396,7 @@ object NjsEs6Polyfills {
             val thisArg = params.getOrNull(1) ?: Undefined
             val len = _this.get("length").toInt()
             for (i in 0 until len) {
+                if (!hasArrayIndex(_this, i)) continue
                 if (!cb.call(thisArg, _this.get(i), global.wrap(i.toDouble()), _this).toBool()) return@fn global.wrap(false)
             }
             global.wrap(true)
@@ -284,12 +405,15 @@ object NjsEs6Polyfills {
             val cb = params.getOrNull(0) as? BaseFunction ?: return@fn Undefined
             val len = _this.get("length").toInt()
             var start = 0
-            var acc = if (params.size >= 2) params[1] else {
-                if (len == 0) return@fn Undefined
-                start = 1
-                _this.get(0)
+            var acc = if (params.size >= 2) {
+                params[1]
+            } else {
+                while (start < len && !hasArrayIndex(_this, start)) start++
+                if (start >= len) return@fn Undefined
+                _this.get(start++)
             }
             for (i in start until len) {
+                if (!hasArrayIndex(_this, i)) continue
                 acc = cb.call(Undefined, acc, _this.get(i), global.wrap(i.toDouble()), _this)
             }
             acc
@@ -297,11 +421,11 @@ object NjsEs6Polyfills {
         proto.setHidden("concat", fn(global, "concat") { _this, params ->
             val out = ArrayList<BaseObject?>()
             val len = _this.get("length").toInt()
-            for (i in 0 until len) out.add(_this.get(i))
+            for (i in 0 until len) out.add(if (hasArrayIndex(_this, i)) _this.get(i) else null)
             for (arg in params) {
                 if (arg is GenericArray || arg is AbstractArray<*>) {
                     val al = arg.get("length").toInt()
-                    for (j in 0 until al) out.add(arg.get(j))
+                    for (j in 0 until al) out.add(if (hasArrayIndex(arg, j)) arg.get(j) else null)
                 } else {
                     out.add(arg)
                 }
@@ -342,9 +466,13 @@ object NjsEs6Polyfills {
         })
         proto.setHidden("splice", fn(global, "splice") { _this, params ->
             val len = _this.get("length").toInt()
-            val rawStart = params.getOrNull(0)?.toInt() ?: 0
+            val rawStart = params.getOrNull(0)?.takeIf { it !== Undefined }?.toInt() ?: 0
             val start = if (rawStart < 0) (len + rawStart).coerceAtLeast(0) else rawStart.coerceAtMost(len)
-            val delCount = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: (len - start)).coerceIn(0, len - start)
+            val delCount = when {
+                params.isEmpty() -> 0
+                params.size == 1 -> (len - start).coerceAtLeast(0)
+                else -> (params[1].takeIf { it !== Undefined }?.toInt() ?: 0).coerceIn(0, len - start)
+            }
             val removed = ArrayList<BaseObject?>(delCount)
             for (i in 0 until delCount) removed.add(_this.get(start + i))
             val tail = ArrayList<BaseObject>()
@@ -363,6 +491,7 @@ object NjsEs6Polyfills {
             fun flatten(arr: BaseObject, d: Int) {
                 val l = arr.get("length").toInt()
                 for (i in 0 until l) {
+                    if (!hasArrayIndex(arr, i)) continue
                     val el = arr.get(i)
                     if (d > 0 && (el is GenericArray || el is AbstractArray<*>)) {
                         flatten(el, d - 1)
@@ -376,22 +505,23 @@ object NjsEs6Polyfills {
         })
         proto.setHidden("entries", fn(global, "entries") { _this, _ ->
             val len = _this.get("length").toInt()
-            val list = Array(len) { idx ->
-                GenericArray(global, global.Array, arrayOf(global.wrap(idx.toDouble()), _this.get(idx))) as BaseObject?
+            val items = List<BaseObject>(len) { idx ->
+                GenericArray(global, global.Array, arrayOf(global.wrap(idx.toDouble()), _this.get(idx)))
             }
-            GenericArray(global, global.Array, list)
+            createJsIterator(global, items)
         })
         proto.setHidden("keys", fn(global, "keys") { _this, _ ->
             val len = _this.get("length").toInt()
-            val list = Array(len) { idx -> global.wrap(idx.toDouble()) as BaseObject? }
-            GenericArray(global, global.Array, list)
+            val items = List<BaseObject>(len) { idx -> global.wrap(idx.toDouble()) }
+            createJsIterator(global, items)
         })
-        proto.setHidden("values", fn(global, "values") { _this, _ ->
+        val valuesFn = fn(global, "values") { _this, _ ->
             val len = _this.get("length").toInt()
-            val list = Array(len) { idx -> _this.get(idx) as BaseObject? }
-            GenericArray(global, global.Array, list)
-        })
-        proto.setHidden(global.Symbol.iteratorSymbol.toString(), proto.get("values"))
+            val items = List<BaseObject>(len) { idx -> _this.get(idx) }
+            createJsIterator(global, items)
+        }
+        proto.setHidden("values", valuesFn)
+        proto.set(global.Symbol.iteratorSymbol, valuesFn)
     }
 
     private fun installObjectExtensions(global: Global) {
@@ -411,12 +541,21 @@ object NjsEs6Polyfills {
         objCtor.setHidden("fromEntries", fn(global, "fromEntries") { _, params ->
             val iterable = params.getOrNull(0) ?: return@fn GenericObject(global)
             val res = GenericObject(global)
-            val len = iterable.get("length").toInt()
-            for (i in 0 until len) {
-                val entry = iterable.get(i)
-                val k = entry.get(0).toString()
-                val v = entry.get(1)
-                res.set(k, v)
+            val items = consumeIterable(global, iterable)
+            if (items != null) {
+                for (entry in items) {
+                    val k = entry.get(0).toString()
+                    val v = entry.get(1)
+                    res.set(k, v)
+                }
+            } else {
+                val len = iterable.get("length").toInt()
+                for (i in 0 until len) {
+                    val entry = iterable.get(i)
+                    val k = entry.get(0).toString()
+                    val v = entry.get(1)
+                    res.set(k, v)
+                }
             }
             res
         })
@@ -434,18 +573,7 @@ object NjsEs6Polyfills {
                 global.wrap(strictEq(a, b))
             }
         })
-        objCtor.setHidden("freeze", fn(global, "freeze") { _, params ->
-            params.getOrNull(0) ?: Undefined
-        })
-        objCtor.setHidden("defineProperties", fn(global, "defineProperties") { _, params ->
-            val obj = params.getOrNull(0) ?: return@fn Undefined
-            val props = params.getOrNull(1) ?: return@fn obj
-            val definePropFn = objCtor.get("defineProperty") as? BaseFunction
-            for (k in props.keys()) {
-                definePropFn?.call(objCtor, obj, global.wrap(k), props.get(k))
-            }
-            obj
-        })
+        // freeze/seal/preventExtensions/isFrozen/isSealed/isExtensible/defineProperties are provided natively by JSObject.
     }
 
     private fun installNumberAndMathExtensions(global: Global) {
@@ -467,6 +595,26 @@ object NjsEs6Polyfills {
         numCtor.setHidden("MAX_SAFE_INTEGER", global.wrap(9007199254740991.0))
         numCtor.setHidden("MIN_SAFE_INTEGER", global.wrap(-9007199254740991.0))
         numCtor.setHidden("EPSILON", global.wrap(2.220446049250313E-16))
+        if (global.get("BigInt", Scopable.OR_NULL) == null) {
+            global.setHidden("BigInt", fn(global, "BigInt") { _, params ->
+                val raw = params.getOrNull(0) ?: Undefined
+                when (raw) {
+                    is JSNumber.Instance -> global.wrap(kotlin.math.truncate(raw.value))
+                    is JSBoolean.Instance -> global.wrap(if (raw.value) 1.0 else 0.0)
+                    else -> {
+                        val s = raw.toString().trim().replace("_", "").let { if (it.endsWith('n')) it.dropLast(1) else it }
+                        val parsed = when {
+                            s.isEmpty() -> 0.0
+                            s.startsWith("0x", ignoreCase = true) -> s.substring(2).toLongOrNull(16)?.toDouble() ?: 0.0
+                            s.startsWith("0b", ignoreCase = true) -> s.substring(2).toLongOrNull(2)?.toDouble() ?: 0.0
+                            s.startsWith("0o", ignoreCase = true) -> s.substring(2).toLongOrNull(8)?.toDouble() ?: 0.0
+                            else -> s.toLongOrNull()?.toDouble() ?: s.toDoubleOrNull()?.let { kotlin.math.truncate(it) } ?: 0.0
+                        }
+                        global.wrap(parsed)
+                    }
+                }
+            })
+        }
 
         val mathObj = global.get("Math", Scopable.OR_NULL)
         if (mathObj != null) {
@@ -572,69 +720,68 @@ object NjsEs6Polyfills {
     }
 
     private fun installMapAndSet(global: Global) {
+        fun normalizeKey(key: BaseObject): BaseObject =
+            if (key is JSNumber.Instance && key.value == 0.0) global.wrap(0.0) else key
+
         val mapCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                val entries = ArrayList<Pair<BaseObject, BaseObject>>()
+                val entries = LinkedHashMap<SameValueZeroKey, BaseObject>()
                 val inst = GenericObject(this, global)
-
-                fun findIndex(key: BaseObject): Int {
-                    for (i in entries.indices) {
-                        if (sameValueZero(entries[i].first, key)) return i
-                    }
-                    return -1
-                }
 
                 inst.defineProperty("size", fn(global, "get_size") { _, _ -> global.wrap(entries.size.toDouble()) }, global.NOOP)
                 inst.setHidden("set", fn(global, "set") { _, args ->
-                    val k = args.getOrNull(0) ?: Undefined
+                    val normK = normalizeKey(args.getOrNull(0) ?: Undefined)
                     val v = args.getOrNull(1) ?: Undefined
-                    val idx = findIndex(k)
-                    if (idx >= 0) entries[idx] = entries[idx].first to v else entries.add(k to v)
+                    entries[SameValueZeroKey(normK)] = v
                     inst
                 })
                 inst.setHidden("get", fn(global, "get") { _, args ->
-                    val idx = findIndex(args.getOrNull(0) ?: Undefined)
-                    if (idx >= 0) entries[idx].second else Undefined
+                    entries[SameValueZeroKey(args.getOrNull(0) ?: Undefined)] ?: Undefined
                 })
                 inst.setHidden("has", fn(global, "has") { _, args ->
-                    global.wrap(findIndex(args.getOrNull(0) ?: Undefined) >= 0)
+                    global.wrap(entries.containsKey(SameValueZeroKey(args.getOrNull(0) ?: Undefined)))
                 })
                 inst.setHidden("delete", fn(global, "delete") { _, args ->
-                    val idx = findIndex(args.getOrNull(0) ?: Undefined)
-                    if (idx >= 0) {
-                        entries.removeAt(idx)
-                        global.wrap(true)
-                    } else global.wrap(false)
+                    global.wrap(entries.remove(SameValueZeroKey(args.getOrNull(0) ?: Undefined)) != null)
                 })
                 inst.setHidden("clear", fn(global, "clear") { _, _ -> entries.clear(); Undefined })
                 inst.setHidden("forEach", fn(global, "forEach") { _, args ->
                     val cb = args.getOrNull(0) as? BaseFunction ?: return@fn Undefined
                     val thisArg = args.getOrNull(1) ?: Undefined
-                    for ((k, v) in entries.toList()) cb.call(thisArg, v, k, inst)
+                    val snapshot = entries.entries.map { it.key.raw to it.value }
+                    for ((k, v) in snapshot) cb.call(thisArg, v, k, inst)
                     Undefined
                 })
                 inst.setHidden("keys", fn(global, "keys") { _, _ ->
-                    GenericArray(global, global.Array, entries.map { it.first as BaseObject? }.toTypedArray())
+                    createJsIterator(global, entries.keys.map { it.raw })
                 })
                 inst.setHidden("values", fn(global, "values") { _, _ ->
-                    GenericArray(global, global.Array, entries.map { it.second as BaseObject? }.toTypedArray())
+                    createJsIterator(global, entries.values.toList())
                 })
-                inst.setHidden("entries", fn(global, "entries") { _, _ ->
-                    GenericArray(global, global.Array, entries.map {
-                        GenericArray(global, global.Array, arrayOf(it.first, it.second)) as BaseObject?
-                    }.toTypedArray())
-                })
+                val entriesFn = fn(global, "entries") { _, _ ->
+                    createJsIterator(global, entries.entries.map {
+                        GenericArray(global, global.Array, arrayOf(it.key.raw, it.value))
+                    })
+                }
+                inst.setHidden("entries", entriesFn)
+                inst.set(global.Symbol.iteratorSymbol, entriesFn)
 
                 val initArg = params.getOrNull(0)
                 if (initArg != null && initArg !== Undefined && initArg !== Null) {
-                    val len = initArg.get("length").toInt()
-                    for (i in 0 until len) {
-                        val pair = initArg.get(i)
-                        val k = pair.get(0)
-                        val v = pair.get(1)
-                        val idx = findIndex(k)
-                        if (idx >= 0) entries[idx] = entries[idx].first to v else entries.add(k to v)
+                    val initItems = consumeIterable(global, initArg)
+                    if (initItems != null) {
+                        for (pair in initItems) {
+                            val normK = normalizeKey(pair.get(0))
+                            entries[SameValueZeroKey(normK)] = pair.get(1)
+                        }
+                    } else {
+                        val len = initArg.get("length").toInt()
+                        for (i in 0 until len) {
+                            val pair = initArg.get(i)
+                            val normK = normalizeKey(pair.get(0))
+                            entries[SameValueZeroKey(normK)] = pair.get(1)
+                        }
                     }
                 }
                 return inst
@@ -646,52 +793,59 @@ object NjsEs6Polyfills {
         val setCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                val items = ArrayList<BaseObject>()
+                val items = LinkedHashMap<SameValueZeroKey, BaseObject>()
                 val inst = GenericObject(this, global)
-
-                fun containsItem(v: BaseObject): Boolean = items.any { sameValueZero(it, v) }
 
                 inst.defineProperty("size", fn(global, "get_size") { _, _ -> global.wrap(items.size.toDouble()) }, global.NOOP)
                 inst.setHidden("add", fn(global, "add") { _, args ->
-                    val v = args.getOrNull(0) ?: Undefined
-                    if (!containsItem(v)) items.add(v)
+                    val normV = normalizeKey(args.getOrNull(0) ?: Undefined)
+                    val sk = SameValueZeroKey(normV)
+                    if (!items.containsKey(sk)) items[sk] = normV
                     inst
                 })
                 inst.setHidden("has", fn(global, "has") { _, args ->
-                    global.wrap(containsItem(args.getOrNull(0) ?: Undefined))
+                    global.wrap(items.containsKey(SameValueZeroKey(args.getOrNull(0) ?: Undefined)))
                 })
                 inst.setHidden("delete", fn(global, "delete") { _, args ->
-                    val v = args.getOrNull(0) ?: Undefined
-                    val idx = items.indexOfFirst { sameValueZero(it, v) }
-                    if (idx >= 0) {
-                        items.removeAt(idx)
-                        global.wrap(true)
-                    } else global.wrap(false)
+                    global.wrap(items.remove(SameValueZeroKey(args.getOrNull(0) ?: Undefined)) != null)
                 })
                 inst.setHidden("clear", fn(global, "clear") { _, _ -> items.clear(); Undefined })
                 inst.setHidden("forEach", fn(global, "forEach") { _, args ->
                     val cb = args.getOrNull(0) as? BaseFunction ?: return@fn Undefined
                     val thisArg = args.getOrNull(1) ?: Undefined
-                    for (v in items.toList()) cb.call(thisArg, v, v, inst)
+                    val snapshot = items.values.toList()
+                    for (v in snapshot) cb.call(thisArg, v, v, inst)
                     Undefined
                 })
-                inst.setHidden("values", fn(global, "values") { _, _ ->
-                    GenericArray(global, global.Array, items.toTypedArray<BaseObject?>())
-                })
-                inst.setHidden("keys", inst.get("values"))
+                val valuesFn = fn(global, "values") { _, _ ->
+                    createJsIterator(global, items.values.toList())
+                }
+                inst.setHidden("values", valuesFn)
+                inst.setHidden("keys", valuesFn)
                 val entriesFn = fn(global, "entries") { _, _ ->
-                    GenericArray(global, global.Array, items.map {
-                        GenericArray(global, global.Array, arrayOf(it, it)) as BaseObject?
-                    }.toTypedArray())
+                    createJsIterator(global, items.values.map {
+                        GenericArray(global, global.Array, arrayOf(it, it))
+                    })
                 }
                 inst.setHidden("entries", entriesFn)
+                inst.set(global.Symbol.iteratorSymbol, valuesFn)
 
                 val initArg = params.getOrNull(0)
                 if (initArg != null && initArg !== Undefined && initArg !== Null) {
-                    val len = initArg.get("length").toInt()
-                    for (i in 0 until len) {
-                        val v = initArg.get(i)
-                        if (!containsItem(v)) items.add(v)
+                    val initItems = consumeIterable(global, initArg)
+                    if (initItems != null) {
+                        for (v in initItems) {
+                            val normV = normalizeKey(v)
+                            val sk = SameValueZeroKey(normV)
+                            if (!items.containsKey(sk)) items[sk] = normV
+                        }
+                    } else {
+                        val len = initArg.get("length").toInt()
+                        for (i in 0 until len) {
+                            val normV = normalizeKey(initArg.get(i))
+                            val sk = SameValueZeroKey(normV)
+                            if (!items.containsKey(sk)) items[sk] = normV
+                        }
                     }
                 }
                 return inst
@@ -700,85 +854,345 @@ object NjsEs6Polyfills {
         }
         global.setHidden("Set", setCtor)
 
-        // Make Array.from accept Map / Set (has .values()) cleanly
         global.Array.setHidden("from", fn(global, "Array_from") { _, params ->
             val src = params.getOrNull(0) ?: return@fn GenericArray(global)
+            if (src === Undefined || src === Null) return@fn GenericArray(global)
             val mapFn = params.getOrNull(1) as? BaseFunction
             val thisArg = params.getOrNull(2) ?: Undefined
-            val valuesMethod = src.get("values", Scopable.OR_NULL) as? BaseFunction
-            val arrayLike = if (src !is GenericArray && src !is AbstractArray<*> && valuesMethod != null) {
-                valuesMethod.call(src)
-            } else {
-                src
+            val iterated = if (src !is GenericArray && src !is AbstractArray<*>) {
+                consumeIterable(global, src)
+            } else null
+            if (iterated != null) {
+                val arr = Array<BaseObject?>(iterated.size) { i ->
+                    val item = iterated[i]
+                    if (mapFn != null) mapFn.call(thisArg, item, global.wrap(i.toDouble())) else item
+                }
+                return@fn GenericArray(global, global.Array, arr)
             }
-            val len = arrayLike.get("length").toInt()
+            val len = src.get("length").toInt().coerceAtLeast(0)
             val arr = arrayOfNulls<BaseObject>(len)
             for (i in 0 until len) {
-                val item = arrayLike.get(i)
+                val item = src.get(i)
                 arr[i] = if (mapFn != null) mapFn.call(thisArg, item, global.wrap(i.toDouble())) else item
             }
             GenericArray(global, global.Array, arr)
         })
     }
 
-    private fun installArrayBufferAndTypedArrayHelpers(global: Global) {
-        val rawUint8Ctor = global.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array
-        val abCtor = object : AbstractFunction(global) {
-            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
-            override fun construct(vararg params: BaseObject): BaseObject {
-                val byteLen = (params.getOrNull(0)?.toInt() ?: 0).coerceAtLeast(0)
-                val backing = ByteArray(byteLen)
-                return GenericObject(this, global).apply {
-                    setHidden("byteLength", global.wrap(byteLen.toDouble()))
-                    setHidden("__bytes", Uint8Array.Instance(global, rawUint8Ctor, backing))
-                    setHidden("slice", fn(global, "slice") { _, args ->
-                        val start = (args.getOrNull(0)?.toInt() ?: 0).let { if (it < 0) byteLen + it else it }.coerceIn(0, byteLen)
-                        val end = (args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: byteLen).let { if (it < 0) byteLen + it else it }.coerceIn(start, byteLen)
-                        val sub = backing.copyOfRange(start, end)
-                        val outObj = construct(global.wrap(sub.size.toDouble())) as GenericObject
-                        val u = outObj.get("__bytes") as? Uint8Array.Instance
-                        sub.copyInto(u?.arrayStorage ?: ByteArray(0))
-                        outObj
-                    })
+    private const val RAW_UINT8_CTOR_KEY = "__njsRawUint8ArrayCtor"
+    private const val RAW_UINT8_CLAMPED_CTOR_KEY = "__njsRawUint8ClampedArrayCtor"
+
+    internal fun getRawUint8ArrayCtor(global: Global): Uint8Array? =
+        (global.get(RAW_UINT8_CTOR_KEY, Scopable.OR_NULL) as? Uint8Array)
+            ?: (global.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array)
+
+    internal fun createUint8ArrayFromBytes(global: Global, bytes: ByteArray): BaseObject {
+        val rawUint8Ctor = getRawUint8ArrayCtor(global)
+        val wrappedU8Ctor = global.get("Uint8Array", Scopable.OR_NULL) as? BaseFunction
+        val abCtor = global.get("ArrayBuffer", Scopable.OR_NULL) as? BaseFunction
+        val abObj = if (abCtor != null) {
+            createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, bytes)
+        } else {
+            null
+        }
+        val inst = Uint8Array.Instance(global, rawUint8Ctor, bytes)
+        if (wrappedU8Ctor != null) {
+            inst.setPrototypeOf(wrappedU8Ctor.prototype())
+        }
+        if (abObj != null && abCtor != null) {
+            inst.setHidden("__sourceBuffer", abObj)
+            attachTypedArrayMethods(
+                global = global,
+                ctor = wrappedU8Ctor ?: rawUint8Ctor ?: abCtor,
+                abCtor = abCtor,
+                rawUint8Ctor = rawUint8Ctor,
+                inst = inst,
+                name = "Uint8Array",
+                backing = bytes,
+                byteOffset = 0,
+                elemCount = bytes.size
+            )
+        }
+        return inst
+    }
+
+    private fun createArrayBufferWrappingBytes(
+        global: Global,
+        abCtor: BaseFunction,
+        rawUint8Ctor: Uint8Array?,
+        backing: ByteArray
+    ): ArrayBuffer.Instance {
+        val abInst = ArrayBuffer.Instance(global, null, backing)
+        abInst.setPrototypeOf(abCtor.prototype())
+        abInst.setHidden("byteLength", global.wrap(backing.size.toDouble()))
+        abInst.setHidden("__bytes", Uint8Array.Instance(global, rawUint8Ctor, backing))
+        abInst.setHidden("slice", fn(global, "slice") { _, args ->
+            val byteLen = backing.size
+            val start = (args.getOrNull(0)?.takeIf { it !== Undefined }?.toInt() ?: 0)
+                .let { if (it < 0) byteLen + it else it }.coerceIn(0, byteLen)
+            val end = (args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: byteLen)
+                .let { if (it < 0) byteLen + it else it }.coerceIn(start, byteLen)
+            val sub = backing.copyOfRange(start, end)
+            createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, sub)
+        })
+        return abInst
+    }
+
+    private class SharedUint8ArrayView(
+        global: Global,
+        ctor: Uint8Array?,
+        abBacking: ArrayBuffer.Instance,
+        byteOffset: Int,
+        elemCount: Int
+    ) : Uint8Array.Instance(global, ctor, null, abBacking, byteOffset, elemCount) {
+        override fun put0(index: Int, obj: BaseObject?) {
+            val backing = bufferBacking ?: return
+            if (!backing.isDetached) {
+                val v = (obj?.toDouble()?.toLong() ?: 0L).toByte()
+                backing.writeByte(bufferByteOffset + index, v)
+            }
+        }
+    }
+
+    private class SharedUint16ArrayView(
+        global: Global,
+        ctor: Uint16Array?,
+        abBacking: ArrayBuffer.Instance,
+        byteOffset: Int,
+        elemCount: Int
+    ) : Uint16Array.Instance(global, ctor, null, abBacking, byteOffset, elemCount) {
+        override fun put0(index: Int, obj: BaseObject?) {
+            val backing = bufferBacking ?: return
+            if (!backing.isDetached) {
+                val v = (obj?.toDouble()?.toLong() ?: 0L).toShort()
+                backing.writeI16LE(bufferByteOffset + index * 2, v)
+            }
+        }
+    }
+
+    private class SharedUint32ArrayView(
+        global: Global,
+        ctor: Uint32Array?,
+        abBacking: ArrayBuffer.Instance,
+        byteOffset: Int,
+        elemCount: Int
+    ) : Uint32Array.Instance(global, ctor, null, abBacking, byteOffset, elemCount) {
+        override fun put0(index: Int, obj: BaseObject?) {
+            val backing = bufferBacking ?: return
+            if (!backing.isDetached) {
+                val v = (obj?.toDouble()?.toLong() ?: 0L).toInt()
+                backing.writeI32LE(bufferByteOffset + index * 4, v)
+            }
+        }
+    }
+
+    private class SharedTypedArrayView(
+        global: Global,
+        ctor: BaseFunction,
+        private val sourceBuffer: BaseObject,
+        private val backing: ByteArray,
+        private val byteOffset: Int,
+        private val elemCount: Int,
+        private val typedName: String,
+        private val bpe: Int
+    ) : AbstractArray<ByteArray?>(global, ctor, false, null) {
+        init {
+            actualLength = elemCount
+        }
+
+        override fun currentLength(): Int = elemCount
+        override fun storageSize(): Int = elemCount
+        override fun copy(source: ByteArray?, dest: ByteArray?, len: Int) {
+            if (source != null && dest != null) source.copyInto(dest, 0, 0, len)
+        }
+        override fun createStorage(len: Int): ByteArray = ByteArray(len)
+        override fun releaseStorage(storage: ByteArray?) {}
+
+        override fun get0(index: Int): BaseObject {
+            val g = global ?: Global(null)
+            return readTypedElementFromBytes(g, typedName, backing, byteOffset + index * bpe)
+        }
+
+        override fun put0(index: Int, obj: BaseObject?) {
+            writeTypedElementToBytes(typedName, backing, byteOffset + index * bpe, obj)
+        }
+
+        override fun get(key: String, _this: BaseObject, or: Or<out BaseObject?>): BaseObject? {
+            val g = global ?: Global(null)
+            return when (key) {
+                "buffer" -> sourceBuffer
+                "byteOffset" -> g.wrap(byteOffset.toDouble())
+                "byteLength" -> g.wrap((elemCount * bpe).toDouble())
+                "BYTES_PER_ELEMENT" -> g.wrap(bpe.toDouble())
+                else -> super.get(key, _this, or)
+            }
+        }
+    }
+
+    private fun typedArrayBpe(name: String): Int = when (name) {
+        "Int16Array", "Uint16Array" -> 2
+        "Uint32Array", "Int32Array", "Float32Array" -> 4
+        "Float64Array" -> 8
+        else -> 1
+    }
+
+    private fun readTypedElementFromBytes(global: Global, typedName: String, backing: ByteArray, off: Int): BaseObject {
+        val numVal: Double = when (typedName) {
+            "Int8Array" -> backing[off].toDouble()
+            "Uint8Array", "Uint8ClampedArray" -> (backing[off].toInt() and 0xFF).toDouble()
+            "Int16Array" -> ((backing[off].toInt() and 0xFF) or (backing[off + 1].toInt() shl 8)).toDouble()
+            "Uint16Array" -> ((backing[off].toInt() and 0xFF) or ((backing[off + 1].toInt() and 0xFF) shl 8)).toDouble()
+            "Int32Array" -> (
+                (backing[off].toInt() and 0xFF) or
+                    ((backing[off + 1].toInt() and 0xFF) shl 8) or
+                    ((backing[off + 2].toInt() and 0xFF) shl 16) or
+                    (backing[off + 3].toInt() shl 24)
+                ).toDouble()
+            "Uint32Array" -> (
+                (backing[off].toInt() and 0xFF).toLong() or
+                    ((backing[off + 1].toInt() and 0xFF).toLong() shl 8) or
+                    ((backing[off + 2].toInt() and 0xFF).toLong() shl 16) or
+                    ((backing[off + 3].toInt() and 0xFF).toLong() shl 24)
+                ).toDouble()
+            "Float32Array" -> {
+                val bits = (backing[off].toInt() and 0xFF) or
+                    ((backing[off + 1].toInt() and 0xFF) shl 8) or
+                    ((backing[off + 2].toInt() and 0xFF) shl 16) or
+                    ((backing[off + 3].toInt() and 0xFF) shl 24)
+                Float.fromBits(bits).toDouble()
+            }
+            "Float64Array" -> {
+                var bits = 0L
+                for (b in 0 until 8) bits = bits or ((backing[off + b].toLong() and 0xFFL) shl (b * 8))
+                Double.fromBits(bits)
+            }
+            else -> 0.0
+        }
+        return global.wrap(numVal)
+    }
+
+    private fun writeTypedElementToBytes(typedName: String, backing: ByteArray, off: Int, value: BaseObject?) {
+        val d = value?.toDouble() ?: 0.0
+        when (typedName) {
+            "Int8Array", "Uint8Array" -> {
+                backing[off] = (if (d.isNaN() || d.isInfinite()) 0L else d.toLong()).toByte()
+            }
+            "Uint8ClampedArray" -> {
+                val clamped = when {
+                    d.isNaN() || d <= 0.0 -> 0
+                    d >= 255.0 -> 255
+                    else -> kotlin.math.round(d).toInt().coerceIn(0, 255)
+                }
+                backing[off] = clamped.toByte()
+            }
+            "Int16Array", "Uint16Array" -> {
+                val v = (if (d.isNaN() || d.isInfinite()) 0L else d.toLong()).toInt()
+                backing[off] = (v and 0xFF).toByte()
+                backing[off + 1] = ((v ushr 8) and 0xFF).toByte()
+            }
+            "Int32Array", "Uint32Array" -> {
+                val v = (if (d.isNaN() || d.isInfinite()) 0L else d.toLong()).toInt()
+                backing[off] = (v and 0xFF).toByte()
+                backing[off + 1] = ((v ushr 8) and 0xFF).toByte()
+                backing[off + 2] = ((v ushr 16) and 0xFF).toByte()
+                backing[off + 3] = ((v ushr 24) and 0xFF).toByte()
+            }
+            "Float32Array" -> {
+                val bits = d.toFloat().toRawBits()
+                backing[off] = (bits and 0xFF).toByte()
+                backing[off + 1] = ((bits ushr 8) and 0xFF).toByte()
+                backing[off + 2] = ((bits ushr 16) and 0xFF).toByte()
+                backing[off + 3] = ((bits ushr 24) and 0xFF).toByte()
+            }
+            "Float64Array" -> {
+                val bits = d.toRawBits()
+                for (b in 0 until 8) {
+                    backing[off + b] = ((bits ushr (b * 8)) and 0xFFL).toByte()
                 }
             }
-            override fun name(): String = "ArrayBuffer"
         }
+    }
+
+    private fun installArrayBufferAndTypedArrayHelpers(global: Global) {
+        val rawUint8Ctor = global.get("Uint8Array", Scopable.OR_NULL) as? Uint8Array
+        val rawClampedCtor = global.get("Uint8ClampedArray", Scopable.OR_NULL) as? Uint8ClampedArray
+        if (rawUint8Ctor != null) global.setHidden(RAW_UINT8_CTOR_KEY, rawUint8Ctor)
+        if (rawClampedCtor != null) global.setHidden(RAW_UINT8_CLAMPED_CTOR_KEY, rawClampedCtor)
+
+        val rawConstructors = LinkedHashMap<String, AbstractFunction>()
+        for (typedName in listOf("Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array")) {
+            val baseCtor = global.get(typedName, Scopable.OR_NULL) as? AbstractFunction
+            if (baseCtor != null) rawConstructors[typedName] = baseCtor
+        }
+
+        fun makeBufferCtor(ctorName: String): AbstractFunction = object : AbstractFunction(global) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
+            override fun construct(vararg params: BaseObject): BaseObject {
+                val byteLen = params.getOrNull(0)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                if (byteLen < 0) {
+                    throw JSError.JavaException("RangeError", "Invalid array buffer length: $byteLen")
+                }
+                return createArrayBufferWrappingBytes(global, this, rawUint8Ctor, ByteArray(byteLen))
+            }
+            override fun name(): String = ctorName
+        }
+        val abCtor = makeBufferCtor("ArrayBuffer")
+        val sabCtor = makeBufferCtor("SharedArrayBuffer")
+        abCtor.setHidden("isView", fn(global, "isView") { _, args ->
+            val arg = args.getOrNull(0)
+            val isView = arg != null && arg !== Undefined && arg !== Null && (
+                (arg is AbstractArray<*> && arg !is GenericArray) ||
+                    arg.get("__isDataView", Scopable.OR_NULL)?.toBool() == true ||
+                    arg.get("__isTypedArrayView", Scopable.OR_NULL)?.toBool() == true
+                )
+            global.wrap(isView)
+        })
         global.setHidden("ArrayBuffer", abCtor)
+        global.setHidden("SharedArrayBuffer", sabCtor)
 
         val dataViewCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
                 val buf = params.getOrNull(0)
                     ?: throw JSError.JavaException("TypeError", "First argument to DataView constructor must be an ArrayBuffer")
-                val rawBytes = (buf.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance)?.arrayStorage
+                val rawBytes = (buf as? ArrayBuffer.Instance)?.bytes
+                    ?: (buf.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance)?.arrayStorage
                     ?: throw JSError.JavaException("TypeError", "First argument to DataView constructor must be an ArrayBuffer")
-                val byteOffset = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0).coerceIn(0, rawBytes.size)
-                val byteLength = (params.getOrNull(2)?.takeIf { it !== Undefined }?.toInt() ?: (rawBytes.size - byteOffset))
-                    .coerceIn(0, rawBytes.size - byteOffset)
+                val rawOffset = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                if (rawOffset < 0 || rawOffset > rawBytes.size) {
+                    throw JSError.JavaException("RangeError", "Start offset $rawOffset is outside the bounds of the buffer")
+                }
+                val rawLen = params.getOrNull(2)?.takeIf { it !== Undefined }?.toInt() ?: (rawBytes.size - rawOffset)
+                if (rawLen < 0 || rawOffset + rawLen > rawBytes.size) {
+                    throw JSError.JavaException("RangeError", "Invalid DataView length")
+                }
+                val byteOffset = rawOffset
+                val byteLength = rawLen
 
                 val inst = GenericObject(this, global)
+                inst.setHidden("__isDataView", global.wrap(true))
+                inst.setHidden("__sourceBuffer", buf)
                 inst.setHidden("buffer", buf)
                 inst.setHidden("byteOffset", global.wrap(byteOffset.toDouble()))
                 inst.setHidden("byteLength", global.wrap(byteLength.toDouble()))
 
                 fun writeBytesBE(off: Int, count: Int, v: Long) {
                     val base = byteOffset + off
-                    if (base < 0 || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
+                    if (off < 0 || base < byteOffset || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
                     for (i in 0 until count) {
                         rawBytes[base + i] = ((v ushr ((count - 1 - i) * 8)) and 0xFFL).toByte()
                     }
                 }
                 fun writeBytesLE(off: Int, count: Int, v: Long) {
                     val base = byteOffset + off
-                    if (base < 0 || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
+                    if (off < 0 || base < byteOffset || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
                     for (i in 0 until count) {
                         rawBytes[base + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
                     }
                 }
                 fun readBytesBE(off: Int, count: Int): Long {
                     val base = byteOffset + off
-                    if (base < 0 || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
+                    if (off < 0 || base < byteOffset || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
                     var out = 0L
                     for (i in 0 until count) {
                         out = (out shl 8) or (rawBytes[base + i].toLong() and 0xFFL)
@@ -787,7 +1201,7 @@ object NjsEs6Polyfills {
                 }
                 fun readBytesLE(off: Int, count: Int): Long {
                     val base = byteOffset + off
-                    if (base < 0 || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
+                    if (off < 0 || base < byteOffset || base + count > byteOffset + byteLength) throw JSError.JavaException("RangeError", "Offset is outside the bounds of the DataView")
                     var out = 0L
                     for (i in 0 until count) {
                         out = out or ((rawBytes[base + i].toLong() and 0xFFL) shl (i * 8))
@@ -804,7 +1218,7 @@ object NjsEs6Polyfills {
                     global.wrap(readBytesBE(off, 1).toByte().toDouble())
                 })
                 inst.setHidden("setUint8", fn(global, "setUint8") { _, p ->
-                    writeBytesBE(p.getOrNull(0)?.toInt() ?: 0, 1, p.getOrNull(1)?.toLong() ?: 0L)
+                    writeBytesBE(p.getOrNull(0)?.toInt() ?: 0, 1, p.getOrNull(1)?.toDouble()?.toLong() ?: 0L)
                     Undefined
                 })
                 inst.setHidden("setInt8", inst.get("setUint8"))
@@ -822,7 +1236,7 @@ object NjsEs6Polyfills {
                 })
                 inst.setHidden("setUint16", fn(global, "setUint16") { _, p ->
                     val off = p.getOrNull(0)?.toInt() ?: 0
-                    val v = p.getOrNull(1)?.toLong() ?: 0L
+                    val v = p.getOrNull(1)?.toDouble()?.toLong() ?: 0L
                     val le = p.getOrNull(2)?.toBool() == true
                     if (le) writeBytesLE(off, 2, v) else writeBytesBE(off, 2, v)
                     Undefined
@@ -882,115 +1296,237 @@ object NjsEs6Polyfills {
         }
         global.setHidden("DataView", dataViewCtor)
 
-        // Wrap TypedArrays to support Array literals, ArrayBuffer, .buffer, .subarray(), and .set()
-        for (typedName in listOf("Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array")) {
-            val baseCtor = global.get(typedName, Scopable.OR_NULL) as? AbstractFunction ?: continue
-            val bpe = when (typedName) {
-                "Int16Array", "Uint16Array" -> 2
-                "Uint32Array", "Int32Array", "Float32Array" -> 4
-                "Float64Array" -> 8
-                else -> 1
+        fun createTypedArrayViewInstance(
+            typedName: String,
+            wrappedCtor: BaseFunction,
+            baseCtor: AbstractFunction,
+            bpe: Int,
+            abObj: GenericObject,
+            backing: ByteArray,
+            byteOffset: Int,
+            elemCount: Int
+        ): GenericObject {
+            val inst: GenericObject = if (typedName == "Uint8Array" && byteOffset == 0 && elemCount == backing.size) {
+                Uint8Array.Instance(global, rawUint8Ctor, backing)
+            } else if (typedName == "Uint8ClampedArray" && byteOffset == 0 && elemCount == backing.size) {
+                Uint8ClampedArray.Instance(global, rawClampedCtor, backing)
+            } else if (abObj is ArrayBuffer.Instance) {
+                when (typedName) {
+                    "Uint8Array" -> SharedUint8ArrayView(global, rawUint8Ctor, abObj, byteOffset, elemCount)
+                    "Uint8ClampedArray" -> Uint8ClampedArray.Instance(global, rawClampedCtor, null, abObj, byteOffset, elemCount)
+                    "Int8Array" -> Int8Array.Instance(global, baseCtor as? Int8Array, null, abObj, byteOffset, elemCount)
+                    "Uint16Array" -> SharedUint16ArrayView(global, baseCtor as? Uint16Array, abObj, byteOffset, elemCount)
+                    "Int16Array" -> Int16Array.Instance(global, baseCtor as? Int16Array, null, abObj, byteOffset, elemCount)
+                    "Uint32Array" -> SharedUint32ArrayView(global, baseCtor as? Uint32Array, abObj, byteOffset, elemCount)
+                    "Int32Array" -> Int32Array.Instance(global, baseCtor as? Int32Array, null, abObj, byteOffset, elemCount)
+                    "Float32Array" -> Float32Array.Instance(global, baseCtor as? Float32Array, null, abObj, byteOffset, elemCount)
+                    "Float64Array" -> Float64Array.Instance(global, baseCtor as? Float64Array, null, abObj, byteOffset, elemCount)
+                    else -> SharedTypedArrayView(global, wrappedCtor, abObj, backing, byteOffset, elemCount, typedName, bpe)
+                }
+            } else {
+                SharedTypedArrayView(global, wrappedCtor, abObj, backing, byteOffset, elemCount, typedName, bpe)
             }
+            inst.setPrototypeOf(wrappedCtor.prototype())
+            inst.setHidden("__sourceBuffer", abObj)
+            inst.setHidden("__isTypedArrayView", global.wrap(true))
+            attachTypedArrayMethods(global, wrappedCtor, abCtor, rawUint8Ctor, inst, typedName, backing, byteOffset, elemCount)
+            return inst
+        }
+
+        // Wrap TypedArrays to support Array literals, ArrayBuffer, shared views, .buffer, .subarray(), .slice(), and .set()
+        for ((typedName, baseCtor) in rawConstructors) {
+            val bpe = typedArrayBpe(typedName)
             val wrapped = object : AbstractFunction(global) {
                 override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
                 override fun construct(vararg params: BaseObject): BaseObject {
                     val arg0 = params.getOrNull(0)
-                    val inst = if (arg0 is GenericArray || arg0 is AbstractArray<*>) {
-                        val len = arg0.get("length").toInt().coerceAtLeast(0)
-                        val arr = baseCtor.construct(global.wrap(len.toDouble()))
-                        for (i in 0 until len) arr.set(i, arg0.get(i))
-                        arr
-                    } else if (arg0 != null && arg0.get("__bytes", Scopable.OR_NULL) != null) {
-                        val uBytes = (arg0.get("__bytes") as Uint8Array.Instance).arrayStorage ?: ByteArray(0)
-                        val byteOffset = (params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0).coerceIn(0, uBytes.size)
-                        val elemCount = params.getOrNull(2)?.takeIf { it !== Undefined }?.toInt()?.coerceAtLeast(0)
-                            ?: ((uBytes.size - byteOffset) / bpe).coerceAtLeast(0)
-                        val arr = if ((typedName == "Uint8Array" || typedName == "Uint8ClampedArray") && byteOffset == 0 && elemCount == uBytes.size) {
-                            if (typedName == "Uint8Array") {
-                                Uint8Array.Instance(global, rawUint8Ctor, uBytes)
-                            } else {
-                                Uint8ClampedArray.Instance(global, global.get("Uint8ClampedArray", Scopable.OR_NULL) as? Uint8ClampedArray, uBytes)
+                    val isBufferArg = arg0 != null && (
+                        arg0 is ArrayBuffer.Instance ||
+                            (arg0.get("__bytes", Scopable.OR_NULL) != null && arg0.get("byteLength", Scopable.OR_NULL) != null)
+                        )
+                    if (isBufferArg && arg0 != null) {
+                        val uBytes = (arg0 as? ArrayBuffer.Instance)?.bytes
+                            ?: (arg0.get("__bytes", Scopable.OR_NULL) as? Uint8Array.Instance)?.arrayStorage
+                            ?: ByteArray(0)
+                        val byteOffset = params.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                        if (byteOffset < 0 || byteOffset % bpe != 0 || byteOffset > uBytes.size) {
+                            throw JSError.JavaException("RangeError", "Invalid TypedArray byteOffset $byteOffset for buffer of length ${uBytes.size}")
+                        }
+                        val lenArg = params.getOrNull(2)?.takeIf { it !== Undefined }
+                        val elemCount = if (lenArg != null) {
+                            val reqLen = lenArg.toInt()
+                            if (reqLen < 0 || byteOffset.toLong() + reqLen.toLong() * bpe > uBytes.size.toLong()) {
+                                throw JSError.JavaException("RangeError", "Invalid TypedArray length $reqLen")
                             }
+                            reqLen
                         } else {
-                            val allocated = baseCtor.construct(global.wrap(elemCount.toDouble()))
-                            for (i in 0 until elemCount) {
-                                val off = byteOffset + i * bpe
-                                val numVal: Double = when (typedName) {
-                                    "Int8Array" -> uBytes[off].toDouble()
-                                    "Uint8Array", "Uint8ClampedArray" -> (uBytes[off].toInt() and 0xFF).toDouble()
-                                    "Int16Array" -> ((uBytes[off].toInt() and 0xFF) or (uBytes[off + 1].toInt() shl 8)).toDouble()
-                                    "Uint16Array" -> ((uBytes[off].toInt() and 0xFF) or ((uBytes[off + 1].toInt() and 0xFF) shl 8)).toDouble()
-                                    "Int32Array" -> ((uBytes[off].toInt() and 0xFF) or ((uBytes[off + 1].toInt() and 0xFF) shl 8) or ((uBytes[off + 2].toInt() and 0xFF) shl 16) or (uBytes[off + 3].toInt() shl 24)).toDouble()
-                                    "Uint32Array" -> (((uBytes[off].toInt() and 0xFF).toLong()) or ((uBytes[off + 1].toInt() and 0xFF).toLong() shl 8) or ((uBytes[off + 2].toInt() and 0xFF).toLong() shl 16) or ((uBytes[off + 3].toInt() and 0xFF).toLong() shl 24)).toDouble()
-                                    "Float32Array" -> {
-                                        val bits = (uBytes[off].toInt() and 0xFF) or ((uBytes[off + 1].toInt() and 0xFF) shl 8) or ((uBytes[off + 2].toInt() and 0xFF) shl 16) or ((uBytes[off + 3].toInt() and 0xFF) shl 24)
-                                        Float.fromBits(bits).toDouble()
-                                    }
-                                    "Float64Array" -> {
-                                        var bits = 0L
-                                        for (b in 0 until 8) bits = bits or ((uBytes[off + b].toLong() and 0xFFL) shl (b * 8))
-                                        Double.fromBits(bits)
-                                    }
-                                    else -> 0.0
-                                }
-                                allocated.set(i, global.wrap(numVal))
+                            val rem = uBytes.size - byteOffset
+                            if (rem % bpe != 0) {
+                                throw JSError.JavaException("RangeError", "Buffer byteLength ($rem) must be a multiple of $bpe")
                             }
-                            allocated
+                            rem / bpe
                         }
-                        if (arr is GenericObject) {
-                            arr.setHidden("__sourceBuffer", arg0)
+                        val abObj = arg0 as? GenericObject
+                            ?: createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, uBytes)
+                        return createTypedArrayViewInstance(typedName, this, baseCtor, bpe, abObj, uBytes, byteOffset, elemCount)
+                    }
+
+                    if (arg0 is GenericArray || arg0 is AbstractArray<*>) {
+                        val len = arg0.get("length").toInt().coerceAtLeast(0)
+                        val backing = ByteArray(len * bpe)
+                        val abObj = createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, backing)
+                        val inst = createTypedArrayViewInstance(typedName, this, baseCtor, bpe, abObj, backing, 0, len)
+                        for (i in 0 until len) {
+                            writeTypedElementToBytes(typedName, backing, i * bpe, arg0.get(i))
                         }
-                        arr
-                    } else {
-                        baseCtor.construct(*params)
+                        return inst
                     }
-                    if (inst is GenericObject) {
-                        attachTypedArrayMethods(global, this, abCtor, inst, typedName)
+
+                    if (arg0 != null && arg0 !== Undefined && arg0 !== Null && arg0 is GenericObject) {
+                        val lenProp = arg0.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                        if (lenProp != null) {
+                            val len = lenProp.toInt().coerceAtLeast(0)
+                            val backing = ByteArray(len * bpe)
+                            val abObj = createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, backing)
+                            val inst = createTypedArrayViewInstance(typedName, this, baseCtor, bpe, abObj, backing, 0, len)
+                            for (i in 0 until len) {
+                                writeTypedElementToBytes(typedName, backing, i * bpe, arg0.get(i))
+                            }
+                            return inst
+                        }
+                        val iterated = consumeIterable(global, arg0)
+                        if (iterated != null) {
+                            val len = iterated.size
+                            val backing = ByteArray(len * bpe)
+                            val abObj = createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, backing)
+                            val inst = createTypedArrayViewInstance(typedName, this, baseCtor, bpe, abObj, backing, 0, len)
+                            for (i in 0 until len) {
+                                writeTypedElementToBytes(typedName, backing, i * bpe, iterated[i])
+                            }
+                            return inst
+                        }
                     }
-                    return inst
+
+                    val elemCount = (arg0?.takeIf { it !== Undefined && it !== Null }?.toInt() ?: 0)
+                    if (elemCount < 0) {
+                        throw JSError.JavaException("RangeError", "Invalid TypedArray length: $elemCount")
+                    }
+                    val backing = ByteArray(elemCount * bpe)
+                    val abObj = createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, backing)
+                    return createTypedArrayViewInstance(typedName, this, baseCtor, bpe, abObj, backing, 0, elemCount)
                 }
                 override fun name(): String = typedName
             }
-            baseCtor.setHidden("from", fn(global, "from") { _, p -> wrapped.construct(p.getOrNull(0) ?: GenericArray(global)) })
-            wrapped.setHidden("from", baseCtor.get("from"))
+            val fromFn = fn(global, "from") { _, p ->
+                val src = p.getOrNull(0) ?: return@fn wrapped.construct(global.Zero)
+                val mapFn = p.getOrNull(1)?.takeIf { it !== Undefined } as? BaseFunction
+                val thisArg = p.getOrNull(2) ?: Undefined
+                val items = if (src is GenericArray || src is AbstractArray<*>) {
+                    val len = src.get("length").toInt().coerceAtLeast(0)
+                    List(len) { i -> src.get(i) }
+                } else {
+                    consumeIterable(global, src) ?: run {
+                        val len = src.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0) ?: 0
+                        List(len) { i -> src.get(i) }
+                    }
+                }
+                val arr = wrapped.construct(global.wrap(items.size.toDouble()))
+                for (i in items.indices) {
+                    val v = if (mapFn != null) mapFn.call(thisArg, items[i], global.wrap(i.toDouble())) else items[i]
+                    arr.set(i, v)
+                }
+                arr
+            }
+            baseCtor.setHidden("from", fromFn)
+            wrapped.setHidden("from", fromFn)
+            wrapped.setHidden("BYTES_PER_ELEMENT", global.wrap(bpe.toDouble()))
             wrapped.setPrototype(baseCtor.prototype())
+            (wrapped.prototype() as? GenericObject)?.let { proto ->
+                proto.setHidden("constructor", wrapped)
+                proto.set(global.Symbol.iteratorSymbol, fn(global, "[Symbol.iterator]") { _this, _ ->
+                    val len = _this.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt()?.coerceAtLeast(0) ?: 0
+                    val iter = GenericObject(global)
+                    var cursor = 0
+                    iter.setHidden("next", fn(global, "next") { _, _ ->
+                        val step = GenericObject(global)
+                        if (cursor < len) {
+                            step.set("value", _this.get(cursor++))
+                            step.set("done", global.wrap(false))
+                        } else {
+                            step.set("value", Undefined)
+                            step.set("done", global.wrap(true))
+                        }
+                        step
+                    })
+                    iter.set(global.Symbol.iteratorSymbol, fn(global, "[Symbol.iterator]") { selfIter, _ -> selfIter })
+                    iter
+                })
+            }
             global.setHidden(typedName, wrapped)
         }
     }
 
-    private fun attachTypedArrayMethods(global: Global, ctor: BaseFunction, abCtor: BaseFunction, inst: GenericObject, name: String) {
-        val bpe = when (name) {
-            "Int16Array", "Uint16Array" -> 2
-            "Uint32Array", "Int32Array", "Float32Array" -> 4
-            "Float64Array" -> 8
-            else -> 1
-        }
-        val len = inst.get("length").toInt()
-        inst.setHidden("BYTES_PER_ELEMENT", global.wrap(bpe.toDouble()))
-        inst.setHidden("byteLength", global.wrap((len * bpe).toDouble()))
-        inst.setHidden("byteOffset", global.wrap(0.0))
-        inst.defineProperty("buffer", fn(global, "get_buffer") { _, _ ->
-            val bufObj = abCtor.construct(global.wrap((len * bpe).toDouble())) as GenericObject
-            val raw = (bufObj.get("__bytes") as? Uint8Array.Instance)?.arrayStorage
-            if (raw != null && inst is Uint8Array.Instance) {
-                inst.arrayStorage?.copyInto(raw, 0, 0, minOf(raw.size, inst.length()))
+    private fun attachTypedArrayMethods(
+        global: Global,
+        ctor: BaseFunction,
+        abCtor: BaseFunction,
+        rawUint8Ctor: Uint8Array?,
+        inst: GenericObject,
+        name: String,
+        backing: ByteArray,
+        byteOffset: Int,
+        elemCount: Int
+    ) {
+        val bpe = typedArrayBpe(name)
+        val persistentBuf = (inst.get("__sourceBuffer", Scopable.OR_NULL) as? GenericObject)
+            ?: createArrayBufferWrappingBytes(global, abCtor, rawUint8Ctor, backing).also {
+                inst.setHidden("__sourceBuffer", it)
             }
-            bufObj
-        }, global.NOOP)
+        inst.setHidden("BYTES_PER_ELEMENT", global.wrap(bpe.toDouble()))
+        inst.setHidden("byteLength", global.wrap((elemCount * bpe).toDouble()))
+        inst.setHidden("byteOffset", global.wrap(byteOffset.toDouble()))
+        inst.defineProperty("buffer", fn(global, "get_buffer") { _, _ -> persistentBuf }, global.NOOP)
         inst.setHidden("subarray", fn(global, "subarray") { _this, args ->
-            val l = _this.get("length").toInt()
-            val begin = (args.getOrNull(0)?.toInt() ?: 0).let { if (it < 0) l + it else it }.coerceIn(0, l)
-            val end = (args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: l).let { if (it < 0) l + it else it }.coerceIn(begin, l)
-            val out = ctor.construct(global.wrap((end - begin).toDouble()))
-            for (i in begin until end) out.set(i - begin, _this.get(i))
+            val l = _this.get("length").toInt().coerceAtLeast(0)
+            val begin = (args.getOrNull(0)?.takeIf { it !== Undefined }?.toInt() ?: 0)
+                .let { if (it < 0) l + it else it }.coerceIn(0, l)
+            val end = (args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: l)
+                .let { if (it < 0) l + it else it }.coerceIn(begin, l)
+            val subCount = (end - begin).coerceAtLeast(0)
+            val curOffset = _this.get("byteOffset", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: byteOffset
+            val srcBuf = _this.get("__sourceBuffer", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                ?: _this.get("buffer", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }
+                ?: persistentBuf
+            ctor.construct(srcBuf, global.wrap((curOffset + begin * bpe).toDouble()), global.wrap(subCount.toDouble()))
+        })
+        inst.setHidden("slice", fn(global, "slice") { _this, args ->
+            val l = _this.get("length").toInt().coerceAtLeast(0)
+            val begin = (args.getOrNull(0)?.takeIf { it !== Undefined }?.toInt() ?: 0)
+                .let { if (it < 0) l + it else it }.coerceIn(0, l)
+            val end = (args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: l)
+                .let { if (it < 0) l + it else it }.coerceIn(begin, l)
+            val sliceCount = (end - begin).coerceAtLeast(0)
+            val out = ctor.construct(global.wrap(sliceCount.toDouble()))
+            for (i in 0 until sliceCount) {
+                out.set(i, _this.get(begin + i))
+            }
             out
         })
-        inst.setHidden("slice", inst.get("subarray"))
         inst.setHidden("set", fn(global, "set") { _this, args ->
             val src = args.getOrNull(0) ?: return@fn Undefined
-            val offset = (args.getOrNull(1)?.toInt() ?: 0).coerceAtLeast(0)
-            val sl = src.get("length").toInt()
-            for (i in 0 until sl) _this.set(offset + i, src.get(i))
+            val offset = args.getOrNull(1)?.takeIf { it !== Undefined }?.toInt() ?: 0
+            if (offset < 0) {
+                throw JSError.JavaException("RangeError", "offset is out of bounds")
+            }
+            val sl = src.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0) ?: 0
+            val dl = _this.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toInt()?.coerceAtLeast(0) ?: 0
+            if (offset.toLong() + sl.toLong() > dl.toLong()) {
+                throw JSError.JavaException("RangeError", "Source is too large")
+            }
+            val snapshot = Array<BaseObject>(sl) { i -> src.get(i) }
+            for (i in 0 until sl) {
+                _this.set(offset + i, snapshot[i])
+            }
             Undefined
         })
     }
@@ -1003,38 +1539,28 @@ object NjsEs6Polyfills {
         val weakMapCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                val entries = ArrayList<Pair<BaseObject, BaseObject>>()
+                val entries = HashMap<IdentityKey, BaseObject>()
                 val inst = GenericObject(this, global)
-                fun findIdx(key: BaseObject?): Int {
-                    if (isPrimitiveJsValue(key)) return -1
-                    for (i in entries.indices) {
-                        if (entries[i].first === key) return i
-                    }
-                    return -1
-                }
                 inst.setHidden("set", fn(global, "set") { _, args ->
                     val k = args.getOrNull(0)
                     if (isPrimitiveJsValue(k)) {
                         throw JSError.JavaException("TypeError", "Invalid value used as weak map key")
                     }
                     val v = args.getOrNull(1) ?: Undefined
-                    val idx = findIdx(k)
-                    if (idx >= 0) entries[idx] = entries[idx].first to v else entries.add(k!! to v)
+                    entries[IdentityKey(k!!)] = v
                     inst
                 })
                 inst.setHidden("get", fn(global, "get") { _, args ->
-                    val idx = findIdx(args.getOrNull(0))
-                    if (idx >= 0) entries[idx].second else Undefined
+                    val k = args.getOrNull(0)
+                    if (isPrimitiveJsValue(k)) Undefined else (entries[IdentityKey(k!!)] ?: Undefined)
                 })
                 inst.setHidden("has", fn(global, "has") { _, args ->
-                    global.wrap(findIdx(args.getOrNull(0)) >= 0)
+                    val k = args.getOrNull(0)
+                    global.wrap(!isPrimitiveJsValue(k) && entries.containsKey(IdentityKey(k!!)))
                 })
                 inst.setHidden("delete", fn(global, "delete") { _, args ->
-                    val idx = findIdx(args.getOrNull(0))
-                    if (idx >= 0) {
-                        entries.removeAt(idx)
-                        global.wrap(true)
-                    } else global.wrap(false)
+                    val k = args.getOrNull(0)
+                    global.wrap(!isPrimitiveJsValue(k) && entries.remove(IdentityKey(k!!)) != null)
                 })
                 val initArg = params.getOrNull(0)
                 if (initArg != null && initArg !== Undefined && initArg !== Null) {
@@ -1055,32 +1581,23 @@ object NjsEs6Polyfills {
         val weakSetCtor = object : AbstractFunction(global) {
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = construct(*params)
             override fun construct(vararg params: BaseObject): BaseObject {
-                val items = ArrayList<BaseObject>()
+                val items = HashMap<IdentityKey, Unit>()
                 val inst = GenericObject(this, global)
-                fun findIdx(v: BaseObject?): Int {
-                    if (isPrimitiveJsValue(v)) return -1
-                    for (i in items.indices) {
-                        if (items[i] === v) return i
-                    }
-                    return -1
-                }
                 inst.setHidden("add", fn(global, "add") { _, args ->
                     val v = args.getOrNull(0)
                     if (isPrimitiveJsValue(v)) {
                         throw JSError.JavaException("TypeError", "Invalid value used in weak set")
                     }
-                    if (findIdx(v) < 0) items.add(v!!)
+                    items[IdentityKey(v!!)] = Unit
                     inst
                 })
                 inst.setHidden("has", fn(global, "has") { _, args ->
-                    global.wrap(findIdx(args.getOrNull(0)) >= 0)
+                    val v = args.getOrNull(0)
+                    global.wrap(!isPrimitiveJsValue(v) && items.containsKey(IdentityKey(v!!)))
                 })
                 inst.setHidden("delete", fn(global, "delete") { _, args ->
-                    val idx = findIdx(args.getOrNull(0))
-                    if (idx >= 0) {
-                        items.removeAt(idx)
-                        global.wrap(true)
-                    } else global.wrap(false)
+                    val v = args.getOrNull(0)
+                    global.wrap(!isPrimitiveJsValue(v) && items.remove(IdentityKey(v!!)) != null)
                 })
                 val initArg = params.getOrNull(0)
                 if (initArg != null && initArg !== Undefined && initArg !== Null) {
@@ -1115,7 +1632,7 @@ object NjsEs6Polyfills {
             setHidden("has", fn(global, "has") { _, args ->
                 val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.has called on non-object")
                 val prop = args.getOrNull(1)?.toString().orEmpty()
-                global.wrap(target.hasOwnProperty(prop) || target.get(prop, Scopable.OR_NULL) !== null)
+                global.wrap(target.`in`(prop))
             })
             setHidden("deleteProperty", fn(global, "deleteProperty") { _, args ->
                 val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.deleteProperty called on non-object")
@@ -1141,11 +1658,31 @@ object NjsEs6Polyfills {
                     argList.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
                 } else 0
                 val callArgs = Array<BaseObject>(len) { i -> argList!!.get(i) }
+                val rawNewTarget = args.getOrNull(2)
+                if (rawNewTarget != null && rawNewTarget !== Undefined) {
+                    val newTarget = rawNewTarget as? BaseFunction
+                        ?: throw JSError.JavaException("TypeError", "Reflect.construct newTarget is not a constructor")
+                    if (newTarget !== targetCtor) {
+                        val newTargetProto = newTarget.get("prototype", Scopable.OR_NULL)
+                            ?.takeIf { !isPrimitiveJsValue(it) && it !is Symbol.Instance }
+                            ?: global.Object.prototype()
+                        val instance = GenericObject(newTargetProto, global)
+                        instance.setHidden("__njs_reflect_new_target", newTarget)
+                        val result = try {
+                            NjsDynamoRuntimeHooks.invokeWithNewTarget(targetCtor, instance, newTarget, callArgs)
+                        } finally {
+                            instance.deleteProperty("__njs_reflect_new_target")
+                        }
+                        return@fn if (!isPrimitiveJsValue(result) && result !is Symbol.Instance) result else instance
+                    }
+                }
                 targetCtor.construct(*callArgs)
             })
             setHidden("ownKeys", fn(global, "ownKeys") { _, args ->
                 val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.ownKeys called on non-object")
-                GenericArray(global, global.Array, target.keys().map { global.wrap(it) as BaseObject? }.toTypedArray())
+                val strKeys = target.ownPropertyNames().map { global.wrap(it) as BaseObject? }
+                val symKeys = target.ownSymbols().map { it as BaseObject? }
+                GenericArray(global, global.Array, (strKeys + symKeys).toTypedArray())
             })
             setHidden("getPrototypeOf", fn(global, "getPrototypeOf") { _, args ->
                 val target = args.getOrNull(0) ?: throw JSError.JavaException("TypeError", "Reflect.getPrototypeOf called on non-object")
@@ -1167,6 +1704,12 @@ object NjsEs6Polyfills {
                     global.wrap(false)
                 }
             })
+            setHidden("getOwnPropertyDescriptor", fn(global, "getOwnPropertyDescriptor") { _, args ->
+                val target = args.getOrNull(0)
+                    ?: throw JSError.JavaException("TypeError", "Reflect.getOwnPropertyDescriptor called on non-object")
+                val objGetDesc = global.Object.get("getOwnPropertyDescriptor", Scopable.OR_NULL) as? BaseFunction
+                objGetDesc?.call(global.Object, target, args.getOrNull(1) ?: Undefined) ?: Undefined
+            })
         }
         global.setHidden("Reflect", reflectObj)
 
@@ -1175,8 +1718,18 @@ object NjsEs6Polyfills {
             fun checkNotRevoked() {
                 if (revokedFlag()) throw JSError.JavaException("TypeError", "Cannot perform operation on a revoked Proxy")
             }
+            fun proxyDelete(key: String, or: Or<Boolean>): Boolean {
+                checkNotRevoked()
+                val trap = handler.get("deleteProperty", Scopable.OR_NULL) as? BaseFunction
+                return if (trap != null) {
+                    trap.call(handler, target, global.wrap(key)).toBool()
+                } else {
+                    target.delete(key, or)
+                }
+            }
             if (target is BaseFunction) {
                 return object : AbstractFunction(global) {
+                    override val isProxyObject: Boolean get() = true
                     override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
                         checkNotRevoked()
                         val trap = handler.get("apply", Scopable.OR_NULL) as? BaseFunction
@@ -1206,10 +1759,95 @@ object NjsEs6Polyfills {
                         if (trap != null) trap.call(handler, target, global.wrap(key), value, _this)
                         else target.set(key, value, _this, or)
                     }
+                    override fun deleteProperty(key: String): Boolean {
+                        checkNotRevoked()
+                        val trap = handler.get("deleteProperty", Scopable.OR_NULL) as? BaseFunction
+                        return if (trap != null) trap.call(handler, target, global.wrap(key)).toBool() else target.deleteProperty(key)
+                    }
+                    override fun delete(key: String, or: Or<Boolean>): Boolean = proxyDelete(key, or)
+                    override fun `in`(name: String): Boolean {
+                        checkNotRevoked()
+                        val trap = handler.get("has", Scopable.OR_NULL) as? BaseFunction
+                        return if (trap != null) trap.call(handler, target, global.wrap(name)).toBool() else target.`in`(name)
+                    }
+                    override fun hasOwnProperty(key: String): Boolean {
+                        checkNotRevoked()
+                        val trap = handler.get("has", Scopable.OR_NULL) as? BaseFunction
+                        return if (trap != null) trap.call(handler, target, global.wrap(key)).toBool() else target.hasOwnProperty(key)
+                    }
+                    override fun keys(): Set<String> {
+                        checkNotRevoked()
+                        val trap = handler.get("ownKeys", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) {
+                            val arr = trap.call(handler, target)
+                            val len = arr.get("length", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toInt() ?: 0
+                            val out = LinkedHashSet<String>(len)
+                            for (i in 0 until len) out.add(arr.get(i).toString())
+                            return out
+                        }
+                        return target.keys()
+                    }
+                    override fun prototypeOf(): BaseObject? {
+                        checkNotRevoked()
+                        val trap = handler.get("getPrototypeOf", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) return trap.call(handler, target).takeUnless { it === Null || it === Undefined }
+                        return target.prototypeOf()
+                    }
+                    override fun setPrototypeOf(prototype: BaseObject?) {
+                        checkNotRevoked()
+                        val trap = handler.get("setPrototypeOf", Scopable.OR_NULL) as? BaseFunction
+                        if (trap != null) trap.call(handler, target, prototype ?: Null)
+                        else target.setPrototypeOf(prototype)
+                    }
+                    override fun getProperty(key: String): BaseObject.Property? {
+                        checkNotRevoked()
+                        return target.getProperty(key)
+                    }
+                    override fun ownPropertyNames(): Set<String> {
+                        checkNotRevoked()
+                        return target.ownPropertyNames()
+                    }
+                    override fun get(symbol: Symbol.Instance): BaseObject? {
+                        checkNotRevoked()
+                        return target.get(symbol)
+                    }
+                    override fun set(symbol: Symbol.Instance, value: BaseObject) {
+                        checkNotRevoked()
+                        target.set(symbol, value)
+                    }
                     override fun name(): String = target.name()
                 }
             }
-            return object : GenericObject(global) {
+            return object : GenericObject(target.prototypeOf(), global) {
+                override val isProxyObject: Boolean get() = true
+                override fun prototypeOf(): BaseObject? {
+                    checkNotRevoked()
+                    val trap = handler.get("getPrototypeOf", Scopable.OR_NULL) as? BaseFunction
+                    if (trap != null) return trap.call(handler, target).takeUnless { it === Null || it === Undefined }
+                    return target.prototypeOf()
+                }
+                override fun setPrototypeOf(prototype: BaseObject?) {
+                    checkNotRevoked()
+                    val trap = handler.get("setPrototypeOf", Scopable.OR_NULL) as? BaseFunction
+                    if (trap != null) trap.call(handler, target, prototype ?: Null)
+                    else target.setPrototypeOf(prototype)
+                }
+                override fun getProperty(key: String): BaseObject.Property? {
+                    checkNotRevoked()
+                    return target.getProperty(key)
+                }
+                override fun ownPropertyNames(): Set<String> {
+                    checkNotRevoked()
+                    return target.ownPropertyNames()
+                }
+                override fun get(symbol: Symbol.Instance): BaseObject? {
+                    checkNotRevoked()
+                    return target.get(symbol)
+                }
+                override fun set(symbol: Symbol.Instance, value: BaseObject) {
+                    checkNotRevoked()
+                    target.set(symbol, value)
+                }
                 override fun get(key: String, _this: BaseObject, or: Or<out BaseObject?>): BaseObject? {
                     checkNotRevoked()
                     val trap = handler.get("get", Scopable.OR_NULL) as? BaseFunction
@@ -1225,6 +1863,12 @@ object NjsEs6Polyfills {
                     checkNotRevoked()
                     val trap = handler.get("deleteProperty", Scopable.OR_NULL) as? BaseFunction
                     return if (trap != null) trap.call(handler, target, global.wrap(key)).toBool() else target.deleteProperty(key)
+                }
+                override fun delete(key: String, or: Or<Boolean>): Boolean = proxyDelete(key, or)
+                override fun `in`(name: String): Boolean {
+                    checkNotRevoked()
+                    val trap = handler.get("has", Scopable.OR_NULL) as? BaseFunction
+                    return if (trap != null) trap.call(handler, target, global.wrap(name)).toBool() else target.`in`(name)
                 }
                 override fun hasOwnProperty(key: String): Boolean {
                     checkNotRevoked()
@@ -1265,6 +1909,9 @@ object NjsEs6Polyfills {
                 ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as target")
             val handler = args.getOrNull(1)
                 ?: throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as handler")
+            if (isPrimitiveJsValue(target) || isPrimitiveJsValue(handler)) {
+                throw JSError.JavaException("TypeError", "Cannot create proxy with a non-object as target or handler")
+            }
             var revoked = false
             val proxy = createProxyInstance(target, handler) { revoked }
             GenericObject(global).apply {
@@ -1292,25 +1939,16 @@ object NjsEs6Polyfills {
                 for (i in str.indices) items[i] = global.wrap(str[i].toString())
                 return@fn GenericArray(global, global.Array, items)
             }
-            val iterSym = global.Symbol.iteratorSymbol
-            val iterMethod = (iterable as? GenericObject)?.get(iterSym) as? BaseFunction
-            if (iterMethod != null) {
-                val iterator = iterMethod.call(iterable)
-                val nextFn = iterator.get("next", Scopable.OR_NULL) as? BaseFunction
-                if (nextFn != null) {
-                    val out = ArrayList<BaseObject>()
-                    var guard = 0
-                    while (guard++ < 1_000_000) {
-                        val step = nextFn.call(iterator)
-                        if (step.get("done", Scopable.OR_NULL)?.toBool() == true) break
-                        out.add(step.get("value", Scopable.OR_NULL) ?: Undefined)
-                    }
-                    return@fn GenericArray(global, global.Array, out.toTypedArray())
-                }
+            val iterated = consumeIterable(global, iterable)
+            if (iterated != null) {
+                return@fn GenericArray(global, global.Array, iterated.toTypedArray<BaseObject?>())
             }
             val valuesFn = iterable.get("values", Scopable.OR_NULL) as? BaseFunction
             if (valuesFn != null) {
                 val vals = valuesFn.call(iterable)
+                consumeIterable(global, vals)?.let {
+                    return@fn GenericArray(global, global.Array, it.toTypedArray<BaseObject?>())
+                }
                 if (vals is GenericArray) return@fn vals
             }
             val lenObj = iterable.get("length", Scopable.OR_NULL)
@@ -1345,9 +1983,20 @@ object NjsEs6Polyfills {
             }
             is Uint8Array.Instance -> {
                 val len = value.length()
-                val clone = Uint8Array.Instance(global, global.get("Uint8Array") as? Uint8Array, value.arrayStorage?.copyOf())
-                for (i in 0 until len) clone.set(i, value.get(i))
-                clone
+                val ctorName = when (value) {
+                    is Uint8ClampedArray.Instance -> "Uint8ClampedArray"
+                    is Int8Array.Instance -> "Int8Array"
+                    else -> "Uint8Array"
+                }
+                val ctor = global.get(ctorName, Scopable.OR_NULL) as? BaseFunction
+                if (ctor != null) {
+                    val clone = ctor.construct(global.wrap(len.toDouble()))
+                    for (i in 0 until len) clone.set(i, value.get(i))
+                    clone
+                } else {
+                    val copied = ByteArray(len) { i -> value.get(i).toInt().toByte() }
+                    createUint8ArrayFromBytes(global, copied)
+                }
             }
             is GenericObject -> {
                 val copy = GenericObject(global)
@@ -1409,6 +2058,63 @@ object NjsEs6Polyfills {
             i++
         }
         return bytes.toByteArray().decodeToString()
+    }
+
+    internal fun createJsIterator(global: Global, items: List<BaseObject>): GenericObject {
+        val iter = GenericObject(global)
+        var cursor = 0
+        iter.setHidden("next", fn(global, "next") { _, _ ->
+            val step = GenericObject(global)
+            if (cursor < items.size) {
+                step.set("value", items[cursor++])
+                step.set("done", global.wrap(false))
+            } else {
+                step.set("value", Undefined)
+                step.set("done", global.wrap(true))
+            }
+            step
+        })
+        iter.set(global.Symbol.iteratorSymbol, fn(global, "[Symbol.iterator]") { _this, _ -> _this })
+        return iter
+    }
+
+    internal fun consumeIterable(global: Global, iterable: BaseObject): List<BaseObject>? {
+        val directNext = iterable.get("next", Scopable.OR_NULL) as? BaseFunction
+        val iterSym = global.Symbol.iteratorSymbol
+        var iterMethod: BaseFunction? = null
+        var cur: BaseObject? = iterable
+        var hops = 0
+        while (cur != null && hops < 64) {
+            val found = cur.get(iterSym)
+            if (found != null) {
+                iterMethod = found as? BaseFunction
+                break
+            }
+            val next = cur.prototypeOf()
+            if (next === cur) break
+            cur = next
+            hops++
+        }
+        val iterator: BaseObject
+        val nextFn: BaseFunction?
+        if (iterMethod != null) {
+            iterator = iterMethod.call(iterable)
+            nextFn = iterator.get("next", Scopable.OR_NULL) as? BaseFunction
+        } else if (directNext != null) {
+            iterator = iterable
+            nextFn = directNext
+        } else {
+            return null
+        }
+        if (nextFn == null) return null
+        val out = ArrayList<BaseObject>()
+        var guard = 0
+        while (guard++ < 1_000_000) {
+            val step = nextFn.call(iterator)
+            if (step.get("done", Scopable.OR_NULL)?.toBool() == true) break
+            out.add(step.get("value", Scopable.OR_NULL) ?: Undefined)
+        }
+        return out
     }
 
     private fun fn(global: Global, name: String, body: (BaseObject, Array<out BaseObject>) -> BaseObject): AbstractFunction =

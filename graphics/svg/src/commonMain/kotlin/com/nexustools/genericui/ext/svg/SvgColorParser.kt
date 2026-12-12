@@ -258,8 +258,8 @@ object SvgColorParser {
 
     private fun parseHueDegrees(token: String): Float? = when {
         token.endsWith("deg") -> token.dropLast(3).trim().toFloatOrNull()
-        token.endsWith("rad") -> token.dropLast(3).trim().toFloatOrNull()?.let { it * (180f / kotlin.math.PI.toFloat()) }
         token.endsWith("grad") -> token.dropLast(4).trim().toFloatOrNull()?.let { it * 0.9f }
+        token.endsWith("rad") -> token.dropLast(3).trim().toFloatOrNull()?.let { it * (180f / kotlin.math.PI.toFloat()) }
         token.endsWith("turn") -> token.dropLast(4).trim().toFloatOrNull()?.let { it * 360f }
         else -> token.toFloatOrNull()
     }

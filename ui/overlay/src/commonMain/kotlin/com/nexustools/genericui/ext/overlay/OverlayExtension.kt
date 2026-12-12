@@ -2,13 +2,15 @@ package com.nexustools.genericui.ext.overlay
 
 import com.nexustools.genericui.component.shell.IApplication
 import com.nexustools.genericui.core.ApplicationLifecycleExtensionHook
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
+import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.overlay.res.GeneratedResourceRegistry
 import com.nexustools.genericui.ext.overlay.res.R
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
-import com.nexustools.genericui.style.sass.SassCompiler
+import com.nexustools.genericui.style.css.StyleSheetRegistry
 import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
 
 /**
@@ -47,26 +49,35 @@ object OverlayExtension {
     val elementRegistry: OverlayElementRegistry = OverlayElementRegistry()
 
     /**
-     * Lazily compiles and caches `:extensions:ui:overlay`'s generic, theme-independent `style.scss`
-     * stylesheet (`R.style.style`). Never compiles `theme.scss`.
+     * Returns `:extensions:ui:overlay`'s build-time precompiled `style.scss` stylesheet (`R.style.style`)
+     * on `:system`, or [CssStyleSheet.empty] on backends using static `<link rel="stylesheet">` (`:web`).
      */
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
-        GeneratedResourceRegistry.ensureInitialized()
-        val rawScss = Resources.getRawText(R.style.style).orEmpty()
-        return SassCompiler.compileToStyleSheet(rawScss).also { sheet ->
-            cachedDefaultStyleSheet = sheet
+        GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
+            OverlayPrecompiledStyleSheet.ensureRegistered()
         }
+        val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
+            ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
+            ?: Resources.activeTable.getStyleSheet(R.style.style)
+        val resolved = precompiled?.styleSheet ?: CssStyleSheet.empty()
+        if (resolved.rules.isNotEmpty() || resolved.keyframes.isNotEmpty()) {
+            cachedDefaultStyleSheet = resolved
+        }
+        return resolved
     }
 
     /**
-     * Registers [defaultStyleSheet] with [ThemeStyleSheetRegistry] (`"ext:overlay:style"`) and
-     * installs an application lifecycle hook so consumer apps receive overlay base styling and
-     * fade `@keyframes` automatically even without `:gradle-plugin` Sass task wiring.
+     * Ensures [defaultStyleSheet] is registered in [ThemeStyleSheetRegistry] (`"ext:overlay:style"`)
+     * on `:system` targets while leaving `:web` reliant on static `<link rel="stylesheet">` order.
      */
     fun ensureStyleSheetRegistered(): CssStyleSheet {
         val sheet = defaultStyleSheet()
-        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
+        val isWeb = GenericUI.activeFactory?.backendTarget == BackendTarget.Web
+        if (!isWeb && (sheet.rules.isNotEmpty() || sheet.keyframes.isNotEmpty()) &&
+            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+        ) {
             ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, sheet)
         }
         if (!lifecycleHookInstalled) {
@@ -74,8 +85,15 @@ object OverlayExtension {
             GenericUiExtensionRegistry.registerLifecycleHook(
                 object : ApplicationLifecycleExtensionHook {
                     override fun onAppPrepared(app: IApplication, descriptor: GenericUiAppDescriptor) {
-                        if (ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }) {
-                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, defaultStyleSheet())
+                        if (GenericUI.activeFactory?.backendTarget == BackendTarget.Web) {
+                            ThemeStyleSheetRegistry.unregisterCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID)
+                            return
+                        }
+                        val preparedSheet = defaultStyleSheet()
+                        if ((preparedSheet.rules.isNotEmpty() || preparedSheet.keyframes.isNotEmpty()) &&
+                            ThemeStyleSheetRegistry.getCompiledThemeEntries().none { it.first == DEFAULT_STYLE_MODULE_ID }
+                        ) {
+                            ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, preparedSheet)
                         }
                     }
                 }

@@ -17,6 +17,7 @@ import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.max
 import kotlin.math.min
@@ -82,7 +83,9 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
                 acceleration = activeAcceleration,
                 version = config.gl.version
             )
-        )
+        ).apply {
+            fixedSurfaceDimensions = true
+        }
     }
 
     override val vkContext: VKContext?
@@ -112,8 +115,8 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
                 is DesktopVKContextImpl -> ctx.resizeSwapchain(targetW, targetH)
                 else -> {}
             }
-            onSurfaceResizedListener?.invoke(renderContext, targetW, targetH)
         }
+        onSurfaceResizedListener?.invoke(renderContext, logicalWidth, logicalHeight)
     }
 
     init {
@@ -130,9 +133,12 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
             },
             preferHardwareStretchBlit = true,
             suppressDefaultBorder = true,
+            isActivelyPresenting = { vblankActive || offscreenCanvas3D.swapCount > 0L },
             onBeforePresentFrame = { sc, ts ->
                 onBeforeFramePresentListener?.invoke(sc, ts ?: 0.0)
-            }
+            },
+            backdropColor = RgbaColor.BLACK,
+            paintOpaqueBackdrop = true
         ).attachTo(nativeWidget)
     }
 
@@ -150,8 +156,8 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         if (explicitW != null || explicitH != null) {
             applySurfaceResize(
-                (explicitW ?: surfaceW).coerceAtLeast(1),
-                (explicitH ?: surfaceH).coerceAtLeast(1)
+                (explicitW ?: logicalWidth).coerceAtLeast(1),
+                (explicitH ?: logicalHeight).coerceAtLeast(1)
             )
         }
     }
@@ -160,7 +166,7 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
 
     override fun setOnSurfaceCreated(listener: ((GpuRenderContext, Int, Int) -> Unit)?) {
         onSurfaceCreatedListener = listener
-        listener?.invoke(renderContext, surfaceW, surfaceH)
+        listener?.invoke(renderContext, logicalWidth, logicalHeight)
         if (vblankActive && offscreenCanvas3D.swapCount == 0L) {
             try {
                 vblankCallback?.invoke(16.0)
@@ -250,9 +256,9 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         nativeWidget.attributes["pointerEventsPassThrough"] = passThrough
     }
 
-    override fun getSurfaceWidth(): Int = surfaceW
+    override fun getSurfaceWidth(): Int = logicalWidth
 
-    override fun getSurfaceHeight(): Int = surfaceH
+    override fun getSurfaceHeight(): Int = logicalHeight
 
     override fun getDevicePixelRatio(): Float = 1.0f
 

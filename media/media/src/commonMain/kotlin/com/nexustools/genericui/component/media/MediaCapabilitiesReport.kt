@@ -26,10 +26,17 @@ data class MediaCapabilitiesReport(
     val supportsSurround71: Boolean = false,
     val supportsAudioTrackSelection: Boolean = false,
     val supportsSubtitleTrackSelection: Boolean = false,
-    val hardwareAccelerationBackend: String = "Software"
+    val hardwareAccelerationBackend: String = "Software",
+    val highBitDepthVideoCodecs: Set<VideoCodec>? = null
 ) {
     fun supportsVideo(codec: VideoCodec): Boolean =
         (videoCodecs[codec] ?: CodecSupportLevel.UNSUPPORTED) != CodecSupportLevel.UNSUPPORTED
+
+    fun supportsVideo10Bit(codec: VideoCodec): Boolean {
+        if (!supportsVideo(codec)) return false
+        val explicit = highBitDepthVideoCodecs ?: return codec != VideoCodec.H264
+        return codec in explicit
+    }
 
     fun isHardwareAccelerated(codec: VideoCodec): Boolean =
         videoCodecs[codec] == CodecSupportLevel.HARDWARE_ACCELERATED

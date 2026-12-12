@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.alien.impl
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.ext.alien.AlienBootstrapPainter
 import com.nexustools.genericui.ext.alien.AlienCssStyleResolver
+import com.nexustools.genericui.ext.alien.AlienLayoutKind
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
@@ -30,6 +31,7 @@ class ImageAlienImpl(
 
     private var sourceUrlValue: String? = null
     private var decodedBuffer: ImageBuffer? = null
+    private var lastFailedSourceUrl: String? = null
     private var fallbackTextValue: String? = null
     private var objectFitValue: ObjectFit = ObjectFit.CONTAIN
     private var onLoadListener: (() -> Unit)? = null
@@ -38,7 +40,18 @@ class ImageAlienImpl(
     init {
         node.customMeasure = { availW, availH, style ->
             val explicitPref = node.preferredSize
-            val buf = decodedBuffer ?: sourceUrlValue?.let { ensureImageLoaded(it) }
+            val buf = decodedBuffer ?: sourceUrlValue?.let { url ->
+                if (url == lastFailedSourceUrl) {
+                    ImageCacheManager.getMemoryCached(url)?.also { cached ->
+                        decodedBuffer = cached
+                        lastFailedSourceUrl = null
+                        node.intrinsicWidth = cached.width.toFloat()
+                        node.intrinsicHeight = cached.height.toFloat()
+                    }
+                } else {
+                    ensureImageLoaded(url)
+                }
+            }
             val intrinsicW = buf?.width?.takeIf { it > 1 }
                 ?: node.intrinsicWidth.roundToInt().takeIf { it > 1 }
                 ?: 320
@@ -51,8 +64,11 @@ class ImageAlienImpl(
             val isShrinkCross = node.attributes["data-stack-shrink-cross"] == "true"
             val parentIsHorizontal = node.parent?.let { p ->
                 val pClasses = p.styleSnapshot.customClasses
-                val pPrefix = p.componentClassPrefix.lowercase()
-                pPrefix == "hstack" || pPrefix == "row" || "hstack" in pClasses || "row" in pClasses || "flex-row" in pClasses
+                p.layoutKind == AlienLayoutKind.HORIZONTAL_STACK ||
+                    p.layoutKind == AlienLayoutKind.GRID_ROW ||
+                    "hstack" in pClasses ||
+                    "row" in pClasses ||
+                    "flex-row" in pClasses
             } == true
 
             val rawWidthCss = style.widthCss?.trim()?.takeUnless {
@@ -132,7 +148,18 @@ class ImageAlienImpl(
             Size(targetW.coerceAtLeast(1), targetH.coerceAtLeast(1))
         }
         node.customPaint = { ctx, bounds, style ->
-            val buf = decodedBuffer ?: sourceUrlValue?.let { ensureImageLoaded(it) }
+            val buf = decodedBuffer ?: sourceUrlValue?.let { url ->
+                if (url == lastFailedSourceUrl) {
+                    ImageCacheManager.getMemoryCached(url)?.also { cached ->
+                        decodedBuffer = cached
+                        lastFailedSourceUrl = null
+                        node.intrinsicWidth = cached.width.toFloat()
+                        node.intrinsicHeight = cached.height.toFloat()
+                    }
+                } else {
+                    ensureImageLoaded(url)
+                }
+            }
             if (buf != null && buf.width > 0 && buf.height > 0 && bounds.width > 0 && bounds.height > 0) {
                 ctx.save()
                 ctx.setGlobalAlpha(style.opacity.coerceIn(0f, 1f))
@@ -195,6 +222,7 @@ class ImageAlienImpl(
         if (loaded != null && loaded.width > 1 && loaded.height > 1) {
             val prev = decodedBuffer
             decodedBuffer = loaded
+            lastFailedSourceUrl = null
             val sizeChanged = prev == null || prev.width != loaded.width || prev.height != loaded.height
             node.intrinsicWidth = loaded.width.toFloat()
             node.intrinsicHeight = loaded.height.toFloat()
@@ -205,6 +233,7 @@ class ImageAlienImpl(
             }
             return loaded
         }
+        lastFailedSourceUrl = url
         return null
     }
 
@@ -212,6 +241,7 @@ class ImageAlienImpl(
         if (sourceUrlValue != url) {
             sourceUrlValue = url
             decodedBuffer = null
+            lastFailedSourceUrl = null
             if (!url.isNullOrBlank()) {
                 val buf = ensureImageLoaded(url)
                 if (buf != null) {

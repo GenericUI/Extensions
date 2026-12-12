@@ -6,15 +6,18 @@ import com.nexustools.genericui.component.media.VKDeviceAttributes
 import com.nexustools.genericui.component.media.VKDeviceType
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
+import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 
 /**
- * iOS MoltenVK (Vulkan-on-Metal) implementation of [com.nexustools.genericui.component.media.VKContext].
+ * iOS CPU software Vulkan/MoltenVK implementation of [com.nexustools.genericui.component.media.VKContext]
+ * delegating rasterization to [DesktopVKContextImpl].
  */
 class IosVKContextImpl(
     config: VKDeviceAttributes = VKDeviceAttributes(),
     initialWidth: Int = 800,
     initialHeight: Int = 600,
-    acceleration: GpuAcceleration = GpuAcceleration.HARDWARE
+    @Suppress("UNUSED_PARAMETER")
+    acceleration: GpuAcceleration = GpuAcceleration.SOFTWARE
 ) : DesktopVKContextImpl(
     config = config,
     initialWidth = initialWidth,
@@ -22,8 +25,9 @@ class IosVKContextImpl(
     contextInfo = VKContextInfo(
         backend = VKBackendKind.MOLTENVK,
         apiVersion = config.apiVersion,
-        deviceName = "Apple iOS GPU (MoltenVK)",
-        deviceType = VKDeviceType.INTEGRATED_GPU,
-        acceleration = acceleration
+        deviceName = "Apple iOS Software Vulkan Device",
+        deviceType = VKDeviceType.CPU,
+        acceleration = GpuAcceleration.SOFTWARE,
+        graphicsExecutionMode = GpuExecutionMode.SOFTWARE
     )
 )

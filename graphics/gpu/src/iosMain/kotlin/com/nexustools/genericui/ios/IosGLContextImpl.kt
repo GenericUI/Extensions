@@ -9,13 +9,15 @@ import com.nexustools.genericui.desktop.canvas.DesktopGLContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 
 /**
- * iOS Metal ANGLE / OpenGL ES 3.0 implementation of [com.nexustools.genericui.component.media.GLContext].
+ * iOS CPU software OpenGL ES 3.0 implementation of [com.nexustools.genericui.component.media.GLContext]
+ * delegating rasterization to [DesktopGLContextImpl].
  */
 class IosGLContextImpl(
     config: GLContextAttributes = GLContextAttributes(),
     initialWidth: Int = 800,
     initialHeight: Int = 600,
-    acceleration: GpuAcceleration = GpuAcceleration.HARDWARE
+    @Suppress("UNUSED_PARAMETER")
+    acceleration: GpuAcceleration = GpuAcceleration.SOFTWARE
 ) : DesktopGLContextImpl(
     config = config,
     initialWidth = initialWidth,
@@ -28,8 +30,8 @@ class IosGLContextImpl(
             GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
             GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
         },
-        acceleration = acceleration,
-        renderer = "iOS ANGLE (Apple Metal)",
+        acceleration = GpuAcceleration.SOFTWARE,
+        renderer = "iOS Software GLES 3.0",
         vendor = "Apple / Google Inc."
     )
 )

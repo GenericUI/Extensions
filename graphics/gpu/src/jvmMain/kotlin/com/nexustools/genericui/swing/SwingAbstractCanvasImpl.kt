@@ -39,6 +39,7 @@ abstract class SwingAbstractCanvasImpl<C>(
     protected var passThroughFlag: Boolean = false
 
     private val vblankLock = Any()
+    private val renderFrameLock = Any()
     private var vblankWatcherId: Int = -1
     @Volatile
     private var wasShowingInHierarchy: Boolean = false
@@ -109,8 +110,11 @@ abstract class SwingAbstractCanvasImpl<C>(
         if (shouldStart) {
             val newId = Animator.watchVBlank { _, timestampMs, _ ->
                 if (!shouldRunVBlankLoop()) return@watchVBlank
-                vblankCallback?.invoke(timestampMs)
-                onAfterVBlankFrame()
+                synchronized(renderFrameLock) {
+                    if (!shouldRunVBlankLoop()) return@synchronized
+                    vblankCallback?.invoke(timestampMs)
+                    onAfterVBlankFrame()
+                }
                 if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
                     nativeWidget.repaint()
                 } else {
@@ -165,8 +169,10 @@ abstract class SwingAbstractCanvasImpl<C>(
 
     override fun requestSingleRender() {
         val nowMs = System.nanoTime() / 1_000_000.0
-        vblankCallback?.invoke(nowMs)
-        onAfterVBlankFrame()
+        synchronized(renderFrameLock) {
+            vblankCallback?.invoke(nowMs)
+            onAfterVBlankFrame()
+        }
         nativeWidget.repaint()
     }
 

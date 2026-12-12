@@ -1,0 +1,19 @@
+{
+  "id": "extensions.media.capture",
+  "modulePath": ":extensions:media:capture",
+  "dslAlias": "mediaCapture",
+  "dslAliases": [
+    "mediaCapture",
+    "capture"
+  ],
+  "companionModules": {
+    ":extensions:ui:webview": ":extensions:media:capture:webview"
+  },
+  "webViewCapability": {
+    "optionKey": "webView.enableMediaCapture",
+    "specProperty": "enableMediaCapture",
+    "defaultEnabled": false,
+    "companionModulePath": ":extensions:media:capture:webview",
+    "pluginRegistrarFqn": "com.nexustools.genericui.ext.capture.webview.MediaCaptureWebViewExtension"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "extensions.media.media.overlay",
+  "modulePath": ":extensions:media:media:overlay",
+  "requiredExtensionModulePaths": [
+    ":extensions:media:media",
+    ":extensions:ui:overlay",
+    ":extensions:ui:pip"
+  ]
+}
