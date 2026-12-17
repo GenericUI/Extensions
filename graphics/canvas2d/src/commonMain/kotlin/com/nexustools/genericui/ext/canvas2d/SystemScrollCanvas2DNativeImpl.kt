@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  * `:mobile`, `:swing`) where [ScrollCanvas2D] composes a viewport-sized `Canvas2D` with
  * right and bottom scrollbar components (`RangeSlider`).
  */
-class SystemScrollCanvas2DNativeImpl(
+internal class SystemScrollCanvas2DNativeImpl(
     initialViewportWidth: Int = 800,
     initialViewportHeight: Int = 600,
     initialContentWidth: Int = initialViewportWidth,

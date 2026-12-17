@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `<hr>` divider (`DividerAlienImpl`) implementing [DividerNativeImpl].
  */
-class DividerAlienImpl(
+internal class DividerAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "hr",

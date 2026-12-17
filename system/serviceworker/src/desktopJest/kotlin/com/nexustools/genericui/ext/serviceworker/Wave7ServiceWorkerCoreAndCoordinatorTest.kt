@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -14,13 +12,13 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.reflect.KClass
 
 private class W7CoreFragment : Fragment() {
@@ -80,7 +78,7 @@ private class W7InMemoryRuntime(
     val sentEnvelopesToClient = mutableListOf<ServiceWorkerEnvelope>()
     val openedRoutes = mutableListOf<String?>()
     var closeMainCalls = 0
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
 
     override fun configure(options: ServiceWorkerOptions) {}
     override fun isClientConnected(): Boolean = connected
@@ -140,8 +138,7 @@ private class W7InMemoryRuntime(
 
     override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
         if (!connected || failSendToClient) return false
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try { sentEnvelopesToClient.add(envelope) } finally { lock.store(false) }
+        lock.withLock { sentEnvelopesToClient.add(envelope) }
         incomingToClient?.invoke(envelope)
         return true
     }
@@ -153,7 +150,7 @@ private class W7InMemoryRuntime(
     }
 
     override fun disconnectClient(clientId: String) {}
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -218,7 +215,7 @@ val wave7ServiceWorkerCoreAndCoordinatorSuite: JestSuiteNode = jestSuite("Wave7S
 
     it("covers ServiceWorkerModuleContext, ServiceWorker reified overloads, ServiceWorkerClient, and ServiceWorkerFragmentBinding", timeoutMs = 15_000L) {
         val rt = W7InMemoryRuntime(isSupported = true)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val mod = W7ModuleUnderTest()
         ServiceWorkerModuleRegistry.registerFactory(mod.moduleId) { mod }
         expect(ServiceWorkerExtension.ensureStarted()).toBe(true)
@@ -393,7 +390,7 @@ val wave7ServiceWorkerCoreAndCoordinatorSuite: JestSuiteNode = jestSuite("Wave7S
         // Unattached ServiceWorker openMainWindow/closeMainWindow & host-not-attached exceptions
         val unattached = ServiceWorker()
         val rt = W7InMemoryRuntime(isSupported = true, supportsAutostart = true, autostartReturn = false)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         unattached.openMainWindow("/u1")
         unattached.closeMainWindow()
         expect(rt.openedRoutes).toEqual(listOf("/u1"))
@@ -447,7 +444,7 @@ val wave7ServiceWorkerCoreAndCoordinatorSuite: JestSuiteNode = jestSuite("Wave7S
 
         // Unsupported runtime -> tryRequest & runDesktopWorkerMain
         val unsupRt = W7InMemoryRuntime(isSupported = false)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(unsupRt)
+        ServiceWorkerExtension.installRuntime(unsupRt)
         expect(ServiceWorkerExtension.channel.tryRequest<String>("x").isFailure).toBe(true)
         var runWorkerUnsup = false
         try {
@@ -490,8 +487,8 @@ val wave7ServiceWorkerCoreAndCoordinatorSuite: JestSuiteNode = jestSuite("Wave7S
         // ServiceWorkerUiWindowCoordinator pre-app queueing & cleanup
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "w7.core"))
         ServiceWorkerUiWindowCoordinator.handleCloseFragment("w7.core")
-        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(0)
-        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(0)
+        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(0)
+        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(0)
         ServiceWorkerUiWindowCoordinator.onAppShutdown(null)
     }
 }

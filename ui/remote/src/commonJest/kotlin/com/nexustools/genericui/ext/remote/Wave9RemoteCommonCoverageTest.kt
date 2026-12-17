@@ -89,8 +89,9 @@ private class W9RecordingProxyHandler : RemoteComponentProxyHandler {
 val wave9RemoteCommonCoverageSuite: JestSuiteNode = jestSuite("Wave9RemoteCommonCoverageTest") {
 
     afterEach {
-        RemoteComponentRegistry.clearForTests()
-        InMemoryRemoteTransportRegistry.clearForTests()
+        for (key in RemoteComponentRegistry.registeredExtensionKeys()) {
+            RemoteComponentRegistry.unregisterByKey(key)
+        }
     }
 
     it("covers RemoteTransportKind.fromId, InMemoryRemoteTransportRegistry errors/listeners, and RemoteStyleMapper styled variants", timeoutMs = 10_000L) {
@@ -346,7 +347,7 @@ val wave9RemoteCommonCoverageSuite: JestSuiteNode = jestSuite("Wave9RemoteCommon
                     initialConfig = RemoteConnectConfig(transport = RemoteTransportKind.IN_MEMORY, inMemoryEndpointName = "nonexistent-ep")
                 )
                 failFrag.onCreate(null)
-                failFrag.triggerConnectForTest()
+                failFrag.connectWithConfig(failFrag.buildConnectConfig())
                 withTimeout(2_000L) {
                     GenericUiThreading.flushAllQueues()
                     delay(50L)
@@ -363,7 +364,7 @@ val wave9RemoteCommonCoverageSuite: JestSuiteNode = jestSuite("Wave9RemoteCommon
                     onConnected = { client, _ -> callbackClient = client }
                 )
                 okFrag.onCreate(null)
-                okFrag.triggerConnectForTest()
+                okFrag.connectWithConfig(okFrag.buildConnectConfig())
                 withTimeout(2_000L) {
                     while (callbackClient == null) {
                         GenericUiThreading.flushAllQueues()

@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.text2speech.web
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.text2speech.SpeechDefaultSettings
 import com.nexustools.genericui.ext.text2speech.SpeechOptions
 import com.nexustools.genericui.ext.text2speech.SpeechQueueMode
@@ -16,6 +19,8 @@ import com.nexustools.genericui.ext.text2speech.Text2SpeechListener
 import com.nexustools.genericui.ext.text2speech.Text2SpeechNativeImpl
 import com.nexustools.genericui.ext.text2speech.Text2SpeechStateSupport
 
+private val catchLogger = NullLogger("genericui:text2speech")
+
 /**
  * Web (`js` and `wasmJs`) implementation of [Text2SpeechNativeImpl] backed by the W3C Web Speech
  * API (`window.speechSynthesis` and `SpeechSynthesisUtterance`).
@@ -26,7 +31,10 @@ internal class WebText2SpeechImpl : Text2SpeechNativeImpl {
     private val activeTexts = linkedMapOf<String, String>()
     private val supported: Boolean = try {
         WebText2SpeechBridge.isSupported()
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         false
     }
 
@@ -191,7 +199,10 @@ internal class WebText2SpeechImpl : Text2SpeechNativeImpl {
         if (supported) {
             try {
                 WebText2SpeechBridge.stop()
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
         }
         state.markDisposed()

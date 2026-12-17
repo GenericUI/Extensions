@@ -15,6 +15,7 @@ import com.nexustools.genericui.component.media.VKComputePipelineDescriptor
 import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.component.media.VKShaderModule
 import com.nexustools.genericui.enums.media.ShaderType
+import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
@@ -57,7 +58,7 @@ class SwingLwjglGpuContext(
     override val graphicsExecutionMode: GpuExecutionMode
         get() = when (backendType) {
             GpuBackendType.VULKAN -> computeVkDelegate?.contextInfo?.graphicsExecutionMode ?: GpuExecutionMode.SOFTWARE
-            GpuBackendType.OPENGL_ES -> if (SwingGpuProvider.isLwjglOpenGlEsOnClasspath) {
+            GpuBackendType.OPENGL_ES -> if (glContext?.contextInfo?.acceleration == GpuAcceleration.HARDWARE) {
                 GpuExecutionMode.HARDWARE
             } else {
                 GpuExecutionMode.SOFTWARE

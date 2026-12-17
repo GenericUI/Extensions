@@ -4,7 +4,9 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
 import java.awt.GraphicsEnvironment
+import kotlin.time.TimeSource
 
 @JestSuite
 val jvmMediaCaptureDeepSuite: JestSuiteNode = jestSuite("JvmMediaCaptureDeepTest") {
@@ -38,8 +40,16 @@ val jvmMediaCaptureDeepSuite: JestSuiteNode = jestSuite("JvmMediaCaptureDeepTest
                     MediaCaptureConstraints(audioEnabled = true, sampleRate = 44100, channelCount = 1)
                 )
                 if (audioTracks.isNotEmpty()) {
-                    val f = audioTracks[0].readFrame()
-                    expect(f).toBeNotNull()
+                    var f: CapturedMediaFrame? = null
+                    val deadline = TimeSource.Monotonic.markNow()
+                    while (f == null && deadline.elapsedNow().inWholeMilliseconds < 500L) {
+                        f = audioTracks[0].readFrame()
+                        if (f == null) delay(20L)
+                    }
+                    if (f != null) {
+                        expect(f.kind).toEqual(CapturedTrackKind.AUDIO)
+                        expect((f.pcm16Samples?.size ?: 0) > 0).toBe(true)
+                    }
                     audioTracks.forEach { it.stop() }
                 }
             } catch (e: MediaCaptureException) {

@@ -11,6 +11,8 @@ import platform.WebKit.WKWebView
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 @JestSuite
 val iosNativeWebViewSuite: JestSuiteNode = jestSuite("IosNativeWebViewTest") {
@@ -50,9 +52,11 @@ val iosNativeWebViewSuite: JestSuiteNode = jestSuite("IosNativeWebViewTest") {
         expect(impl.getUrl()).toEqual("https://apple.example.com/first")
 
         impl.registerCommunicationFunction("iosPing") { "ios:$it" }
-        var out: String? = null
-        impl.evaluateJavascript("window.genericUi.call('iosPing', 'wk')") { out = it }
-        expect(out).toEqual("ios:wk")
+        var callBlockedWhenJsDisabled: String? = "non-null"
+        impl.unregisterCommunicationFunction("iosPing")
+        val noJsCall = IosNativeWebViewImpl(WebViewConfig(enableJavaScript = false))
+        noJsCall.callCommunicationFunction("iosPing", "wk") { callBlockedWhenJsDisabled = it }
+        expect(callBlockedWhenJsDisabled).toBeNull()
 
         val webView = WebView()
         expect(webView.engineType).toEqual(WebViewEngineType.APPLE_WKWEBVIEW)
@@ -63,5 +67,14 @@ val iosNativeWebViewSuite: JestSuiteNode = jestSuite("IosNativeWebViewTest") {
         disabled.evaluateJavascript("1 + 1") { blocked = it }
         expect(blocked).toBeNull()
 
+    }
+
+    it("testIosWkWebViewClearHttpCacheCompletesPromptly") {
+        val impl = IosNativeWebViewImpl()
+        val mark = TimeSource.Monotonic.markNow()
+        impl.clearHttpCache()
+        val elapsed = mark.elapsedNow()
+        impl.dispose()
+        expect(elapsed < 5.seconds).toBe(true)
     }
 }

@@ -1,17 +1,19 @@
 package com.nexustools.genericui.ext.gpuprocess
 
+import com.nexustools.genericui.ext.gpu.GpuDeviceType
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.random.Random
 
 /**
- * Singleton-capable GPU process supervisor managing startup, 256-bit auth token provisioning,
- * watchdog ping monitoring, crash/TDR recovery with backend escalation (`VULKAN` -> `ANGLE_GLES`
- * -> `SWIFTSHADER` -> `CPU_FALLBACK`), and epoch notifications to attached clients.
+ * Singleton-capable GPU process supervisor managing startup, 256-bit OS CSPRNG auth token
+ * provisioning, real desktop `-gpu` subprocess spawning, watchdog ping monitoring, crash/TDR
+ * recovery with backend escalation (`VULKAN` -> `ANGLE_GLES` -> `SWIFTSHADER` -> `CPU_FALLBACK`),
+ * and epoch notifications to attached clients.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class GpuProcessManager(
@@ -50,10 +52,18 @@ class GpuProcessManager(
 
     private var transport: GpuProcessTransport? = null
     private var serviceEngine: GpuServiceEngine? = null
+    private var subprocessHandle: GpuSubprocessHandle? = null
+    private var watchdogClient: GpuProcessClient? = null
+    private var launchedCapabilities: GpuProcessCapabilities? = null
+    private var latestTelemetry: GpuProcessTelemetrySnapshot? = null
     private var endpointName: String = "genericui-gpu"
+    private var activeRuntimeDir: String = ""
+    private var launchSequence: Long = 0L
 
     val isRunning: Boolean
-        get() = runningFlag.load() && transport?.isServerRunning == true
+        get() = lock.withLock {
+            runningFlag.load() && (subprocessHandle?.isAlive() ?: (transport?.isServerRunning == true))
+        }
 
     val epochId: Long
         get() = epochCounter.load()
@@ -66,12 +76,16 @@ class GpuProcessManager(
 
     val activeExecutionMode: GpuExecutionMode
         get() = lock.withLock {
-            serviceEngine?.capabilities?.executionMode ?: GpuExecutionMode.UNAVAILABLE
+            serviceEngine?.capabilities?.executionMode
+                ?: launchedCapabilities?.executionMode
+                ?: GpuExecutionMode.UNAVAILABLE
         }
 
     val activeAdapterName: String
         get() = lock.withLock {
-            serviceEngine?.capabilities?.adapterName ?: "Unavailable"
+            serviceEngine?.capabilities?.adapterName
+                ?: launchedCapabilities?.adapterName
+                ?: "Unavailable"
         }
 
     fun configure(newConfig: GpuProcessConfig) {
@@ -79,14 +93,22 @@ class GpuProcessManager(
             config = newConfig
             if (!runningFlag.load()) {
                 activeBackendKind = initialBackendFor(newConfig)
+                degradedToCpuFallback = false
+                recentCrashTimestamps.clear()
             }
         }
     }
 
     fun ensureStarted(): GpuProcessCapabilities {
         return lock.withLock {
-            if (runningFlag.load() && serviceEngine != null && transport?.isServerRunning == true) {
-                return@withLock serviceEngine!!.capabilities
+            if (runningFlag.load()) {
+                val handle = subprocessHandle
+                if (handle != null && handle.isAlive()) {
+                    return@withLock launchedCapabilities ?: GpuProcessCapabilities()
+                }
+                if (serviceEngine != null && transport?.isServerRunning == true) {
+                    return@withLock serviceEngine!!.capabilities
+                }
             }
             startLocked(epochCounter.load())
         }
@@ -97,14 +119,23 @@ class GpuProcessManager(
         val client = lock.withLock {
             attachedClients.getOrPut(clientId) { GpuProcessClient(clientId) }
         }
-        val currentTransport = lock.withLock { transport }
-            ?: throw IllegalStateException("GPU process transport unavailable")
-        val endpoint = lock.withLock { transport?.resolvedEndpoint ?: endpointName }
+        val (currentTransport, endpoint, runtimeDirSnapshot, token) = lock.withLock {
+            AttachSnapshot(
+                transport = transport,
+                endpoint = transport?.resolvedEndpoint ?: endpointName,
+                runtimeDir = activeRuntimeDir,
+                authToken = authToken
+            )
+        }
+        if (currentTransport == null) {
+            throw IllegalStateException("GPU process transport unavailable")
+        }
         if (!client.isAuthenticated) {
             val ok = client.connect(
                 transport = currentTransport,
                 endpointName = endpoint,
-                authToken = authToken
+                authToken = token,
+                runtimeDir = runtimeDirSnapshot
             )
             if (!ok) {
                 throw IllegalStateException("Failed to authenticate GPU client '$clientId': ${client.lastError}")
@@ -126,23 +157,78 @@ class GpuProcessManager(
     }
 
     fun telemetrySnapshot(): GpuProcessTelemetrySnapshot = lock.withLock {
-        serviceEngine?.telemetrySnapshot() ?: GpuProcessTelemetrySnapshot(
-            executionMode = GpuExecutionMode.UNAVAILABLE,
-            backendKind = activeBackendKind,
+        serviceEngine?.telemetrySnapshot()?.let { return@withLock it }
+        val pid = subprocessHandle?.pid
+        val cached = latestTelemetry
+        if (cached != null) {
+            return@withLock cached.copy(
+                epochId = epochCounter.load(),
+                crashCount = crashCount,
+                restartCount = restartCount,
+                degradedToCpuFallback = degradedToCpuFallback,
+                workerPid = pid ?: cached.workerPid
+            )
+        }
+        val caps = launchedCapabilities
+        GpuProcessTelemetrySnapshot(
+            executionMode = caps?.executionMode ?: GpuExecutionMode.UNAVAILABLE,
+            backendKind = caps?.backendKind ?: activeBackendKind,
+            adapterName = caps?.adapterName ?: "Unavailable",
+            gpuDeviceType = caps?.gpuDeviceType ?: GpuDeviceType.OTHER,
+            sharedHandleMode = caps?.sharedHandleMode ?: GpuSharedHandleMode.IN_MEMORY,
+            estimatedVramBytes = caps?.estimatedVramBytes ?: 0L,
             epochId = epochCounter.load(),
             crashCount = crashCount,
             restartCount = restartCount,
-            degradedToCpuFallback = degradedToCpuFallback
+            degradedToCpuFallback = degradedToCpuFallback,
+            workerPid = pid
         )
     }
 
     suspend fun pingWatchdog(): Boolean {
-        val engine = lock.withLock { serviceEngine }
-        if (engine == null || !isRunning) {
+        val (engine, handle, wdClient, running) = lock.withLock {
+            WatchdogCheckSnapshot(
+                engine = serviceEngine,
+                handle = subprocessHandle,
+                watchdogClient = watchdogClient,
+                running = runningFlag.load() && (subprocessHandle?.isAlive() ?: (transport?.isServerRunning == true))
+            )
+        }
+        if (!running || (engine == null && handle == null)) {
             simulateCrash("Watchdog detected dead GPU service")
             return false
         }
-        val pingResp = engine.handleMessage(
+        if (handle != null) {
+            val ok = try {
+                wdClient?.ping() == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) {
+                simulateCrash("Watchdog ping failed for GPU subprocess")
+                return false
+            }
+            val refreshed = try {
+                wdClient?.fetchTelemetry()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                null
+            }
+            if (refreshed != null) {
+                lock.withLock {
+                    latestTelemetry = refreshed
+                }
+            }
+            return true
+        }
+        val pingResp = engine!!.handleMessage(
             GpuProcessIpcMessage(
                 id = 0L,
                 type = GpuProcessPacketTypes.PING,
@@ -164,7 +250,7 @@ class GpuProcessManager(
      * `gpu.evt.contextLost` to all attached clients.
      */
     suspend fun simulateCrash(reason: String = "Simulated GPU process crash / TDR"): GpuContextLostEvent {
-        val (event, clientsSnapshot, newTransport, newEndpoint, newToken) = lock.withLock {
+        val snapshot = lock.withLock {
             val now = nowMsProvider()
             recentCrashTimestamps.addLast(now)
             while (recentCrashTimestamps.isNotEmpty() && now - recentCrashTimestamps.first() > config.crashWindowMs) {
@@ -189,24 +275,34 @@ class GpuProcessManager(
                 degradedToCpuFallback = degradedToCpuFallback,
                 restartCount = restartCount
             )
-            val clients = attachedClients.values.toList()
-            val tr = transport
-            val ep = tr?.resolvedEndpoint ?: endpointName
-            RecoverySnapshot(ev, clients, tr, ep, authToken)
+            RecoverySnapshot(
+                event = ev,
+                clients = attachedClients.values.toList(),
+                transport = transport,
+                endpoint = transport?.resolvedEndpoint ?: endpointName,
+                runtimeDir = activeRuntimeDir,
+                authToken = authToken
+            )
         }
 
-        for (client in clientsSnapshot) {
-            client.notifyContextLost(event)
+        for (client in snapshot.clients) {
+            client.notifyContextLost(snapshot.event)
+            val newTransport = snapshot.transport
             if (newTransport != null) {
-                if (client.connect(newTransport, newEndpoint, newToken)) {
+                if (client.connect(newTransport, snapshot.endpoint, snapshot.authToken, snapshot.runtimeDir)) {
                     try {
                         client.createContext()
-                    } catch (_: Throwable) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (err: Error) {
+                        throw err
+                    } catch (_: Exception) {
+                        // Per-client context re-creation after epoch loss is best-effort.
                     }
                 }
             }
         }
-        return event
+        return snapshot.event
     }
 
     fun shutdown() {
@@ -221,21 +317,6 @@ class GpuProcessManager(
         }
     }
 
-    fun resetForTests() {
-        shutdown()
-        lock.withLock {
-            epochCounter.store(1L)
-            crashCount = 0
-            restartCount = 0
-            degradedToCpuFallback = false
-            lastCrashReason = null
-            recentCrashTimestamps.clear()
-            config = GpuProcessConfig()
-            activeBackendKind = initialBackendFor(config)
-            authToken = generateAuthToken256Bit()
-        }
-    }
-
     private fun startLocked(epoch: Long): GpuProcessCapabilities {
         val forceSw = forceSoftwareForEngine ||
             degradedToCpuFallback ||
@@ -243,6 +324,32 @@ class GpuProcessManager(
             activeBackendKind == GpuProcessBackendKind.CPU_FALLBACK
 
         val tr = transportFactory()
+        val seq = ++launchSequence
+        val channelName = "genericui-gpu-${PlatformGpuProcessSupport.currentProcessId() ?: 0L}-$epoch-$seq"
+
+        if (PlatformGpuProcessLauncher.shouldLaunchSubprocess(config, tr)) {
+            tr.close()
+            val launched = PlatformGpuProcessLauncher.launchSubprocess(
+                config = config,
+                endpointName = channelName,
+                authToken = authToken,
+                epochId = epoch,
+                backendKind = activeBackendKind,
+                forceSoftwareCompute = forceSw,
+                useInMemorySurfaces = useInMemorySurfaces
+            )
+            subprocessHandle = launched.handle
+            watchdogClient = launched.watchdogClient
+            transport = launched.clientTransport
+            endpointName = launched.endpointName
+            activeRuntimeDir = launched.runtimeDir
+            launchedCapabilities = launched.capabilities
+            latestTelemetry = null
+            serviceEngine = null
+            runningFlag.store(true)
+            return launched.capabilities
+        }
+
         val engine = GpuServiceEngine(
             expectedAuthToken = authToken,
             epochId = epoch,
@@ -261,7 +368,6 @@ class GpuProcessManager(
         )
         engine.updateSupervisionStats(crashCount, restartCount, degradedToCpuFallback)
 
-        val channelName = "genericui-gpu-${PlatformGpuProcessSupport.currentProcessId() ?: 0L}-$epoch"
         val started = tr.startServer(channelName) { req ->
             engine.handleMessage(req)
         }
@@ -271,18 +377,30 @@ class GpuProcessManager(
             throw IllegalStateException("Failed to start GPU process IPC server on '$channelName'")
         }
         endpointName = tr.resolvedEndpoint ?: channelName
+        activeRuntimeDir = ""
         transport = tr
         serviceEngine = engine
+        subprocessHandle = null
+        watchdogClient = null
+        launchedCapabilities = engine.capabilities
+        latestTelemetry = null
         runningFlag.store(true)
         return engine.capabilities
     }
 
     private fun stopTransportAndEngineLocked() {
         runningFlag.store(false)
+        watchdogClient?.close()
+        watchdogClient = null
+        subprocessHandle?.kill()
+        subprocessHandle = null
         serviceEngine?.shutdown()
         serviceEngine = null
         transport?.close()
         transport = null
+        launchedCapabilities = null
+        latestTelemetry = null
+        activeRuntimeDir = ""
     }
 
     private fun escalateBackendAfterCrashLocked(crashesInWindow: Int): GpuProcessBackendKind {
@@ -312,11 +430,26 @@ class GpuProcessManager(
         }
     }
 
+    private data class AttachSnapshot(
+        val transport: GpuProcessTransport?,
+        val endpoint: String,
+        val runtimeDir: String,
+        val authToken: String
+    )
+
+    private data class WatchdogCheckSnapshot(
+        val engine: GpuServiceEngine?,
+        val handle: GpuSubprocessHandle?,
+        val watchdogClient: GpuProcessClient?,
+        val running: Boolean
+    )
+
     private data class RecoverySnapshot(
         val event: GpuContextLostEvent,
         val clients: List<GpuProcessClient>,
         val transport: GpuProcessTransport?,
         val endpoint: String,
+        val runtimeDir: String,
         val authToken: String
     )
 
@@ -334,9 +467,9 @@ class GpuProcessManager(
         }
 
         fun generateAuthToken256Bit(): String {
-            val bytes = Random.Default.nextBytes(32)
+            val bytes = PlatformGpuProcessSupport.secureRandomBytes(32)
             val hexChars = "0123456789abcdef"
-            val out = CharArray(64)
+            val out = CharArray(bytes.size * 2)
             for (i in bytes.indices) {
                 val b = bytes[i].toInt() and 0xFF
                 out[i * 2] = hexChars[b ushr 4]

@@ -28,6 +28,7 @@ import com.nexustools.njs.runtime.Uint32Array
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Uint8ClampedArray
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Installs full W3C WebRTC 1.0 globals (`RTCPeerConnection`, `webkitRTCPeerConnection`,
@@ -97,8 +98,6 @@ internal class NjsWebRtcBridge(
     private val pendingHostEvents = ArrayDeque<QueuedHostEvent>()
 
     private var documentEpoch: Int = 1
-    private var pumpTimerId: Int? = null
-    private var lastObservedDocument: Any? = null
 
     fun install() {
         val eventProto = (jsGlobal.get("Event", Scopable.OR_NULL) as? BaseFunction)?.prototype()
@@ -138,29 +137,11 @@ internal class NjsWebRtcBridge(
         }
     }
 
-    fun ensurePumpTimerForCurrentDocument() {
-        val hasWork = lock.withLock {
-            peersById.values.any { !it.closed } || pendingHostEvents.isNotEmpty()
-        }
-        if (!hasWork) return
-        val doc = context.engine.document
-        if (doc !== lastObservedDocument || pumpTimerId == null) {
-            lastObservedDocument = doc
-            pumpTimerId?.let { context.scheduler.clearTimer(it) }
-            pumpTimerId = context.scheduler.setInterval(PUMP_INTERVAL_MS) {
-                pumpHostEvents()
-            }
-        }
-    }
-
     fun hasPendingAsyncWork(): Boolean = lock.withLock {
         peersById.values.any { !it.closed } || pendingHostEvents.isNotEmpty()
     }
 
     fun resetForNewDocument() {
-        pumpTimerId?.let { context.scheduler.clearTimer(it) }
-        pumpTimerId = null
-        lastObservedDocument = null
         val peerIdsToClose = lock.withLock {
             documentEpoch++
             pendingHostEvents.clear()
@@ -179,12 +160,14 @@ internal class NjsWebRtcBridge(
                     WebRtcWebViewFeaturePlugin.CMD_CLOSE_PEER,
                     BinaryValue.ofObject(linkedMapOf("peerId" to BinaryValue.ofString(peerId)))
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI WebView] Ignoring closePeer('$peerId') cleanup error: ${t.message}")
             }
         }
     }
 
-    private fun pumpHostEvents() {
+    internal fun pumpHostEvents() {
         val (epoch, batch) = lock.withLock {
             val e = documentEpoch
             if (pendingHostEvents.isEmpty()) {
@@ -548,7 +531,6 @@ internal class NjsWebRtcBridge(
                 throw JSError.Thrown(createDomException(errName, errMsg))
             }
             st.bufferedAmount = res["bufferedAmount"]?.asLong() ?: st.bufferedAmount
-            ensurePumpTimerForCurrentDocument()
             Undefined
         })
 
@@ -625,7 +607,6 @@ internal class NjsWebRtcBridge(
                     peersByJsObj[inst] = peerState
                     peersById[peerId] = peerState
                 }
-                ensurePumpTimerForCurrentDocument()
                 return inst
             }
 
@@ -862,7 +843,6 @@ internal class NjsWebRtcBridge(
             val chKey = res["channelKey"]?.asString()!!
             val chVal = res["channel"]!!
             val dcState = createChannelStateFromSnapshot(st.peerId, chKey, chVal)
-            ensurePumpTimerForCurrentDocument()
             dcState.jsObj
         })
 
@@ -1053,7 +1033,6 @@ internal class NjsWebRtcBridge(
             )
         }
         res["snapshot"]?.let { st.snapshot = it }
-        ensurePumpTimerForCurrentDocument()
         pumpHostEvents()
         return Undefined
     }
@@ -1560,6 +1539,7 @@ internal class NjsWebRtcBridge(
             try {
                 promise.resolve(work())
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 val errObj = when (t) {
                     is JSError.Thrown -> t.what
                     else -> createDomException("OperationError", t.message ?: (t::class.simpleName ?: "WebRTC error"))
@@ -1651,8 +1631,4 @@ internal class NjsWebRtcBridge(
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = body(_this, params)
             override fun name(): String = name
         }
-
-    private companion object {
-        const val PUMP_INTERVAL_MS: Double = 4.0
-    }
 }

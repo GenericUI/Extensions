@@ -118,21 +118,23 @@ class WebViewDevToolsFragment(
     }
 
     fun renderAll() {
-        inspectButton.bootstrap.type = if (controller.inspectModeEnabled) {
-            BootstrapType.PRIMARY
-        } else {
-            BootstrapType.SECONDARY
+        controller.withUiRenderLock {
+            inspectButton.bootstrap.type = if (controller.inspectModeEnabled) {
+                BootstrapType.PRIMARY
+            } else {
+                BootstrapType.SECONDARY
+            }
+            val expectedIdx = DevToolsPanelTab.entries.indexOf(controller.activeTab)
+            if (expectedIdx >= 0 && tabContainer.selectedIndex != expectedIdx) {
+                tabContainer.selectedIndex = expectedIdx
+            }
+            elementsPanel.render()
+            consolePanel.render()
+            networkPanel.render()
+            sourcesPanel.render()
+            applicationPanel.render()
+            performancePanel.render()
         }
-        val expectedIdx = DevToolsPanelTab.entries.indexOf(controller.activeTab)
-        if (expectedIdx >= 0 && tabContainer.selectedIndex != expectedIdx) {
-            tabContainer.selectedIndex = expectedIdx
-        }
-        elementsPanel.render()
-        consolePanel.render()
-        networkPanel.render()
-        sourcesPanel.render()
-        applicationPanel.render()
-        performancePanel.render()
     }
 
     override fun onDestroy() {

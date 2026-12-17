@@ -11,6 +11,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
 import com.nexustools.knode.system.io.KNodeIoDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -184,7 +185,7 @@ private class Wave13ContextCreateFailingTransport(
 val wave13GpuProcessCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuProcessCoverageTest") {
 
     afterEach {
-        GpuProcessExtension.resetForTests()
+        GpuProcessExtension.shutdown()
     }
 
     it("covers interface default methods, GpuDecodedCommand, InMemoryGpuSharedMemoryBacking, GpuContextNamespace, and GpuSharedSurfaceRing", timeoutMs = 15_000L) {
@@ -344,7 +345,9 @@ val wave13GpuProcessCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuProcessCo
                 while (!rawClient.isClosed) {
                     try {
                         rawClient.receivePacket(50)
-                    } catch (_: Throwable) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                         if (rawClient.isClosed) break
                     }
                 }
@@ -411,7 +414,9 @@ val wave13GpuProcessCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuProcessCo
                         while (!conn.isClosed) {
                             try {
                                 conn.receivePacket(50)
-                            } catch (_: Throwable) {
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
                                 if (conn.isClosed) break
                             }
                         }

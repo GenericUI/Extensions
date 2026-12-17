@@ -1,7 +1,4 @@
-@file:OptIn(
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
-    kotlinx.cinterop.ExperimentalForeignApi::class
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.serviceworker
 
@@ -29,7 +26,7 @@ import platform.windows.GetCurrentProcessId
 import platform.windows.GetTempPathW
 import platform.windows.MAX_PATH
 import platform.windows.RemoveDirectoryW
-import kotlin.concurrent.atomics.AtomicBoolean
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.random.Random
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -41,7 +38,7 @@ private data class WinCommand(val name: String)
 private data class WinPing(val seq: Int)
 private data class WinPong(val seq: Int, val origin: String)
 private class WinPipeWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val receivedFromFragment = mutableListOf<WinCommand>()
     val disconnectedIds = mutableListOf<String>()
 
@@ -61,14 +58,7 @@ private class WinPipeWorker : ServiceWorker() {
     fun snapshotReceived(): List<WinCommand> = withLock { receivedFromFragment.toList() }
     fun snapshotDisconnected(): List<String> = withLock { disconnectedIds.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class WinPipeRuntime(
     private val descriptor: DesktopEndpointDescriptor,
@@ -230,13 +220,10 @@ val windowsServiceWorkerNamedPipeSuite: JestSuiteNode = jestSuite("WindowsServic
                 val server = IpcServer()
                 try {
                     val serverConns = mutableListOf<IpcConnection>()
-                    val connLock = AtomicBoolean(false)
+                    val connLock = KNodePlatformLock()
                     expect(server.start("com.test.win.concurrent", tempDir) { conn ->
-                            while (!connLock.compareAndSet(expectedValue = false, newValue = true)) {}
-                            try {
+                            connLock.withLock {
                                 serverConns.add(conn)
-                            } finally {
-                                connLock.store(false)
                             }
                             val req = conn.readBody(timeoutMs = 3_000)
                             if (req != null) {
@@ -269,12 +256,9 @@ val windowsServiceWorkerNamedPipeSuite: JestSuiteNode = jestSuite("WindowsServic
                     }
                     expect(results).toEqual(listOf("ack:hello-1", "ack:hello-2", "ack:hello-3", "ack:hello-4"))
 
-                    while (!connLock.compareAndSet(expectedValue = false, newValue = true)) {}
-                    try {
+                    connLock.withLock {
                         serverConns.forEach { it.close() }
                         serverConns.clear()
-                    } finally {
-                        connLock.store(false)
                     }
 
                     server.close()
@@ -348,7 +332,7 @@ val windowsServiceWorkerNamedPipeSuite: JestSuiteNode = jestSuite("WindowsServic
 
                     // Full bidirectional DesktopServiceWorkerHost <-> DesktopServiceWorkerChannelClient round-trip
                     ServiceWorkerExtension.install(options)
-                    ServiceWorkerExtension.installRuntimeOverrideForTests(WinPipeRuntime(descriptor, worker))
+                    ServiceWorkerExtension.installRuntime(WinPipeRuntime(descriptor, worker))
                     val channel = ServiceWorkerExtension.channel
                     expect(withTimeout(5_000L) { channel.connect() }).toBe(true)
 

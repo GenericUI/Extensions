@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 /**
  * Server-side [LazyListNativeImpl].
  */
-class RemoteLazyListNativeImpl(
+internal class RemoteLazyListNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

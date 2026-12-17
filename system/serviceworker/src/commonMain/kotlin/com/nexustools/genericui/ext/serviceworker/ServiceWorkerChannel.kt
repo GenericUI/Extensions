@@ -7,6 +7,7 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +56,7 @@ class ServiceWorkerChannel internal constructor(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val inboundMessageQueue: Channel<suspend () -> Unit> = Channel(Channel.UNLIMITED)
     private val connectionMutex = Mutex()
-    private val stateLock = AtomicBoolean(false)
+    private val stateLock = KNodePlatformLock()
 
     private val messageHandlers = mutableListOf<ChannelMessageHandler>()
     private val requestHandlers = mutableListOf<ChannelRequestHandler>()
@@ -79,7 +80,9 @@ class ServiceWorkerChannel internal constructor(
                     dispatchOp()
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (_: Throwable) {
+                } catch (err: Error) {
+                    throw err
+                } catch (_: Exception) {
                     // Keep the FIFO message dispatcher alive if a message handler throws.
                 }
             }
@@ -309,6 +312,8 @@ class ServiceWorkerChannel internal constructor(
             Result.failure(t)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             Result.failure(t)
         }
@@ -590,6 +595,10 @@ class ServiceWorkerChannel internal constructor(
                             entry.payloadClass
                         )
                         entry.handler(decoded, reply)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Error) {
+                        throw err
                     } catch (t: Throwable) {
                         if (!reply.isCompleted) {
                             reply.fail(t.message ?: t::class.simpleName ?: "Client handler error")
@@ -657,14 +666,6 @@ class ServiceWorkerChannel internal constructor(
         }
     }
 
-    private inline fun <T> withChannelLock(block: () -> T): T {
-        while (!stateLock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around in-memory handler/pending lists.
-        }
-        return try {
-            block()
-        } finally {
-            stateLock.store(false)
-        }
-    }
+    private inline fun <T> withChannelLock(block: () -> T): T =
+        stateLock.withLock(block)
 }

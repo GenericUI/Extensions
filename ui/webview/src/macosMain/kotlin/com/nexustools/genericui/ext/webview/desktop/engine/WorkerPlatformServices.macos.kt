@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.webview.desktop.engine
 
 import com.nexustools.genericui.apple.AppleDatabaseNativeImpl
 import com.nexustools.genericui.apple.AppleImageIoCodecNativeImpl
-import com.nexustools.genericui.apple.ApplePreferenceStoreImpl
+import com.nexustools.genericui.apple.ApplePreferenceStoreNativeImpl
 import com.nexustools.genericui.apple.AppleUiThreadDispatcherNativeImpl
 import com.nexustools.genericui.apple.AppleUiTimerNativeImpl
 import com.nexustools.genericui.apple.AppleUserDirectoryNativeImpl
@@ -32,7 +32,7 @@ actual object WorkerPlatformServices {
 
     actual fun createImageCodec(): ImageCodecNativeImpl? = AppleImageIoCodecNativeImpl()
     actual fun createPreferenceStore(appName: String): PreferenceStoreNativeImpl =
-        ApplePreferenceStoreImpl(
+        ApplePreferenceStoreNativeImpl(
             appName = appName,
             userDirectory = AppleUserDirectoryNativeImpl(
                 appName = appName,

@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.capture.webview
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.njs.runtime.AbstractArray
@@ -17,6 +20,8 @@ import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Symbol
 import com.nexustools.njs.runtime.Undefined
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * Installs W3C Media Capture & Streams APIs (`navigator.mediaDevices`, `MediaDevices`,
@@ -266,7 +271,10 @@ internal class NjsMediaCaptureBridge(
                 command = MediaCaptureWebViewFeaturePlugin.CMD_STOP_DOCUMENT_RESOURCES,
                 payload = null
             )
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 
@@ -290,6 +298,8 @@ internal class NjsMediaCaptureBridge(
                     payload = null
                 )
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
                 promise.reject(domException("NotReadableError", t.message ?: "enumerateDevices failed"))
                 return@fn promise
             }
@@ -381,6 +391,8 @@ internal class NjsMediaCaptureBridge(
                 payload = parsedPayload
             )
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             return CaptureOutcome.Failure(
                 domException("NotReadableError", t.message ?: "Media capture host request failed.")
             )
@@ -515,7 +527,10 @@ internal class NjsMediaCaptureBridge(
                             )
                         )
                     )
-                } catch (_: Throwable) {
+                } catch (caughtEx2: Throwable) {
+                    if (caughtEx2 is CancellationException) throw caughtEx2
+                    if (caughtEx2 is Error) throw caughtEx2
+                    catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 }
                 Undefined
             }
@@ -533,7 +548,10 @@ internal class NjsMediaCaptureBridge(
                         command = MediaCaptureWebViewFeaturePlugin.CMD_STOP_TRACK,
                         payload = BinaryValue.ofObject(linkedMapOf("trackId" to BinaryValue.ofString(state.id)))
                     )
-                } catch (_: Throwable) {
+                } catch (caughtEx3: Throwable) {
+                    if (caughtEx3 is CancellationException) throw caughtEx3
+                    if (caughtEx3 is Error) throw caughtEx3
+                    catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                 }
                 dispatchSimpleEvent(obj, "ended")
             }
@@ -547,7 +565,10 @@ internal class NjsMediaCaptureBridge(
                     command = MediaCaptureWebViewFeaturePlugin.CMD_CLONE_TRACK,
                     payload = BinaryValue.ofObject(linkedMapOf("trackId" to BinaryValue.ofString(state.id)))
                 )
-            } catch (_: Throwable) {
+            } catch (caughtEx4: Throwable) {
+                if (caughtEx4 is CancellationException) throw caughtEx4
+                if (caughtEx4 is Error) throw caughtEx4
+                catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                 null
             }
             val trackBin = reply?.get("track")

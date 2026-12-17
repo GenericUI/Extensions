@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 /**
  * Server-side [RangeSliderNativeImpl].
  */
-class RemoteRangeSliderNativeImpl(
+internal class RemoteRangeSliderNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.RANGE_SLIDER,
     componentClassPrefix = "",
@@ -34,7 +34,7 @@ class RemoteRangeSliderNativeImpl(
 
     override fun setValue(value: Double) {
         valueState = value
-        emitProps(RemotePropEntry.ofDouble("value", value))
+        emitDoubleProp("value", value)
     }
 
     override fun getValue(): Double = valueState

@@ -156,6 +156,8 @@ internal class NjsServiceWorkerExecutor(
                 pump()
                 onStateTransition("activated")
             }
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             if (t is NjsExecutionBudgetExceededException || NjsEventScheduler.isBudgetExceeded(t)) {
                 context.consoleLogger("warn", "ServiceWorker startup budget (${budgetMs}ms) reached for $scriptURL")
@@ -524,6 +526,8 @@ internal class NjsServiceWorkerExecutor(
                     }
                     val hdrs = headersCtor.construct(hdrMap)
                     promise.resolve(makeResp(res.url, res.status, res.statusText, hdrs, res.bytes))
+                } catch (err: Error) {
+                    throw err
                 } catch (t: Throwable) {
                     promise.reject(subGlobal.wrap(t.message ?: "ServiceWorker fetch failed"))
                 }

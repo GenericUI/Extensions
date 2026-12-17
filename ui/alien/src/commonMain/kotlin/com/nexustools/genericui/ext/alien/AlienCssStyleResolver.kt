@@ -7,6 +7,7 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferComposi
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.*
+import com.nexustools.genericui.style.theme.ThemeConfig
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -135,11 +136,11 @@ object AlienCssStyleResolver {
                     if (node.activePressedState && node.enabled) {
                         bgColor = AlienBootstrapThemeTokens.activeColorForType(effectiveType)
                         borderColor = bgColor
-                        textColor = AlienBootstrapThemeTokens.foregroundColorForType(effectiveType)
+                        textColor = ThemeConfig.autoContrastForeground(bgColor, darkBackdrop = darkTheme)
                     } else if (node.hoveredState && node.enabled) {
                         bgColor = baseTypeColor
                         borderColor = baseTypeColor
-                        textColor = AlienBootstrapThemeTokens.foregroundColorForType(effectiveType)
+                        textColor = ThemeConfig.autoContrastForeground(bgColor, darkBackdrop = darkTheme)
                     } else {
                         bgColor = RgbaColor.TRANSPARENT
                         borderColor = baseTypeColor
@@ -153,7 +154,11 @@ object AlienCssStyleResolver {
                         else -> baseTypeColor
                     }
                     borderColor = bgColor
-                    textColor = AlienBootstrapThemeTokens.foregroundColorForType(effectiveType)
+                    textColor = if (effectiveType == BootstrapType.LINK) {
+                        AlienBootstrapThemeTokens.foregroundColorForType(BootstrapType.LINK)
+                    } else {
+                        ThemeConfig.autoContrastForeground(bgColor, darkBackdrop = darkTheme)
+                    }
                 }
             } else if (isAlert && effectiveType != null && (bootstrapStateComputed?.backgroundColor == null || (darkTheme && bootstrapStateComputed.backgroundColor == AlienBootstrapThemeTokens.BODY_BG_LIGHT))) {
                 val base = resolveTypeColor(effectiveType, cssVars)
@@ -166,7 +171,7 @@ object AlienCssStyleResolver {
                 textColor = if (darkTheme) AlienBootstrapThemeTokens.BODY_COLOR_DARK else base.adjustBrightness(-65)
             } else if (isBadge && effectiveType != null) {
                 bgColor = resolveTypeColor(effectiveType, cssVars)
-                textColor = AlienBootstrapThemeTokens.foregroundColorForType(effectiveType)
+                textColor = ThemeConfig.autoContrastForeground(bgColor, darkBackdrop = darkTheme)
             } else if (isCard && (bootstrapStateComputed?.backgroundColor == null || (darkTheme && bootstrapStateComputed.backgroundColor == AlienBootstrapThemeTokens.BODY_BG_LIGHT))) {
                 bgColor = if (darkTheme) AlienBootstrapThemeTokens.TERTIARY_BG_DARK else AlienBootstrapThemeTokens.BODY_BG_LIGHT
                 borderColor = if (darkTheme) AlienBootstrapThemeTokens.BORDER_COLOR_DARK else AlienBootstrapThemeTokens.BORDER_COLOR_LIGHT

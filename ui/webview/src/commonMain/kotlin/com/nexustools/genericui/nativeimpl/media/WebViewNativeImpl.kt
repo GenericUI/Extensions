@@ -2,6 +2,7 @@ package com.nexustools.genericui.nativeimpl.media
 
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.ext.webview.WebViewCapability
+import com.nexustools.genericui.geometry.EdgeInsets
 import kotlin.reflect.KClass
 
 /**
@@ -48,6 +49,7 @@ interface WebViewNativeImpl<out W> : NativeImpl<W> {
     fun setOnWebViewContextMenuRequested(listener: ((target: com.nexustools.genericui.ext.webview.WebViewContextMenuTarget) -> Unit)?) {}
     fun requestContextMenuHitTest(x: Float, y: Float): com.nexustools.genericui.ext.webview.WebViewContextMenuTarget? = null
     fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {}
+    fun setContentInsets(insets: EdgeInsets) {}
     fun addUserScript(script: String) {}
     fun clearUserScripts() {}
     suspend fun clearHttpCache() {}

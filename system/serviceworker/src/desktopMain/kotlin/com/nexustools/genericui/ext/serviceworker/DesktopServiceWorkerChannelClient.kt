@@ -77,7 +77,7 @@ internal class DesktopServiceWorkerChannelClient {
         scope.launch {
             try {
                 while (connected && !conn.isClosed) {
-                    val packet = conn.receivePacket(timeoutMs = 250) ?: continue
+                    val packet = conn.receivePacket(timeoutMs = -1) ?: break
                     val env = DesktopIpcPacketMapper.fromIpcPacket(packet) ?: continue
                     onEnvelopeListener?.invoke(env)
                     if (env.kind == ServiceWorkerEnvelope.KIND_BYE) {

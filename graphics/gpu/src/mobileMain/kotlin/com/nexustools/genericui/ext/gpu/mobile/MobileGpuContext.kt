@@ -52,7 +52,15 @@ class MobileGpuContext(
     }
 
     override val graphicsExecutionMode: GpuExecutionMode
-        get() = vkContext?.contextInfo?.graphicsExecutionMode ?: GpuExecutionMode.HARDWARE
+        get() = vkContext?.contextInfo?.graphicsExecutionMode
+            ?: glContext?.contextInfo?.let {
+                if (it.acceleration == com.nexustools.genericui.ext.gpu.GpuAcceleration.HARDWARE) {
+                    GpuExecutionMode.HARDWARE
+                } else {
+                    GpuExecutionMode.SOFTWARE
+                }
+            }
+            ?: GpuExecutionMode.SOFTWARE
 
     override val computeExecutionMode: GpuExecutionMode
         get() = computeVk?.contextInfo?.computeExecutionMode ?: GpuExecutionMode.UNAVAILABLE

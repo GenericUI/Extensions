@@ -8,6 +8,7 @@ import com.nexustools.genericui.threading.withLock
 import com.nexustools.knode.api.KNodeNetSocket
 import com.nexustools.knode.buffer.KNodeBuffer
 import com.nexustools.knode.io.KNodeDisposable
+import kotlinx.coroutines.CancellationException
 
 /**
  * [RemoteTransportConnection] over a `knode:modules:net` [KNodeNetSocket] or `knode:modules:tls`
@@ -43,6 +44,7 @@ class NetSocketRemoteTransportConnection(
                     deliverFrame(frame)
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 dispatchError(t)
                 close()
             }

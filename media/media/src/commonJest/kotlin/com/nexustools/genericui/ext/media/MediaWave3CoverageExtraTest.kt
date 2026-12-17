@@ -364,7 +364,7 @@ val mediaWave3CoverageExtraSuite: JestSuiteNode = jestSuite("MediaWave3CoverageE
             var audioMissingThrew = false
             try {
                 MediaExtension.createAudioPlayerNativeOrFallback()
-            } catch (_: IllegalStateException) {
+            } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
                 audioMissingThrew = true
             }
             expect(audioMissingThrew).toBe(true)

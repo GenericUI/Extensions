@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.dock.DockAreaNativeImpl
 /**
  * Self-rendered dock area (`DockAreaAlienImpl`) implementing [DockAreaNativeImpl].
  */
-class DockAreaAlienImpl(
+internal class DockAreaAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "dock-area",

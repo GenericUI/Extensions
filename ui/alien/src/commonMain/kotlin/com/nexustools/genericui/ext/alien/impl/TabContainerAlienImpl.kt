@@ -20,7 +20,7 @@ import com.nexustools.genericui.style.css.ComputedStyle
  * Self-rendered Bootstrap 5.3 `.nav-tabs` / `.nav-pills` + `.tab-content` container
  * (`TabContainerAlienImpl`) implementing [TabContainerNativeImpl].
  */
-class TabContainerAlienImpl(
+internal class TabContainerAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "tab-container",

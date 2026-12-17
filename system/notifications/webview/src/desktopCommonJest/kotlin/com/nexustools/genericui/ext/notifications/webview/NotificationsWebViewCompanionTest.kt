@@ -135,7 +135,7 @@ val notificationsWebViewCompanionSuite: JestSuiteNode = jestSuite("Notifications
             permission = PermissionStatus.PROMPT_REQUIRED,
             permissionAfterRequest = PermissionStatus.GRANTED
         )
-        NotificationsExtension.installProviderOverrideForTests(provider)
+        NotificationsExtension.installProvider(provider)
         NotificationsWebViewExtension.register()
 
         val plugin = WebViewFeaturePluginRegistry.find(NotificationsWebViewFeaturePlugin.PLUGIN_ID)

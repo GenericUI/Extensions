@@ -9,6 +9,7 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.knode.webauthn.WebAuthnAssertionResponse
 import com.nexustools.knode.webauthn.WebAuthnAttestationResponse
 import com.nexustools.knode.webauthn.WebAuthnAuthenticatorSelection
@@ -22,9 +23,14 @@ import com.nexustools.knode.webauthn.WebAuthnPubKeyCredParam
 import com.nexustools.knode.webauthn.WebAuthnRpEntity
 import com.nexustools.knode.webauthn.WebAuthnUnsupportedException
 import com.nexustools.knode.webauthn.WebAuthnUserEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.webauthn`) bridging W3C WebAuthn / Credential Management
@@ -38,22 +44,19 @@ class WebAuthnWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_WEBAUTHN
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private class TrackedJob(
+        val job: Job,
+        val cancelledByDetach: AtomicBoolean = AtomicBoolean(false)
+    )
+
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
-    private val activeJobsByWebView = LinkedHashMap<String, MutableSet<Job>>()
+    private val activeJobsByWebView = LinkedHashMap<String, MutableSet<TrackedJob>>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsWebAuthnBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsWebAuthnBridge>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -81,10 +84,21 @@ class WebAuthnWebViewFeaturePlugin(
         bridge.resetForNewDocument()
     }
 
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val bridge = withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
+        } ?: return
+        bridge.resetForNewDocument()
+    }
+
     override fun onHostSessionAttached(context: WebViewHostPluginContext) {
         withLock {
             activeContextsByWebView[context.webViewId] = context
-            activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }
+            if (context.webViewId !in activeJobsByWebView) {
+                activeJobsByWebView[context.webViewId] = LinkedHashSet()
+            }
         }
     }
 
@@ -95,8 +109,9 @@ class WebAuthnWebViewFeaturePlugin(
             }
             activeJobsByWebView.remove(context.webViewId)?.toList().orEmpty()
         }
-        for (job in jobsToCancel) {
-            job.cancel()
+        for (tracked in jobsToCancel) {
+            tracked.cancelledByDetach.store(true)
+            tracked.job.cancel(CancellationException("WebView WebAuthn session detached."))
         }
     }
 
@@ -104,19 +119,27 @@ class WebAuthnWebViewFeaturePlugin(
         requestId: String,
         payload: BinaryValue?,
         context: WebViewHostPluginContext
+    ): BinaryValue? = runBlocking(Dispatchers.IO) {
+        handleHostPluginRequestSuspend(requestId, payload, context)
+    }
+
+    override suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
     ): BinaryValue? = when (requestId) {
-        CMD_UVPAA -> runTracked(context) {
+        CMD_UVPAA -> runTrackedSuspend(context) {
             okResult(BinaryValue.ofBoolean(manager.isUserVerifyingPlatformAuthenticatorAvailable()))
         }
-        CMD_CONDITIONAL -> runTracked(context) {
+        CMD_CONDITIONAL -> runTrackedSuspend(context) {
             okResult(BinaryValue.ofBoolean(manager.isConditionalMediationAvailable()))
         }
-        CMD_CREATE -> runTracked(context) {
+        CMD_CREATE -> runTrackedSuspend(context) {
             val opts = decodeCreateOptions(payload)
             val cred = manager.create(opts)
             okResult(encodeCredential(cred))
         }
-        CMD_GET -> runTracked(context) {
+        CMD_GET -> runTrackedSuspend(context) {
             val opts = decodeGetOptions(payload)
             val cred = manager.get(opts)
             okResult(encodeCredential(cred))
@@ -125,32 +148,34 @@ class WebAuthnWebViewFeaturePlugin(
         else -> null
     }
 
-    private fun runTracked(
+    private suspend fun runTrackedSuspend(
         context: WebViewHostPluginContext,
         block: suspend () -> BinaryValue
     ): BinaryValue {
+        val ceremonyJob = Job(currentCoroutineContext()[Job])
+        val tracked = TrackedJob(ceremonyJob)
+        withLock {
+            activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(tracked)
+        }
         return try {
-            runBlocking {
-                val job = coroutineContext[Job]
-                if (job != null) {
-                    withLock {
-                        activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(job)
-                    }
-                }
-                try {
-                    block()
-                } finally {
-                    if (job != null) {
-                        withLock {
-                            activeJobsByWebView[context.webViewId]?.remove(job)
-                        }
-                    }
-                }
+            withContext(ceremonyJob) {
+                block()
             }
         } catch (e: WebAuthnUnsupportedException) {
-            errResult(e.errorName, e.message ?: "WebAuthn operation failed.")
-        } catch (t: Throwable) {
-            errResult(WebAuthnUnsupportedException.NOT_ALLOWED_ERROR, t.message ?: "WebAuthn ceremony aborted.")
+            errResult(e.errorName, e.message)
+        } catch (ce: CancellationException) {
+            if (tracked.cancelledByDetach.load()) {
+                errResult(WebAuthnUnsupportedException.NOT_ALLOWED_ERROR, "WebAuthn session detached.")
+            } else {
+                throw ce
+            }
+        } catch (e: Exception) {
+            errResult(WebAuthnUnsupportedException.NOT_ALLOWED_ERROR, e.message ?: "WebAuthn ceremony aborted.")
+        } finally {
+            ceremonyJob.complete()
+            withLock {
+                activeJobsByWebView[context.webViewId]?.remove(tracked)
+            }
         }
     }
 

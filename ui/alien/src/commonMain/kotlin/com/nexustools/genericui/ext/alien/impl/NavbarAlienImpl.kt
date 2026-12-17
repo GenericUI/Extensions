@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `.navbar` header (`NavbarAlienImpl`) implementing [NavbarNativeImpl].
  */
-class NavbarAlienImpl(
+internal class NavbarAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "navbar",

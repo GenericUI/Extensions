@@ -2,6 +2,8 @@ package com.nexustools.genericui.ext.pushnotifications
 
 import com.nexustools.genericui.enums.system.PermissionStatus
 import platform.AppKit.NSApplication
+import platform.AppKit.registerForRemoteNotifications
+import platform.AppKit.unregisterForRemoteNotifications
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 

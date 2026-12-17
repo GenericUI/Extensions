@@ -33,6 +33,8 @@ internal object AndroidPushHandlerBootstrap {
     private fun resolveMetaDataMainHandler(context: Context): PushBackgroundHandler? {
         val appInfo = try {
             context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             throw IllegalStateException(
                 "Failed to query Android ApplicationInfo metadata for '$META_DATA_MAIN_HANDLER'.",
@@ -45,6 +47,8 @@ internal object AndroidPushHandlerBootstrap {
         }
         val clazz = try {
             Class.forName(className, true, context.classLoader ?: AndroidPushHandlerBootstrap::class.java.classLoader)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             throw IllegalStateException(
                 "Unable to load @MainPushHandler class '$className' declared in '$META_DATA_MAIN_HANDLER'.",
@@ -62,13 +66,13 @@ internal object AndroidPushHandlerBootstrap {
             )
         }
         return try {
-            val ctor = clazz.getDeclaredConstructor()
-            ctor.isAccessible = true
-            ctor.newInstance() as PushBackgroundHandler
-        } catch (t: Throwable) {
+            clazz.getConstructor().newInstance() as PushBackgroundHandler
+        } catch (err: Error) {
+            throw err
+        } catch (ex: Exception) {
             throw IllegalStateException(
-                "Failed to instantiate @MainPushHandler '$className' via no-arg constructor.",
-                t
+                "Failed to instantiate @MainPushHandler '$className' via public no-arg constructor.",
+                ex
             )
         }
     }

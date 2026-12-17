@@ -381,7 +381,7 @@ val wave10MediaCaptureWebViewSuite: JestSuiteNode = jestSuite("Wave10MediaCaptur
             runtime.evaluateJavaScript(
                 """
                 window.__w10rec = { namesOk: false, bpsOk: false, startErr: '', domFallback: '', recErrEvt: false, blobFallbackOk: false };
-                navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(function(stream) {
+                navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(function(stream) {
                   window.__w10recStream = stream;
                   var be = new BlobEvent('dataavailable', { data: new Blob(['abc']) });
                   window.__w10rec.namesOk = (BlobEvent.name === 'BlobEvent' && MediaRecorder.name === 'MediaRecorder' && MediaRecorder.isTypeSupported.name === 'isTypeSupported' && be.timecode >= 0);

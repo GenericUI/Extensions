@@ -58,7 +58,7 @@ val wave10ServiceWorkerWebViewSuite: JestSuiteNode = jestSuite("Wave10ServiceWor
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true)
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
         WebViewFeaturePluginRegistry.unregister("w10.sw.capture.context")
     }

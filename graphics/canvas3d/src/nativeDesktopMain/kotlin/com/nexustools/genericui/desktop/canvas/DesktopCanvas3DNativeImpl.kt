@@ -11,15 +11,17 @@ import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.ext.canvas3d.OffscreenCanvas3D
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
+import com.nexustools.genericui.ext.gpu.desktop.DesktopAngleGlesGpuContext
 import com.nexustools.genericui.ext.gpu.desktop.DesktopGpuDynamicLoader
 import com.nexustools.genericui.ext.gpu.desktop.DesktopGpuProvider
+import com.nexustools.genericui.ext.gpu.desktop.DesktopVulkanGpuContext
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
-import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -28,7 +30,7 @@ import kotlin.math.roundToInt
  * [DesktopGLContextImpl] and `:extensions:graphics:canvas3d`'s hardware-accelerated double-buffered
  * [OffscreenCanvas3D], presenting rendered frames via [DesktopInteractiveSurfaceSpec].
  */
-open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
+internal open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
     nativeWidget: W,
     override val config: Canvas3DConfig = Canvas3DConfig(),
     override val activeBackend: GpuBackendType = GpuBackendType.VULKAN,
@@ -41,17 +43,7 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
     protected var logicalHeight: Int = initialHeight.coerceAtLeast(1)
 
     private fun computeInternalSurfaceDimensions(w: Int, h: Int): Pair<Int, Int> {
-        val safeW = w.coerceAtLeast(1)
-        val safeH = h.coerceAtLeast(1)
-        val longest = max(safeW, safeH)
-        if (longest <= 360) {
-            return safeW.coerceAtLeast(160) to safeH.coerceAtLeast(90)
-        }
-        val maxEdge = 240
-        val scale = maxEdge.toFloat() / longest.toFloat()
-        val scaledW = (safeW * scale).roundToInt().coerceAtLeast(160)
-        val scaledH = (safeH * scale).roundToInt().coerceAtLeast(90)
-        return scaledW to scaledH
+        return w.coerceAtLeast(1) to h.coerceAtLeast(1)
     }
 
     protected var surfaceW: Int = computeInternalSurfaceDimensions(logicalWidth, logicalHeight).first
@@ -62,7 +54,35 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         height = surfaceH,
         preferVulkan = activeBackend == GpuBackendType.VULKAN,
         config = config,
-        gpuContext = DesktopGpuProvider.acquireDesktopContext(preferVulkan = activeBackend == GpuBackendType.VULKAN)
+        gpuContext = if (activeAcceleration == GpuAcceleration.SOFTWARE) {
+            if (activeBackend == GpuBackendType.VULKAN) {
+                DesktopVulkanGpuContext(
+                    DesktopVKContextImpl(
+                        config = config.vulkan,
+                        initialWidth = surfaceW,
+                        initialHeight = surfaceH,
+                        contextInfo = DesktopGpuDynamicLoader.queryVulkanContextInfo(
+                            acceleration = GpuAcceleration.SOFTWARE,
+                            apiVersion = config.vulkan.apiVersion
+                        )
+                    )
+                )
+            } else {
+                DesktopAngleGlesGpuContext(
+                    DesktopGLContextImpl(
+                        config = config.gl,
+                        initialWidth = surfaceW,
+                        initialHeight = surfaceH,
+                        contextInfo = DesktopGpuDynamicLoader.queryAngleContextInfo(
+                            acceleration = GpuAcceleration.SOFTWARE,
+                            version = config.gl.version
+                        )
+                    )
+                )
+            }
+        } else {
+            DesktopGpuProvider.acquireDesktopContext(preferVulkan = activeBackend == GpuBackendType.VULKAN)
+        }
     )
 
     protected val renderContext: GpuRenderContext = when (activeBackend) {
@@ -170,7 +190,12 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
         if (vblankActive && offscreenCanvas3D.swapCount == 0L) {
             try {
                 vblankCallback?.invoke(16.0)
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Initial VBlank prime is best-effort until host surface presents.
             }
         }
     }
@@ -239,7 +264,12 @@ open class DesktopCanvas3DNativeImpl<out W : DesktopNativeWidget>(
             if (offscreenCanvas3D.swapCount == 0L) {
                 try {
                     doubleBufferedCallback(16.0)
-                } catch (_: Throwable) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Error) {
+                    throw err
+                } catch (_: Exception) {
+                    // Initial VBlank frame failure is isolated from loop registration.
                 }
             }
         } else {

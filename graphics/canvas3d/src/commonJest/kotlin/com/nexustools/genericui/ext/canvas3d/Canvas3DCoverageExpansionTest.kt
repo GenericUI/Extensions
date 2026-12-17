@@ -295,6 +295,6 @@ val canvas3DCoverageExpansionSuite: JestSuiteNode = jestSuite("Canvas3DCoverageE
         expect(RC.style === Resource.style).toBe(true)
         expect(Resource.style.style.canonicalRelativePath.isNotEmpty()).toBe(true)
         expect(Resource.getUrl(Resource.style.style).isNotEmpty()).toBe(true)
-        expect(Resource.getBytes(Resource.style.style)).toBeNotNull()
+        expect(Resource.getBytes(Resource.style.style)).toBeNull()
     }
 }

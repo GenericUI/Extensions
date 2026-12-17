@@ -6,7 +6,7 @@ import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
 /**
  * Web `navigator.mediaSession` implementation of [MediaSessionManagerNativeImpl].
  */
-class WebMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
+internal class WebMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
     var currentMetadata: MediaSessionMetadata? = null
         private set
     var isPlaying: Boolean = false

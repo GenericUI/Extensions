@@ -32,11 +32,4 @@ object InMemoryRemoteTransportRegistry {
             }
         }
     }
-
-    fun clearForTests() {
-        val copy = lock.withLock { listeners.values.toList().also { listeners.clear() } }
-        for (l in copy) {
-            l.close()
-        }
-    }
 }

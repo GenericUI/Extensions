@@ -56,7 +56,7 @@ object OverlayExtension {
         cachedDefaultStyleSheet?.let { return it }
         GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
         if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
-            OverlayPrecompiledStyleSheet.ensureRegistered()
+            ensureOverlaySystemStylesInstalled()
         }
         val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
             ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)

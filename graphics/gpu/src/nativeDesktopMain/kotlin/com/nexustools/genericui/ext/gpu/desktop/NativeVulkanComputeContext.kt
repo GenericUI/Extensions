@@ -35,6 +35,7 @@ import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuDeviceType
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -517,7 +518,13 @@ class NativeVulkanComputeContext(
                 val descPoolVar = alloc<ULongVar>()
                 checkVk(fnCreateDescriptorPool(device, descPoolInfo, null, descPoolVar.ptr), "vkCreateDescriptorPool")
                 descriptorPool = descPoolVar.value
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                fnDestroyInstance?.invoke(instance, null)
+                throw e
+            } catch (err: Error) {
+                fnDestroyInstance?.invoke(instance, null)
+                throw err
+            } catch (t: Exception) {
                 fnDestroyInstance?.invoke(instance, null)
                 throw t
             }
@@ -1054,7 +1061,12 @@ class NativeVulkanComputeContext(
         try {
             if (hasPendingCommands) flushAndWaitCompute()
             fnDeviceWaitIdle(device)
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Native device teardown continues even if final idle synchronization fails.
         }
         for (pipeId in computePipelines.keys.toList()) {
             destroyComputePipeline(VKComputePipeline(pipeId))

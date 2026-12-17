@@ -6,6 +6,7 @@ import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.ipc.IpcConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,7 @@ class IpcRemoteTransportConnection(
                 val body = try {
                     ipcConnection.readBodyAsync(100)
                 } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                     if (isOpen) {
                         dispatchError(t)
                         handleClosed()
@@ -64,6 +66,7 @@ class IpcRemoteTransportConnection(
                         val frame = RemoteFrameCodec.decodeFrameBody(body)
                         deliverFrame(frame)
                     } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
                         dispatchError(t)
                     }
                 }

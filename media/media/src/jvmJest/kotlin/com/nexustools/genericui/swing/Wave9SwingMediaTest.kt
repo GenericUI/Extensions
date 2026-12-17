@@ -13,22 +13,17 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
-import com.sun.jna.Platform
 import java.awt.image.BufferedImage
-import java.io.File
-import java.nio.file.Files
 
 @JestSuite
 val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
 
     beforeEach {
         MediaExtension.resetProvidersForTest()
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         SwingMediaExtensionProvider.install()
     }
 
     afterEach {
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         MediaExtension.resetProvidersForTest()
     }
 
@@ -66,25 +61,7 @@ val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
             video.updateDurationOverride(24.0)
             expect(video.getDurationSeconds()).toEqual(24.0)
 
-            // Simulate native RV32 buffer allocation + frame render (first 8x6, then resized 12x8)
-            val frame1 = ByteArray(8 * 6 * 4) { (it and 0xFF).toByte() }
-            video.simulateBufferAndRenderFrameForTests(8, 6, frame1)
-            expect(video.getNaturalVideoWidth()).toEqual(8)
-            expect(video.getNaturalVideoHeight()).toEqual(6)
-            expect(video.getPresentedFrameCount()).toEqual(1L)
-            expect(video.videoFrameVersion).toEqual(1L)
-            expect(lastFramePresent?.first).toEqual(1L)
-
-            val frame2 = ByteArray(12 * 8 * 4) { ((it * 3) and 0xFF).toByte() }
-            video.simulateBufferAndRenderFrameForTests(12, 8, frame2)
-            expect(video.getNaturalVideoWidth()).toEqual(12)
-            expect(video.getNaturalVideoHeight()).toEqual(8)
-            val copied = video.copyLatestVideoFrame()
-            expect(copied).toBeNotNull()
-            expect(copied!!.width).toEqual(12)
-            expect(copied.height).toEqual(8)
-
-            // Paint Swing surface across FIT, FILL, STRETCH and antialiasing true/false
+            // Paint Swing container across resize modes and antialiasing settings
             val canvas = BufferedImage(40, 30, BufferedImage.TYPE_INT_ARGB)
             val g2 = canvas.createGraphics()
             try {
@@ -95,12 +72,11 @@ val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
                 video.nativeWidget.paint(g2)
 
                 video.setResizeMode(VideoResizeMode.FIT)
-                video.paintVideoSurfaceForTests(g2, 40, 30)
+                video.nativeWidget.paint(g2)
                 video.setResizeMode(VideoResizeMode.FILL)
-                video.paintVideoSurfaceForTests(g2, 40, 30)
+                video.nativeWidget.paint(g2)
                 video.setResizeMode(VideoResizeMode.STRETCH)
-                video.paintVideoSurfaceForTests(g2, 40, 30)
-                video.paintVideoSurfaceForTests(g2, 0, 0)
+                video.nativeWidget.paint(g2)
             } finally {
                 g2.dispose()
             }
@@ -125,9 +101,9 @@ val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
 
             val pcm = ByteArray(256) { (it and 0x7F).toByte() }
             video.setMuted(false)
-            video.handleAnalyzerPcmBytesForTests(pcm, 64)
+            video.handleAnalyzerPcmBytes(pcm, 64)
             video.setMuted(true)
-            video.handleAnalyzerPcmBytesForTests(pcm, 64)
+            video.handleAnalyzerPcmBytes(pcm, 64)
 
             // Reset source to blank clears cached video image & dimensions
             video.setSource("", MediaSourceOptions())
@@ -157,7 +133,7 @@ val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
             audio.handleVlcjStopped()
             audio.handleVlcjFinished()
             audio.handleVlcjError()
-            audio.handleAnalyzerPcmBytesForTests(pcm, 64)
+            audio.handleAnalyzerPcmBytes(pcm, 64)
             expect(audioReady >= 1).toBe(true)
             expect(audioDur).toEqual(18.0)
             expect(audioTime).toEqual(2.2)
@@ -170,40 +146,26 @@ val wave9SwingMediaSuite: JestSuiteNode = jestSuite("Wave9SwingMediaTest") {
         }
     }
 
-    it("covers SwingMediaExtensionProvider opus fix discovery, vlcConfigHandler, and SwingMediaSessionManagerImpl key fallbacks", timeoutMs = 10_000L) {
-        val tempDir = Files.createTempDirectory("w9-swing-opus").toFile()
-        try {
-            val pluginName = when {
-                Platform.isMac() -> "libgenericui_opus_fix_plugin.dylib"
-                Platform.isWindows() -> "libgenericui_opus_fix_plugin.dll"
-                else -> "libgenericui_opus_fix_plugin.so"
-            }
-            File(tempDir, pluginName).writeText("stub", Charsets.UTF_8)
-            SwingMediaExtensionProvider.opusFixDirOverrideForTests = tempDir.absolutePath
+    it("covers SwingMediaExtensionProvider vlcConfigHandler and SwingMediaSessionManagerImpl key fallbacks", timeoutMs = 10_000L) {
+        val factory = SwingMediaExtensionProvider.createMediaPlayerFactorySafely(listOf("--quiet"))
+        factory?.release()
 
-            val factory = SwingMediaExtensionProvider.createMediaPlayerFactorySafely(listOf("--quiet"))
-            factory?.release()
-
-            val handler = SwingMediaExtensionProvider.vlcConfigHandlerForTests
-            expect(handler.listSupportedHardwareDecodeModes().isNotEmpty()).toBe(true)
-            expect(handler.listSupportedVideoRenderers().isNotEmpty()).toBe(true)
-            handler.onVlcConfigurationChanged(
-                VlcConfiguration(
-                    audioOutputModule = "any",
-                    audioOutputDeviceId = "",
-                    videoRenderer = VlcVideoRendererMode.AUTO,
-                    hardwareDecode = VlcHardwareDecodeMode.ANY,
-                    deinterlaceMode = VlcDeinterlaceMode.OFF
-                )
+        val handler = SwingMediaExtensionProvider.vlcConfigHandler
+        expect(handler.listSupportedHardwareDecodeModes().isNotEmpty()).toBe(true)
+        expect(handler.listSupportedVideoRenderers().isNotEmpty()).toBe(true)
+        handler.onVlcConfigurationChanged(
+            VlcConfiguration(
+                audioOutputModule = "any",
+                audioOutputDeviceId = "",
+                videoRenderer = VlcVideoRendererMode.AUTO,
+                hardwareDecode = VlcHardwareDecodeMode.ANY,
+                deinterlaceMode = VlcDeinterlaceMode.OFF
             )
-            handler.listAudioOutputModules()
-            handler.listAudioOutputDevices("")
-            handler.listAudioOutputDevices("nonexistent-aout")
-            handler.onDetached()
-        } finally {
-            SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
-            tempDir.deleteRecursively()
-        }
+        )
+        handler.listAudioOutputModules()
+        handler.listAudioOutputDevices("")
+        handler.listAudioOutputDevices("nonexistent-aout")
+        handler.onDetached()
 
         // SwingMediaSessionManagerImpl extendedKeyCode fallbacks & null callbacks
         val mgr = SwingMediaSessionManagerImpl()

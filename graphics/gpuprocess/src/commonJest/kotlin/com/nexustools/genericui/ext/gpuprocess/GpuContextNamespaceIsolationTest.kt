@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.gpuprocess
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.CancellationException
 
 @JestSuite
 val gpuContextNamespaceIsolationSuite: JestSuiteNode = jestSuite("GpuContextNamespaceIsolationTest") {
@@ -39,7 +40,9 @@ val gpuContextNamespaceIsolationSuite: JestSuiteNode = jestSuite("GpuContextName
             var crossTabReadError: String? = null
             try {
                 tabB.readBuffer(bufferId = 777L, offsetBytes = 0L, byteLength = 4)
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
                 crossTabReadError = t.message
             }
             expect(crossTabReadError).toBeNotNull()
@@ -50,7 +53,9 @@ val gpuContextNamespaceIsolationSuite: JestSuiteNode = jestSuite("GpuContextName
                 tabB.submitCommandBatch(
                     GpuCommandEncoder().updateBuffer(bufferId = 777L, offsetBytes = 0, data = byteArrayOf(1, 2, 3, 4))
                 )
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
                 crossTabUpdateError = t.message
             }
             expect(crossTabUpdateError).toBeNotNull()
@@ -62,7 +67,9 @@ val gpuContextNamespaceIsolationSuite: JestSuiteNode = jestSuite("GpuContextName
             var crossTabPresentError: String? = null
             try {
                 tabB.presentSurface(surfaceId = 500L, pixels = ByteArray(8 * 8 * 4))
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
                 crossTabPresentError = t.message
             }
             expect(crossTabPresentError).toBeNotNull()

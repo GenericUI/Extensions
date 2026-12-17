@@ -14,6 +14,7 @@ import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 
 /**
  * Installs W3C `Gamepad`, `GamepadButton`, `GamepadHapticActuator`, `GamepadEvent`,
@@ -37,8 +38,6 @@ internal class NjsGamepadBridge(
     private lateinit var gamepadHapticActuatorCtor: AbstractFunction
     private lateinit var gamepadEventCtor: AbstractFunction
 
-    private var lastObservedDocument: Any? = null
-    private var pollTimerId: Int? = null
     private var disposed: Boolean = false
 
     fun install() {
@@ -105,26 +104,9 @@ internal class NjsGamepadBridge(
         }
     }
 
-    fun ensurePollingTimerForCurrentDocument() {
-        if (disposed) return
-        val doc = context.engine.document
-        if (doc !== lastObservedDocument) {
-            lastObservedDocument = doc
-            pollTimerId?.let { context.scheduler.clearTimer(it) }
-            pollTimerId = context.scheduler.setInterval(POLL_INTERVAL_MS) {
-                if (!disposed) {
-                    pollAndSync(dispatchEventsAsync = false)
-                }
-            }
-        }
-    }
-
-    fun hasPendingAsyncWork(): Boolean = !disposed && pollTimerId != null
+    fun hasPendingAsyncWork(): Boolean = false
 
     fun resetForNewDocument() {
-        pollTimerId?.let { context.scheduler.clearTimer(it) }
-        pollTimerId = null
-        lastObservedDocument = null
         for (slot in slots) {
             slot.connected = false
             slot.jsGamepad = null
@@ -138,14 +120,17 @@ internal class NjsGamepadBridge(
 
     private fun pollAndSync(dispatchEventsAsync: Boolean) {
         if (disposed) return
-        ensurePollingTimerForCurrentDocument()
         val raw = try {
             context.sendHostPluginRequest(
                 pluginId = GamepadWebViewFeaturePlugin.PLUGIN_ID,
                 command = GamepadWebViewFeaturePlugin.CMD_POLL,
                 payload = null
             )
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
             context.consoleLogger("warn", "Gamepad poll host request failed: ${t.message}")
             null
         } ?: return
@@ -417,8 +402,4 @@ internal class NjsGamepadBridge(
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = body(_this, params)
             override fun name(): String = name
         }
-
-    private companion object {
-        const val POLL_INTERVAL_MS: Double = 16.0
-    }
 }

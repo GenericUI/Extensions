@@ -159,11 +159,11 @@ private fun makeCovFactory(fakeImage: CoverageFakeImageNativeImpl): NativeFactor
 @JestSuite
 val systemSvgNativeImplCoverageSuite: JestSuiteNode = jestSuite("SystemSvgNativeImplCoverageTest") {
     afterEach {
-        SvgExtension.resetProviderForTests()
+        SvgExtension.clearProvider()
     }
 
     it("covers SvgExtension registration and SystemSvgNativeImpl forwarding, bounds, pointer, and dispose") {
-        SvgExtension.resetProviderForTests()
+        SvgExtension.clearProvider()
         expect(SvgExtension.hasRegisteredProvider()).toBe(false)
         val fakeImage = CoverageFakeImageNativeImpl()
         val factory = makeCovFactory(fakeImage)

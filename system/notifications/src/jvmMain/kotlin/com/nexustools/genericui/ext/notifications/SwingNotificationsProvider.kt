@@ -1,6 +1,13 @@
 package com.nexustools.genericui.ext.notifications
 
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.net.GenericUiHttpClient
+import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.GraphicsEnvironment
@@ -11,7 +18,9 @@ import java.awt.Toolkit
 import java.awt.TrayIcon
 import java.awt.event.ActionListener
 import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import javax.imageio.ImageIO
 
@@ -80,6 +89,7 @@ internal class SwingNotificationsProvider(
     defaultBackendTarget = BackendTarget.Swing,
     supportChecker = { trayBridge.isSupported() }
 ) {
+    private val iconFetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val trackedIds = linkedSetOf<String>()
     private var ownedTrayIcon: SwingTrayIconHandle? = null
     private var lastBoundTrayIcon: SwingTrayIconHandle? = null
@@ -149,31 +159,55 @@ internal class SwingNotificationsProvider(
         trayBridge.trayIcons().lastOrNull()?.let { existing ->
             return existing
         }
-        ownedTrayIcon?.let { existing ->
-            loadTrayImage(resolvedIcon)?.let { img -> existing.setImage(img) }
-            return existing
+        val localImage = loadLocalOrCachedTrayImage(resolvedIcon)
+        val existingOwned = lock.withLock { ownedTrayIcon }
+        if (existingOwned != null) {
+            if (localImage != null) {
+                existingOwned.setImage(localImage)
+            } else {
+                scheduleAsyncRemoteIconUpdate(resolvedIcon, existingOwned)
+            }
+            return existingOwned
         }
-        val image = loadTrayImage(resolvedIcon) ?: createDefaultTrayImage()
-        val created = trayBridge.createAndAddTrayIcon(image, notification.title)
-        ownedTrayIcon = created
-        return created
+        val initialImage = localImage ?: createDefaultTrayImage()
+        val target = lock.withLock {
+            ownedTrayIcon?.also { current ->
+                if (localImage != null) current.setImage(localImage)
+            } ?: trayBridge.createAndAddTrayIcon(initialImage, notification.title).also { created ->
+                ownedTrayIcon = created
+            }
+        }
+        if (localImage == null) {
+            scheduleAsyncRemoteIconUpdate(resolvedIcon, target)
+        }
+        return target
     }
 
-    private fun loadTrayImage(iconPathOrUrl: String?): Image? {
+    private fun isRemoteHttpUrl(value: String): Boolean =
+        value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)
+
+    private fun loadLocalOrCachedTrayImage(iconPathOrUrl: String?): Image? {
         val trimmed = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val directFile = File(trimmed)
         if (directFile.isFile && directFile.exists()) {
             return ImageIO.read(directFile)
                 ?: Toolkit.getDefaultToolkit().getImage(directFile.absolutePath)
         }
-        if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("file:", ignoreCase = true)
-        ) {
-            val uri = URI.create(trimmed)
-            uri.toURL().openStream().use { stream ->
-                ImageIO.read(stream)?.let { return it }
+        if (trimmed.startsWith("file:", ignoreCase = true)) {
+            val file = try {
+                File(URI.create(trimmed))
+            } catch (_: IllegalArgumentException) {
+                null
             }
+            if (file != null && file.isFile) {
+                return ImageIO.read(file)
+                    ?: Toolkit.getDefaultToolkit().getImage(file.absolutePath)
+            }
+            return null
+        }
+        if (isRemoteHttpUrl(trimmed)) {
+            val cachedBytes = GenericUiHttpClient.peekFreshBytes(trimmed) ?: return null
+            return decodeImageBytes(cachedBytes)
         }
         val clean = trimmed.trimStart('/')
         val cl = SwingNotificationsProvider::class.java.classLoader
@@ -183,6 +217,36 @@ internal class SwingNotificationsProvider(
             ImageIO.read(url)?.let { return it }
         }
         return null
+    }
+
+    private fun scheduleAsyncRemoteIconUpdate(iconPathOrUrl: String?, trayIcon: SwingTrayIconHandle) {
+        val url = iconPathOrUrl?.trim()?.takeIf { isRemoteHttpUrl(it) } ?: return
+        iconFetchScope.launch {
+            val bytes = try {
+                GenericUiHttpClient.fetchBytes(url)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                return@launch
+            }
+            val decoded = decodeImageBytes(bytes) ?: return@launch
+            val stillOwned = lock.withLock { ownedTrayIcon === trayIcon }
+            if (!stillOwned) return@launch
+            GenericUiThreading.runOnUi {
+                val active = lock.withLock { ownedTrayIcon === trayIcon }
+                if (active) {
+                    trayIcon.setImage(decoded)
+                }
+            }
+        }
+    }
+
+    private fun decodeImageBytes(bytes: ByteArray): Image? = try {
+        if (bytes.isEmpty()) null else ImageIO.read(ByteArrayInputStream(bytes))
+    } catch (_: IOException) {
+        null
     }
 
     private fun createDefaultTrayImage(): BufferedImage {

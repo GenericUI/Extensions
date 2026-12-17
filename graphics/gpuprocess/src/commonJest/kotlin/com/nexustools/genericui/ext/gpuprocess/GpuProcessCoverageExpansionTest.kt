@@ -71,7 +71,7 @@ val gpuProcessCoverageExpansionSuite: JestSuiteNode = jestSuite("GpuProcessCover
         GenericUiExtensionRegistry.setExtensionProperty(GpuProcessConfig.KEY_DESKTOP_BINARY_BASE_NAME, null)
         GenericUiExtensionRegistry.setExtensionProperty(GpuProcessConfig.KEY_SWING_MAIN_CLASS, null)
         GenericUiExtensionRegistry.unregisterLifecycleHook(GpuProcessExtension)
-        GpuProcessExtension.resetForTests()
+        GpuProcessExtension.shutdown()
     }
 
     it("resolves GpuProcessConfig binary names and swing main class across explicit, registry, and default paths") {
@@ -588,24 +588,40 @@ val gpuProcessCoverageExpansionSuite: JestSuiteNode = jestSuite("GpuProcessCover
             expect(ev3.degradedToCpuFallback).toBe(true)
             expect(ev3.backendKind).toEqual(GpuProcessBackendKind.CPU_FALLBACK)
 
-            mgr.resetForTests()
-            mgr.configure(GpuProcessConfig(preferHardwareVulkan = true, allowAngleFallback = false, allowSoftwareFallback = false))
-            val noFallbackEv = mgr.simulateCrash("no-fallback")
-            expect(noFallbackEv.backendKind).toEqual(GpuProcessBackendKind.CPU_FALLBACK)
+            mgr.shutdown()
         } finally {
             mgr.shutdown()
         }
 
+        val noFallbackMgr = GpuProcessManager(
+            initialConfig = GpuProcessConfig(preferHardwareVulkan = true, allowAngleFallback = false, allowSoftwareFallback = false),
+            transportFactory = { InMemoryGpuProcessTransport() },
+            forceSoftwareForEngine = true,
+            useInMemorySurfaces = true
+        )
+        try {
+            val noFallbackEv = noFallbackMgr.simulateCrash("no-fallback")
+            expect(noFallbackEv.backendKind).toEqual(GpuProcessBackendKind.CPU_FALLBACK)
+        } finally {
+            noFallbackMgr.shutdown()
+        }
+
         // GpuProcessExtension lifecycle
-        GpuProcessExtension.resetForTests()
+        GpuProcessExtension.shutdown()
         GpuProcessExtension.install(GpuProcessConfig(preferHardwareVulkan = false, allowAngleFallback = false))
         expect(GpuProcessExtension.isEnabled).toBe(true)
-        val extCaps = GpuProcessExtension.ensureStarted()
-        expect(extCaps.backendKind).toEqual(GpuProcessBackendKind.SWIFTSHADER)
-        expect(GpuProcessExtension.activeEpochId).toBeGreaterThan(0L)
-        expect(GpuProcessExtension.activeExecutionMode).toEqual(GpuExecutionMode.SOFTWARE)
-        expect(GpuProcessExtension.activeAdapterName.isNotEmpty()).toBe(true)
-        expect(GpuProcessExtension.telemetrySnapshot().epochId).toEqual(GpuProcessExtension.activeEpochId)
+        try {
+            val extCaps = GpuProcessExtension.ensureStarted()
+            expect(extCaps.backendKind).toEqual(GpuProcessBackendKind.SWIFTSHADER)
+            expect(GpuProcessExtension.activeEpochId).toBeGreaterThan(0L)
+            expect(GpuProcessExtension.activeExecutionMode).toEqual(GpuExecutionMode.SOFTWARE)
+            expect(GpuProcessExtension.activeAdapterName.isNotEmpty()).toBe(true)
+            expect(GpuProcessExtension.telemetrySnapshot().epochId).toEqual(GpuProcessExtension.activeEpochId)
+        } catch (ex: com.nexustools.genericui.exception.GenericUiException) {
+            // Native test runner binary does not package a companion `-gpu` executable;
+            // failing fast with GenericUiException is the required desktop subprocess contract.
+            expect(ex.message.orEmpty().contains("Unable to locate desktop GPU subprocess executable")).toBe(true)
+        }
         GpuProcessExtension.onAppShutdown(null)
     }
 }

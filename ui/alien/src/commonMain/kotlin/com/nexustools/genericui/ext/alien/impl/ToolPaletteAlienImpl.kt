@@ -13,7 +13,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 /**
  * Self-rendered GIMP/Photoshop tool palette (`ToolPaletteAlienImpl`) implementing [ToolPaletteNativeImpl].
  */
-class ToolPaletteAlienImpl(
+internal class ToolPaletteAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "tool-palette",

@@ -1,11 +1,7 @@
-@file:OptIn(
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
-    kotlinx.cinterop.ExperimentalForeignApi::class
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import kotlinx.cinterop.get
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
@@ -22,15 +18,12 @@ import platform.windows.OpenClipboard
 import platform.windows.SetClipboardData
 import platform.windows.Sleep
 import platform.windows.WCHARVar
-import kotlin.concurrent.atomics.AtomicReference
 
 /**
  * Windows Win32 (`OpenClipboard` / `CF_UNICODETEXT`) clipboard implementation for
  * [WebViewHostClipboardPlatform].
  */
 internal actual object WebViewHostClipboardPlatform {
-    private val fallbackBuffer = AtomicReference<String?>(null)
-
     private fun tryOpenClipboard(): Boolean {
         for (attempt in 0 until 5) {
             if (OpenClipboard(null) != 0) return true
@@ -41,11 +34,11 @@ internal actual object WebViewHostClipboardPlatform {
 
     actual fun readOsClipboardText(): String? {
         if (!tryOpenClipboard()) {
-            return fallbackBuffer.load()
+            return null
         }
         return try {
-            val handle = GetClipboardData(CF_UNICODETEXT.toUInt()) ?: return fallbackBuffer.load()
-            val ptr = GlobalLock(handle) ?: return fallbackBuffer.load()
+            val handle = GetClipboardData(CF_UNICODETEXT.toUInt()) ?: return null
+            val ptr = GlobalLock(handle) ?: return null
             try {
                 ptr.reinterpret<WCHARVar>().toKString()
             } finally {
@@ -57,9 +50,8 @@ internal actual object WebViewHostClipboardPlatform {
     }
 
     actual fun writeOsClipboardText(text: String): Boolean {
-        fallbackBuffer.store(text)
         if (!tryOpenClipboard()) {
-            return true
+            return false
         }
         return try {
             EmptyClipboard()

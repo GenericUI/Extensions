@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 /**
  * Server-side [SelectNativeImpl].
  */
-class RemoteSelectNativeImpl(
+internal class RemoteSelectNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.SELECT,
     componentClassPrefix = "",
@@ -30,7 +30,7 @@ class RemoteSelectNativeImpl(
 
     override fun setSelectedValue(value: String?) {
         selectedValueState = value
-        emitProps(RemotePropEntry.ofString("selectedValue", value))
+        emitStringProp("selectedValue", value)
     }
 
     override fun getSelectedValue(): String? = selectedValueState

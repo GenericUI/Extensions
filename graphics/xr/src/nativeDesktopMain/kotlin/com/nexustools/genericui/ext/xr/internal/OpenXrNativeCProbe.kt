@@ -48,6 +48,7 @@ internal object OpenXrNativeCProbe {
             ?: return ProbeResult(false, false, -1, -1)
         val fnDestroy = resolveSymbol("xrDestroyInstance")
             ?.reinterpret<CFunction<(Long) -> Int>>()
+            ?: return ProbeResult(false, false, -1, -1)
 
         return memScoped {
             val createInfo = allocArray<ByteVar>(SIZE_INSTANCE_CREATE_INFO)
@@ -92,17 +93,19 @@ internal object OpenXrNativeCProbe {
                     systemResultCode = sysRes
                 )
             } finally {
-                fnDestroy?.invoke(instance)
+                fnDestroy.invoke(instance)
             }
         }
     }
 
     private fun writeInt(base: CPointer<ByteVar>, offset: Int, value: Int) {
-        (base + offset)!!.reinterpret<IntVar>().pointed.value = value
+        val ptr = checkNotNull(base + offset) { "Null native pointer at offset $offset" }
+        ptr.reinterpret<IntVar>().pointed.value = value
     }
 
     private fun writeLong(base: CPointer<ByteVar>, offset: Int, value: Long) {
-        (base + offset)!!.reinterpret<LongVar>().pointed.value = value
+        val ptr = checkNotNull(base + offset) { "Null native pointer at offset $offset" }
+        ptr.reinterpret<LongVar>().pointed.value = value
     }
 
     private fun writeAscii(base: CPointer<ByteVar>, offset: Int, text: String, maxLen: Int) {

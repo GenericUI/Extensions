@@ -164,15 +164,12 @@ val alienW3cComplianceAndExtensionContractSuite: JestSuiteNode = jestSuite("Alie
     beforeEach {
 
         AlienExtension.useSystemCanvasRenderer()
-        AlienExtension.clearAlienExtensionImplsForTests()
         hostFactory = W3cTestHostFactory()
         GenericUI.initialize(hostFactory, "W3cAlienComplianceTest")
 
     }
 
     afterEach {
-
-        AlienExtension.clearAlienExtensionImplsForTests()
 
     }
 
@@ -203,32 +200,34 @@ val alienW3cComplianceAndExtensionContractSuite: JestSuiteNode = jestSuite("Alie
         AlienExtension.registerAlienExtensionImpl(provider)
         AlienExtension.registerAlienExtensionImpl(provider)
 
-        val selfRenderedChild = DummyExtWidget("alien-supported")
-        val rawSelfRenderedImpl = alienFactory.createExtensionNativeImpl(selfRenderedChild)
-        expect(rawSelfRenderedImpl).toBeNotNull()
-        expect(rawSelfRenderedImpl is DummyExtAlienImpl).toBe(true)
-        val selfRenderedImpl = rawSelfRenderedImpl as DummyExtAlienImpl
-        expect(callCount).toEqual(1)
-        expect(seenSession === session).toBe(true)
-        expect(seenFactory === hostFactory).toBe(true)
+        try {
+            val selfRenderedChild = DummyExtWidget("alien-supported")
+            val rawSelfRenderedImpl = alienFactory.createExtensionNativeImpl(selfRenderedChild)
+            expect(rawSelfRenderedImpl).toBeNotNull()
+            expect(rawSelfRenderedImpl is DummyExtAlienImpl).toBe(true)
+            val selfRenderedImpl = rawSelfRenderedImpl as DummyExtAlienImpl
+            expect(callCount).toEqual(1)
+            expect(seenSession === session).toBe(true)
+            expect(seenFactory === hostFactory).toBe(true)
 
-        // ContainerAlienImpl must attach AlienImpl extension children directly without an underlay slot
-        parentImpl.addChildNative(selfRenderedImpl, -1)
-        expect(session.underlaySlots.isEmpty()).toBe(true)
-        expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(true)
+            // ContainerAlienImpl must attach AlienImpl extension children directly without an underlay slot
+            parentImpl.addChildNative(selfRenderedImpl, -1)
+            expect(session.underlaySlots.isEmpty()).toBe(true)
+            expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(true)
 
-        // Unmatched extension widget falls back to non-Alien impl -> underlay slot created cleanly
-        val underlayFallbackWidget = DummyExtWidget("needs-host-underlay")
-        expect(alienFactory.createExtensionNativeImpl(underlayFallbackWidget)).toBeNull()
-        val fallbackImpl = DummyHostExtImpl()
-        parentImpl.addChildNative(fallbackImpl, -1)
-        expect(session.underlaySlots.size).toEqual(1)
+            // Unmatched extension widget falls back to non-Alien impl -> underlay slot created cleanly
+            val underlayFallbackWidget = DummyExtWidget("needs-host-underlay")
+            expect(alienFactory.createExtensionNativeImpl(underlayFallbackWidget)).toBeNull()
+            val fallbackImpl = DummyHostExtImpl()
+            parentImpl.addChildNative(fallbackImpl, -1)
+            expect(session.underlaySlots.size).toEqual(1)
 
-        parentImpl.removeChildNative(selfRenderedImpl)
-        expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(false)
-
-        AlienExtension.unregisterAlienExtensionImpl(provider)
-        expect(alienFactory.createExtensionNativeImpl(selfRenderedChild)).toBeNull()
+            parentImpl.removeChildNative(selfRenderedImpl)
+            expect(parentImpl.node.children.contains(selfRenderedImpl.node)).toBe(false)
+        } finally {
+            AlienExtension.unregisterAlienExtensionImpl(provider)
+        }
+        expect(alienFactory.createExtensionNativeImpl(DummyExtWidget("alien-supported"))).toBeNull()
 
     }
 

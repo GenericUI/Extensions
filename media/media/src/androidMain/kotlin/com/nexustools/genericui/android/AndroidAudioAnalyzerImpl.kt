@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
 /**
  * Android `android.media.audiofx.Visualizer` + [AudioPcmFftAnalyzer] implementation of [AudioAnalyzerNativeImpl].
  */
-class AndroidAudioAnalyzerImpl(
+internal class AndroidAudioAnalyzerImpl(
     initialFftSize: Int = 2048
 ) : AudioAnalyzerNativeImpl {
 

@@ -14,7 +14,7 @@ import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 /**
  * Server-side [TabNativeImpl].
  */
-class RemoteTabNativeImpl(
+internal class RemoteTabNativeImpl(
     componentId: String,
     closable: Boolean,
     session: RemoteServerSessionBridge

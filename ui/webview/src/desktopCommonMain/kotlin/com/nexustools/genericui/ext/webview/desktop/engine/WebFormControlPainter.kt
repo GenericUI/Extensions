@@ -10,6 +10,7 @@ import com.nexustools.genericui.ext.webview.desktop.njs.WebFormInputValidator
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -151,7 +152,8 @@ object WebFormControlPainter {
                     if (WebFormInputValidator.getValue(element) != prev) {
                         onValueChanged(element)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                     return false
                 }
                 true

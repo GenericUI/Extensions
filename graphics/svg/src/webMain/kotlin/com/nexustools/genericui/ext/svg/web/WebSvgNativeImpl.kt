@@ -17,7 +17,7 @@ import com.nexustools.genericui.web.WebDomElement
  *   subtree on [svgRootElement] (attached to [nativeWidget]) with simulated click/pointer dispatch
  *   so `toOuterHtml()`, attribute checks, and DOM interaction tests run deterministically.
  */
-class WebSvgNativeImpl(
+internal class WebSvgNativeImpl(
     val svgComponent: Svg
 ) : WebBaseNativeImpl("genericui:svg", "svg"), SvgNativeImpl<WebDomElement> {
 

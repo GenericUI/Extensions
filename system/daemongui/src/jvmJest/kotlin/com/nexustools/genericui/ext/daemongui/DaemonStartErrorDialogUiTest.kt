@@ -162,13 +162,13 @@ val daemonStartErrorDialogUiSuite: JestSuiteNode = jestSuite("DaemonStartErrorDi
     beforeEach {
         GenericUI.resetForTests()
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     afterEach {
         GenericUI.resetForTests()
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     it("copies full report to SystemClipboard and reuses single modeless dialog in DaemonGuiServiceWorker", timeoutMs = 15_000L) {
@@ -198,7 +198,7 @@ val daemonStartErrorDialogUiSuite: JestSuiteNode = jestSuite("DaemonStartErrorDi
                 ipcEndpointName = "caster-ipc"
             )
         )
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
         val worker = object : DaemonGuiServiceWorker() {
             override fun createDaemonSpec(): DaemonSpec {
                 throw DaemonExecutableNotFoundException("Not bundled")
@@ -234,7 +234,7 @@ val daemonStartErrorDialogUiSuite: JestSuiteNode = jestSuite("DaemonStartErrorDi
                 daemonExecutableName = "alert-daemon"
             )
         )
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
         val worker = object : DaemonGuiServiceWorker() {
             override fun createDaemonSpec(): DaemonSpec {
                 throw DaemonExecutableNotFoundException("Missing binary for alert fallback")

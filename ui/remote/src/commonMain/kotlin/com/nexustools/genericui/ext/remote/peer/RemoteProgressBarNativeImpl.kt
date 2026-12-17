@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.feedback.ProgressBarNativeImpl
 /**
  * Server-side [ProgressBarNativeImpl].
  */
-class RemoteProgressBarNativeImpl(
+internal class RemoteProgressBarNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseNativeImpl(

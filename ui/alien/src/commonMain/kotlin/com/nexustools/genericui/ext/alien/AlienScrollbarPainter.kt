@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.style.color.RgbaColor
 import kotlin.math.max
@@ -68,7 +69,8 @@ class AlienScrollbarPainter {
         scrollOffsetX = node.scrollOffsetX,
         scrollOffsetY = node.scrollOffsetY,
         thicknessPx = thicknessPx,
-        reserveGutter = reserveGutter
+        reserveGutter = reserveGutter,
+        scrollContentInsets = node.scrollContentInsets
     )
 
     fun computeMetrics(
@@ -79,7 +81,8 @@ class AlienScrollbarPainter {
         scrollOffsetX: Int,
         scrollOffsetY: Int,
         thicknessPx: Int = DEFAULT_THICKNESS_PX,
-        reserveGutter: Boolean = true
+        reserveGutter: Boolean = true,
+        scrollContentInsets: EdgeInsets = EdgeInsets.ZERO
     ): LayoutMetrics {
         if (bounds.width <= 0 || bounds.height <= 0) {
             return EMPTY_METRICS
@@ -90,10 +93,15 @@ class AlienScrollbarPainter {
         val bR = style.borderRightWidthPx.roundToInt().coerceAtLeast(0)
         val bB = style.borderBottomWidthPx.roundToInt().coerceAtLeast(0)
 
-        val innerX = bounds.x + bL
-        val innerY = bounds.y + bT
-        val innerW = (bounds.width - bL - bR).coerceAtLeast(0)
-        val innerH = (bounds.height - bT - bB).coerceAtLeast(0)
+        val insetL = scrollContentInsets.left.coerceAtLeast(0)
+        val insetT = scrollContentInsets.top.coerceAtLeast(0)
+        val insetR = scrollContentInsets.right.coerceAtLeast(0)
+        val insetB = scrollContentInsets.bottom.coerceAtLeast(0)
+
+        val innerX = bounds.x + bL + insetL
+        val innerY = bounds.y + bT + insetT
+        val innerW = (bounds.width - bL - bR - insetL - insetR).coerceAtLeast(0)
+        val innerH = (bounds.height - bT - bB - insetT - insetB).coerceAtLeast(0)
 
         val effThickness = thicknessPx.coerceIn(4, 24)
         val canFitV = innerW > effThickness * 2 && innerH >= effThickness

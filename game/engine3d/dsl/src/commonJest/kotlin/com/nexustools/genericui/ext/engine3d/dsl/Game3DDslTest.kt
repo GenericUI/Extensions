@@ -9,7 +9,7 @@ import com.nexustools.genericui.ext.engine.dsl.stageScene
 import com.nexustools.genericui.ext.engine.scene.FixedStepAccumulator
 import com.nexustools.genericui.ext.engine3d.OrbitCamera3DModule
 import com.nexustools.genericui.ext.engine3d.SkeletalModel3DModule
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadButton
 import com.nexustools.genericui.ext.threejs.cameras.PerspectiveCamera
 import com.nexustools.genericui.ext.threejs.core.Object3D
 import com.nexustools.knode.jest.dsl.JestSuite
@@ -129,6 +129,7 @@ val game3DDslSuite: JestSuiteNode = jestSuite("Game3DDslTest") {
         }
         expect(dbgCanvas.id).toEqual("b3d-dbg")
         expect(dbgCanvas.hasClass("physics-3d")).toBe(true)
+        dbgCanvas.dispatchVBlankFrame(0.0)
         dbgCanvas.dispatchVBlankFrame(16.67)
         expect(world.bodies.size).toEqual(2)
         expect(world.bodies[0].position.y < 4f).toBe(true)

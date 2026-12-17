@@ -1,5 +1,8 @@
 package com.nexustools.genericui.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
@@ -11,6 +14,8 @@ import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.ext.media.CachingMediaCodecSupportProvider
 import java.util.concurrent.ConcurrentHashMap
 
+private val catchLogger = NullLogger("genericui:media")
+
 /**
  * Android [CachingMediaCodecSupportProvider] querying `MediaCodecList(MediaCodecList.ALL_CODECS)`
  * directly with zero player or `TextureView` instantiation.
@@ -20,7 +25,10 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
     private val cachedCodecInfos: Array<MediaCodecInfo> by lazy {
         try {
             MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos ?: emptyArray()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             emptyArray()
         }
     }
@@ -54,7 +62,10 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
                     }
                 }
                 if (foundSoftware) CodecSupportLevel.SOFTWARE_ONLY else CodecSupportLevel.UNSUPPORTED
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 CodecSupportLevel.UNSUPPORTED
             }
         }
@@ -76,7 +87,10 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
                     if (mimeTypes.any { it.equals(supportedMime, ignoreCase = true) }) {
                         val caps = try {
                             info.getCapabilitiesForType(supportedMime)
-                        } catch (_: Throwable) {
+                        } catch (caughtEx3: Throwable) {
+                            if (caughtEx3 is CancellationException) throw caughtEx3
+                            if (caughtEx3 is Error) throw caughtEx3
+                            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                             null
                         } ?: continue
                         val levels = caps.profileLevels ?: continue
@@ -87,7 +101,10 @@ class AndroidMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
                 }
             }
             false
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
             false
         }
     }

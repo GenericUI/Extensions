@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.media.webview
 
+import kotlin.coroutines.cancellation.CancellationException
+
+import com.nexustools.genericui.ext.media.alien.VideoPlayerAlienImpl
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
@@ -36,6 +39,43 @@ class NjsMediaAndAudioBridge(
     private val endedByMedia = LinkedHashMap<WebDomElement, Boolean>()
     private val pendingTimeUpdateElements = HashSet<WebDomElement>()
     private val dispatchingEndedElements = HashSet<WebDomElement>()
+    private val pendingAsyncReadyMedia = LinkedHashMap<WebDomElement, VideoPlayerAlienImpl>()
+
+    fun hasPendingAsyncReadiness(): Boolean = pendingAsyncReadyMedia.isNotEmpty()
+
+    fun clearDocumentState() {
+        decodedAudioByMedia.clear()
+        currentSrcByMedia.clear()
+        sourceSignatureByMedia.clear()
+        readyStateByMedia.clear()
+        endedByMedia.clear()
+        pendingTimeUpdateElements.clear()
+        dispatchingEndedElements.clear()
+        pendingAsyncReadyMedia.clear()
+    }
+
+    fun pumpAsyncMediaReadiness() {
+        if (pendingAsyncReadyMedia.isEmpty()) return
+        for ((el, impl) in pendingAsyncReadyMedia.entries.toList()) {
+            if (!el.isConnected || impl.isDisposed) {
+                pendingAsyncReadyMedia.remove(el)
+                continue
+            }
+            val isVideo = el.lowerTagName == "video"
+            val ready = impl.isMediaReady() &&
+                (!isVideo || (impl.getNaturalVideoWidth() > 0 &&
+                    impl.getDurationSeconds() > 0.0 &&
+                    impl.videoFrameVersion > 0L))
+            if (!ready) continue
+            pendingAsyncReadyMedia.remove(el)
+            readyStateByMedia[el] = 4
+            trackListController.syncFromPlayerAndSources(el, impl, hasLoadedMedia = true)
+            context.events.dispatchSimpleEvent(el, "loadedmetadata")
+            context.events.dispatchSimpleEvent(el, "loadeddata")
+            context.events.dispatchSimpleEvent(el, "canplay")
+            context.events.dispatchSimpleEvent(el, "canplaythrough")
+        }
+    }
 
     fun install() {
         installElementConstructorsAndHooks()
@@ -159,7 +199,7 @@ class NjsMediaAndAudioBridge(
             return null
         }
 
-        fun syncSourceAndNotify() {
+        fun syncSourceAndNotify(forceReload: Boolean = true) {
             val sig = WebMediaElementController.computeMediaSourceKey(el)
             sourceSignatureByMedia[el] = sig
             el.setPluginAttachment(WebMediaElementController.KEY_PLAY_REQUESTED, el.hasAttribute("autoplay"))
@@ -193,8 +233,10 @@ class NjsMediaAndAudioBridge(
 
             mediaSourceBridge.detachMediaElement(el)
             val (resolved, decodedWav) = try {
-                WebMediaElementController.loadMediaElementSource(el, context.engine)
+                WebMediaElementController.loadMediaElementSource(el, context.engine, forceReload = forceReload)
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
                 context.engine.emitDiagnostic(
                     "warn",
                     "Failed loading media source for <${el.lowerTagName}>: ${t.message ?: t::class.simpleName}"
@@ -204,14 +246,27 @@ class NjsMediaAndAudioBridge(
             if (resolved != null) {
                 currentSrcByMedia[el] = resolved
                 decodedAudioByMedia[el] = decodedWav
-                readyStateByMedia[el] = 4
                 endedByMedia[el] = false
-                trackListController.syncFromPlayerAndSources(el, playerImpl, hasLoadedMedia = true)
-                context.scheduler.queueMicrotask {
-                    context.events.dispatchSimpleEvent(el, "loadedmetadata")
-                    context.events.dispatchSimpleEvent(el, "loadeddata")
-                    context.events.dispatchSimpleEvent(el, "canplay")
-                    context.events.dispatchSimpleEvent(el, "canplaythrough")
+                val isVideo = el.lowerTagName == "video"
+                val readyNow = decodedWav != null ||
+                    playerImpl == null ||
+                    (playerImpl.isMediaReady() &&
+                        (!isVideo || (playerImpl.getNaturalVideoWidth() > 0 &&
+                            playerImpl.getDurationSeconds() > 0.0 &&
+                            playerImpl.videoFrameVersion > 0L)))
+                if (readyNow) {
+                    pendingAsyncReadyMedia.remove(el)
+                    readyStateByMedia[el] = 4
+                    trackListController.syncFromPlayerAndSources(el, playerImpl, hasLoadedMedia = true)
+                    context.scheduler.queueMicrotask {
+                        context.events.dispatchSimpleEvent(el, "loadedmetadata")
+                        context.events.dispatchSimpleEvent(el, "loadeddata")
+                        context.events.dispatchSimpleEvent(el, "canplay")
+                        context.events.dispatchSimpleEvent(el, "canplaythrough")
+                    }
+                } else {
+                    readyStateByMedia[el] = 1
+                    pendingAsyncReadyMedia[el] = playerImpl
                 }
             }
         }
@@ -219,7 +274,7 @@ class NjsMediaAndAudioBridge(
         fun ensureSourceSynced() {
             val sig = WebMediaElementController.computeMediaSourceKey(el)
             if (sourceSignatureByMedia[el] != sig) {
-                syncSourceAndNotify()
+                syncSourceAndNotify(forceReload = false)
             }
         }
 
@@ -270,6 +325,7 @@ class NjsMediaAndAudioBridge(
             "readyState",
             fn("get_readyState") { _, _ ->
                 ensureSourceSynced()
+                pumpAsyncMediaReadiness()
                 val base = readyStateByMedia[el] ?: if (currentSrcByMedia[el] != null) 4 else 0
                 val effective = if (base in 1..2 && mediaSourceBridge.getMediaSourceBufferedRanges(el).isNotEmpty()) {
                     3
@@ -401,7 +457,14 @@ class NjsMediaAndAudioBridge(
             "videoWidth",
             fn("get_vw") { _, _ ->
                 ensureSourceSynced()
-                jsGlobal.wrap((playerImpl?.getNaturalVideoWidth()?.takeIf { it > 0 } ?: 320).toDouble())
+                pumpAsyncMediaReadiness()
+                val naturalW = playerImpl?.getNaturalVideoWidth() ?: 0
+                val resolvedW = when {
+                    naturalW > 0 -> naturalW
+                    el in pendingAsyncReadyMedia -> 0
+                    else -> 320
+                }
+                jsGlobal.wrap(resolvedW.toDouble())
             },
             jsGlobal.NOOP
         )
@@ -409,7 +472,14 @@ class NjsMediaAndAudioBridge(
             "videoHeight",
             fn("get_vh") { _, _ ->
                 ensureSourceSynced()
-                jsGlobal.wrap((playerImpl?.getNaturalVideoHeight()?.takeIf { it > 0 } ?: 240).toDouble())
+                pumpAsyncMediaReadiness()
+                val naturalH = playerImpl?.getNaturalVideoHeight() ?: 0
+                val resolvedH = when {
+                    naturalH > 0 -> naturalH
+                    el in pendingAsyncReadyMedia -> 0
+                    else -> 240
+                }
+                jsGlobal.wrap(resolvedH.toDouble())
             },
             jsGlobal.NOOP
         )

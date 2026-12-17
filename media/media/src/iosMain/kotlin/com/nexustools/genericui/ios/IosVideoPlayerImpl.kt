@@ -23,11 +23,14 @@ import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.io.KNodeReadable
+import com.nexustools.knode.nulllogger.NullLogger
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.get
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellationException
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
@@ -89,7 +92,6 @@ import platform.Foundation.localeIdentifier
 import platform.Foundation.numberWithUnsignedInt
 import platform.UIKit.UIColor
 import platform.UIKit.UIView
-import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 
 /**
@@ -97,7 +99,7 @@ import kotlin.concurrent.atomics.AtomicLong
  * [VideoPlayerNativeImpl] backed by `AVPlayer`, `AVPlayerLayer` inside a genuine `UIView`,
  * and `AVAudioSession`.
  */
-class IosVideoPlayerImpl private constructor(
+internal class IosVideoPlayerImpl private constructor(
     private val hostView: AvPlayerHostView
 ) : IosBaseNativeImpl(
     nativeWidget = UikitViewHandle(hostView),
@@ -146,9 +148,10 @@ class IosVideoPlayerImpl private constructor(
     private var antialiasingEnabled: Boolean = true
     private var keepScreenOnState: Boolean = true
 
+    private val logger = NullLogger("genericui:media:ios")
     private var offscreenFrameCaptureEnabled: Boolean = false
     private var videoOutput: AVPlayerItemVideoOutput? = null
-    private val frameRingLock = AtomicInt(0)
+    private val frameRingLock = KNodePlatformLock()
     private var offscreenRgbaRing = SystemMediaFrameRingBuffer(width = 16, height = 16, capacity = 3)
     private val frameVersionCounter = AtomicLong(0L)
     private val presentedFrameCounter = AtomicLong(0L)
@@ -184,7 +187,9 @@ class IosVideoPlayerImpl private constructor(
     private fun syncWakeLockState() {
         try {
             avPlayer.preventsDisplaySleepDuringVideoPlayback = !nativePlayerDisposed && keepScreenOnState
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed updating iOS AVPlayer wake lock:", t.message ?: t)
         }
     }
 
@@ -193,7 +198,9 @@ class IosVideoPlayerImpl private constructor(
             val session = AVAudioSession.sharedInstance()
             session.setCategory(AVAudioSessionCategoryPlayback, error = null)
             session.setActive(true, error = null)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed configuring AVAudioSession:", t.message ?: t)
         }
     }
 
@@ -213,7 +220,9 @@ class IosVideoPlayerImpl private constructor(
                     captureLatestFrameFromVideoOutput()
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed installing iOS AVPlayer time observer:", t.message ?: t)
         }
     }
 
@@ -221,7 +230,10 @@ class IosVideoPlayerImpl private constructor(
         val item = avPlayer.currentItem ?: return
         val existing = videoOutput
         if (existing != null) {
-            try { item.removeOutput(existing) } catch (_: Throwable) {}
+            try { item.removeOutput(existing) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing previous AVPlayerItemVideoOutput:", t.message ?: t)
+            }
         }
         val formatKey = CFBridgingRelease(kCVPixelBufferPixelFormatTypeKey)
         val attrs = mapOf<Any?, Any?>(
@@ -247,10 +259,7 @@ class IosVideoPlayerImpl private constructor(
                 val baseAddr = CVPixelBufferGetBaseAddress(pb)?.reinterpret<ByteVar>() ?: return
                 naturalWidthPx = w
                 naturalHeightPx = h
-                while (!frameRingLock.compareAndSet(0, 1)) {
-                    // brief spin
-                }
-                try {
+                frameRingLock.withLock {
                     val latest = offscreenRgbaRing.latestPresentedSlot()
                     if (latest.width != w || latest.height != h) {
                         offscreenRgbaRing = SystemMediaFrameRingBuffer(width = w, height = h, capacity = 3)
@@ -268,8 +277,6 @@ class IosVideoPlayerImpl private constructor(
                             dst[dIdx + 3] = baseAddr[sIdx + 3]
                         }
                     }
-                } finally {
-                    frameRingLock.store(0)
                 }
                 val frameIdx = presentedFrameCounter.addAndFetch(1L)
                 frameVersionCounter.addAndFetch(1L)
@@ -314,7 +321,9 @@ class IosVideoPlayerImpl private constructor(
         var changed = false
         val audibleGroup = try {
             item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicAudible)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed reading iOS audible selection group:", t.message ?: t)
             null
         }
         if (audibleGroup != null && audioTracks.isEmpty()) {
@@ -334,7 +343,9 @@ class IosVideoPlayerImpl private constructor(
         }
         val legibleGroup = try {
             item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicLegible)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed reading iOS legible selection group:", t.message ?: t)
             null
         }
         if (legibleGroup != null && subtitleTracks.isEmpty()) {
@@ -379,7 +390,10 @@ class IosVideoPlayerImpl private constructor(
         timelineBaseOffsetSec = if (originIsSeek) targetSeek else 0.0
         currentTimeSec = targetSeek
         endedNotificationObserver?.let { obs ->
-            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing ended observer:", t.message ?: t)
+            }
             endedNotificationObserver = null
         }
         if (item != null) {
@@ -409,10 +423,16 @@ class IosVideoPlayerImpl private constructor(
                     onPlayingStateChangedListener?.invoke(false)
                     onEndedListener?.invoke()
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed attaching AVPlayerItem:", t.message ?: t)
+                onErrorListener?.invoke(t.message ?: "Failed attaching AVPlayerItem")
             }
         } else {
-            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed clearing AVPlayerItem:", t.message ?: t)
+            }
         }
 
         effectiveOptions.durationOverrideSeconds?.let { durOverride ->
@@ -430,13 +450,20 @@ class IosVideoPlayerImpl private constructor(
         val resolved = MediaExtension.resolveMediaSource(url, options)
         val effectiveUrl = resolved.resolvedUrl.orEmpty()
         val effectiveOptions = resolved.options
-        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed clearing AVPlayerItem before setSource:", t.message ?: t)
+        }
         releaseActiveResourceLoaderDelegate()
 
         val nsUrl = resolveNsUrl(effectiveUrl)
         mediaReadyFlag = nsUrl != null || (url.isNotBlank() && resolved.resolvedUrl == null)
         val item = if (nsUrl != null) {
-            try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+            try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed creating AVPlayerItem for URL '$effectiveUrl':", t.message ?: t)
+                null
+            }
         } else {
             null
         }
@@ -448,10 +475,17 @@ class IosVideoPlayerImpl private constructor(
         val nsUrl = resolveNsUrl(resolvedUrl)
         if (nsUrl != null) {
             sourceGeneration += 1L
-            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+            try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed clearing AVPlayerItem before setSourceResource:", t.message ?: t)
+            }
             releaseActiveResourceLoaderDelegate()
             mediaReadyFlag = true
-            val item = try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (_: Throwable) { null }
+            val item = try { AVPlayerItem.playerItemWithURL(nsUrl) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed creating AVPlayerItem for resource '$resolvedUrl':", t.message ?: t)
+                null
+            }
             attachPlayerItem(item, options)
             return
         }
@@ -461,7 +495,10 @@ class IosVideoPlayerImpl private constructor(
             val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
             if (readable != null) {
                 if (nativePlayerDisposed || gen != sourceGeneration) {
-                    try { readable.close() } catch (_: Throwable) {}
+                    try { readable.close() } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
+                        logger.warn("Failed closing stale resource readable:", t.message ?: t)
+                    }
                     return@runOnLogicAsync
                 }
                 setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
@@ -478,7 +515,10 @@ class IosVideoPlayerImpl private constructor(
         options: MediaSourceOptions
     ) {
         sourceGeneration += 1L
-        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
+        try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed clearing AVPlayerItem before setSourceReadable:", t.message ?: t)
+        }
         releaseActiveResourceLoaderDelegate()
 
         val delegate = IosKNodeReadableResourceLoaderDelegate(
@@ -488,7 +528,11 @@ class IosVideoPlayerImpl private constructor(
         )
         activeResourceLoaderDelegate = delegate
         mediaReadyFlag = true
-        val item = try { delegate.createPlayerItem() } catch (_: Throwable) { null }
+        val item = try { delegate.createPlayerItem() } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed creating AVPlayerItem from readable:", t.message ?: t)
+            null
+        }
         attachPlayerItem(item, options)
     }
 
@@ -500,7 +544,9 @@ class IosVideoPlayerImpl private constructor(
             if (speed != 1.0f) {
                 avPlayer.rate = speed
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed starting AVPlayer playback:", t.message ?: t)
         }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(true)
@@ -509,7 +555,10 @@ class IosVideoPlayerImpl private constructor(
 
     override fun pause() {
         playing = false
-        try { avPlayer.pause() } catch (_: Throwable) {}
+        try { avPlayer.pause() } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed pausing AVPlayer:", t.message ?: t)
+        }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
     }
@@ -521,7 +570,9 @@ class IosVideoPlayerImpl private constructor(
         try {
             avPlayer.pause()
             avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed stopping AVPlayer:", t.message ?: t)
         }
         syncWakeLockState()
         onPlayingStateChangedListener?.invoke(false)
@@ -533,14 +584,20 @@ class IosVideoPlayerImpl private constructor(
         val mediaTargetSec = (currentTimeSec - timelineBaseOffsetSec).coerceAtLeast(0.0)
         try {
             avPlayer.seekToTime(CMTimeMakeWithSeconds(mediaTargetSec, 600))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed seeking AVPlayer:", t.message ?: t)
         }
         onTimeUpdateListener?.invoke(currentTimeSec)
         updateBufferedHorizon(currentTimeSec)
     }
 
     override fun getCurrentTimeSeconds(): Double {
-        val nativeSec = try { CMTimeGetSeconds(avPlayer.currentTime()) } catch (_: Throwable) { null }
+        val nativeSec = try { CMTimeGetSeconds(avPlayer.currentTime()) } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed reading AVPlayer currentTime:", t.message ?: t)
+            null
+        }
         if (nativeSec != null && !nativeSec.isNaN() && !nativeSec.isInfinite() && nativeSec >= 0.0) {
             val effectiveSec = timelineBaseOffsetSec + nativeSec
             if (effectiveSec > 0.0 || currentTimeSec == 0.0) {
@@ -556,7 +613,10 @@ class IosVideoPlayerImpl private constructor(
     override fun setPlaybackSpeed(speed: Float) {
         this.speed = speed.coerceIn(0.25f, 4.0f)
         if (playing) {
-            try { avPlayer.rate = this.speed } catch (_: Throwable) {}
+            try { avPlayer.rate = this.speed } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed setting AVPlayer rate:", t.message ?: t)
+            }
         }
     }
 
@@ -564,14 +624,20 @@ class IosVideoPlayerImpl private constructor(
 
     override fun setVolume(volume: Float) {
         volumeLevel = volume.coerceIn(0f, 1f)
-        try { avPlayer.volume = volumeLevel } catch (_: Throwable) {}
+        try { avPlayer.volume = volumeLevel } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed setting AVPlayer volume:", t.message ?: t)
+        }
     }
 
     override fun getVolume(): Float = volumeLevel
 
     override fun setMuted(muted: Boolean) {
         mutedFlag = muted
-        try { avPlayer.muted = muted } catch (_: Throwable) {}
+        try { avPlayer.muted = muted } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed setting AVPlayer muted:", t.message ?: t)
+        }
     }
 
     override fun isMuted(): Boolean = mutedFlag
@@ -606,7 +672,9 @@ class IosVideoPlayerImpl private constructor(
                     if (group != null && opt != null) {
                         item.selectMediaOption(opt, inMediaSelectionGroup = group)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
+                    logger.warn("Failed selecting iOS audio track '$trackId':", t.message ?: t)
                 }
             }
         }
@@ -647,7 +715,9 @@ class IosVideoPlayerImpl private constructor(
                     val opt = if (selectedIndex >= 0) group.options.getOrNull(selectedIndex) as? AVMediaSelectionOption else null
                     item.selectMediaOption(opt, inMediaSelectionGroup = group)
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed selecting iOS subtitle track '$trackId':", t.message ?: t)
             }
         }
         onTracksChangedListener?.invoke()
@@ -690,11 +760,17 @@ class IosVideoPlayerImpl private constructor(
         nativePlayerDisposed = true
         playing = false
         timeObserverToken?.let { tok ->
-            try { avPlayer.removeTimeObserver(tok) } catch (_: Throwable) {}
+            try { avPlayer.removeTimeObserver(tok) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing iOS time observer:", t.message ?: t)
+            }
             timeObserverToken = null
         }
         endedNotificationObserver?.let { obs ->
-            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (_: Throwable) {}
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing iOS ended observer:", t.message ?: t)
+            }
             endedNotificationObserver = null
         }
         try {
@@ -702,7 +778,9 @@ class IosVideoPlayerImpl private constructor(
             videoOutput = null
             avPlayer.pause()
             avPlayer.replaceCurrentItemWithPlayerItem(null)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed releasing iOS AVPlayer on dispose:", t.message ?: t)
         }
         releaseActiveResourceLoaderDelegate()
         hostView.playerLayer.player = null
@@ -718,19 +796,22 @@ class IosVideoPlayerImpl private constructor(
     override fun enableOffscreenFrameCapture(enabled: Boolean) {
         offscreenFrameCaptureEnabled = enabled
         if (enabled) {
-            try { attachVideoOutputToCurrentItem() } catch (_: Throwable) {}
+            try { attachVideoOutputToCurrentItem() } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed attaching iOS video output:", t.message ?: t)
+            }
         }
     }
 
     override fun copyLatestVideoFrame(): ImageBuffer? {
         if (offscreenFrameCaptureEnabled) {
-            try { captureLatestFrameFromVideoOutput() } catch (_: Throwable) {}
+            try { captureLatestFrameFromVideoOutput() } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed capturing iOS video output frame:", t.message ?: t)
+            }
         }
         if (frameVersionCounter.load() <= 0L) return null
-        while (!frameRingLock.compareAndSet(0, 1)) {
-            // brief spin
-        }
-        return try {
+        return frameRingLock.withLock {
             val slot = offscreenRgbaRing.latestPresentedSlot()
             ImageBuffer(
                 width = slot.width,
@@ -739,8 +820,6 @@ class IosVideoPlayerImpl private constructor(
                 colorSpace = slot.colorSpace,
                 bytes = slot.bytes.copyOf()
             )
-        } finally {
-            frameRingLock.store(0)
         }
     }
 

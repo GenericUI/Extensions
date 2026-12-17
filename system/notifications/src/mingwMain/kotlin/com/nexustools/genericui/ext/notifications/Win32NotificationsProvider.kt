@@ -82,7 +82,9 @@ internal class Win32NotificationsProvider : DesktopNotificationsProvider(
     private var activePrimaryActionId: String? = null
 
     init {
-        activeProvider = this
+        companionLock.withLock {
+            activeProvider = this
+        }
     }
 
     override fun onShowNotification(
@@ -234,25 +236,29 @@ internal class Win32NotificationsProvider : DesktopNotificationsProvider(
         private const val NIN_BALLOONHIDE = 0x0403
         private const val NIN_BALLOONTIMEOUT = 0x0404
         private const val NIN_BALLOONUSERCLICK = 0x0405
+        private val companionLock = NotificationsLock()
         private var activeProvider: Win32NotificationsProvider? = null
         private var helperClassRegistered: Boolean = false
         private var helperHwnd: HWND? = null
 
         internal fun onHelperHwndDestroyed(hwnd: HWND?) {
-            if (hwnd == null || hwnd == helperHwnd) {
-                helperHwnd = null
+            companionLock.withLock {
+                if (hwnd == null || hwnd == helperHwnd) {
+                    helperHwnd = null
+                }
             }
         }
 
         internal fun handleNotificationCallback(eventCode: Int) {
+            val provider = companionLock.withLock { activeProvider } ?: return
             when (eventCode and 0xFFFF) {
-                NIN_BALLOONUSERCLICK -> activeProvider?.dispatchBalloonClick()
-                NIN_BALLOONTIMEOUT, NIN_BALLOONHIDE -> activeProvider?.handleBalloonClosed()
+                NIN_BALLOONUSERCLICK -> provider.dispatchBalloonClick()
+                NIN_BALLOONTIMEOUT, NIN_BALLOONHIDE -> provider.handleBalloonClosed()
             }
         }
 
-        private fun resolveOrCreateNotificationHwnd(): HWND? {
-            helperHwnd?.takeIf { IsWindow(it) != 0 }?.let { return it }
+        private fun resolveOrCreateNotificationHwnd(): HWND? = companionLock.withLock {
+            helperHwnd?.takeIf { IsWindow(it) != 0 }?.let { return@withLock it }
 
             val hInstance = GetModuleHandleW(null)
             memScoped {
@@ -282,12 +288,15 @@ internal class Win32NotificationsProvider : DesktopNotificationsProvider(
                 lpParam = null
             )
             helperHwnd = created
-            return created
+            created
         }
 
         private fun destroyHelperHwnd() {
-            val hwnd = helperHwnd ?: return
-            helperHwnd = null
+            val hwnd = companionLock.withLock {
+                val h = helperHwnd
+                helperHwnd = null
+                h
+            } ?: return
             if (IsWindow(hwnd) != 0) {
                 DestroyWindow(hwnd)
             }

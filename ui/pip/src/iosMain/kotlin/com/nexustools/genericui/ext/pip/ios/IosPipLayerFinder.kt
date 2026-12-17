@@ -4,6 +4,7 @@ package com.nexustools.genericui.ext.pip.ios
 
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.ios.UikitViewHandle
+import kotlinx.coroutines.CancellationException
 import platform.AVFoundation.AVPlayerLayer
 import platform.QuartzCore.CALayer
 import platform.UIKit.UIView
@@ -20,7 +21,8 @@ object IosPipLayerFinder {
         if (component == null) return null
         val impl = try {
             component.ensureNativeImpl()
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             null
         } ?: return null
         val handle = impl.nativeWidget as? UikitViewHandle ?: return null

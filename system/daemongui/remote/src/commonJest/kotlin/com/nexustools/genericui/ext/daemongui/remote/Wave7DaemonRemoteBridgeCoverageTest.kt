@@ -3,9 +3,10 @@ package com.nexustools.genericui.ext.daemongui.remote
 import com.nexustools.genericui.ext.daemongui.DaemonCursesSession
 import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSpec
 import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
+import com.nexustools.genericui.ext.remote.client.RemoteUiClient
 import com.nexustools.genericui.ext.remote.protocol.RemoteTransportKind
+import com.nexustools.genericui.ext.remote.spi.RemoteClientCapabilitiesSnapshot
 import com.nexustools.genericui.ext.remote.transport.RemoteConnectConfig
-import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnector
 import com.nexustools.knode.daemon.DaemonIpcBridge
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -95,14 +96,18 @@ val wave7DaemonRemoteBridgeCoverageSuite: JestSuiteNode = jestSuite("Wave7Daemon
         expect(remote.activeServerConfig?.serverName).toBe("DaemonGui Remote")
         expect(remote.activeConnectConfig?.sessionToken).toBe("tok-123")
 
-        val conn = RemoteTransportConnector.connect(remote.buildConnectConfig())
+        val client = RemoteUiClient(
+            remote.buildConnectConfig(),
+            RemoteClientCapabilitiesSnapshot(viewportWidth = 800, viewportHeight = 600)
+        )
+        client.connect()
         expect(remote.activeConnectionCount).toBe(1)
 
-        // stop() while client connection is still open closes active connections
+        // stop() while client connection is still open closes active sessions
         remote.stop()
         expect(remote.isListening).toBe(false)
         expect(remote.activeConnectionCount).toBe(0)
-        conn.close()
+        client.close()
 
         // startFromConnectConfig with blank token maps requireToken to null and starts over TCP ephemeral port
         val tcpCfg = RemoteConnectConfig(

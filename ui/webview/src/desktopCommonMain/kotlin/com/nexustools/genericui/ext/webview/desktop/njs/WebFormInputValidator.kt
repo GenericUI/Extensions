@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.webview.desktop.njs
 
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomNode
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.JSError
 import kotlin.math.abs
@@ -87,9 +88,10 @@ object WebFormInputValidator {
 
     private const val MS_PER_DAY: Long = 86_400_000L
 
+    private val stateLock = KNodePlatformLock()
     private val statesByElement = LinkedHashMap<WebDomElement, ControlState>()
 
-    private fun stateFor(el: WebDomElement): ControlState {
+    private fun stateFor(el: WebDomElement): ControlState = stateLock.withLock {
         val st = statesByElement.getOrPut(el) { ControlState() }
         // Detect external WebDomElement.resetFormControl() calls that reset valueState to null.
         if (st.dirtyValue != null && st.lastSyncedElValue != null && el.value != st.lastSyncedElValue) {
@@ -101,14 +103,14 @@ object WebFormInputValidator {
             st.selectionEnd = 0
             st.selectionDirection = "none"
         }
-        return st
+        st
     }
 
-    fun clearAll() {
+    fun clearAll() = stateLock.withLock {
         statesByElement.clear()
     }
 
-    fun resetElement(el: WebDomElement) {
+    fun resetElement(el: WebDomElement) = stateLock.withLock {
         val st = statesByElement[el]
         if (st != null) {
             st.dirtyValue = null
@@ -188,15 +190,16 @@ object WebFormInputValidator {
         }
         val type = resolveInputType(el)
         if (tag == "input" && type == "file") {
-            val st = stateFor(el)
-            return if (st.fileCount > 0 && st.firstFileName.isNotEmpty()) {
-                "C:\\fakepath\\${st.firstFileName}"
-            } else {
-                ""
+            return stateLock.withLock {
+                val st = stateFor(el)
+                if (st.fileCount > 0 && st.firstFileName.isNotEmpty()) {
+                    "C:\\fakepath\\${st.firstFileName}"
+                } else {
+                    ""
+                }
             }
         }
-        val st = stateFor(el)
-        st.dirtyValue?.let { return it }
+        stateLock.withLock { stateFor(el).dirtyValue }?.let { return it }
         if (tag == "textarea") {
             return sanitizeValue("textarea", el.value, el)
         }
@@ -230,11 +233,13 @@ object WebFormInputValidator {
         val type = resolveInputType(el)
         if (tag == "input" && type == "file") {
             if (raw.isEmpty()) {
-                val st = stateFor(el)
-                st.fileCount = 0
-                st.firstFileName = ""
-                st.filesObject = null
-                el.value = ""
+                stateLock.withLock {
+                    val st = stateFor(el)
+                    st.fileCount = 0
+                    st.firstFileName = ""
+                    st.filesObject = null
+                    el.value = ""
+                }
                 return
             }
             throw JSError.JavaException(
@@ -247,34 +252,36 @@ object WebFormInputValidator {
         } else {
             raw
         }
-        val st = stateFor(el)
-        st.dirtyValue = sanitized
-        st.badInput = false
-        el.value = sanitized
-        st.lastSyncedElValue = el.value
-        val maxLen = sanitized.length
-        st.selectionStart = st.selectionStart.coerceIn(0, maxLen)
-        st.selectionEnd = st.selectionEnd.coerceIn(st.selectionStart, maxLen)
-        el.selectionStartPos = st.selectionStart
-        el.selectionEndPos = st.selectionEnd
+        stateLock.withLock {
+            val st = stateFor(el)
+            st.dirtyValue = sanitized
+            st.badInput = false
+            el.value = sanitized
+            st.lastSyncedElValue = el.value
+            val maxLen = sanitized.length
+            st.selectionStart = st.selectionStart.coerceIn(0, maxLen)
+            st.selectionEnd = st.selectionEnd.coerceIn(st.selectionStart, maxLen)
+            el.selectionStartPos = st.selectionStart
+            el.selectionEndPos = st.selectionEnd
+        }
     }
 
-    fun setBadInput(el: WebDomElement, bad: Boolean) {
+    fun setBadInput(el: WebDomElement, bad: Boolean) = stateLock.withLock {
         stateFor(el).badInput = bad
     }
 
-    fun setFilesState(el: WebDomElement, filesObj: BaseObject?, count: Int, firstName: String) {
+    fun setFilesState(el: WebDomElement, filesObj: BaseObject?, count: Int, firstName: String) = stateLock.withLock {
         val st = stateFor(el)
         st.filesObject = filesObj
         st.fileCount = count.coerceAtLeast(0)
         st.firstFileName = firstName
     }
 
-    fun getFilesObject(el: WebDomElement): BaseObject? = stateFor(el).filesObject
+    fun getFilesObject(el: WebDomElement): BaseObject? = stateLock.withLock { stateFor(el).filesObject }
 
-    fun getFilesCount(el: WebDomElement): Int = stateFor(el).fileCount
+    fun getFilesCount(el: WebDomElement): Int = stateLock.withLock { stateFor(el).fileCount }
 
-    fun getFirstFileName(el: WebDomElement): String = stateFor(el).firstFileName
+    fun getFirstFileName(el: WebDomElement): String = stateLock.withLock { stateFor(el).firstFileName }
 
     fun valueAsNumber(el: WebDomElement): Double {
         if (el.lowerTagName != "input") return Double.NaN
@@ -448,9 +455,9 @@ object WebFormInputValidator {
         }
     }
 
-    fun getCustomValidity(el: WebDomElement): String = stateFor(el).customValidity
+    fun getCustomValidity(el: WebDomElement): String = stateLock.withLock { stateFor(el).customValidity }
 
-    fun setCustomValidity(el: WebDomElement, message: String) {
+    fun setCustomValidity(el: WebDomElement, message: String) = stateLock.withLock {
         stateFor(el).customValidity = message
         el.setCustomValidity(message)
     }
@@ -531,8 +538,7 @@ object WebFormInputValidator {
         var rangeUnderflow = false
         var rangeOverflow = false
         var stepMismatch = false
-        val st = stateFor(el)
-        var badInput = st.badInput
+        var badInput = stateLock.withLock { stateFor(el).badInput }
 
         if (tag == "input" && type in RANGE_CAPABLE_TYPES && v.isNotEmpty()) {
             val num = valueAsNumber(el)
@@ -646,24 +652,24 @@ object WebFormInputValidator {
         else -> false
     }
 
-    fun selectionStart(el: WebDomElement): Int? {
+    fun selectionStart(el: WebDomElement): Int? = stateLock.withLock {
         if (!supportsSelection(el)) return null
         val len = getValue(el).length
-        return stateFor(el).selectionStart.coerceIn(0, len)
+        stateFor(el).selectionStart.coerceIn(0, len)
     }
 
-    fun selectionEnd(el: WebDomElement): Int? {
+    fun selectionEnd(el: WebDomElement): Int? = stateLock.withLock {
         if (!supportsSelection(el)) return null
         val len = getValue(el).length
-        return stateFor(el).selectionEnd.coerceIn(0, len)
+        stateFor(el).selectionEnd.coerceIn(0, len)
     }
 
-    fun selectionDirection(el: WebDomElement): String? {
+    fun selectionDirection(el: WebDomElement): String? = stateLock.withLock {
         if (!supportsSelection(el)) return null
-        return stateFor(el).selectionDirection
+        stateFor(el).selectionDirection
     }
 
-    fun setSelectionStart(el: WebDomElement, start: Int) {
+    fun setSelectionStart(el: WebDomElement, start: Int) = stateLock.withLock {
         requireSelectable(el, "selectionStart")
         val st = stateFor(el)
         val len = getValue(el).length
@@ -673,7 +679,7 @@ object WebFormInputValidator {
         el.selectionEndPos = st.selectionEnd
     }
 
-    fun setSelectionEnd(el: WebDomElement, end: Int) {
+    fun setSelectionEnd(el: WebDomElement, end: Int) = stateLock.withLock {
         requireSelectable(el, "selectionEnd")
         val st = stateFor(el)
         val len = getValue(el).length
@@ -683,12 +689,12 @@ object WebFormInputValidator {
         el.selectionEndPos = st.selectionEnd
     }
 
-    fun setSelectionDirection(el: WebDomElement, direction: String) {
+    fun setSelectionDirection(el: WebDomElement, direction: String) = stateLock.withLock {
         requireSelectable(el, "selectionDirection")
         stateFor(el).selectionDirection = normalizeDirection(direction)
     }
 
-    fun setSelectionRange(el: WebDomElement, start: Int, end: Int, direction: String = "none") {
+    fun setSelectionRange(el: WebDomElement, start: Int, end: Int, direction: String = "none") = stateLock.withLock {
         requireSelectable(el, "setSelectionRange")
         val st = stateFor(el)
         val len = getValue(el).length
@@ -707,7 +713,7 @@ object WebFormInputValidator {
         start: Int? = null,
         end: Int? = null,
         selectMode: String = "preserve"
-    ) {
+    ) = stateLock.withLock {
         requireSelectable(el, "setRangeText")
         val st = stateFor(el)
         val current = getValue(el)

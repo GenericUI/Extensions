@@ -22,6 +22,7 @@ import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.resources.ResourceType
 import java.io.File
+import kotlinx.coroutines.CancellationException
 
 /**
  * Generates crisp vector/Canvas Android [Icon] drawables for [PipActionIcon] values and
@@ -115,8 +116,7 @@ object AndroidPipIconRenderer {
                 else -> 0
             }
             if (resId != 0) {
-                val drawable = try { AppCompatResources.getDrawable(context, resId) } catch (_: Throwable) { null }
-                    ?: try { context.getDrawable(resId) } catch (_: Throwable) { null }
+                val drawable = loadAndroidDrawable(context, resId)
                 if (drawable != null) {
                     return drawableToBitmap(drawable, sizePx)
                 }
@@ -136,21 +136,12 @@ object AndroidPipIconRenderer {
             .lowercase()
 
         if (context != null && cleanName.isNotEmpty()) {
-            var resId = try {
-                context.resources.getIdentifier(cleanName, "drawable", context.packageName)
-            } catch (_: Throwable) {
-                0
-            }
+            var resId = resolveResourceIdentifier(context, cleanName, "drawable")
             if (resId == 0) {
-                resId = try {
-                    context.resources.getIdentifier(cleanName, "mipmap", context.packageName)
-                } catch (_: Throwable) {
-                    0
-                }
+                resId = resolveResourceIdentifier(context, cleanName, "mipmap")
             }
             if (resId != 0) {
-                val drawable = try { AppCompatResources.getDrawable(context, resId) } catch (_: Throwable) { null }
-                    ?: try { context.getDrawable(resId) } catch (_: Throwable) { null }
+                val drawable = loadAndroidDrawable(context, resId)
                 if (drawable != null) {
                     return drawableToBitmap(drawable, sizePx)
                 }
@@ -169,12 +160,8 @@ object AndroidPipIconRenderer {
                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 if (decoded != null) return scaleBitmapSquare(decoded, sizePx)
 
-                val svgText = bytes.decodeToString()
-                val pathMatches = Regex("""<path\b[^>]*\bd\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .findAll(svgText)
-                    .map { it.groupValues[1] }
-                    .toList()
-                if (pathMatches.isNotEmpty()) {
+                val parsedSvg = parseSvgDocumentPaths(bytes.decodeToString())
+                if (parsedSvg.paths.isNotEmpty()) {
                     val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(bmp)
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,12 +169,10 @@ object AndroidPipIconRenderer {
                         color = Color.WHITE
                     }
                     val drawableMeta = Resources.getDrawable(targetResId)
-                    val vbMatch = Regex("""viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']""", RegexOption.IGNORE_CASE)
-                        .find(svgText)
-                    val vbW = vbMatch?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it > 0f }
+                    val vbW = parsedSvg.viewBoxWidth?.takeIf { it > 0f }
                         ?: drawableMeta?.viewBoxWidth?.takeIf { it > 0f }
                         ?: 24f
-                    val vbH = vbMatch?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it > 0f }
+                    val vbH = parsedSvg.viewBoxHeight?.takeIf { it > 0f }
                         ?: drawableMeta?.viewBoxHeight?.takeIf { it > 0f }
                         ?: 24f
                     val matrix = Matrix().apply {
@@ -197,8 +182,13 @@ object AndroidPipIconRenderer {
                             Matrix.ScaleToFit.CENTER
                         )
                     }
-                    for (pathData in pathMatches) {
-                        val path = try { PathParser.createPathFromPathData(pathData) } catch (_: Throwable) { null }
+                    for (pathData in parsedSvg.paths) {
+                        val path = try {
+                            PathParser.createPathFromPathData(pathData)
+                        } catch (err: Exception) {
+                            if (err is CancellationException) throw err
+                            null
+                        }
                         if (path != null) {
                             path.transform(matrix)
                             canvas.drawPath(path, paint)
@@ -209,8 +199,140 @@ object AndroidPipIconRenderer {
             }
         }
         null
-    } catch (_: Throwable) {
+    } catch (err: Exception) {
+        if (err is CancellationException) throw err
         null
+    }
+
+    private fun resolveResourceIdentifier(context: Context, name: String, defType: String): Int = try {
+        context.resources.getIdentifier(name, defType, context.packageName)
+    } catch (err: Exception) {
+        if (err is CancellationException) throw err
+        0
+    }
+
+    private fun loadAndroidDrawable(context: Context, resId: Int): Drawable? =
+        try {
+            AppCompatResources.getDrawable(context, resId)
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            null
+        } ?: try {
+            context.getDrawable(resId)
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            null
+        }
+
+    private data class SvgDocumentPaths(
+        val viewBoxWidth: Float?,
+        val viewBoxHeight: Float?,
+        val paths: List<String>
+    )
+
+    private fun parseSvgDocumentPaths(svgText: String): SvgDocumentPaths {
+        var viewBoxWidth: Float? = null
+        var viewBoxHeight: Float? = null
+        val paths = mutableListOf<String>()
+        var i = 0
+        while (i < svgText.length) {
+            val lt = svgText.indexOf('<', i)
+            if (lt < 0) break
+            if (svgText.startsWith("<!--", lt)) {
+                val endComment = svgText.indexOf("-->", lt + 4)
+                i = if (endComment >= 0) endComment + 3 else svgText.length
+                continue
+            }
+            val gt = findSvgTagEnd(svgText, lt + 1)
+            if (gt < 0) break
+            val rawTag = svgText.substring(lt + 1, gt).trim()
+            if (rawTag.isNotEmpty() && !rawTag.startsWith("!") && !rawTag.startsWith("?") && !rawTag.startsWith("/")) {
+                val cleanBody = rawTag.removeSuffix("/").trim()
+                val spaceIdx = cleanBody.indexOfFirst { it.isWhitespace() }
+                val tagName = (if (spaceIdx < 0) cleanBody else cleanBody.substring(0, spaceIdx)).lowercase()
+                val attrsRaw = if (spaceIdx < 0) "" else cleanBody.substring(spaceIdx + 1)
+                if (tagName == "svg") {
+                    val vbAttr = parseXmlAttributes(attrsRaw)["viewbox"]
+                    if (vbAttr != null) {
+                        val nums = parseSvgNumbers(vbAttr)
+                        if (nums.size >= 4 && nums[2] > 0f && nums[3] > 0f) {
+                            viewBoxWidth = nums[2]
+                            viewBoxHeight = nums[3]
+                        }
+                    }
+                } else if (tagName == "path") {
+                    val pathData = parseXmlAttributes(attrsRaw)["d"]?.takeIf { it.isNotBlank() }
+                    if (pathData != null) {
+                        paths.add(pathData)
+                    }
+                }
+            }
+            i = gt + 1
+        }
+        return SvgDocumentPaths(viewBoxWidth, viewBoxHeight, paths)
+    }
+
+    private fun findSvgTagEnd(svg: String, start: Int): Int {
+        var i = start
+        var quote: Char? = null
+        while (i < svg.length) {
+            val ch = svg[i]
+            if (quote != null) {
+                if (ch == quote) quote = null
+            } else {
+                when (ch) {
+                    '"', '\'' -> quote = ch
+                    '>' -> return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun parseXmlAttributes(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val attrs = linkedMapOf<String, String>()
+        var i = 0
+        while (i < raw.length) {
+            while (i < raw.length && raw[i].isWhitespace()) i++
+            if (i >= raw.length) break
+            val nameStart = i
+            while (i < raw.length && !raw[i].isWhitespace() && raw[i] != '=') i++
+            val name = raw.substring(nameStart, i).lowercase()
+            while (i < raw.length && raw[i].isWhitespace()) i++
+            var value = ""
+            if (i < raw.length && raw[i] == '=') {
+                i++
+                while (i < raw.length && raw[i].isWhitespace()) i++
+                if (i < raw.length && (raw[i] == '"' || raw[i] == '\'')) {
+                    val quote = raw[i++]
+                    val valStart = i
+                    while (i < raw.length && raw[i] != quote) i++
+                    value = raw.substring(valStart, i)
+                    if (i < raw.length && raw[i] == quote) i++
+                } else {
+                    val valStart = i
+                    while (i < raw.length && !raw[i].isWhitespace()) i++
+                    value = raw.substring(valStart, i)
+                }
+            }
+            if (name.isNotEmpty()) attrs[name] = value
+        }
+        return attrs
+    }
+
+    private fun parseSvgNumbers(raw: String): List<Float> {
+        val result = mutableListOf<Float>()
+        var i = 0
+        while (i < raw.length) {
+            while (i < raw.length && (raw[i].isWhitespace() || raw[i] == ',')) i++
+            if (i >= raw.length) break
+            val start = i
+            while (i < raw.length && !raw[i].isWhitespace() && raw[i] != ',') i++
+            raw.substring(start, i).toFloatOrNull()?.let { result.add(it) }
+        }
+        return result
     }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {

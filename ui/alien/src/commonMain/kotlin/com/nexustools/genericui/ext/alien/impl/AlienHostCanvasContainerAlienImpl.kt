@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  *    underlay layer, rendering all `*AlienImpl` widgets and cutting transparent holes over underlay
  *    slots with mouse/pointer passthrough.
  */
-class AlienHostCanvasContainerAlienImpl(
+internal class AlienHostCanvasContainerAlienImpl(
     val alienRoot: AbstractContainer,
     val hostFactory: NativeFactory,
     val session: AlienRenderSession

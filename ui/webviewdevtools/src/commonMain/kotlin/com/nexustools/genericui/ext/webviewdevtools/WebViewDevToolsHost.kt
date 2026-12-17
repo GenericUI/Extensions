@@ -8,6 +8,7 @@ import com.nexustools.genericui.enums.ui.Orientation
 import com.nexustools.genericui.ext.webview.WebView
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssLength
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Hosts a page content component alongside its toggleable, dockable, and detachable
@@ -180,8 +181,11 @@ class WebViewDevToolsHost(
         detachedWindow = win
         val factory = hostSplitPane.resolveActiveFactory() ?: GenericUI.activeFactory
         if (factory != null && factory.supportsMultipleWindows) {
-            runCatching {
+            try {
                 win.show(factory)
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI DevTools] Failed to show detached DevTools window: ${t.message}")
             }
         }
     }
@@ -193,8 +197,11 @@ class WebViewDevToolsHost(
         if (fragment != null && fragment.parent === win) {
             win.removeChild(fragment)
         }
-        runCatching {
+        try {
             win.close()
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Failed to close detached DevTools window: ${t.message}")
         }
     }
 }

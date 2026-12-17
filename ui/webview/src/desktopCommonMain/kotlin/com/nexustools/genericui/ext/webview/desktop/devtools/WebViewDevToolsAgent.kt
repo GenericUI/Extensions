@@ -12,6 +12,7 @@ import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.Global
 import com.nexustools.njs.runtime.Scopable
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Worker-side CDP-aligned DevTools agent orchestrating DOM, Overlay, CSS, Runtime, Network,
@@ -160,7 +161,8 @@ internal class WebViewDevToolsAgent(
             val win = jsGlobal.get("window", Scopable.OR_NULL)
             val getSel = win?.get("getSelection", Scopable.OR_NULL) as? BaseFunction
             getSel?.call(win)?.toString()?.takeIf { it.isNotBlank() && it != "undefined" && it != "null" }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             null
         }
         val target = nodeRegistry.buildContextMenuTarget(hit ?: selected, x, y, selectionText)
@@ -171,7 +173,9 @@ internal class WebViewDevToolsAgent(
     fun handleCommand(method: String, paramsJson: String): String {
         val params = try {
             if (paramsJson.isBlank()) BinaryValue.Null else BinaryObjectCodec.jsonToValue(paramsJson)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Ignoring malformed CDP params for '$method': ${t.message}")
             BinaryValue.Null
         }
 

@@ -17,6 +17,7 @@ import com.nexustools.genericui.component.media.VKShaderModule
 import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Singleton registry and factory for acquiring the active [GpuOffscreenContext].
@@ -26,6 +27,7 @@ import com.nexustools.genericui.image.PixelFormat
  * is unavailable, and finally to a deterministic in-memory software fallback context for headless tests.
  */
 object GpuDevice {
+    private val lock = KNodePlatformLock()
     private var vulkanProvider: (() -> GpuOffscreenContext?)? = null
     private var openGlEsProvider: (() -> GpuOffscreenContext?)? = null
     private var customFactory: ((Int, Int, Boolean) -> GpuOffscreenContext)? = null
@@ -37,14 +39,16 @@ object GpuDevice {
      * Registers a platform GPU context provider for [backendType].
      */
     fun registerProvider(backendType: GpuBackendType, provider: () -> GpuOffscreenContext?) {
-        when (backendType) {
-            GpuBackendType.VULKAN -> {
-                vulkanProvider = provider
-                cachedVulkanContext = null
-            }
-            GpuBackendType.OPENGL_ES -> {
-                openGlEsProvider = provider
-                cachedOpenGlEsContext = null
+        lock.withLock {
+            when (backendType) {
+                GpuBackendType.VULKAN -> {
+                    vulkanProvider = provider
+                    cachedVulkanContext = null
+                }
+                GpuBackendType.OPENGL_ES -> {
+                    openGlEsProvider = provider
+                    cachedOpenGlEsContext = null
+                }
             }
         }
     }
@@ -53,32 +57,43 @@ object GpuDevice {
      * Registers a unified factory `(width, height, preferVulkan) -> GpuOffscreenContext`.
      */
     fun registerProvider(factory: (width: Int, height: Int, preferVulkan: Boolean) -> GpuOffscreenContext) {
-        customFactory = factory
-        cachedVulkanContext = null
-        cachedOpenGlEsContext = null
+        lock.withLock {
+            customFactory = factory
+            cachedVulkanContext = null
+            cachedOpenGlEsContext = null
+        }
     }
 
     /**
      * Acquires the active [GpuOffscreenContext], preferring Vulkan as primary and OpenGL ES / ANGLE as fallback.
      */
     fun acquireOffscreenContext(preferVulkan: Boolean = true): GpuOffscreenContext {
-        customFactory?.let { return it(800, 600, preferVulkan) }
+        val snapshot = lock.withLock {
+            Snapshot(
+                customFactory = customFactory,
+                vulkanProvider = vulkanProvider,
+                openGlEsProvider = openGlEsProvider,
+                cachedVulkan = cachedVulkanContext,
+                cachedOpenGlEs = cachedOpenGlEsContext
+            )
+        }
+        snapshot.customFactory?.let { return it(800, 600, preferVulkan) }
         if (preferVulkan) {
-            cachedVulkanContext?.let { return it }
-            vulkanProvider?.invoke()?.let { ctx ->
-                cachedVulkanContext = ctx
+            snapshot.cachedVulkan?.let { return it }
+            snapshot.vulkanProvider?.invoke()?.let { ctx ->
+                lock.withLock { cachedVulkanContext = ctx }
                 return ctx
             }
         }
-        cachedOpenGlEsContext?.let { return it }
-        openGlEsProvider?.invoke()?.let { ctx ->
-            cachedOpenGlEsContext = ctx
+        snapshot.cachedOpenGlEs?.let { return it }
+        snapshot.openGlEsProvider?.invoke()?.let { ctx ->
+            lock.withLock { cachedOpenGlEsContext = ctx }
             return ctx
         }
         if (!preferVulkan) {
-            cachedVulkanContext?.let { return it }
-            vulkanProvider?.invoke()?.let { ctx ->
-                cachedVulkanContext = ctx
+            snapshot.cachedVulkan?.let { return it }
+            snapshot.vulkanProvider?.invoke()?.let { ctx ->
+                lock.withLock { cachedVulkanContext = ctx }
                 return ctx
             }
         }
@@ -90,15 +105,17 @@ object GpuDevice {
         height: Int,
         preferVulkan: Boolean = true
     ): GpuOffscreenContext {
-        customFactory?.let { return it(width.coerceAtLeast(1), height.coerceAtLeast(1), preferVulkan) }
+        val factory = lock.withLock { customFactory }
+        factory?.let { return it(width.coerceAtLeast(1), height.coerceAtLeast(1), preferVulkan) }
         return acquireOffscreenContext(preferVulkan)
     }
 
     val activeBackendType: GpuBackendType
         get() = acquireOffscreenContext().backendType
 
-    fun hasRegisteredProviders(): Boolean =
+    fun hasRegisteredProviders(): Boolean = lock.withLock {
         customFactory != null || vulkanProvider != null || openGlEsProvider != null
+    }
 
     fun hasProvider(): Boolean = hasRegisteredProviders()
 
@@ -132,12 +149,22 @@ object GpuDevice {
     }
 
     fun resetProviders() {
-        customFactory = null
-        vulkanProvider = null
-        openGlEsProvider = null
-        cachedVulkanContext = null
-        cachedOpenGlEsContext = null
+        lock.withLock {
+            customFactory = null
+            vulkanProvider = null
+            openGlEsProvider = null
+            cachedVulkanContext = null
+            cachedOpenGlEsContext = null
+        }
     }
+
+    private data class Snapshot(
+        val customFactory: ((Int, Int, Boolean) -> GpuOffscreenContext)?,
+        val vulkanProvider: (() -> GpuOffscreenContext?)?,
+        val openGlEsProvider: (() -> GpuOffscreenContext?)?,
+        val cachedVulkan: GpuOffscreenContext?,
+        val cachedOpenGlEs: GpuOffscreenContext?
+    )
 
     private fun createSoftwareFallbackContext(
         type: GpuBackendType = GpuBackendType.VULKAN,

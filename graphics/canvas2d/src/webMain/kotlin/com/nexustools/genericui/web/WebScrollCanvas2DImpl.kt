@@ -23,7 +23,7 @@ import kotlin.time.TimeSource
  *   `position: absolute; left: 0; top: 0; width: 0; height: 0;` whose rendering surface only
  *   allocates the visible viewport (`viewportWidth` x `viewportHeight`).
  */
-class WebScrollCanvas2DImpl(
+internal class WebScrollCanvas2DImpl(
     initialViewportWidth: Int = 800,
     initialViewportHeight: Int = 600,
     initialContentWidth: Int = initialViewportWidth,

@@ -12,8 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicInt
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -21,7 +21,7 @@ import com.nexustools.knode.jest.dsl.jestSuite
 
 private class SampleUiFragment : Fragment()
 private class MockChannelRuntime : ServiceWorkerPlatformRuntime {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     override val isSupported: Boolean = true
     override val supportsMultipleWindows: Boolean = true
     override val supportsFragmentLaunch: Boolean = true
@@ -90,16 +90,7 @@ private class MockChannelRuntime : ServiceWorkerPlatformRuntime {
 
     fun snapshotSent(): List<ServiceWorkerEnvelope> = withLock { sentEnvelopes.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Spin briefly around in-memory test list.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private suspend fun waitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
     withTimeout(timeoutMs) {
@@ -137,7 +128,7 @@ val serviceWorkerChannelConcurrencyAndReconnectSuite: JestSuiteNode = jestSuite(
                 val runtime = MockChannelRuntime()
                 val gate = CompletableDeferred<Boolean>()
                 runtime.connectGate = gate
-                ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+                ServiceWorkerExtension.installRuntime(runtime)
                 val channel = ServiceWorkerExtension.channel
 
                 val jobs = (1..8).map {
@@ -164,7 +155,7 @@ val serviceWorkerChannelConcurrencyAndReconnectSuite: JestSuiteNode = jestSuite(
     it("fragmentBindingReEmitsMountedOnReconnectAndDisposesCleanly") {
         runDesktopBlockingTest {
                 val runtime = MockChannelRuntime()
-                ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+                ServiceWorkerExtension.installRuntime(runtime)
                 val channel = ServiceWorkerExtension.channel
 
                 val hostContainer = FragmentContainer(hostWindow = Window(title = "TestHost"))
@@ -254,7 +245,7 @@ val serviceWorkerChannelConcurrencyAndReconnectSuite: JestSuiteNode = jestSuite(
     it("fifoMessageDispatchAndDeferredMountEmissionsWaitUntilWindowAndStyleSettle") {
         runDesktopBlockingTest {
                 val runtime = MockChannelRuntime()
-                ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+                ServiceWorkerExtension.installRuntime(runtime)
                 val channel = ServiceWorkerExtension.channel
 
                 val hostContainer = FragmentContainer(hostWindow = Window(title = "DeferHost"))

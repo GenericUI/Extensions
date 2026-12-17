@@ -1,9 +1,11 @@
 package com.nexustools.genericui.ext.daemongui.remote
 
+import com.nexustools.genericui.ext.daemongui.DaemonDashboardFragment
 import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSpec
 import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
+import com.nexustools.genericui.ext.remote.client.RemoteUiClient
 import com.nexustools.genericui.ext.remote.protocol.RemoteTransportKind
-import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnector
+import com.nexustools.genericui.ext.remote.spi.RemoteClientCapabilitiesSnapshot
 import com.nexustools.knode.daemon.DaemonIpcBridge
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -13,7 +15,7 @@ import com.nexustools.knode.jest.dsl.jestSuite
 @JestSuite
 val daemonRemoteBridgeSuite: JestSuiteNode = jestSuite("DaemonRemoteBridgeTest") {
 
-    it("DaemonRemoteBridge tracks client connections over in-memory transport and builds connect configs", timeoutMs = 5000L) {
+    it("DaemonRemoteBridge hosts RemoteUiServer and tracks RemoteClientSession connections over in-memory transport", timeoutMs = 5000L) {
         val supervisor = DaemonSupervisor()
         supervisor.configure(DaemonSpec(daemonId = "rem-d", displayName = "Remote Daemon"))
         val bridge = DaemonIpcBridge.createInMemory()
@@ -21,8 +23,8 @@ val daemonRemoteBridgeSuite: JestSuiteNode = jestSuite("DaemonRemoteBridgeTest")
 
         var connectedCount = 0
         var disconnectedCount = 0
-        remote.onClientConnected = { connectedCount++ }
-        remote.onClientDisconnected = { disconnectedCount++ }
+        remote.onClientSessionConnected = { connectedCount++ }
+        remote.onClientSessionDisconnected = { disconnectedCount++ }
 
         val serverCfg = remote.buildServerConfig(
             transport = RemoteTransportKind.IN_MEMORY,
@@ -30,11 +32,18 @@ val daemonRemoteBridgeSuite: JestSuiteNode = jestSuite("DaemonRemoteBridgeTest")
         )
         expect(remote.start(serverCfg)).toBe(true)
         val connectCfg = remote.buildConnectConfig()
-        val conn = RemoteTransportConnector.connect(connectCfg)
+        val client = RemoteUiClient(
+            connectCfg,
+            RemoteClientCapabilitiesSnapshot(viewportWidth = 800, viewportHeight = 600)
+        )
+        client.connect()
+        expect(client.isConnected).toBe(true)
         expect(connectedCount).toBe(1)
         expect(remote.activeConnectionCount).toBe(1)
+        expect(remote.activeSessions().size).toBe(1)
+        expect(remote.activeSessions().first().hostedFragment is DaemonDashboardFragment).toBe(true)
 
-        conn.close()
+        client.close()
         expect(disconnectedCount).toBe(1)
         expect(remote.activeConnectionCount).toBe(0)
 

@@ -2,12 +2,15 @@ package com.nexustools.genericui.ext.codeeditor
 
 import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.composite.Composite
-import com.nexustools.genericui.component.layout.HStack
-import com.nexustools.genericui.component.layout.VStack
+import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.typography.Text
+import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
+import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.style.css.CssLength
 
 /**
@@ -22,7 +25,15 @@ class CodeGutterColumn(
     classPrefix = "code-gutter",
     tagName = "genericui:code-gutter"
 ) {
-    private val rowsStack = VStack(gapPx = 0).apply {
+    private val rowsStack = StyledContainer(
+        classPrefix = "code-gutter-rows",
+        tagName = "genericui:code-gutter-rows"
+    ).apply {
+        addClass("d-flex", "flex-column")
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.COLUMN
+        style.display = CssDisplay.FLEX
+        style.flexDirection = FlexDirection.COLUMN
         style.width = CssLength.PERCENT_100
     }
 
@@ -31,6 +42,7 @@ class CodeGutterColumn(
     var theme: CodeEditorTheme = theme
         set(value) {
             field = value
+            style.backgroundColor = value.gutterBackground
             rowsStack.style.backgroundColor = value.gutterBackground
         }
 
@@ -58,8 +70,8 @@ class CodeGutterColumn(
     val renderedLineNumbers: List<Int>
         get() = trackedLineNumbers
 
-    internal val rowsContainerForTests: VStack
-        get() = rowsStack
+    internal val renderedRows: List<AbstractComponent>
+        get() = rowsStack.children.toList()
 
     init {
         addClass("code-gutter")
@@ -67,6 +79,7 @@ class CodeGutterColumn(
         style.minWidth = CssLength.px(gutterWidthPx)
         style.maxWidth = CssLength.px(gutterWidthPx)
         style.height = CssLength.PERCENT_100
+        style.backgroundColor = theme.gutterBackground
         rowsStack.style.backgroundColor = theme.gutterBackground
         rowsStack.style.height = CssLength.PERCENT_100
         addCompositeChild(rowsStack)
@@ -82,6 +95,7 @@ class CodeGutterColumn(
         maxVisibleRows: Int = Int.MAX_VALUE
     ) {
         rowsStack.clearChildren()
+        style.backgroundColor = theme.gutterBackground
         rowsStack.style.backgroundColor = theme.gutterBackground
 
         val safeFirst = firstVisibleIndex.coerceAtLeast(0)
@@ -103,13 +117,22 @@ class CodeGutterColumn(
             }
             val topDiag = lineDiags.minByOrNull { it.severity.ordinal }
 
-            val row = HStack(gapPx = 2).apply {
-                addClass("code-gutter-row")
+            val row = StyledContainer(
+                classPrefix = "code-gutter-row",
+                tagName = "genericui:code-gutter-row"
+            ).apply {
+                addClass("code-gutter-row", "d-flex", "flex-row")
                 if (isActive) {
                     addClass("code-gutter-row-active")
                 }
+                bootstrap.display = DisplayMode.FLEX
+                bootstrap.flexDirection = FlexDirection.ROW
                 bootstrap.alignItems = AlignItems.CENTER
                 style.update {
+                    display = CssDisplay.FLEX
+                    flexDirection = FlexDirection.ROW
+                    alignItems = AlignItems.CENTER
+                    gap = CssLength.px(2)
                     width = CssLength.PERCENT_100
                     height = CssLength.px(lineHeightPx)
                     minHeight = CssLength.px(lineHeightPx)
@@ -155,12 +178,13 @@ class CodeGutterColumn(
                 if (isActive) {
                     addClass("active")
                 }
+                style.flexGrow = 1f
                 style.color = if (isActive) theme.caretColor else theme.gutterText
                 setOnPointerDown {
                     onLineSelected?.invoke(docLine)
                 }
             }
-            row.addChild(lineNumText, weight = 1f)
+            row.addChild(lineNumText)
 
             if (fold != null) {
                 val foldBtn = StyledButton(

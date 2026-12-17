@@ -2,7 +2,9 @@
 
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.ext.alien.AlienDirtyTile
+import com.nexustools.genericui.ext.alien.AlienWidgetNode
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.WebViewContextMenuTarget
 import com.nexustools.genericui.ext.webview.WebViewHttpCacheConfig
@@ -41,7 +43,9 @@ import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Scope
 import com.nexustools.njs.runtime.Undefined
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 /**
@@ -176,6 +180,7 @@ class WebViewWorkerRuntime(
                 global.checkExecutionBudget()
             }
         }
+        global.microtaskSink = { task -> scheduler.queueMicrotask(task) }
         scheduler.onError = { t ->
             reportAsyncJsError("scheduler", t)
         }
@@ -855,6 +860,11 @@ class WebViewWorkerRuntime(
         return pumpAndRenderDirtyTiles(0f)
     }
 
+    fun setContentInsets(top: Float, right: Float, bottom: Float, left: Float): List<AlienDirtyTile> {
+        engine.setContentInsets(top, right, bottom, left)
+        return pumpAndRenderDirtyTiles(0f)
+    }
+
     fun setPrefersDarkColorScheme(prefersDark: Boolean): List<AlienDirtyTile> {
         if (engine.prefersDarkColorScheme != prefersDark) {
             engine.prefersDarkColorScheme = prefersDark
@@ -863,9 +873,33 @@ class WebViewWorkerRuntime(
         return pumpAndRenderDirtyTiles(0f)
     }
 
+    private fun syncDomScrollFromAlienNode(node: AlienWidgetNode) {
+        if (node === engine.session.rootNode) {
+            engine.document.documentElement?.let { docEl ->
+                docEl.scrollLeftPx = node.scrollOffsetX.toDouble()
+                docEl.scrollTopPx = node.scrollOffsetY.toDouble()
+                events.dispatchSimpleEvent(docEl, "scroll", bubbles = false, cancelable = false)
+            }
+            events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false, cancelable = false)
+        } else {
+            val domEl = engine.findDomElementForAlienNode(node) ?: return
+            domEl.scrollLeftPx = node.scrollOffsetX.toDouble()
+            domEl.scrollTopPx = node.scrollOffsetY.toDouble()
+            events.dispatchSimpleEvent(domEl, "scroll", bubbles = false, cancelable = false)
+        }
+    }
+
     fun handlePointerEvent(kind: String, x: Float, y: Float, button: Int): List<AlienDirtyTile> {
         if (devToolsAgent.interceptPointerEvent(kind, x, y)) {
             return renderDirtyTiles()
+        }
+        engine.ensureLayoutSynced()
+        val sbResult = engine.session.eventDispatcher.dispatchScrollbarPointerEvent(kind, x, y, button)
+        if (sbResult.scrolledNode != null) {
+            syncDomScrollFromAlienNode(sbResult.scrolledNode!!)
+        }
+        if (sbResult.handled) {
+            return pumpAndRenderDirtyTiles(0f)
         }
         val px = x.toDouble()
         val py = y.toDouble()
@@ -959,27 +993,56 @@ class WebViewWorkerRuntime(
             ?: return emptyList()
         events.dispatchWheel(hit, deltaX.toDouble(), deltaY.toDouble())
 
+        var consumed = false
         var cur: WebDomElement? = hit
         while (cur != null) {
-            val rect = engine.computeDomRect(cur)
-            val curScrollHeight = maxOf(cur.cachedLayoutHeight, (cur.alienNode?.scrollHeight ?: 0).toDouble())
-            val curScrollWidth = maxOf(cur.cachedLayoutWidth, (cur.alienNode?.scrollWidth ?: 0).toDouble())
-            if (curScrollHeight > rect.height + 0.5 || curScrollWidth > rect.width + 0.5) {
-                val maxTop = (curScrollHeight - rect.height).coerceAtLeast(0.0)
-                val maxLeft = (curScrollWidth - rect.width).coerceAtLeast(0.0)
-                val nextTop = (cur.scrollTopPx + deltaY.toDouble()).coerceIn(0.0, maxTop)
-                val nextLeft = (cur.scrollLeftPx + deltaX.toDouble()).coerceIn(0.0, maxLeft)
-                if (nextTop != cur.scrollTopPx || nextLeft != cur.scrollLeftPx) {
-                    cur.scrollTopPx = nextTop
-                    cur.scrollLeftPx = nextLeft
-                    cur.alienNode?.scrollTo(nextLeft.toInt(), nextTop.toInt())
+            if (cur !== engine.document.documentElement) {
+                val node = cur.alienNode
+                val nodeStyle = node?.lastResolvedVisualStyle ?: node?.resolveVisualStyle()
+                if (node != null && nodeStyle != null &&
+                    tryScrollAlienNodeByWheel(node, nodeStyle.overflowX, nodeStyle.overflowY, deltaX, deltaY)
+                ) {
+                    cur.scrollLeftPx = node.scrollOffsetX.toDouble()
+                    cur.scrollTopPx = node.scrollOffsetY.toDouble()
                     events.dispatchSimpleEvent(cur, "scroll", bubbles = false, cancelable = false)
+                    consumed = true
+                    break
                 }
-                break
             }
             cur = cur.parentNode as? WebDomElement
         }
+
+        if (!consumed) {
+            val rootNode = engine.session.rootNode
+            val rootStyle = rootNode.lastResolvedVisualStyle ?: rootNode.resolveVisualStyle()
+            if (tryScrollAlienNodeByWheel(rootNode, rootStyle.overflowX, rootStyle.overflowY, deltaX, deltaY)) {
+                syncDomScrollFromAlienNode(rootNode)
+            }
+        }
         return pumpAndRenderDirtyTiles(0f)
+    }
+
+    private fun tryScrollAlienNodeByWheel(
+        node: AlienWidgetNode,
+        overflowX: OverflowBehavior,
+        overflowY: OverflowBehavior,
+        deltaX: Float,
+        deltaY: Float
+    ): Boolean {
+        val viewW = if (node.viewportContentWidth > 0) node.viewportContentWidth else node.bounds.width
+        val viewH = if (node.viewportContentHeight > 0) node.viewportContentHeight else node.bounds.height
+        val canScrollY = (overflowY == OverflowBehavior.AUTO || overflowY == OverflowBehavior.SCROLL) &&
+            node.scrollHeight > viewH
+        val canScrollX = (overflowX == OverflowBehavior.AUTO || overflowX == OverflowBehavior.SCROLL) &&
+            node.scrollWidth > viewW
+        if (!canScrollY && !canScrollX) return false
+        val maxX = if (canScrollX) (node.scrollWidth - viewW).coerceAtLeast(0) else node.scrollOffsetX
+        val maxY = if (canScrollY) (node.scrollHeight - viewH).coerceAtLeast(0) else node.scrollOffsetY
+        val nextX = if (canScrollX) (node.scrollOffsetX + deltaX.roundToInt()).coerceIn(0, maxX) else node.scrollOffsetX
+        val nextY = if (canScrollY) (node.scrollOffsetY + deltaY.roundToInt()).coerceIn(0, maxY) else node.scrollOffsetY
+        if (nextX == node.scrollOffsetX && nextY == node.scrollOffsetY) return false
+        node.scrollTo(nextX, nextY)
+        return true
     }
 
     fun handleKeyEvent(
@@ -1091,6 +1154,7 @@ class WebViewWorkerRuntime(
         webCryptoBridge.clearTransientState()
         networkAndBridge.dispose()
         events.clearAll()
+        WebViewFeaturePluginRegistry.all().forEach { it.onWorkerDisposed(this) }
         engine.dispose()
     }
 
@@ -1252,7 +1316,9 @@ class WebViewWorkerRuntime(
             if (scripts.isNotEmpty() && !stopRequested.load()) {
                 val initDirty = try {
                     engine.renderAndConsumeDirtyTiles(fullFrame = true)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
+                    onConsoleMessage("warn", "Initial layout render skipped (${t.message ?: t::class.simpleName})", url, 0)
                     emptyList()
                 }
                 if (initDirty.isNotEmpty()) {
@@ -1428,7 +1494,9 @@ class WebViewWorkerRuntime(
                             if (progDirty.isNotEmpty()) {
                                 onProgressiveFrame?.invoke(progDirty)
                             }
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            if (t is CancellationException || t is Error) throw t
+                            onConsoleMessage("warn", "Progressive render skipped (${t.message ?: t::class.simpleName})", url, 0)
                         }
                     }
                 }
@@ -1589,6 +1657,11 @@ class WebViewWorkerRuntime(
                 }
             } else {
                 initialPageLoadActive = false
+                if (!isPageBudgetExhausted() && !stopRequested.load()) {
+                    networkAndBridge.flushDeferredIframes(
+                        shouldStop = { stopRequested.load() || isPageBudgetExhausted() }
+                    )
+                }
                 engine.resourceLoader.capRemainingSubresourceBudget(
                     minOf(remainingPageBudgetMs().coerceAtLeast(3_000L), 8_000L)
                 )

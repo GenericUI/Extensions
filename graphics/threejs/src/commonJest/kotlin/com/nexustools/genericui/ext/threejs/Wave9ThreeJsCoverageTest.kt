@@ -251,7 +251,7 @@ val wave9ThreeJsCoverageSuite: JestSuiteNode = jestSuite("Wave9ThreeJsCoverageTe
             var threw = false
             try {
                 GltfJsonParser(bad).parseRoot()
-            } catch (_: Throwable) {
+            } catch (_: IllegalArgumentException) {
                 threw = true
             }
             expect(threw).toBe(true)

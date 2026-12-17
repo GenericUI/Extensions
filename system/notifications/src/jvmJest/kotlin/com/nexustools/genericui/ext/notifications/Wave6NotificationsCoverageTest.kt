@@ -64,7 +64,7 @@ val wave6NotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave6Notificatio
         GenericUI.activeFactory = null
         try {
             val provider = MinimalDesktopNotificationsProvider()
-            NotificationsExtension.installProviderOverrideForTests(provider)
+            NotificationsExtension.installProvider(provider)
             NotificationsExtension.install()
 
             val globalEvents = mutableListOf<Pair<NotificationInteractionKind, NotificationInteractionEvent>>()
@@ -106,7 +106,7 @@ val wave6NotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave6Notificatio
             expect(globalEvents.size).toEqual(1)
 
             // Test NullTargetUnsupportedProvider -> "Unknown" backendName
-            NotificationsExtension.installProviderOverrideForTests(NullTargetUnsupportedProvider())
+            NotificationsExtension.installProvider(NullTargetUnsupportedProvider())
             var caught: NotificationsUnsupportedException? = null
             try {
                 Notifications.dismissAll()

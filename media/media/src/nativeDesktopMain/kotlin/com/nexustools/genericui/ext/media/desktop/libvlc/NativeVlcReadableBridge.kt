@@ -5,6 +5,9 @@
 
 package com.nexustools.genericui.ext.media.desktop.libvlc
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
 import kotlinx.cinterop.ByteVar
@@ -26,6 +29,8 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.memcpy
 import kotlin.concurrent.atomics.AtomicLong
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Native desktop `libvlc_media_new_callbacks` bridge supporting both:
@@ -151,7 +156,7 @@ internal class NativeVlcReadableBridge private constructor(
                     }
                     lockCond.unlock()
                     if (shouldPause) {
-                        try { src.pause() } catch (_: Throwable) {}
+                        try { src.pause() } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}") }
                     }
                 }
             )
@@ -161,7 +166,7 @@ internal class NativeVlcReadableBridge private constructor(
                 lockCond.broadcast()
                 lockCond.unlock()
             }
-            try { src.resume() } catch (_: Throwable) {}
+            try { src.resume() } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
         }
         return 0
     }
@@ -228,7 +233,7 @@ internal class NativeVlcReadableBridge private constructor(
             }
         }
         if (shouldResume) {
-            try { readable?.resume() } catch (_: Throwable) {}
+            try { readable?.resume() } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
         }
         return copied.toLong()
     }
@@ -269,9 +274,9 @@ internal class NativeVlcReadableBridge private constructor(
         val toDispose = disposables.toList()
         disposables.clear()
         for (d in toDispose) {
-            try { d.dispose() } catch (_: Throwable) {}
+            try { d.dispose() } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}") }
         }
-        try { readable?.close() } catch (_: Throwable) {}
+        try { readable?.close() } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
 
         lockCond.lock()
         chunkQueue.clear()

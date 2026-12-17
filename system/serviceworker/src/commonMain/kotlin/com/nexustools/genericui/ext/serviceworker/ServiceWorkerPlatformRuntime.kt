@@ -64,5 +64,5 @@ internal interface ServiceWorkerPlatformRuntime {
 
     fun activeWorker(): ServiceWorker? = null
 
-    fun resetForTests() {}
+    fun resetRuntimeState() {}
 }

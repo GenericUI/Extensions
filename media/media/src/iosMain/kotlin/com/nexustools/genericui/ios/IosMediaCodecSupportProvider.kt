@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ios
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.CodecSupportLevel
@@ -9,6 +12,8 @@ import com.nexustools.genericui.enums.media.MediaContainer
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.ext.media.CachingMediaCodecSupportProvider
 import platform.AVFoundation.AVURLAsset
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Apple iOS & iPadOS [CachingMediaCodecSupportProvider] querying
@@ -20,7 +25,10 @@ class IosMediaCodecSupportProvider : CachingMediaCodecSupportProvider() {
         probes.any { probe ->
             try {
                 AVURLAsset.isPlayableExtendedMIMEType(probe)
-            } catch (_: Throwable) {
+            } catch (caughtEx1: Throwable) {
+                if (caughtEx1 is CancellationException) throw caughtEx1
+                if (caughtEx1 is Error) throw caughtEx1
+                catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
                 false
             }
         }

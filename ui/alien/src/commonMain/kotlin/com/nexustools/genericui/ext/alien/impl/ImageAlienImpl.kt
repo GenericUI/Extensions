@@ -9,6 +9,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.nativeimpl.content.ImageNativeImpl
+import kotlinx.coroutines.CancellationException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -216,7 +217,8 @@ class ImageAlienImpl(
         if (url.isNullOrBlank()) return null
         val loaded = try {
             ImageCacheManager.loadCachedOrFetch(url)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             null
         }
         if (loaded != null && loaded.width > 1 && loaded.height > 1) {

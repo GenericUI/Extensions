@@ -114,8 +114,8 @@ val wave5SwingGpuHardwareSuite: JestSuiteNode = jestSuite("Wave5SwingGpuHardware
         val fbBuf = glGpu.createBuffer(16L, GpuBufferUsage.STORAGE)
         glGpu.uploadBufferFloats(fbBuf, floatArrayOf(1f, 2f, 3f, 4f))
         glGpu.destroyBuffer(fbBuf)
-        expect(runCatching { glGpu.createComputeProgram(ByteArray(4)) }.isFailure).toBe(true)
-        expect(runCatching { glGpu.createComputeProgramFromGlsl("// x") }.isFailure).toBe(true)
-        expect(runCatching { glGpu.downloadBufferBytes(fbBuf, 0L, 4) }.isFailure).toBe(true)
+        expect { glGpu.createComputeProgram(ByteArray(4)) }.toThrow()
+        expect { glGpu.createComputeProgramFromGlsl("// x") }.toThrow()
+        expect { glGpu.downloadBufferBytes(fbBuf, 0L, 4) }.toThrow()
     }
 }

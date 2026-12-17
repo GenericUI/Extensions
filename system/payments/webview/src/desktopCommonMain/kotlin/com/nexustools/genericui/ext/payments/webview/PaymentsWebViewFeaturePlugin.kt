@@ -22,9 +22,11 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginCont
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] (`genericui.payments`) bridging the W3C Payment Request API
@@ -38,23 +40,20 @@ class PaymentsWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_PAYMENTS
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private class TrackedJob(
+        val job: Job,
+        val cancelledByDetach: AtomicBoolean = AtomicBoolean(false)
+    )
+
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
-    private val activeJobsByWebView = LinkedHashMap<String, MutableSet<Job>>()
+    private val activeJobsByWebView = LinkedHashMap<String, MutableSet<TrackedJob>>()
     private val activeRequestIdsByWebView = LinkedHashMap<String, MutableSet<String>>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsPaymentsBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsPaymentsBridge>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -85,8 +84,12 @@ class PaymentsWebViewFeaturePlugin(
     override fun onHostSessionAttached(context: WebViewHostPluginContext) {
         withLock {
             activeContextsByWebView[context.webViewId] = context
-            activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }
-            activeRequestIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }
+            if (context.webViewId !in activeJobsByWebView) {
+                activeJobsByWebView[context.webViewId] = LinkedHashSet()
+            }
+            if (context.webViewId !in activeRequestIdsByWebView) {
+                activeRequestIdsByWebView[context.webViewId] = LinkedHashSet()
+            }
         }
     }
 
@@ -102,11 +105,17 @@ class PaymentsWebViewFeaturePlugin(
         for (reqId in reqIdsToAbort) {
             try {
                 runBlocking { manager.abort(reqId) }
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Best-effort abort while tearing down detached WebView session.
             }
         }
-        for (job in jobsToCancel) {
-            job.cancel()
+        for (tracked in jobsToCancel) {
+            tracked.cancelledByDetach.store(true)
+            tracked.job.cancel(CancellationException("WebView payment session detached."))
         }
     }
 
@@ -132,14 +141,17 @@ class PaymentsWebViewFeaturePlugin(
             withLock {
                 activeRequestIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(allocatedId)
             }
+            var succeeded = false
             try {
                 val resp = manager.show(methods, normalizedDetails, options)
+                succeeded = true
                 okResult(encodeResponse(resp))
-            } catch (t: Throwable) {
-                withLock {
-                    activeRequestIdsByWebView[context.webViewId]?.remove(allocatedId)
+            } finally {
+                if (!succeeded) {
+                    withLock {
+                        activeRequestIdsByWebView[context.webViewId]?.remove(allocatedId)
+                    }
                 }
-                throw t
             }
         }
         CMD_ABORT -> runTracked(context) {
@@ -179,28 +191,38 @@ class PaymentsWebViewFeaturePlugin(
         context: WebViewHostPluginContext,
         block: suspend () -> BinaryValue
     ): BinaryValue {
+        var tracked: TrackedJob? = null
         return try {
             runBlocking {
                 val job = coroutineContext[Job]
                 if (job != null) {
+                    val entry = TrackedJob(job)
+                    tracked = entry
                     withLock {
-                        activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(job)
+                        activeJobsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(entry)
                     }
                 }
                 try {
                     block()
                 } finally {
-                    if (job != null) {
+                    val entry = tracked
+                    if (entry != null) {
                         withLock {
-                            activeJobsByWebView[context.webViewId]?.remove(job)
+                            activeJobsByWebView[context.webViewId]?.remove(entry)
                         }
                     }
                 }
             }
         } catch (e: PaymentsUnsupportedException) {
             errResult(e.errorName, e.message ?: "Payment operation failed.")
-        } catch (t: Throwable) {
-            errResult(PaymentsUnsupportedException.ABORT_ERROR, t.message ?: "Payment operation aborted.")
+        } catch (ce: CancellationException) {
+            if (tracked?.cancelledByDetach?.load() == true) {
+                errResult(PaymentsUnsupportedException.ABORT_ERROR, "Payment session detached.")
+            } else {
+                throw ce
+            }
+        } catch (e: Exception) {
+            errResult(PaymentsUnsupportedException.ABORT_ERROR, e.message ?: "Payment operation aborted.")
         }
     }
 

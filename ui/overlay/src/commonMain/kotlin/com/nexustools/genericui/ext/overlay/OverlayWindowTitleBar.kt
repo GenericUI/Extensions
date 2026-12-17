@@ -9,9 +9,7 @@ import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.core.AbstractComponent
-import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeImpl
-import com.nexustools.genericui.core.UiTimerScheduler
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
@@ -113,8 +111,7 @@ open class OverlayWindowTitleBar(
     private var nativeTitleBarHoverActive: Boolean = false
     private var controlsContainerHovered: Boolean = false
     private val hoveredControlButtons = linkedSetOf<StyledButton>()
-    private var suppressBarPressFromChildButton: Boolean = false
-    private var suppressBarPressResetTimerId: Int = -1
+    private var childButtonPointerActive: Boolean = false
 
     internal var inputRouter: OverlayInputRouter? = null
 
@@ -256,9 +253,7 @@ open class OverlayWindowTitleBar(
         installControlGroupHoverListeners()
 
         onPointerDown = { ev ->
-            if (consumeChildButtonPress()) {
-                isolateInputFromOverlay(isDoubleClick = false)
-            } else {
+            if (!ev.isPropagationStopped && !childButtonPointerActive) {
                 val isMultiClick = ev.clickCount >= 2
                 isolateInputFromOverlay(isDoubleClick = isMultiClick)
                 if (isWindowedTitleBarActive && ev.button == 0 && !isMultiClick) {
@@ -272,10 +267,14 @@ open class OverlayWindowTitleBar(
                         }
                     }
                 }
+            } else {
+                isolateInputFromOverlay(isDoubleClick = false)
             }
         }
-        onPointerUp = {
-            inputRouter?.endIsolatedInteraction()
+        onPointerUp = { ev ->
+            if (!ev.isPropagationStopped) {
+                inputRouter?.endIsolatedInteraction()
+            }
         }
         onClick = {
             isolateInputFromOverlay(isDoubleClick = false)
@@ -283,12 +282,8 @@ open class OverlayWindowTitleBar(
         }
         onDoubleClick = {
             try {
-                if (consumeChildButtonPress()) {
-                    isolateInputFromOverlay(isDoubleClick = true)
-                } else {
-                    isolateInputFromOverlay(isDoubleClick = true)
-                    handleTitleBarDoubleClick()
-                }
+                isolateInputFromOverlay(isDoubleClick = true)
+                handleTitleBarDoubleClick()
             } finally {
                 inputRouter?.endIsolatedInteraction()
             }
@@ -586,7 +581,7 @@ open class OverlayWindowTitleBar(
         detachFullscreenObserver()
         detachTitleObserver()
         detachFocusObserver()
-        clearChildButtonPressTimer()
+        childButtonPointerActive = false
         onVisibilityOrHeightChanged = null
         inputRouter = null
         explicitBoundWindow = null
@@ -749,10 +744,10 @@ open class OverlayWindowTitleBar(
 
         if (placementChanged) {
             appliedPlacement = placement
-            controlsContainer.clearChildren()
-            leadingSlot.clearChildren()
-            centerSlot.clearChildren()
-            trailingSlot.clearChildren()
+            controlsContainer.clearChildrenPreservingNativePeers()
+            leadingSlot.clearChildrenPreservingNativePeers()
+            centerSlot.clearChildrenPreservingNativePeers()
+            trailingSlot.clearChildrenPreservingNativePeers()
 
             // Reparent controlsContainer, buttons, and slots FIRST before toggling placement classes
             // so handleCustomClassesChanged cascades stylesheet rules to all attached descendants.
@@ -927,20 +922,22 @@ open class OverlayWindowTitleBar(
         windowChromeRole = chromeRole
         addClass(className)
         setAttribute("data-window-control", controlRole)
-        onPointerDown = {
-            markChildButtonPressed(fromPointerOrDoubleClick = true)
+        onPointerDown = { ev ->
+            ev.stopPropagation()
+            childButtonPointerActive = true
             isolateInputFromOverlay(isDoubleClick = false)
         }
-        onPointerUp = {
+        onPointerUp = { ev ->
+            ev.stopPropagation()
+            childButtonPointerActive = false
             inputRouter?.endIsolatedInteraction()
         }
         onDoubleClick = {
-            markChildButtonPressed(fromPointerOrDoubleClick = true)
             isolateInputFromOverlay(isDoubleClick = true)
             inputRouter?.endIsolatedInteraction()
         }
         onClick = {
-            markChildButtonPressed(fromPointerOrDoubleClick = false)
+            childButtonPointerActive = false
             isolateInputFromOverlay(isDoubleClick = false)
             try {
                 action()
@@ -956,11 +953,14 @@ open class OverlayWindowTitleBar(
         val prevClick = component.onClick
         val prevDbl = component.onDoubleClick
         component.onPointerDown = { ev ->
-            markChildButtonPressed(fromPointerOrDoubleClick = true)
+            ev.stopPropagation()
+            childButtonPointerActive = true
             isolateInputFromOverlay(isDoubleClick = false)
             prevDown?.invoke(ev)
         }
         component.onPointerUp = { ev ->
+            ev.stopPropagation()
+            childButtonPointerActive = false
             try {
                 prevUp?.invoke(ev)
             } finally {
@@ -968,7 +968,6 @@ open class OverlayWindowTitleBar(
             }
         }
         component.onClick = {
-            markChildButtonPressed(fromPointerOrDoubleClick = false)
             isolateInputFromOverlay(isDoubleClick = false)
             try {
                 prevClick?.invoke()
@@ -977,7 +976,6 @@ open class OverlayWindowTitleBar(
             }
         }
         component.onDoubleClick = {
-            markChildButtonPressed(fromPointerOrDoubleClick = true)
             isolateInputFromOverlay(isDoubleClick = true)
             try {
                 prevDbl?.invoke()
@@ -989,32 +987,6 @@ open class OverlayWindowTitleBar(
 
     private fun isolateInputFromOverlay(isDoubleClick: Boolean) {
         inputRouter?.notifyIsolatedInteraction(isDoubleClick = isDoubleClick, wakeHud = true)
-    }
-
-    private fun markChildButtonPressed(fromPointerOrDoubleClick: Boolean = true) {
-        if (fromPointerOrDoubleClick || GenericUI.activeFactory?.backendTarget?.isBrowser == true) {
-            suppressBarPressFromChildButton = true
-            clearChildButtonPressTimer()
-            suppressBarPressResetTimerId = UiTimerScheduler.setTimeout(0) {
-                suppressBarPressResetTimerId = -1
-                suppressBarPressFromChildButton = false
-            }
-        }
-    }
-
-    private fun consumeChildButtonPress(): Boolean {
-        if (!suppressBarPressFromChildButton) return false
-        suppressBarPressFromChildButton = false
-        clearChildButtonPressTimer()
-        return true
-    }
-
-    private fun clearChildButtonPressTimer() {
-        val timerId = suppressBarPressResetTimerId
-        suppressBarPressResetTimerId = -1
-        if (timerId > 0) {
-            UiTimerScheduler.clearTimer(timerId)
-        }
     }
 
     companion object {

@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.content.TableNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `.table` component (`TableAlienImpl`) implementing [TableNativeImpl].
  */
-class TableAlienImpl(
+internal class TableAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "table",

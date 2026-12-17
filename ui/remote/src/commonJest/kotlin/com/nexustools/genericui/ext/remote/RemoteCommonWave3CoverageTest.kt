@@ -420,12 +420,12 @@ val remoteCommonWave3CoverageSuite: JestSuiteNode = jestSuite("RemoteCommonWave3
 
         val tray = RemoteSystemTrayNativeImpl("RemoteTest")
         expect(tray.isSupported).toBe(false)
-        expect(runCatching { tray.setIcon("a.png") }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
-        expect(runCatching { tray.setMacosIcon("b.png") }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
-        expect(runCatching { tray.setTooltip("tip") }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
-        expect(runCatching { tray.setBadgeText("1") }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
-        expect(runCatching { tray.setContextMenu(ctxMenu) }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
-        expect(runCatching { tray.setOnTrayIconClicked { } }.exceptionOrNull() is SystemTrayUnsupportedException).toBe(true)
+        expect { tray.setIcon("a.png") }.toThrow(SystemTrayUnsupportedException::class)
+        expect { tray.setMacosIcon("b.png") }.toThrow(SystemTrayUnsupportedException::class)
+        expect { tray.setTooltip("tip") }.toThrow(SystemTrayUnsupportedException::class)
+        expect { tray.setBadgeText("1") }.toThrow(SystemTrayUnsupportedException::class)
+        expect { tray.setContextMenu(ctxMenu) }.toThrow(SystemTrayUnsupportedException::class)
+        expect { tray.setOnTrayIconClicked { } }.toThrow(SystemTrayUnsupportedException::class)
         tray.dispose()
     }
 
@@ -492,8 +492,8 @@ val remoteCommonWave3CoverageSuite: JestSuiteNode = jestSuite("RemoteCommonWave3
             win.show(factory)
 
             try {
-                // Exercise triggerConnectForTest & connectWithConfig
-                connectFrag.triggerConnectForTest()
+                // Exercise connectWithConfig
+                connectFrag.connectWithConfig(connectFrag.buildConnectConfig())
                 var waited = 0
                 while (waited < 100 && !connectedCbCalled) {
                     delay(20)
@@ -540,7 +540,6 @@ val remoteCommonWave3CoverageSuite: JestSuiteNode = jestSuite("RemoteCommonWave3
             } finally {
                 win.close()
                 server.close()
-                InMemoryRemoteTransportRegistry.clearForTests()
             }
         } finally {
             RemoteComponentRegistry.unregisterHandler(proxyHandler)

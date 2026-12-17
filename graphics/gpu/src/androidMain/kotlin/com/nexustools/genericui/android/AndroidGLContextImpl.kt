@@ -44,85 +44,86 @@ class AndroidGLContextImpl(
     )
 ) {
 
+    private inline fun runNativeGl(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: UnsatisfiedLinkError) {
+            // Native GLES library may not be loaded on host JVM test environments.
+        } catch (_: RuntimeException) {
+            // Unattached EGL context or Android stub throws RuntimeException on host tests.
+        }
+    }
+
     override fun viewport(x: Int, y: Int, width: Int, height: Int) {
         super.viewport(x, y, width, height)
-        try {
+        runNativeGl {
             GLES30.glViewport(x, y, width, height)
-        } catch (_: Throwable) {
         }
     }
 
     override fun scissor(x: Int, y: Int, width: Int, height: Int) {
         super.scissor(x, y, width, height)
-        try {
+        runNativeGl {
             GLES30.glScissor(x, y, width, height)
-        } catch (_: Throwable) {
         }
     }
 
     override fun clearColor(r: Float, g: Float, b: Float, a: Float) {
         super.clearColor(r, g, b, a)
-        try {
+        runNativeGl {
             GLES30.glClearColor(r, g, b, a)
-        } catch (_: Throwable) {
         }
     }
 
     override fun clearDepth(depth: Float) {
         super.clearDepth(depth)
-        try {
+        runNativeGl {
             GLES30.glClearDepthf(depth)
-        } catch (_: Throwable) {
         }
     }
 
     override fun clearStencil(stencil: Int) {
         super.clearStencil(stencil)
-        try {
+        runNativeGl {
             GLES30.glClearStencil(stencil)
-        } catch (_: Throwable) {
         }
     }
 
     override fun clear(buffers: Set<GLClearBuffer>) {
         super.clear(buffers)
-        try {
+        runNativeGl {
             var mask = 0
             if (GLClearBuffer.COLOR in buffers) mask = mask or GLES30.GL_COLOR_BUFFER_BIT
             if (GLClearBuffer.DEPTH in buffers) mask = mask or GLES30.GL_DEPTH_BUFFER_BIT
             if (GLClearBuffer.STENCIL in buffers) mask = mask or GLES30.GL_STENCIL_BUFFER_BIT
             if (mask != 0) GLES30.glClear(mask)
-        } catch (_: Throwable) {
         }
     }
 
     override fun enable(capability: GLCapability) {
         super.enable(capability)
-        try {
+        runNativeGl {
             GLES30.glEnable(toGlCap(capability))
-        } catch (_: Throwable) {
         }
     }
 
     override fun disable(capability: GLCapability) {
         super.disable(capability)
-        try {
+        runNativeGl {
             GLES30.glDisable(toGlCap(capability))
-        } catch (_: Throwable) {
         }
     }
 
     override fun blendFunc(sfactor: GLBlendFactor, dfactor: GLBlendFactor) {
         super.blendFunc(sfactor, dfactor)
-        try {
+        runNativeGl {
             GLES30.glBlendFunc(toGlBlendFactor(sfactor), toGlBlendFactor(dfactor))
-        } catch (_: Throwable) {
         }
     }
 
     override fun blendEquation(mode: GLBlendEquation) {
         super.blendEquation(mode)
-        try {
+        runNativeGl {
             val glMode = when (mode) {
                 GLBlendEquation.FUNC_ADD -> GLES30.GL_FUNC_ADD
                 GLBlendEquation.FUNC_SUBTRACT -> GLES30.GL_FUNC_SUBTRACT
@@ -131,13 +132,12 @@ class AndroidGLContextImpl(
                 GLBlendEquation.MAX -> GLES30.GL_MAX
             }
             GLES30.glBlendEquation(glMode)
-        } catch (_: Throwable) {
         }
     }
 
     override fun depthFunc(func: GLCompareFunction) {
         super.depthFunc(func)
-        try {
+        runNativeGl {
             val glFunc = when (func) {
                 GLCompareFunction.NEVER -> GLES30.GL_NEVER
                 GLCompareFunction.LESS -> GLES30.GL_LESS
@@ -149,36 +149,32 @@ class AndroidGLContextImpl(
                 GLCompareFunction.ALWAYS -> GLES30.GL_ALWAYS
             }
             GLES30.glDepthFunc(glFunc)
-        } catch (_: Throwable) {
         }
     }
 
     override fun depthMask(flag: Boolean) {
         super.depthMask(flag)
-        try {
+        runNativeGl {
             GLES30.glDepthMask(flag)
-        } catch (_: Throwable) {
         }
     }
 
     override fun cullFace(mode: GLFaceSide) {
         super.cullFace(mode)
-        try {
+        runNativeGl {
             val glMode = when (mode) {
                 GLFaceSide.FRONT -> GLES30.GL_FRONT
                 GLFaceSide.BACK -> GLES30.GL_BACK
                 GLFaceSide.FRONT_AND_BACK -> GLES30.GL_FRONT_AND_BACK
             }
             GLES30.glCullFace(glMode)
-        } catch (_: Throwable) {
         }
     }
 
     override fun frontFace(mode: GLWinding) {
         super.frontFace(mode)
-        try {
+        runNativeGl {
             GLES30.glFrontFace(if (mode == GLWinding.CW) GLES30.GL_CW else GLES30.GL_CCW)
-        } catch (_: Throwable) {
         }
     }
 

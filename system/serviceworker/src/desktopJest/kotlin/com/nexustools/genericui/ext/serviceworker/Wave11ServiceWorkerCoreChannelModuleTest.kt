@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -18,10 +16,10 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 
 private class W11SwTargetFrag : Fragment() {
     init {
@@ -92,7 +90,7 @@ private class W11SwRuntime(
     var exitCount = 0
     var lastExitCode = -1
     var autostartState = false
-    private val envLock = AtomicBoolean(false)
+    private val envLock = KNodePlatformLock()
 
     override fun configure(options: ServiceWorkerOptions) {}
     override fun isClientConnected(): Boolean = connected
@@ -169,8 +167,7 @@ private class W11SwRuntime(
 
     override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
         if (!connected || !allowSendToClient) return false
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try { sentEnvelopes.add(envelope) } finally { envLock.store(false) }
+        envLock.withLock { sentEnvelopes.add(envelope) }
         incomingToClient?.invoke(envelope)
         return true
     }
@@ -182,7 +179,7 @@ private class W11SwRuntime(
     }
 
     override fun disconnectClient(clientId: String) {}
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -212,7 +209,7 @@ val wave11ServiceWorkerCoreChannelModuleSuite: JestSuiteNode = jestSuite("Wave11
 
     it("covers ServiceWorker reified fragment overloads, queued/timeout/error requestFromFragment, closeFragment eviction, and stopSelf/exitApplication", timeoutMs = 15_000L) {
         val rt = W11SwRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val worker = W11SwWorker()
         rt.worker = worker
         val opts = ServiceWorkerOptions(appId = "com.w11.sw", appName = "W11")
@@ -353,7 +350,7 @@ val wave11ServiceWorkerCoreChannelModuleSuite: JestSuiteNode = jestSuite("Wave11
         ServiceWorkerModuleRegistry.register(mod)
 
         val rt = W11SwRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val worker = W11SwWorker()
         rt.worker = worker
         val opts = ServiceWorkerOptions(appId = "com.w11.mod", appName = "W11Mod")

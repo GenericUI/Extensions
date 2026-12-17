@@ -21,6 +21,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
 import kotlinx.coroutines.delay
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.KClass
 
 private class InMemoryDevToolsBridge {
@@ -109,7 +110,8 @@ private class FakeDevToolsWebViewNativeImpl : WebViewNativeImpl<Any> {
             bridge.recordedCommands.add(method to paramsJson)
             val parsed = try {
                 if (paramsJson.isBlank()) BinaryValue.Null else BinaryObjectCodec.jsonToValue(paramsJson)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 BinaryValue.Null
             }
             return bridge.handler(method, parsed)

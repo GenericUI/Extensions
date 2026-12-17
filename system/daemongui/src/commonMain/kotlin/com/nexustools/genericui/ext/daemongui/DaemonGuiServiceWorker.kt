@@ -16,6 +16,7 @@ import com.nexustools.knode.daemon.DaemonIpcBridge
 import com.nexustools.knode.daemon.DaemonLifecycleState
 import com.nexustools.knode.daemon.DaemonLogLevel
 import com.nexustools.knode.schema.ObjectSchema
+import kotlinx.coroutines.CancellationException
 
 /**
  * [ServiceWorker] subclass integrating [DaemonSupervisor], [DaemonIpcBridge], and [DaemonTrayManager]
@@ -75,6 +76,10 @@ open class DaemonGuiServiceWorker : ServiceWorker() {
     open fun startOrRetryDaemon() {
         val resolvedSpec = try {
             createDaemonSpec()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             val fallback = buildFallbackSpecFromOptions()
             if (supervisor.currentSpec == null) {
@@ -157,6 +162,10 @@ open class DaemonGuiServiceWorker : ServiceWorker() {
         var specFailure: DaemonStartupFailure? = null
         val spec = try {
             createDaemonSpec()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             val fallback = buildFallbackSpecFromOptions()
             specFailure = buildSpecResolutionFailure(t, fallback)

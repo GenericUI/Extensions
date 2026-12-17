@@ -8,6 +8,7 @@ import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.knode.KNode
 import com.nexustools.knode.buffer.KNodeBuffer
 import com.nexustools.knode.model.KNodeFsMkdirOptions
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Two-tier CSS compiled stylesheet cache:
@@ -204,7 +205,8 @@ class WebCssBinaryCache(
             val full = "$rootTrimmed${sep}css-bin-v1"
             resolvedDirPath = full
             full
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             null
         }
     }
@@ -246,7 +248,8 @@ class WebCssBinaryCache(
             }
             dirPrepared = true
             dir
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             null
         }
     }
@@ -266,7 +269,8 @@ class WebCssBinaryCache(
             if (!KNode.fs.existsSync(path)) return null
             val bytes = KNode.fs.readFileSync(path).toByteArray()
             WebCssCacheMetadata.decodeOrNull(bytes)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             null
         }
     }
@@ -318,7 +322,8 @@ class WebCssBinaryCache(
             )).copy(lastAccessSeq = seq, binarySizeBytes = binBytes.size.toLong())
             writeAtomicFile(metaFile, updatedMeta.encode())
             decoded
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             corruptRejections++
             deleteFilesSilently(binFile, metaFile)
             removeTrackedDiskEntry(key)
@@ -357,8 +362,9 @@ class WebCssBinaryCache(
             diskAccessSeqByKey[key] = seq
             advanceDiskIndexBatch(dir, INCREMENTAL_INDEX_BATCH_SIZE)
             enforceDiskBudget(dir)
-        } catch (_: Throwable) {
-            // Best-effort cache write
+        } catch (t: Throwable) {
+            rethrowFatal(t)
+            println("[GenericUI WebView] Failed CSS cache write '$key': ${t.message}")
         }
     }
 
@@ -368,10 +374,12 @@ class WebCssBinaryCache(
             KNode.fs.writeFileSync(tmpPath, KNodeBuffer.wrap(bytes))
             KNode.fs.renameSync(tmpPath, targetPath)
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             try {
                 if (KNode.fs.existsSync(tmpPath)) KNode.fs.unlinkSync(tmpPath)
-            } catch (_: Throwable) {
+            } catch (t2: Throwable) {
+                rethrowFatal(t2)
             }
             false
         }
@@ -389,7 +397,8 @@ class WebCssBinaryCache(
                     pendingIndexKeys.addLast(key)
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
         }
         diskDirEnumerated = true
     }
@@ -414,7 +423,8 @@ class WebCssBinaryCache(
                         diskSizesByKey[key] = sz
                         cachedTotalDiskBytes += sz
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowFatal(t)
                 }
             }
         }
@@ -447,7 +457,8 @@ class WebCssBinaryCache(
                 cachedTotalDiskBytes = (cachedTotalDiskBytes - size).coerceAtLeast(0L)
                 evictions++
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
         }
     }
 
@@ -455,8 +466,13 @@ class WebCssBinaryCache(
         for (p in paths) {
             try {
                 if (KNode.fs.existsSync(p)) KNode.fs.unlinkSync(p)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowFatal(t)
             }
         }
+    }
+
+    private fun rethrowFatal(t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
     }
 }

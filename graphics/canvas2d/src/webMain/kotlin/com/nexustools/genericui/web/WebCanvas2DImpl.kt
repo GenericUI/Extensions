@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * **directly** on the browser's native 2D rendering context via [WebImageBuffer] without
  * dirty-tracking or manual double-buffer swap overhead.
  */
-class WebCanvas2DImpl : WebAbstractCanvasImpl<ImageBuffer2DContext>("canvas-2d"), Canvas2DNativeImpl<WebDomElement> {
+internal class WebCanvas2DImpl : WebAbstractCanvasImpl<ImageBuffer2DContext>("canvas-2d"), Canvas2DNativeImpl<WebDomElement> {
     val imageBuffer: WebImageBuffer = WebImageBuffer(
         width = getSurfaceWidth().coerceAtLeast(1),
         height = getSurfaceHeight().coerceAtLeast(1),

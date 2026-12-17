@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -8,13 +6,13 @@ import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.knode.ipc.IpcChannelAddress
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
-import kotlin.concurrent.atomics.AtomicBoolean
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -28,7 +26,7 @@ private data class IpcFragMetric(val count: Int)
 private data class IpcWorkerLookupReq(val key: String)
 private data class IpcWorkerLookupResp(val resolved: String)
 private class IpcFragmentWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val connectedHandles = mutableListOf<ServiceWorkerFragmentHandle>()
     val disconnectedHandles = mutableListOf<ServiceWorkerFragmentHandle>()
     val receivedMetrics = mutableListOf<Pair<String, IpcFragMetric>>()
@@ -54,21 +52,14 @@ private class IpcFragmentWorker : ServiceWorker() {
     fun snapshotDisconnected(): List<ServiceWorkerFragmentHandle> = withLock { disconnectedHandles.toList() }
     fun snapshotMetrics(): List<Pair<String, IpcFragMetric>> = withLock { receivedMetrics.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class IpcClientBackedRuntime(
     private val endpointDescriptor: DesktopEndpointDescriptor,
     private val worker: ServiceWorker,
     private val ipcClient: DesktopServiceWorkerChannelClient = DesktopServiceWorkerChannelClient()
 ) : ServiceWorkerPlatformRuntime {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val receivedControlTypes = mutableListOf<String>()
     override val isSupported: Boolean = true
     override val supportsMultipleWindows: Boolean = true
@@ -90,11 +81,8 @@ private class IpcClientBackedRuntime(
         descriptor = endpointDescriptor,
         onIncomingEnvelope = { env ->
             if (env.typeId.startsWith(DESKTOP_CONTROL_CLIENT_PREFIX)) {
-                while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-                try {
+                lock.withLock {
                     receivedControlTypes.add(env.typeId)
-                } finally {
-                    lock.store(false)
                 }
             }
             onIncomingEnvelope(env)
@@ -102,13 +90,8 @@ private class IpcClientBackedRuntime(
         onConnectionStateChanged = onConnectionChanged
     )
 
-    fun snapshotControlTypes(): List<String> {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            receivedControlTypes.toList()
-        } finally {
-            lock.store(false)
-        }
+    fun snapshotControlTypes(): List<String> = lock.withLock {
+        receivedControlTypes.toList()
     }
 
     override suspend fun disconnectClient() = ipcClient.disconnect()
@@ -383,7 +366,7 @@ val serviceWorkerFragmentIpcE2ESuite: JestSuiteNode = jestSuite("ServiceWorkerFr
                 expect(descriptor.address).toEqual(socketAddress)
                 val runtime = IpcClientBackedRuntime(descriptor, worker)
                 ServiceWorkerExtension.install(options)
-                ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+                ServiceWorkerExtension.installRuntime(runtime)
                 val channel = ServiceWorkerExtension.channel
 
                 expect(channel.connect()).toBe(true)

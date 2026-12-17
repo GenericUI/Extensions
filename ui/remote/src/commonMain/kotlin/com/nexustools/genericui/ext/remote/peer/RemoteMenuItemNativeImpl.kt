@@ -9,12 +9,12 @@ import com.nexustools.genericui.nativeimpl.shell.MenuItemNativeImpl
 /**
  * Server-side [MenuItemNativeImpl] syncing label, icon, shortcut, and checked state.
  */
-class RemoteMenuItemNativeImpl(
+internal class RemoteMenuItemNativeImpl(
     componentId: String,
     checkable: Boolean,
     radio: Boolean,
     session: RemoteServerSessionBridge
-) : RemoteBaseNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.MENU_ITEM,
     componentClassPrefix = "dropdown-item",
@@ -26,36 +26,14 @@ class RemoteMenuItemNativeImpl(
     )
 ), MenuItemNativeImpl<String> {
 
-    private var labelState: String = ""
-    private var iconState: String? = null
     private var shortcutState: KeyShortcut? = null
-    private var checkedState: Boolean = false
-
-    override fun setLabel(label: String) {
-        labelState = label
-        emitProps(RemotePropEntry.ofString("label", label))
-    }
-
-    override fun getLabel(): String = labelState
-
-    override fun setIcon(icon: String?) {
-        iconState = icon
-        emitProps(RemotePropEntry.ofString("icon", icon))
-    }
-
-    override fun getIcon(): String? = iconState
 
     override fun setShortcut(shortcut: KeyShortcut?) {
         shortcutState = shortcut
-        emitProps(RemotePropEntry.ofString("shortcutText", shortcut?.toString()))
+        emitStringProp("shortcutText", shortcut?.toString())
     }
 
     override fun getShortcut(): KeyShortcut? = shortcutState
 
-    override fun setChecked(checked: Boolean) {
-        checkedState = checked
-        emitProps(RemotePropEntry.ofBoolean("checked", checked))
-    }
-
-    override fun isChecked(): Boolean = checkedState
+    override fun getIcon(): String? = super<RemoteComponentPeer>.getIcon()
 }

@@ -6,12 +6,11 @@ import com.nexustools.genericui.component.media.VKComputePipeline
 import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.component.media.VKShaderModule
 import com.nexustools.genericui.component.media.VKTexture
+import kotlinx.coroutines.CancellationException
 
 /**
- * Server-side isolated GPU resource namespace owned by a single client (`clientId`).
- *
- * Ensures Tab A's buffers, textures, shaders, compute pipelines, and shared surface rings cannot
- * be accessed, mutated, or destroyed by Tab B.
+ * Per-client isolated resource namespace inside [GpuServiceEngine]. Ensures one client cannot
+ * reference or corrupt another client's buffers, textures, shaders, pipelines, bind groups, or surfaces.
  */
 class GpuContextNamespace(
     val clientId: String,
@@ -72,51 +71,45 @@ class GpuContextNamespace(
         return total
     }
 
+    private inline fun destroySafely(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Continue cleaning remaining namespace resources after an individual release failure.
+        }
+    }
+
     fun destroyAll(vkContext: VKContext) {
         for (bg in bindGroups.values) {
-            try {
-                vkContext.destroyBindGroup(bg)
-            } catch (_: Throwable) {
-            }
+            destroySafely { vkContext.destroyBindGroup(bg) }
         }
         bindGroups.clear()
         for (pipe in pipelines.values) {
-            try {
-                vkContext.destroyComputePipeline(pipe)
-            } catch (_: Throwable) {
-            }
+            destroySafely { vkContext.destroyComputePipeline(pipe) }
         }
         pipelines.clear()
         pipelineBindings.clear()
         for (shader in shaders.values) {
-            try {
-                vkContext.destroyShaderModule(shader)
-            } catch (_: Throwable) {
-            }
+            destroySafely { vkContext.destroyShaderModule(shader) }
         }
         shaders.clear()
         for (tex in textures.values) {
-            try {
-                vkContext.destroyTexture(tex)
-            } catch (_: Throwable) {
-            }
+            destroySafely { vkContext.destroyTexture(tex) }
         }
         textures.clear()
         textureDimensions.clear()
         texturePlanes.clear()
         for (buf in buffers.values) {
-            try {
-                vkContext.destroyBuffer(buf)
-            } catch (_: Throwable) {
-            }
+            destroySafely { vkContext.destroyBuffer(buf) }
         }
         buffers.clear()
         bufferSizes.clear()
         for (entry in surfaces.values) {
-            try {
-                entry.ring.close()
-            } catch (_: Throwable) {
-            }
+            destroySafely { entry.ring.close() }
         }
         surfaces.clear()
         boundPipelineId = null

@@ -17,10 +17,13 @@ import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.genericui.ext.gpu.SoftwareVulkanComputeContext
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.toKString
 import platform.Foundation.NSBundle
 import platform.posix.RTLD_LAZY
+import platform.posix.dlclose
 import platform.posix.dlopen
 import platform.posix.dlsym
+import platform.posix.getenv
 
 actual object DesktopGpuDynamicLoader {
 
@@ -38,14 +41,22 @@ actual object DesktopGpuDynamicLoader {
         return if (lastSep > 0) full.substring(0, lastSep) else null
     }
 
-    private fun openBundledOrSystemDylib(fileName: String): COpaquePointer? {
+    internal fun openBundledOrSystemDylib(fileName: String): COpaquePointer? {
         val exeDir = queryExecutableDir()
         if (!exeDir.isNullOrBlank()) {
             dlopen("$exeDir/../Frameworks/$fileName", RTLD_LAZY)?.let { return it }
             dlopen("$exeDir/$fileName", RTLD_LAZY)?.let { return it }
         }
+        getenv("DYLD_LIBRARY_PATH")?.toKString()?.split(':')?.forEach { rawDir ->
+            val dir = rawDir.trim().trimEnd('/')
+            if (dir.isNotEmpty()) {
+                dlopen("$dir/$fileName", RTLD_LAZY)?.let { return it }
+            }
+        }
+        getenv("HOMEBREW_PREFIX")?.toKString()?.trim()?.takeIf { it.isNotEmpty() }?.let { prefix ->
+            dlopen("${prefix.trimEnd('/')}/lib/$fileName", RTLD_LAZY)?.let { return it }
+        }
         return dlopen(fileName, RTLD_LAZY)
-            ?: dlopen("/opt/homebrew/lib/$fileName", RTLD_LAZY)
             ?: dlopen("/usr/local/lib/$fileName", RTLD_LAZY)
     }
 
@@ -54,12 +65,26 @@ actual object DesktopGpuDynamicLoader {
         probedVulkan = true
         val handle = openBundledOrSystemDylib("libMoltenVK.dylib")
             ?: openBundledOrSystemDylib("libvulkan.1.dylib")
-        if (handle != null && dlsym(handle, "vkCreateInstance") != null) {
-            vulkanHardwareAvailable = true
+        if (handle != null) {
+            try {
+                if (dlsym(handle, "vkCreateInstance") != null) {
+                    vulkanHardwareAvailable = true
+                }
+            } finally {
+                dlclose(handle)
+            }
         }
         val swHandle = openBundledOrSystemDylib("libvk_swiftshader.dylib")
         if (swHandle != null) {
-            vulkanSoftwareAvailable = true
+            try {
+                if (dlsym(swHandle, "vk_icdGetInstanceProcAddr") != null ||
+                    dlsym(swHandle, "vkCreateInstance") != null
+                ) {
+                    vulkanSoftwareAvailable = true
+                }
+            } finally {
+                dlclose(swHandle)
+            }
         }
     }
 
@@ -68,11 +93,21 @@ actual object DesktopGpuDynamicLoader {
         probedAngle = true
         val egl = openBundledOrSystemDylib("libEGL.dylib")
         val gles = openBundledOrSystemDylib("libGLESv2.dylib")
-        if (egl != null && gles != null && dlsym(egl, "eglGetDisplay") != null) {
-            angleHardwareAvailable = true
+        try {
+            if (egl != null && gles != null && dlsym(egl, "eglGetDisplay") != null && dlsym(gles, "glClear") != null) {
+                angleHardwareAvailable = true
+            }
+        } finally {
+            if (gles != null) dlclose(gles)
+            if (egl != null) dlclose(egl)
         }
-        if (openBundledOrSystemDylib("libvk_swiftshader.dylib") != null) {
-            angleSoftwareAvailable = true
+        val swHandle = openBundledOrSystemDylib("libvk_swiftshader.dylib")
+        if (swHandle != null) {
+            try {
+                angleSoftwareAvailable = true
+            } finally {
+                dlclose(swHandle)
+            }
         }
     }
 
@@ -101,13 +136,14 @@ actual object DesktopGpuDynamicLoader {
     ): VKContextInfo {
         ensureVulkanProbed()
         val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !vulkanHardwareAvailable
+        val effectiveAcceleration = if (isSoftware) GpuAcceleration.SOFTWARE else GpuAcceleration.HARDWARE
         val name = if (isSoftware) "SwiftShader macOS" else "Apple Metal (MoltenVK)"
         return VKContextInfo(
             backend = VKBackendKind.MOLTENVK,
             apiVersion = apiVersion,
             deviceName = name,
             deviceType = if (isSoftware) VKDeviceType.CPU else VKDeviceType.INTEGRATED_GPU,
-            acceleration = acceleration,
+            acceleration = effectiveAcceleration,
             graphicsExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
             computeExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
             adapterName = name,
@@ -122,16 +158,21 @@ actual object DesktopGpuDynamicLoader {
     actual fun queryAngleContextInfo(
         acceleration: GpuAcceleration,
         version: GLContextVersion
-    ): GLContextInfo = GLContextInfo(
-        backend = GLBackendKind.ANGLE_METAL,
-        version = version,
-        shadingLanguage = when (version) {
-            GLContextVersion.ES_3_0 -> GLShadingLanguage.GLSL_ES_300
-            GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
-            GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
-        },
-        acceleration = acceleration,
-        renderer = if (acceleration == GpuAcceleration.SOFTWARE) "ANGLE (SwiftShader)" else "ANGLE (Apple Metal)",
-        vendor = "Google Inc. (ANGLE)"
-    )
+    ): GLContextInfo {
+        ensureAngleProbed()
+        val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !angleHardwareAvailable
+        val effectiveAcceleration = if (isSoftware) GpuAcceleration.SOFTWARE else GpuAcceleration.HARDWARE
+        return GLContextInfo(
+            backend = GLBackendKind.ANGLE_METAL,
+            version = version,
+            shadingLanguage = when (version) {
+                GLContextVersion.ES_3_0 -> GLShadingLanguage.GLSL_ES_300
+                GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
+                GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
+            },
+            acceleration = effectiveAcceleration,
+            renderer = if (isSoftware) "ANGLE (SwiftShader)" else "ANGLE (Apple Metal)",
+            vendor = "Google Inc. (ANGLE)"
+        )
+    }
 }

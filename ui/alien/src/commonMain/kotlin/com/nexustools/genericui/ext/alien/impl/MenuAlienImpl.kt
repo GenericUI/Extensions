@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 menu (`MenuAlienImpl`) implementing [MenuNativeImpl].
  */
-class MenuAlienImpl(
+internal class MenuAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "dropdown-menu",

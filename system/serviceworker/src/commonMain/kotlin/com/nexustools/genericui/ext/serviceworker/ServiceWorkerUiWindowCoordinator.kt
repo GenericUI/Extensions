@@ -70,6 +70,7 @@ internal object ServiceWorkerUiWindowCoordinator {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var activeApplication: Application? = null
+    private var shutDownApplication: IApplication? = null
     private var activeFactory: NativeFactory? = null
     private var eventLoopStarted: Boolean = false
     private var mainWindowHiddenByClose: Boolean = false
@@ -83,6 +84,7 @@ internal object ServiceWorkerUiWindowCoordinator {
 
     fun onAppPrepared(app: Application) {
         activeApplication = app
+        shutDownApplication = null
         eventLoopStarted = false
         mainWindowHiddenByClose = false
         holdingExitWhenNoFragmentsOpen = false
@@ -92,6 +94,7 @@ internal object ServiceWorkerUiWindowCoordinator {
 
     fun onAppEventLoopStarted(app: Application, factory: NativeFactory) {
         activeApplication = app
+        shutDownApplication = null
         activeFactory = factory
         eventLoopStarted = true
         ensureChannelMountSyncInstalled()
@@ -187,13 +190,14 @@ internal object ServiceWorkerUiWindowCoordinator {
         eventLoopStarted = false
         mainWindowHiddenByClose = false
         holdingExitWhenNoFragmentsOpen = false
+        shutDownApplication = app ?: activeApplication ?: Application.current
         activeFactory = null
         activeApplication = null
         ServiceWorkerFragmentBinding.setAppStartupMountHold(false)
     }
 
     fun handleLaunchFragment(request: ServiceWorkerFragmentLaunchRequest) {
-        val app = activeApplication ?: Application.current
+        val app = activeApplication ?: Application.current?.takeUnless { it === shutDownApplication || it.isDisposed }
         if (app == null) {
             pendingLaunchRequests.add(request)
             return
@@ -252,7 +256,7 @@ internal object ServiceWorkerUiWindowCoordinator {
     fun handleCloseFragment(fragmentId: String, instanceId: String? = null) {
         pruneClosedSecondaryWindows()
         pruneClosedDialogWindows()
-        val app = activeApplication ?: Application.current
+        val app = activeApplication ?: Application.current?.takeUnless { it === shutDownApplication || it.isDisposed }
         val targetClass = FragmentRegistry.resolveFragmentClass(fragmentId)
 
         val matchingDialogs = dialogWindows.filter { entry ->
@@ -314,27 +318,27 @@ internal object ServiceWorkerUiWindowCoordinator {
         }
     }
 
-    internal fun activeSecondaryWindowCountForTests(): Int {
+    internal fun activeSecondaryWindowCount(): Int {
         pruneClosedSecondaryWindows()
         return secondaryWindows.count { !it.closed }
     }
 
-    internal fun activeSecondaryWindowsForTests(): List<Window> {
+    internal fun activeSecondaryWindows(): List<Window> {
         pruneClosedSecondaryWindows()
         return secondaryWindows.filter { !it.closed }.map { it.window }
     }
 
-    internal fun activeDialogWindowCountForTests(): Int {
+    internal fun activeDialogWindowCount(): Int {
         pruneClosedDialogWindows()
         return dialogWindows.count { !it.closed }
     }
 
-    internal fun activeDialogWindowsForTests(): List<DialogWindow> {
+    internal fun activeDialogWindows(): List<DialogWindow> {
         pruneClosedDialogWindows()
         return dialogWindows.filter { !it.closed }.map { it.dialogWindow }
     }
 
-    internal fun resetForTests() {
+    internal fun reset() {
         val secondaryCopy = secondaryWindows.toList()
         secondaryWindows.clear()
         for (entry in secondaryCopy) {
@@ -363,6 +367,7 @@ internal object ServiceWorkerUiWindowCoordinator {
         reconnectSyncHandle?.dispose()
         reconnectSyncHandle = null
         activeApplication = null
+        shutDownApplication = null
         activeFactory = null
         eventLoopStarted = false
         mainWindowHiddenByClose = false
@@ -384,7 +389,11 @@ internal object ServiceWorkerUiWindowCoordinator {
             val existingFrag = container.currentFragment
 
             val targetFragment: Fragment
-            if (existingFrag != null && existingFrag::class == targetClass) {
+            if (existingFrag != null &&
+                !existingFrag.isDisposed &&
+                existingFrag.state != FragmentState.DESTROYED &&
+                existingFrag::class == targetClass
+            ) {
                 if (request.arguments != null) {
                     existingFrag.arguments = request.arguments
                     app.onLaunchArgumentsApplied(request.arguments)
@@ -441,7 +450,13 @@ internal object ServiceWorkerUiWindowCoordinator {
             val container = app.rootFragmentContainer ?: mainWin.getOrCreateFragmentContainer()
             val existingFrag = container.currentFragment
             val targetFragment: Fragment
-            if (!request.openAdditionalWindow && !request.clearTask && existingFrag != null && existingFrag::class == targetClass) {
+            if (!request.openAdditionalWindow &&
+                !request.clearTask &&
+                existingFrag != null &&
+                !existingFrag.isDisposed &&
+                existingFrag.state != FragmentState.DESTROYED &&
+                existingFrag::class == targetClass
+            ) {
                 if (request.arguments != null) {
                     existingFrag.arguments = request.arguments
                 }

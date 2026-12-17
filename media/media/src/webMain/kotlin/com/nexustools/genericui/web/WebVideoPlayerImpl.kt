@@ -20,7 +20,7 @@ import kotlin.math.min
 /**
  * Web HTML5 `<video>` + MSE/HLS implementation of [VideoPlayerNativeImpl].
  */
-class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlayerNativeImpl<WebDomElement> {
+internal class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlayerNativeImpl<WebDomElement> {
     private var sourceUrl: String = ""
     private var currentTimeSec: Double = 0.0
     private var timelineOriginOffsetSec: Double = 0.0
@@ -436,6 +436,7 @@ class WebVideoPlayerImpl : WebBaseNativeImpl("video", "video-player"), VideoPlay
     override fun getCurrentTimeSeconds(): Double = currentTimeSec
     override fun getDurationSeconds(): Double = durationSec
     override fun isPlaying(): Boolean = playing
+    override fun isBuffering(): Boolean = buffering
 
     override fun setPlaybackSpeed(speed: Float) {
         this.speed = speed.coerceIn(0.25f, 4.0f)

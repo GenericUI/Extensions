@@ -8,10 +8,10 @@ import com.nexustools.genericui.nativeimpl.content.TableNativeImpl
 /**
  * Server-side [TableNativeImpl].
  */
-class RemoteTableNativeImpl(
+internal class RemoteTableNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.TABLE,
     componentClassPrefix = "",
@@ -27,13 +27,9 @@ class RemoteTableNativeImpl(
         emitProps(RemotePropEntry.ofStringMatrix("rows", rows))
     }
 
-    override fun setStriped(striped: Boolean) {
-        emitProps(RemotePropEntry.ofBoolean("striped", striped))
-    }
+    override fun setStriped(striped: Boolean) = emitBoolProp("striped", striped)
 
-    override fun setHoverable(hoverable: Boolean) {
-        emitProps(RemotePropEntry.ofBoolean("hoverable", hoverable))
-    }
+    override fun setHoverable(hoverable: Boolean) = emitBoolProp("hoverable", hoverable)
 
     override fun setColumnWeights(weights: FloatArray) {
         emitProps(RemotePropEntry.ofFloatArray("columnWeights", weights))

@@ -18,6 +18,7 @@ import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.enums.system.PermissionStatus
 import com.nexustools.genericui.exception.NativeUninitializedException
 import com.nexustools.genericui.permission.PermissionId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -43,16 +44,29 @@ internal class AndroidNotificationsProvider : NotificationProvider {
             val granted = try {
                 ContextCompat.checkSelfPermission(ctx, POST_NOTIFICATIONS_PERMISSION) ==
                     PackageManager.PERMISSION_GRANTED
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
                 false
             }
             if (granted) return PermissionStatus.GRANTED
-            return AndroidPermissionManagerImpl(ctx).checkPermission(PermissionId("notifications"))
+            val permManager = AndroidPermissionManagerImpl(ctx)
+            return try {
+                permManager.checkPermission(PermissionId("notifications"))
+            } finally {
+                permManager.dispose()
+            }
         }
         val enabled = try {
             NotificationManagerCompat.from(ctx).areNotificationsEnabled()
-        } catch (_: Throwable) {
-            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            false
         }
         return if (enabled) PermissionStatus.GRANTED else PermissionStatus.DENIED
     }

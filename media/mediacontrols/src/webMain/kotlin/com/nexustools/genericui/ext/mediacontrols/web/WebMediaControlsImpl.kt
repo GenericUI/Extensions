@@ -35,7 +35,7 @@ internal expect fun webSyncMediaSessionPlaybackState(
  * `"nexttrack"`, `"seekto"`, `"seekbackward"`, `"seekforward"`) as well as DOM `keydown` listeners
  * for `"MediaPlayPause"`, `"MediaStop"`, `"MediaTrackNext"`, and `"MediaTrackPrevious"`.
  */
-class WebMediaControlsImpl : MediaControlsNativeImpl {
+internal class WebMediaControlsImpl : MediaControlsNativeImpl {
 
     override val capabilities: MediaControlsCapabilities = MediaControlsCapabilities(
         supportedSurfaces = setOf(

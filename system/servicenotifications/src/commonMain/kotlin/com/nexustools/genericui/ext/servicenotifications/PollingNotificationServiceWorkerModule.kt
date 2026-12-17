@@ -263,7 +263,7 @@ class PollingNotificationServiceWorkerModule(
         }
     }
 
-    internal fun clearPersistedStateForTests() {
+    internal fun clearPersistedState() {
         stateLock.withLock {
             seenIds.clear()
             activeNotificationIds.clear()
@@ -400,6 +400,8 @@ class PollingNotificationServiceWorkerModule(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (err: Error) {
+                throw err
             } catch (unsupported: ServiceNotificationsUnsupportedException) {
                 throw unsupported
             } catch (t: Throwable) {

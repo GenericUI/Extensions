@@ -26,6 +26,7 @@ import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
 import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
@@ -762,6 +763,8 @@ val overlayDeepCoverageSuite: JestSuiteNode = jestSuite("OverlayDeepCoverageTest
         router.handlePointerDoubleClick({ state }, { actions })
         expect(doubleClicks).toBe(1)
         UiTimerScheduler.advanceTimeBy(1)
+        router.handlePointerDown(PointerEvent(x = 10f, y = 10f, clickCount = 2))
+        router.handlePointerUp(PointerEvent(x = 10f, y = 10f, clickCount = 2))
         router.onSurfaceDoubleClick = null
         var fsToggles = 0
         router.handlePointerDoubleClick(state, OverlayActions(onToggleFullscreen = { fsToggles++ }))
@@ -1140,6 +1143,107 @@ val overlayDeepCoverageSuite: JestSuiteNode = jestSuite("OverlayDeepCoverageTest
             host.dispose()
             win.dispose()
             nativeMacWin.dispose()
+        }
+    }
+
+    it("bridges OverlayInputRouter shortcuts to KeyShortcutRegistry, suppresses via InputFocusManager, avoids double-triggering, and handles Youtube Escape popover vs fullscreen") {
+        val factory = OdcFakeNativeFactory()
+        GenericUI.initialize(factory)
+        InputFocusManager.reset()
+
+        val window = Window("Overlay Shortcut Registry")
+        val overlay = YoutubePlayerOverlay()
+        val host = OverlayHostBox(content = Container("stage"), initialOverlay = overlay)
+
+        var playPauseCalls = 0
+        var seekDelta = 0.0
+        var volumePercentOut = -1
+        var muteCalls = 0
+        var fullscreenCalls = 0
+        host.actions = MediaOverlayActions.applyTo(
+            OverlayActions(onToggleFullscreen = {
+                fullscreenCalls++
+                window.setFullscreen(!window.isFullscreen())
+            }),
+            MediaOverlayActions(
+                onPlayPause = { playPauseCalls++ },
+                onSkipDeltaSec = { seekDelta += it },
+                onVolumeChange = { volumePercentOut = it },
+                onMuteToggle = { muteCalls++ }
+            )
+        )
+        host.state = MediaOverlayState.applyTo(
+            OverlayState(title = "Demo"),
+            MediaOverlayState(positionSec = 20.0, durationSec = 100.0, volumePercent = 50)
+        )
+        window.setContent(host)
+        window.show(factory)
+
+        try {
+            // MediaOverlayShortcuts synced onto overlay.shortcuts (KeyShortcutRegistry)
+            expect(overlay.shortcuts.bindings().any { it.id == "play_pause_space" }).toBe(true)
+            expect(overlay.shortcuts.bindings().any { it.id == "close_popovers_escape" }).toBe(true)
+
+            // Hide HUD first to verify shortcut wakeup
+            overlay.autoHideController.hideOverlay(instant = true)
+            expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+
+            // Dispatch through Window.dispatchShortcutKeyDown + legacy triggerKeyDown on same event -> zero double-firing
+            val spaceEvent = KeyEvent(key = " ", code = "Space")
+            expect(window.dispatchShortcutKeyDown(spaceEvent)).toBe(true)
+            expect(spaceEvent.isPropagationStopped).toBe(true)
+            expect(spaceEvent.isDefaultPrevented).toBe(true)
+            window.triggerKeyDown(spaceEvent)
+            expect(playPauseCalls).toBe(1)
+            expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+            // ArrowRight, ArrowUp, M, F via dispatchShortcutKeyDown
+            expect(window.dispatchShortcutKeyDown(KeyEvent(key = "ArrowRight"))).toBe(true)
+            expect(seekDelta).toBe(overlay.config.skipDeltaSeconds)
+            expect(window.dispatchShortcutKeyDown(KeyEvent(key = "ArrowUp"))).toBe(true)
+            expect(volumePercentOut).toBe(55)
+            expect(window.dispatchShortcutKeyDown(KeyEvent(key = "m"))).toBe(true)
+            expect(muteCalls).toBe(1)
+
+            // InputFocusManager text-input suppression blocks overlay shortcuts by default
+            val token = Any()
+            InputFocusManager.setEditableInputFocused(true, token)
+            expect(window.dispatchShortcutKeyDown(KeyEvent(key = " ", code = "Space"))).toBe(false)
+            expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = " ", code = "Space"), overlay.state, overlay.actions)).toBe(false)
+            expect(playPauseCalls).toBe(1)
+            InputFocusManager.setEditableInputFocused(false, token)
+
+            // Enter fullscreen via 'f'
+            expect(window.dispatchShortcutKeyDown(KeyEvent(key = "f"))).toBe(true)
+            expect(fullscreenCalls).toBe(1)
+            expect(window.isFullscreen()).toBe(true)
+
+            // Escape with open popover closes popover and consumes Escape without exiting fullscreen
+            val settingsPopover = Container("settings-popover")
+            overlay.registerPopoverLayer("settings", settingsPopover, initiallyOpen = true)
+            expect(overlay.isAnyPopoverOpen).toBe(true)
+            val escWithPopover = KeyEvent(key = "Escape")
+            expect(window.dispatchShortcutKeyDown(escWithPopover)).toBe(true)
+            expect(escWithPopover.isPropagationStopped).toBe(true)
+            expect(escWithPopover.isDefaultPrevented).toBe(true)
+            expect(overlay.isAnyPopoverOpen).toBe(false)
+            expect(window.isFullscreen()).toBe(true)
+
+            // Escape with NO popover open is NOT consumed by overlay so Window exits fullscreen cleanly
+            val escNoPopover = KeyEvent(key = "Escape")
+            expect(overlay.inputRouter.handleKeyDown(KeyEvent(key = "Escape"), overlay.state, overlay.actions)).toBe(false)
+            expect(window.dispatchShortcutKeyDown(escNoPopover)).toBe(true)
+            expect(window.isFullscreen()).toBe(false)
+
+            // Unregistering and disposing cleans up KeyShortcutRegistry entries
+            expect(overlay.inputRouter.unregisterShortcut("play_pause_space")).toBe(true)
+            expect(overlay.shortcuts.bindings().any { it.id == "play_pause_space" }).toBe(false)
+            overlay.inputRouter.clearShortcuts()
+            expect(overlay.shortcuts.bindings().isEmpty()).toBe(true)
+        } finally {
+            InputFocusManager.reset()
+            host.dispose()
+            window.dispose()
         }
     }
 }

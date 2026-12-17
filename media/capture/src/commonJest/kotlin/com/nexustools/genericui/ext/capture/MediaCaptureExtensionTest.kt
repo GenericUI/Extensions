@@ -343,35 +343,19 @@ val mediaCaptureExtensionSuite: JestSuiteNode = jestSuite("MediaCaptureExtension
             sampleRate = 48000,
             channelCount = 1
         )
-        val webm = MediaStreamRecorderEncoder.encodeWebm(
-            frames = listOf(audioFrame),
-            mimeType = "audio/webm;codecs=opus"
-        )
-        // EBML header ID: 0x1A 0x45 0xDF 0xA3
-        expect(webm[0].toInt() and 0xFF).toEqual(0x1A)
-        expect(webm[1].toInt() and 0xFF).toEqual(0x45)
-        expect(webm[2].toInt() and 0xFF).toEqual(0xDF)
-        expect(webm[3].toInt() and 0xFF).toEqual(0xA3)
-        // Contains "webm" DocType, Segment ID (0x18538067), Cluster ID (0x1F43B675)
-        val containsWebm = webm.indices.any { i ->
-            i + 3 < webm.size &&
-                webm[i] == 'w'.code.toByte() &&
-                webm[i + 1] == 'e'.code.toByte() &&
-                webm[i + 2] == 'b'.code.toByte() &&
-                webm[i + 3] == 'm'.code.toByte()
+        var webmUnsupported = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebm(
+                frames = listOf(audioFrame),
+                mimeType = "audio/webm;codecs=opus"
+            )
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            webmUnsupported = true
         }
-        val containsClusterId = webm.indices.any { i ->
-            i + 3 < webm.size &&
-                (webm[i].toInt() and 0xFF) == 0x1F &&
-                (webm[i + 1].toInt() and 0xFF) == 0x43 &&
-                (webm[i + 2].toInt() and 0xFF) == 0xB6 &&
-                (webm[i + 3].toInt() and 0xFF) == 0x75
-        }
-        expect(containsWebm).toEqual(true)
-        expect(containsClusterId).toEqual(true)
+        expect(webmUnsupported).toEqual(true)
 
-        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=opus")).toEqual(true)
-        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("video/webm;codecs=vp8,opus")).toEqual(true)
+        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=opus")).toEqual(false)
+        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("video/webm;codecs=vp8,opus")).toEqual(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/wav")).toEqual(true)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("application/x-unknown")).toEqual(false)
 
@@ -380,7 +364,7 @@ val mediaCaptureExtensionSuite: JestSuiteNode = jestSuite("MediaCaptureExtension
         val tracks = MediaCaptureExtension.getUserMedia(MediaCaptureConstraints(audioEnabled = true))
         val session = MediaCaptureExtension.createRecorder(
             tracks = tracks,
-            options = MediaRecordingOptions(mimeType = "audio/webm;codecs=opus")
+            options = MediaRecordingOptions(mimeType = "audio/wav;codecs=pcm")
         )
         val chunks = ArrayList<MediaRecordingChunk>()
         val events = ArrayList<String>()
@@ -399,7 +383,7 @@ val mediaCaptureExtensionSuite: JestSuiteNode = jestSuite("MediaCaptureExtension
         val firstChunk = session.requestData()
         expect(firstChunk).toBeNotNull()
         expect(firstChunk!!.data.isNotEmpty()).toEqual(true)
-        expect(firstChunk.data[0].toInt() and 0xFF).toEqual(0x1A)
+        expect(firstChunk.data.decodeToString(0, 4)).toEqual("RIFF")
         session.stop()
         expect(session.state).toEqual(MediaRecordingSession.State.INACTIVE)
         expect(chunks.size).toEqual(2)

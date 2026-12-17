@@ -41,7 +41,9 @@ class SwingGLContextImpl(
         fun isLwjglGlAvailable(): Boolean = try {
             Class.forName("org.lwjgl.opengl.GL")
             true
-        } catch (_: Throwable) {
+        } catch (_: ClassNotFoundException) {
+            false
+        } catch (_: LinkageError) {
             false
         }
     }

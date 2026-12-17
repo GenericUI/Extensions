@@ -103,7 +103,7 @@ val daemonSystemIpcAndSpawnerSuite: JestSuiteNode = jestSuite("DaemonSystemIpcAn
         expect(PlatformDaemonProcessSpawner.isSupported).toEqual(!isMobileSandbox)
         if (isMobileSandbox) return@it
 
-        val isWindows = plat.contains("win")
+        val isWindows = plat == "win32" || plat.startsWith("win")
         val spec = if (isWindows) {
             DaemonSpec(
                 daemonId = "echo-test",

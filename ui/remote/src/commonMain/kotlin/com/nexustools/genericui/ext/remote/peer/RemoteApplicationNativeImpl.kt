@@ -16,7 +16,7 @@ import com.nexustools.genericui.style.theme.ThemeConfig
  * Server-side [ApplicationNativeImpl] used when a server [com.nexustools.genericui.component.shell.Application]
  * or headless fragment host is initialized against a [RemoteNativeFactory].
  */
-class RemoteApplicationNativeImpl(
+internal class RemoteApplicationNativeImpl(
     private val session: RemoteServerSessionBridge? = null
 ) : ApplicationNativeImpl<String> {
 

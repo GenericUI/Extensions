@@ -212,165 +212,172 @@ class NjsWebWorkersBridge(
                 ?: RuntimeCompiler.compilationCache
             val subCompiler = RuntimeCompiler(cache)
             val subGlobal = Global(subCompiler).apply { initStandards() }
-            val subScope = Scope(subGlobal)
-            val subScheduler = NjsEventScheduler().also { sched ->
-                sched.onError = { err ->
-                    val msg = err.message ?: err::class.simpleName ?: "WorkerError"
-                    onConsoleLog("error", "Worker[$workerName] error: $msg")
-                    enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
-                }
-            }
-
-            subScope.enter()
-            val subEvents = try {
-                NjsEs6Polyfills.install(subGlobal, subScheduler)
-                NjsDomEventSystem(subGlobal, subScheduler).apply {
-                    windowObject = subGlobal
-                    attachEventTargetMethods(subGlobal, subGlobal)
-                    installConstructors()
-                }
-            } finally {
-                subScope.exit()
-            }
-
-            val subMessagePortCtor = installWorkerGlobalScope(subGlobal, subScheduler, subEvents)
-
-            val (loadedOk, loadedText) = preloadedScript ?: try {
-                loadWorkerScript(scriptUrl, engine.document.url)
-            } catch (t: Throwable) {
-                false to (t.message ?: "Failed loading worker script")
-            }
-
-            if (!loadedOk) {
-                if (!terminated.load()) {
-                    enqueueMainInbound(
-                        MainInboundEvent.WorkerError(
-                            primaryTargetJs,
-                            "Failed to load worker script '$scriptUrl': $loadedText",
-                            scriptUrl
-                        )
-                    )
-                    terminated.store(true)
-                    enqueueMainInbound(MainInboundEvent.WorkerTerminated(this))
-                }
-                return
-            }
-
-            subScope.enter()
+            var subSchedulerRef: NjsEventScheduler? = null
+            var subEventsRef: NjsDomEventSystem? = null
             try {
-                val code = NjsEs6Preprocessor.preprocess(loadedText)
-                val compiled = NjsCompileSync.withLock {
-                    subCompiler.compile(code, scriptUrl, false)
-                }
-                compiled.exec(subGlobal, subScope)
-                subScheduler.drainMicrotasks()
-            } catch (t: Throwable) {
-                val msg = formatJsError(t)
-                onConsoleLog("error", "Worker[$workerName] execution error: $msg")
-                enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
-            } finally {
-                subScope.exit()
-            }
-
-            while (!terminated.load()) {
-                val cmdBatch = cmdLock.withLock {
-                    if (commands.isEmpty()) emptyList()
-                    else {
-                        val copy = commands.toList()
-                        commands.clear()
-                        copy
+                val subScope = Scope(subGlobal)
+                val subScheduler = NjsEventScheduler(isolatedMicrotasks = true).also { sched ->
+                    sched.onError = { err ->
+                        val msg = err.message ?: err::class.simpleName ?: "WorkerError"
+                        onConsoleLog("error", "Worker[$workerName] error: $msg")
+                        enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
                     }
                 }
-                val portSnapshot = cmdLock.withLock { attachedPorts.toList() }
+                subSchedulerRef = subScheduler
+                subGlobal.microtaskSink = { task -> subScheduler.queueMicrotask(task) }
 
-                if (cmdBatch.isNotEmpty() || portSnapshot.isNotEmpty() || subScheduler.hasImminentTimers(16.0)) {
-                    subScope.enter()
-                    try {
-                        for (cmd in cmdBatch) {
-                            if (terminated.load()) break
-                            when (cmd) {
-                                is WorkerCommand.Shutdown -> {
-                                    terminated.store(true)
+                subScope.enter()
+                val subEvents = try {
+                    NjsEs6Polyfills.install(subGlobal, subScheduler)
+                    NjsDomEventSystem(subGlobal, subScheduler).apply {
+                        windowObject = subGlobal
+                        attachEventTargetMethods(subGlobal, subGlobal)
+                        installConstructors()
+                    }
+                } finally {
+                    subScope.exit()
+                }
+                subEventsRef = subEvents
+
+                val subMessagePortCtor = installWorkerGlobalScope(subGlobal, subScheduler, subEvents)
+
+                val (loadedOk, loadedText) = preloadedScript ?: try {
+                    loadWorkerScript(scriptUrl, engine.document.url)
+                } catch (t: Throwable) {
+                    false to (t.message ?: "Failed loading worker script")
+                }
+
+                if (!loadedOk) {
+                    if (!terminated.load()) {
+                        enqueueMainInbound(
+                            MainInboundEvent.WorkerError(
+                                primaryTargetJs,
+                                "Failed to load worker script '$scriptUrl': $loadedText",
+                                scriptUrl
+                            )
+                        )
+                        terminated.store(true)
+                    }
+                    return
+                }
+
+                subScope.enter()
+                try {
+                    val code = NjsEs6Preprocessor.preprocess(loadedText)
+                    val compiled = NjsCompileSync.withLock {
+                        subCompiler.compile(code, scriptUrl, false)
+                    }
+                    compiled.exec(subGlobal, subScope)
+                    subScheduler.drainMicrotasks()
+                } catch (t: Throwable) {
+                    val msg = formatJsError(t)
+                    onConsoleLog("error", "Worker[$workerName] execution error: $msg")
+                    enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
+                } finally {
+                    subScope.exit()
+                }
+
+                while (!terminated.load()) {
+                    val cmdBatch = cmdLock.withLock {
+                        if (commands.isEmpty()) emptyList()
+                        else {
+                            val copy = commands.toList()
+                            commands.clear()
+                            copy
+                        }
+                    }
+                    val portSnapshot = cmdLock.withLock { attachedPorts.toList() }
+
+                    if (cmdBatch.isNotEmpty() || portSnapshot.isNotEmpty() || subScheduler.hasImminentTimers(16.0)) {
+                        subScope.enter()
+                        try {
+                            for (cmd in cmdBatch) {
+                                if (terminated.load()) break
+                                when (cmd) {
+                                    is WorkerCommand.Shutdown -> {
+                                        terminated.store(true)
+                                    }
+                                    is WorkerCommand.PostMessage -> {
+                                        if (!isShared) {
+                                            val des = deserializeValue(subGlobal, subMessagePortCtor, subEvents, cmd.payload, wakeSignal) { end ->
+                                                cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
+                                            }
+                                            val portObjs = cmd.ports.map { end ->
+                                                cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
+                                                end.wakeSignal = wakeSignal
+                                                wrapPortEndpoint(subGlobal, subMessagePortCtor, subEvents, end)
+                                            }
+                                            val msgEvt = createMessageEvent(subGlobal, subEvents, "message", des, docOrigin, portObjs)
+                                            subEvents.dispatchEventObject(subGlobal, msgEvt)
+                                            subScheduler.drainMicrotasks()
+                                        }
+                                    }
+                                    is WorkerCommand.ConnectPort -> {
+                                        if (isShared) {
+                                            cmd.workerPort.wakeSignal = wakeSignal
+                                            cmdLock.withLock { attachedPorts.add(cmd.workerPort) }
+                                            val portJs = wrapPortEndpoint(subGlobal, subMessagePortCtor, subEvents, cmd.workerPort)
+                                            val connectEvt = createMessageEvent(
+                                                subGlobal,
+                                                subEvents,
+                                                "connect",
+                                                Null,
+                                                docOrigin,
+                                                listOf(portJs),
+                                                source = portJs
+                                            )
+                                            subEvents.dispatchEventObject(subGlobal, connectEvt)
+                                            subScheduler.drainMicrotasks()
+                                        }
+                                    }
                                 }
-                                is WorkerCommand.PostMessage -> {
-                                    if (!isShared) {
-                                        val des = deserializeValue(subGlobal, subMessagePortCtor, subEvents, cmd.payload, wakeSignal) { end ->
+                            }
+
+                            if (!terminated.load()) {
+                                for (pEnd in portSnapshot) {
+                                    val msgs = pEnd.drainIfStarted()
+                                    val portJs = pEnd.jsPortObj ?: continue
+                                    for ((payload, xfer) in msgs) {
+                                        if (terminated.load()) break
+                                        val des = deserializeValue(subGlobal, subMessagePortCtor, subEvents, payload, wakeSignal) { end ->
                                             cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
                                         }
-                                        val portObjs = cmd.ports.map { end ->
+                                        val xferObjs = xfer.map { end ->
                                             cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
                                             end.wakeSignal = wakeSignal
                                             wrapPortEndpoint(subGlobal, subMessagePortCtor, subEvents, end)
                                         }
-                                        val msgEvt = createMessageEvent(subGlobal, subEvents, "message", des, docOrigin, portObjs)
-                                        subEvents.dispatchEventObject(subGlobal, msgEvt)
-                                        subScheduler.drainMicrotasks()
-                                    }
-                                }
-                                is WorkerCommand.ConnectPort -> {
-                                    if (isShared) {
-                                        cmd.workerPort.wakeSignal = wakeSignal
-                                        cmdLock.withLock { attachedPorts.add(cmd.workerPort) }
-                                        val portJs = wrapPortEndpoint(subGlobal, subMessagePortCtor, subEvents, cmd.workerPort)
-                                        val connectEvt = createMessageEvent(
-                                            subGlobal,
-                                            subEvents,
-                                            "connect",
-                                            Null,
-                                            docOrigin,
-                                            listOf(portJs),
-                                            source = portJs
-                                        )
-                                        subEvents.dispatchEventObject(subGlobal, connectEvt)
+                                        val msgEvt = createMessageEvent(subGlobal, subEvents, "message", des, pEnd.origin, xferObjs)
+                                        subEvents.dispatchEventObject(portJs, msgEvt)
                                         subScheduler.drainMicrotasks()
                                     }
                                 }
                             }
-                        }
 
-                        if (!terminated.load()) {
-                            for (pEnd in portSnapshot) {
-                                val msgs = pEnd.drainIfStarted()
-                                val portJs = pEnd.jsPortObj ?: continue
-                                for ((payload, xfer) in msgs) {
-                                    if (terminated.load()) break
-                                    val des = deserializeValue(subGlobal, subMessagePortCtor, subEvents, payload, wakeSignal) { end ->
-                                        cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
-                                    }
-                                    val xferObjs = xfer.map { end ->
-                                        cmdLock.withLock { if (!attachedPorts.contains(end)) attachedPorts.add(end) }
-                                        end.wakeSignal = wakeSignal
-                                        wrapPortEndpoint(subGlobal, subMessagePortCtor, subEvents, end)
-                                    }
-                                    val msgEvt = createMessageEvent(subGlobal, subEvents, "message", des, pEnd.origin, xferObjs)
-                                    subEvents.dispatchEventObject(portJs, msgEvt)
-                                    subScheduler.drainMicrotasks()
-                                }
+                            if (!terminated.load()) {
+                                subScheduler.flushReadyTimersAndPump(maxTimers = 32)
                             }
+                        } catch (t: Throwable) {
+                            val msg = formatJsError(t)
+                            onConsoleLog("error", "Worker[$workerName] loop error: $msg")
+                            enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
+                        } finally {
+                            subScope.exit()
                         }
+                    }
 
-                        if (!terminated.load()) {
-                            subScheduler.flushReadyTimersAndPump(maxTimers = 32)
-                        }
-                    } catch (t: Throwable) {
-                        val msg = formatJsError(t)
-                        onConsoleLog("error", "Worker[$workerName] loop error: $msg")
-                        enqueueMainInbound(MainInboundEvent.WorkerError(primaryTargetJs, msg, scriptUrl))
-                    } finally {
-                        subScope.exit()
+                    if (terminated.load()) break
+                    val waitMs = if (subScheduler.hasImminentTimers(200.0)) 10L else 100L
+                    withTimeoutOrNull(waitMs) {
+                        wakeSignal.receive()
                     }
                 }
-
-                if (terminated.load()) break
-                val waitMs = if (subScheduler.hasImminentTimers(200.0)) 10L else 100L
-                withTimeoutOrNull(waitMs) {
-                    wakeSignal.receive()
-                }
+            } finally {
+                subSchedulerRef?.clearAll()
+                subEventsRef?.clearAll()
+                subGlobal.close()
+                enqueueMainInbound(MainInboundEvent.WorkerTerminated(this))
             }
-
-            subScheduler.clearAll()
-            subEvents.clearAll()
-            enqueueMainInbound(MainInboundEvent.WorkerTerminated(this))
         }
 
         private fun installWorkerGlobalScope(

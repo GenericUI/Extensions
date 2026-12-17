@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.shell.MenuItemNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `.dropdown-item` menu item (`MenuItemAlienImpl`) implementing [MenuItemNativeImpl].
  */
-class MenuItemAlienImpl(
+internal class MenuItemAlienImpl(
     val checkable: Boolean = false,
     val radio: Boolean = false,
     session: AlienRenderSession? = null

@@ -12,6 +12,7 @@ import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
+import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
@@ -84,11 +85,6 @@ private open class StubNativeImpl(
     override val nativeWidget: Any = Any()
     override var isDisposed: Boolean = false
     private var className: String = ""
-    private var type: BootstrapType? = null
-    private var outline: Boolean = false
-    private var size: BootstrapSize? = null
-    private var bgType: BootstrapType? = null
-    private var textColorType: BootstrapType? = null
     private var visible: Boolean = true
     private var enabled: Boolean = true
     private var tooltip: String? = null
@@ -113,7 +109,8 @@ private open class StubNativeImpl(
     override fun isEnabled(): Boolean = enabled
     override fun setTooltipText(tooltip: String?) { this.tooltip = tooltip }
     override fun getTooltipText(): String? = tooltip
-    override fun getBounds(): Rect = Rect.ZERO
+    var testBounds: Rect = Rect.ZERO
+    override fun getBounds(): Rect = testBounds
     override fun applyComputedStyle(style: ComputedStyle) {}
     override fun setOnClick(listener: (() -> Unit)?) {}
     override fun setOnDoubleClick(listener: (() -> Unit)?) {}
@@ -439,12 +436,11 @@ val desktopFloatingPipBackendSuite: JestSuiteNode = jestSuite("DesktopFloatingPi
             windowBounds = Rect(50, 50, 1280, 720)
         }
         val fragment = Fragment()
-        val target = Container("desktop-video").apply {
-            bounds = Rect(0, 0, 640, 360)
-        }
+        val target = Container("desktop-video")
         fragment.addChild(target)
         window.setContent(fragment)
         window.show(factory)
+        (target.ensureNativeImpl() as? FakeContainerNativeImpl)?.testBounds = Rect(0, 0, 640, 360)
 
         val helper = FragmentPipHelper(fragment).apply {
             pipTarget = target
@@ -507,12 +503,11 @@ val desktopFloatingPipBackendSuite: JestSuiteNode = jestSuite("DesktopFloatingPi
             windowBounds = Rect(50, 50, 1280, 720)
         }
         val fragment = Fragment()
-        val target = Container("linux-video").apply {
-            bounds = Rect(0, 0, 640, 360)
-        }
+        val target = Container("linux-video")
         fragment.addChild(target)
         window.setContent(fragment)
         window.show(factory)
+        (target.ensureNativeImpl() as? FakeContainerNativeImpl)?.testBounds = Rect(0, 0, 640, 360)
 
         val helper = FragmentPipHelper(fragment).apply {
             pipTarget = target
@@ -545,6 +540,89 @@ val desktopFloatingPipBackendSuite: JestSuiteNode = jestSuite("DesktopFloatingPi
             expect(pipOverlay.windowTitleBar.trailingAccessorySlot.children.contains(pipOverlay.restoreButton)).toBe(false)
 
             pipOverlay.restoreButton.onClick?.invoke()
+            expect(helper.isInPipMode).toBe(false)
+            expect(backend.activePipWindow).toBeNull()
+            expect(target.parent === fragment).toBe(true)
+        } finally {
+            helper.dispose()
+            window.close()
+        }
+
+    }
+
+    it("desktopBackendUsesSquareCornersAndRendersVisibleCloseButtonAndTitleOnMacosWithoutNativeControls", timeoutMs = 10_000L) {
+
+        DesktopPipProvider.register()
+        val backend = DesktopFloatingPipBackend().apply {
+            headlessImmediateTransitions = true
+        }
+        PipRegistry.registerBackendFactory { backend }
+
+        val macosSquareCaps = TitleCapabilities(
+            isSupported = true,
+            isTitleBarRequired = true,
+            supportsCustomTitleBar = true,
+            supportsCustomComponents = true,
+            defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
+            prefersTranslucentCustomTitleBarBackdrop = true,
+            usesNativeClientTitleBarControls = false
+        )
+        val factory = FakeDesktopPipTestFactory(
+            backendTarget = BackendTarget.MacOS,
+            defaultTitleCapabilities = macosSquareCaps
+        )
+        GenericUI.initialize(factory)
+
+        val window = Window("macOS Main", Size(1280, 720)).apply {
+            windowBounds = Rect(50, 50, 1280, 720)
+        }
+        val fragment = Fragment()
+        val target = Container("macos-video")
+        fragment.addChild(target)
+        window.setContent(fragment)
+        window.show(factory)
+        (target.ensureNativeImpl() as? FakeContainerNativeImpl)?.testBounds = Rect(0, 0, 640, 360)
+
+        var closeRequestedCount = 0
+        val helper = FragmentPipHelper(fragment).apply {
+            pipTarget = target
+            shouldAutoEnterProvider = { true }
+            configProvider = { PipSessionConfig(title = "macOS PiP Clip") }
+            onCloseRequested = { closeRequestedCount++ }
+        }
+
+        try {
+            helper.bindWindow(window)
+            expect(helper.enterPip()).toBe(true)
+            expect(helper.isInPipMode).toBe(true)
+
+            val pipWindow = (backend.activePipWindow).also { expect(it).toBeNotNull() }!!
+            val pipRoot = (backend.activeFloatingRoot).also { expect(it).toBeNotNull() }!!
+            val pipOverlay = (backend.activeControlOverlay).also { expect(it).toBeNotNull() }!!
+            val pipImpl = factory.createdWindows.last()
+
+            // Square 0px corners on custom-titlebar macOS PiP window
+            expect(pipWindow.isUndecorated).toBe(true)
+            expect(pipImpl.isUndecorated()).toBe(true)
+            expect(pipRoot.hasClass("pip-overlay-host")).toBe(true)
+            expect(pipRoot.style.borderRadius).toBeNull()
+            expect(pipRoot.getAttribute("borderRadiusPx")).toEqual("0")
+            expect(pipOverlay.windowTitleBar.computedStyle?.borderRadius).toEqual(CssCornerRadii.ZERO)
+
+            // Visible leading close button and centered title when usesNativeClientTitleBarControls == false
+            expect(pipOverlay.customTitleBarEnabled).toBe(true)
+            expect(pipOverlay.windowTitleBar.isWindowedTitleBarActive).toBe(true)
+            expect(pipOverlay.windowTitleBar.isVisible).toBe(true)
+            expect(pipOverlay.windowTitleBar.resolvedControlsPlacement).toEqual(TitleBarControlsPlacement.LEADING)
+            expect(pipOverlay.windowTitleBar.getAttribute("data-native-titlebar-controls")).toEqual("false")
+            expect(pipOverlay.windowTitleBar.controlsContainer.isVisible).toBe(true)
+            expect(pipOverlay.windowTitleBar.closeButton.isVisible).toBe(true)
+            expect(pipOverlay.windowTitleBar.titleLabel.isVisible).toBe(true)
+            expect(pipOverlay.windowTitleBar.titleLabel.text).toEqual("macOS PiP Clip")
+
+            // Clicking closeButton requests close and exits PiP cleanly
+            pipOverlay.windowTitleBar.closeButton.onClick?.invoke()
+            expect(closeRequestedCount).toEqual(1)
             expect(helper.isInPipMode).toBe(false)
             expect(backend.activePipWindow).toBeNull()
             expect(target.parent === fragment).toBe(true)

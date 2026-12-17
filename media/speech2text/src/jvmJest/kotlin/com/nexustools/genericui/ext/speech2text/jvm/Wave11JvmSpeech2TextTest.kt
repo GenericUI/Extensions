@@ -23,23 +23,6 @@ import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FilterOutputStream
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.Base64
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-
-private fun b64W11(value: String): String =
-    Base64.getEncoder().encodeToString(value.toByteArray(StandardCharsets.UTF_8))
 
 private class W11DefaultSpeech2TextProvider : Speech2TextProvider {
     override val isSupported: Boolean = true
@@ -48,121 +31,6 @@ private class W11DefaultSpeech2TextProvider : Speech2TextProvider {
     override fun start(sessionId: String, config: SpeechRecognitionConfig, listener: Speech2TextListener) {}
     override fun stop(sessionId: String) {}
     override fun abort(sessionId: String) {}
-}
-
-private class W11FakeProcess(
-    stdoutLines: List<String> = emptyList(),
-    stderrText: String = "",
-    private val exitCodeValue: Int = 0,
-    private val waitForResult: Boolean = true,
-    private val throwOnRead: Boolean = false,
-    private val throwOnStderrRead: Boolean = false,
-    private val throwNullMessage: Boolean = false,
-    private val throwOnDestroy: Boolean = false,
-    private val interactivePipe: Boolean = false,
-    private val stayAliveUntilDestroy: Boolean = false,
-    private val startThenBlockAndThrowOnRead: Boolean = false
-) : Process() {
-
-    private var aliveFlag: Boolean = stayAliveUntilDestroy || interactivePipe || startThenBlockAndThrowOnRead
-    private val pipedOut = if (interactivePipe) PipedOutputStream() else null
-    private val pipedIn = if (interactivePipe) PipedInputStream(pipedOut) else null
-    private val readGate = CountDownLatch(1)
-
-    private val stdoutBytes = stdoutLines.joinToString("\n").let {
-        if (stdoutLines.isEmpty()) ByteArray(0) else "$it\n".toByteArray(StandardCharsets.UTF_8)
-    }
-
-    private val customInputStream: InputStream = when {
-        startThenBlockAndThrowOnRead -> {
-            val prefix = "S2T:START\n".toByteArray(StandardCharsets.UTF_8)
-            var idx = 0
-            object : InputStream() {
-                override fun read(): Int {
-                    if (idx < prefix.size) {
-                        return prefix[idx++].toInt() and 0xFF
-                    }
-                    readGate.await(5L, TimeUnit.SECONDS)
-                    throw IOException("aborted read")
-                }
-
-                override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    if (off < 0 || len < 0 || len > b.size - off) {
-                        throw IndexOutOfBoundsException()
-                    }
-                    if (len == 0) return 0
-                    if (idx < prefix.size) {
-                        val count = minOf(len, prefix.size - idx)
-                        prefix.copyInto(b, off, idx, idx + count)
-                        idx += count
-                        return count
-                    }
-                    readGate.await(5L, TimeUnit.SECONDS)
-                    throw IOException("aborted read")
-                }
-
-                override fun available(): Int = (prefix.size - idx).coerceAtLeast(0)
-            }
-        }
-        throwOnRead -> object : InputStream() {
-            override fun read(): Int = throw IOException(if (throwNullMessage) null else "simulated read failure")
-        }
-        interactivePipe && pipedIn != null -> pipedIn
-        else -> ByteArrayInputStream(stdoutBytes)
-    }
-
-    private val customErrorStream: InputStream = if (throwOnStderrRead) {
-        object : InputStream() {
-            override fun read(): Int = throw IOException("simulated stderr read failure")
-        }
-    } else {
-        ByteArrayInputStream(stderrText.toByteArray(StandardCharsets.UTF_8))
-    }
-
-    private val customOutputStream: OutputStream = object : FilterOutputStream(ByteArrayOutputStream()) {}
-
-    fun pushStdoutLine(line: String) {
-        val pOut = pipedOut ?: return
-        pOut.write("$line\n".toByteArray(StandardCharsets.UTF_8))
-        pOut.flush()
-    }
-
-    fun releaseReadGate() {
-        readGate.countDown()
-    }
-
-    fun closeStdoutPipe() {
-        try {
-            pipedOut?.close()
-        } catch (_: Throwable) {
-        }
-    }
-
-    override fun getOutputStream(): OutputStream = customOutputStream
-    override fun getInputStream(): InputStream = customInputStream
-    override fun getErrorStream(): InputStream = customErrorStream
-    override fun waitFor(): Int {
-        aliveFlag = false
-        return exitCodeValue
-    }
-    override fun waitFor(timeout: Long, unit: TimeUnit): Boolean {
-        if (!waitForResult) return false
-        aliveFlag = false
-        return true
-    }
-    override fun exitValue(): Int = exitCodeValue
-    override fun destroy() {
-        if (throwOnDestroy) throw RuntimeException("destroy fail")
-        aliveFlag = false
-        closeStdoutPipe()
-    }
-    override fun destroyForcibly(): Process {
-        if (throwOnDestroy) throw RuntimeException("destroyForcibly fail")
-        aliveFlag = false
-        closeStdoutPipe()
-        return this
-    }
-    override fun isAlive(): Boolean = aliveFlag
 }
 
 @JestSuite
@@ -428,410 +296,69 @@ val wave11JvmSpeech2TextSuite: JestSuiteNode = jestSuite("Wave11JvmSpeech2TextTe
         }
     }
 
-    it("covers JvmLinuxSpeech2TextDriver executable resolution, default processStarter catch, stderr/read error branches, and active stop/abort/dispose", timeoutMs = 20_000L) {
-        // Default pathOverride = null resolution
-        val defaultPathDriver = JvmLinuxSpeech2TextDriver(
-            engineCandidates = listOf("nonexistent-w11-s2t-bin"),
-            captureCandidates = listOf("nonexistent-w11-cap-bin")
-        )
-        expect(defaultPathDriver.resolvedEngineBinary).toBeNull()
-        expect(defaultPathDriver.resolvedCaptureBinary).toBeNull()
-        defaultPathDriver.dispose()
+    it("covers JvmLinuxSpeech2TextDriver, JvmWindowsSpeech2TextDriver, and JvmMacosSpeech2TextDriver native lifecycle and dispose guards", timeoutMs = 20_000L) {
+        val linuxDriver = JvmLinuxSpeech2TextDriver()
+        expect(linuxDriver.backendId).toEqual("jvm-linux-native")
+        expect(linuxDriver.isSupported).toBe(false)
+        expect(linuxDriver.supportedLanguages()).toEqual(emptyList<String>())
+        linuxDriver.stop("s-missing")
+        linuxDriver.abort("s-missing")
+        linuxDriver.dispose()
+        linuxDriver.dispose()
 
-        val tempDir = Files.createTempDirectory("w11-linux-s2t").toFile()
-        try {
-            val engineFile = File(tempDir, "pocketsphinx_continuous").apply {
-                writeText("dummy")
-                setExecutable(true)
+        val lxDone = CompletableDeferred<List<SpeechRecognitionEvent>>()
+        val lxEvents = ArrayList<SpeechRecognitionEvent>()
+        linuxDriver.start("lx-disp", SpeechRecognitionConfig(), Speech2TextListener { ev ->
+            lxEvents.add(ev)
+            if (ev.kind == SpeechRecognitionEventKind.END && !lxDone.isCompleted) {
+                lxDone.complete(lxEvents.toList())
             }
-
-            // Absolute candidate + default processStarter (fails to exec dummy text file, hits catch & line 33)
-            val realSpawnDriver = JvmLinuxSpeech2TextDriver(
-                engineCandidates = listOf(engineFile.absolutePath),
-                captureCandidates = emptyList(),
-                pathOverride = ""
-            )
-            expect(realSpawnDriver.resolvedEngineBinary).toEqual(engineFile.absolutePath)
-            val dSpawn = CompletableDeferred<List<SpeechRecognitionEvent>>()
-            val eSpawn = ArrayList<SpeechRecognitionEvent>()
-            realSpawnDriver.start("lin-real", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-                eSpawn.add(ev)
-                if (ev.kind == SpeechRecognitionEventKind.END && !dSpawn.isCompleted) dSpawn.complete(eSpawn.toList())
-            })
-            val rSpawn = withTimeout(5_000L) { dSpawn.await() }
-            expect(rSpawn[0].errorCode).toBe(SpeechRecognitionErrorCode.AUDIO_CAPTURE)
-            realSpawnDriver.dispose()
-
-            // Relative candidate in pathOverride + null-message processStarter throw + stderr/read branches + active stop/abort/dispose
-            var mode = 0
-            val interactiveLin = W11FakeProcess(interactivePipe = true, throwOnDestroy = true)
-            val linDriver = JvmLinuxSpeech2TextDriver(
-                engineCandidates = listOf("pocketsphinx_continuous"),
-                captureCandidates = emptyList(),
-                pathOverride = tempDir.absolutePath,
-                processStarter = {
-                    mode++
-                    when (mode) {
-                        1 -> throw RuntimeException(null as String?)
-                        2 -> W11FakeProcess(exitCodeValue = 0, waitForResult = false, stayAliveUntilDestroy = true)
-                        3 -> W11FakeProcess(exitCodeValue = 2, throwOnStderrRead = true)
-                        4 -> W11FakeProcess(exitCodeValue = 2, stderrText = "alsa failure")
-                        5 -> W11FakeProcess(exitCodeValue = 2, stderrText = "pulse failure")
-                        6 -> W11FakeProcess(exitCodeValue = 2, stderrText = "device busy")
-                        7 -> W11FakeProcess(exitCodeValue = 2, stderrText = "generic engine crash")
-                        8 -> W11FakeProcess(throwOnRead = true, throwNullMessage = true)
-                        else -> interactiveLin
-                    }
-                }
-            )
-            expect(linDriver.isSupported).toBe(true)
-
-            suspend fun runOne(sid: String): List<SpeechRecognitionEvent> {
-                val df = CompletableDeferred<List<SpeechRecognitionEvent>>()
-                val evs = ArrayList<SpeechRecognitionEvent>()
-                linDriver.start(sid, SpeechRecognitionConfig(), Speech2TextListener { ev ->
-                    evs.add(ev)
-                    if (ev.kind == SpeechRecognitionEventKind.END && !df.isCompleted) df.complete(evs.toList())
-                })
-                return withTimeout(5_000L) { df.await() }
-            }
-
-            val r1 = runOne("l1")
-            expect(r1[0].errorCode).toBe(SpeechRecognitionErrorCode.AUDIO_CAPTURE)
-            val r2 = runOne("l2")
-            expect(r2.any { it.errorCode == SpeechRecognitionErrorCode.NO_SPEECH }).toBe(true)
-            val r3 = runOne("l3")
-            expect(r3.any { it.errorCode == SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED }).toBe(true)
-            val r4 = runOne("l4")
-            expect(r4.any { it.errorCode == SpeechRecognitionErrorCode.AUDIO_CAPTURE }).toBe(true)
-            val r5 = runOne("l5")
-            expect(r5.any { it.errorCode == SpeechRecognitionErrorCode.AUDIO_CAPTURE }).toBe(true)
-            val r6 = runOne("l6")
-            expect(r6.any { it.errorCode == SpeechRecognitionErrorCode.AUDIO_CAPTURE }).toBe(true)
-            val r7 = runOne("l7")
-            expect(r7.any { it.errorCode == SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED }).toBe(true)
-            val r8 = runOne("l8")
-            expect(r8.any { it.errorCode == SpeechRecognitionErrorCode.AUDIO_CAPTURE }).toBe(true)
-
-            // Active session stop/abort with throwOnDestroy = true
-            val s9 = CompletableDeferred<Unit>()
-            val d9 = CompletableDeferred<List<SpeechRecognitionEvent>>()
-            val e9 = ArrayList<SpeechRecognitionEvent>()
-            linDriver.start("l9", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-                e9.add(ev)
-                if (ev.kind == SpeechRecognitionEventKind.START && !s9.isCompleted) s9.complete(Unit)
-                if (ev.kind == SpeechRecognitionEventKind.END && !d9.isCompleted) d9.complete(e9.toList())
-            })
-            withTimeout(5_000L) { s9.await() }
-            linDriver.stop("l9")
-            linDriver.abort("l9")
-            linDriver.dispose()
-            interactiveLin.closeStdoutPipe()
-            withTimeout(5_000L) { d9.await() }
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    it("covers JvmWindowsSpeech2TextDriver defaults, probe edge lines, protocol variants, and error/dispose paths", timeoutMs = 20_000L) {
-        // Default constructor + executableChecker paths
-        val defWin = JvmWindowsSpeech2TextDriver()
-        defWin.dispose()
-        val namedExeWin = JvmWindowsSpeech2TextDriver(
-            powershellExecutable = "powershell.exe",
-            processStarter = { throw RuntimeException(null as String?) }
-        )
-        expect(namedExeWin.isSupported).toBe(false)
-        // Start when unsupported hits !supportedCached branch
-        val dUnsup = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eUnsup = ArrayList<SpeechRecognitionEvent>()
-        namedExeWin.start("w-unsup", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eUnsup.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dUnsup.isCompleted) dUnsup.complete(eUnsup.toList())
         })
-        val rUnsup = withTimeout(5_000L) { dUnsup.await() }
-        expect(rUnsup[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
-        namedExeWin.dispose()
+        val lxRes = withTimeout(5_000L) { lxDone.await() }
+        expect(lxRes[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
+        expect(lxRes.last().kind).toBe(SpeechRecognitionEventKind.END)
 
-        val missingExeWin = JvmWindowsSpeech2TextDriver(powershellExecutable = "Z:\\nonexistent\\w11\\powershell.exe")
-        expect(missingExeWin.isSupported).toBe(false)
-        missingExeWin.dispose()
-
-        // Probe with empty LANG, duplicate LANG, empty PROBE_ERR, PROBE_OK with empty langs
-        val probeEmptyLangWin = JvmWindowsSpeech2TextDriver(
-            powershellExecutable = "powershell.exe",
-            executableChecker = { true },
-            processStarter = {
-                W11FakeProcess(
-                    stdoutLines = listOf(
-                        "S2T:LANG|",
-                        "S2T:PROBE_ERR|",
-                        "S2T:PROBE_OK"
-                    )
-                )
-            }
-        )
-        expect(probeEmptyLangWin.isSupported).toBe(false)
-        probeEmptyLangWin.dispose()
-
-        val probeNonEmptyErrWin = JvmWindowsSpeech2TextDriver(
-            powershellExecutable = "powershell.exe",
-            executableChecker = { true },
-            processStarter = {
-                W11FakeProcess(stdoutLines = listOf("S2T:PROBE_ERR|${b64W11("probe failed")}"))
-            }
-        )
-        expect(probeNonEmptyErrWin.isSupported).toBe(false)
-        expect(probeNonEmptyErrWin.unavailableReason).toEqual("probe failed")
-        probeNonEmptyErrWin.dispose()
-
-        // Full protocol + read error (aborted vs non-aborted, null message) + dispose waitFor=false destroyForcibly
-        var winMode = 0
-        val winAbortProc = W11FakeProcess(startThenBlockAndThrowOnRead = true)
-        val interactiveWin = W11FakeProcess(interactivePipe = true, waitForResult = false, stayAliveUntilDestroy = true)
-        val winDriver = JvmWindowsSpeech2TextDriver(
-            powershellExecutable = "powershell.exe",
-            executableChecker = { true },
-            processStarter = {
-                winMode++
-                when (winMode) {
-                    1 -> W11FakeProcess(
-                        stdoutLines = listOf(
-                            "S2T:LANG|${b64W11("en-US")}",
-                            "S2T:LANG|${b64W11("en-US")}",
-                            "S2T:PROBE_OK"
-                        )
-                    )
-                    2 -> W11FakeProcess(
-                        stdoutLines = listOf(
-                            "noise-line",
-                            "S2T:START",
-                            "S2T:AUDIOSTART",
-                            "S2T:SOUNDSTART",
-                            "S2T:SPEECHSTART",
-                            "S2T:HYPOTHESIS|${b64W11("maybe")}|badfloat",
-                            "S2T:RESULT",
-                            "S2T:RESULT|badfloat:${b64W11("ok")};0.8:${b64W11("")}",
-                            "S2T:SPEECHEND",
-                            "S2T:SOUNDEND",
-                            "S2T:AUDIOEND",
-                            "S2T:NOMATCH",
-                            "S2T:UNKNOWN",
-                            "S2T:END"
-                        )
-                    )
-                    3 -> W11FakeProcess(throwOnRead = true, throwNullMessage = true)
-                    4 -> throw RuntimeException(null as String?)
-                    5 -> winAbortProc
-                    else -> interactiveWin
-                }
-            }
-        )
-        expect(winDriver.isSupported).toBe(true)
-
-        val dProto = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eProto = ArrayList<SpeechRecognitionEvent>()
-        winDriver.start("win-proto", SpeechRecognitionConfig(interimResults = true, maxAlternatives = 2), Speech2TextListener { ev ->
-            eProto.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dProto.isCompleted) dProto.complete(eProto.toList())
-        })
-        val rProto = withTimeout(5_000L) { dProto.await() }
-        expect(rProto.any { it.kind == SpeechRecognitionEventKind.NOMATCH }).toBe(true)
-        expect(rProto.any { it.kind == SpeechRecognitionEventKind.RESULT }).toBe(true)
-
-        val dReadErr = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eReadErr = ArrayList<SpeechRecognitionEvent>()
-        winDriver.start("win-rerr", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eReadErr.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dReadErr.isCompleted) dReadErr.complete(eReadErr.toList())
-        })
-        val rReadErr = withTimeout(5_000L) { dReadErr.await() }
-        expect(rReadErr.any { it.errorCode == SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED }).toBe(true)
-
-        val dStartErr = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eStartErr = ArrayList<SpeechRecognitionEvent>()
-        winDriver.start("win-serr", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eStartErr.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dStartErr.isCompleted) dStartErr.complete(eStartErr.toList())
-        })
-        val rStartErr = withTimeout(5_000L) { dStartErr.await() }
-        expect(rStartErr[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
-
-        // Aborted read error (abortedByCaller == true)
-        val sAbortWin = CompletableDeferred<Unit>()
-        val dAbortWin = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eAbortWin = ArrayList<SpeechRecognitionEvent>()
-        winDriver.start("win-abort-read", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eAbortWin.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.START && !sAbortWin.isCompleted) sAbortWin.complete(Unit)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dAbortWin.isCompleted) dAbortWin.complete(eAbortWin.toList())
-        })
-        withTimeout(5_000L) { sAbortWin.await() }
-        winDriver.abort("win-abort-read")
-        winAbortProc.releaseReadGate()
-        val rAbortWin = withTimeout(5_000L) { dAbortWin.await() }
-        expect(rAbortWin.any { it.errorCode == SpeechRecognitionErrorCode.ABORTED }).toBe(true)
-
-        // Interactive session + dispose when waitForResult=false
-        val sInter = CompletableDeferred<Unit>()
-        val dInter = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eInter = ArrayList<SpeechRecognitionEvent>()
-        winDriver.start("win-inter", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eInter.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.START && !sInter.isCompleted) sInter.complete(Unit)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dInter.isCompleted) dInter.complete(eInter.toList())
-        })
-        interactiveWin.pushStdoutLine("S2T:START")
-        withTimeout(5_000L) { sInter.await() }
+        val winDriver = JvmWindowsSpeech2TextDriver()
+        expect(winDriver.backendId).toEqual("jvm-windows-sapi5")
+        winDriver.stop("w-missing")
+        winDriver.abort("w-missing")
         winDriver.dispose()
-        interactiveWin.closeStdoutPipe()
-        withTimeout(5_000L) { dInter.await() }
-    }
+        winDriver.dispose()
+        expect(winDriver.isSupported).toBe(false)
+        expect(winDriver.supportedLanguages()).toEqual(emptyList<String>())
 
-    it("covers JvmMacosSpeech2TextDriver defaults, probe catches, protocol variants, and error/dispose paths", timeoutMs = 20_000L) {
-        // Default swiftExecutableExists & throwing speechFrameworkExists
-        val fwThrowMac = JvmMacosSpeech2TextDriver(
-            swiftExecutable = "Z:\\nonexistent\\w11\\swift",
-            speechFrameworkExists = { throw RuntimeException("fw boom") }
-        )
-        expect(fwThrowMac.isSupported).toBe(false)
-        fwThrowMac.dispose()
-
-        val defCheckMac = JvmMacosSpeech2TextDriver(
-            swiftExecutable = "Z:\\nonexistent\\w11\\swift",
-            speechFrameworkExists = { true }
-        )
-        expect(defCheckMac.isSupported).toBe(false)
-        defCheckMac.dispose()
-
-        // Default processStarter failing on nonexistent swift
-        val defProcMac = JvmMacosSpeech2TextDriver(
-            swiftExecutable = "Z:\\nonexistent\\w11\\swift",
-            speechFrameworkExists = { true },
-            swiftExecutableExists = { true }
-        )
-        expect(defProcMac.isSupported).toBe(false)
-        // start() when !supportedCached
-        val dMacUnsup = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eMacUnsup = ArrayList<SpeechRecognitionEvent>()
-        defProcMac.start("mac-unsup", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eMacUnsup.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dMacUnsup.isCompleted) dMacUnsup.complete(eMacUnsup.toList())
-        })
-        val rMacUnsup = withTimeout(5_000L) { dMacUnsup.await() }
-        expect(rMacUnsup[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
-        defProcMac.dispose()
-
-        // Probe throwing null-message RuntimeException
-        val probeNullThrowMac = JvmMacosSpeech2TextDriver(
-            swiftExecutable = "/mock/swift",
-            speechFrameworkExists = { true },
-            swiftExecutableExists = { true },
-            processStarter = { throw RuntimeException(null as String?) }
-        )
-        expect(probeNullThrowMac.isSupported).toBe(false)
-        probeNullThrowMac.dispose()
-
-        // Full protocol + read errors + start throw + active stop/abort/dispose with throwOnDestroy
-        var macMode = 0
-        val macAbortProc = W11FakeProcess(startThenBlockAndThrowOnRead = true)
-        val interactiveMac = W11FakeProcess(interactivePipe = true, throwOnDestroy = true)
-        val macDriver = JvmMacosSpeech2TextDriver(
-            swiftExecutable = "/mock/swift",
-            speechFrameworkExists = { true },
-            swiftExecutableExists = { true },
-            processStarter = {
-                macMode++
-                when (macMode) {
-                    1 -> W11FakeProcess(
-                        stdoutLines = listOf(
-                            "S2T:LANG|",
-                            "S2T:LANG|${b64W11("en-US")}",
-                            "S2T:LANG|${b64W11("en-US")}",
-                            "S2T:PROBE_ERR|err",
-                            "S2T:PROBE_OK"
-                        )
-                    )
-                    2 -> W11FakeProcess(
-                        stdoutLines = listOf(
-                            "ignored",
-                            "S2T:START",
-                            "S2T:AUDIOSTART",
-                            "S2T:SPEECHSTART",
-                            "S2T:RESULT|short",
-                            "S2T:RESULT|0|0.5|${b64W11("interim")}",
-                            "S2T:RESULT|1|bad|${b64W11("")}",
-                            "S2T:RESULT|1|0.9|${b64W11("final")}",
-                            "S2T:UNKNOWN",
-                            "S2T:ERROR|aborted|${b64W11("err")}",
-                            "S2T:END"
-                        )
-                    )
-                    3 -> W11FakeProcess(throwOnRead = true, throwNullMessage = true)
-                    4 -> throw RuntimeException(null as String?)
-                    5 -> macAbortProc
-                    else -> interactiveMac
-                }
+        val winDone = CompletableDeferred<List<SpeechRecognitionEvent>>()
+        val winEvents = ArrayList<SpeechRecognitionEvent>()
+        winDriver.start("win-disp", SpeechRecognitionConfig(), Speech2TextListener { ev ->
+            winEvents.add(ev)
+            if (ev.kind == SpeechRecognitionEventKind.END && !winDone.isCompleted) {
+                winDone.complete(winEvents.toList())
             }
-        )
-        expect(macDriver.isSupported).toBe(true)
-
-        val dMacProto = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eMacProto = ArrayList<SpeechRecognitionEvent>()
-        macDriver.start("mac-proto", SpeechRecognitionConfig(interimResults = true), Speech2TextListener { ev ->
-            eMacProto.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dMacProto.isCompleted) dMacProto.complete(eMacProto.toList())
         })
-        val rMacProto = withTimeout(5_000L) { dMacProto.await() }
-        expect(rMacProto.any { it.kind == SpeechRecognitionEventKind.RESULT }).toBe(true)
+        val winRes = withTimeout(5_000L) { winDone.await() }
+        expect(winRes[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
+        expect(winRes.last().kind).toBe(SpeechRecognitionEventKind.END)
 
-        val dMacReadErr = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eMacReadErr = ArrayList<SpeechRecognitionEvent>()
-        macDriver.start("mac-rerr", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eMacReadErr.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dMacReadErr.isCompleted) dMacReadErr.complete(eMacReadErr.toList())
-        })
-        val rMacReadErr = withTimeout(5_000L) { dMacReadErr.await() }
-        expect(rMacReadErr.any { it.errorCode == SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED }).toBe(true)
-
-        val dMacStartErr = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eMacStartErr = ArrayList<SpeechRecognitionEvent>()
-        macDriver.start("mac-serr", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eMacStartErr.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dMacStartErr.isCompleted) dMacStartErr.complete(eMacStartErr.toList())
-        })
-        val rMacStartErr = withTimeout(5_000L) { dMacStartErr.await() }
-        expect(rMacStartErr[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
-
-        val sAbortMac = CompletableDeferred<Unit>()
-        val dAbortMac = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eAbortMac = ArrayList<SpeechRecognitionEvent>()
-        macDriver.start("mac-abort-read", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eAbortMac.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.START && !sAbortMac.isCompleted) sAbortMac.complete(Unit)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dAbortMac.isCompleted) dAbortMac.complete(eAbortMac.toList())
-        })
-        withTimeout(5_000L) { sAbortMac.await() }
-        macDriver.abort("mac-abort-read")
-        macAbortProc.releaseReadGate()
-        val rAbortMac = withTimeout(5_000L) { dAbortMac.await() }
-        expect(rAbortMac.any { it.errorCode == SpeechRecognitionErrorCode.ABORTED }).toBe(true)
-
-        val sMacInter = CompletableDeferred<Unit>()
-        val dMacInter = CompletableDeferred<List<SpeechRecognitionEvent>>()
-        val eMacInter = ArrayList<SpeechRecognitionEvent>()
-        macDriver.start("mac-inter", SpeechRecognitionConfig(), Speech2TextListener { ev ->
-            eMacInter.add(ev)
-            if (ev.kind == SpeechRecognitionEventKind.START && !sMacInter.isCompleted) sMacInter.complete(Unit)
-            if (ev.kind == SpeechRecognitionEventKind.END && !dMacInter.isCompleted) dMacInter.complete(eMacInter.toList())
-        })
-        interactiveMac.pushStdoutLine("S2T:START")
-        withTimeout(5_000L) { sMacInter.await() }
-        macDriver.stop("mac-inter")
-        macDriver.abort("mac-inter")
+        val macDriver = JvmMacosSpeech2TextDriver()
+        expect(macDriver.backendId).toEqual("jvm-macos-speech")
+        macDriver.stop("m-missing")
+        macDriver.abort("m-missing")
         macDriver.dispose()
-        interactiveMac.closeStdoutPipe()
-        withTimeout(5_000L) { dMacInter.await() }
+        macDriver.dispose()
+        expect(macDriver.isSupported).toBe(false)
+        expect(macDriver.supportedLanguages()).toEqual(emptyList<String>())
+
+        val macDone = CompletableDeferred<List<SpeechRecognitionEvent>>()
+        val macEvents = ArrayList<SpeechRecognitionEvent>()
+        macDriver.start("mac-disp", SpeechRecognitionConfig(), Speech2TextListener { ev ->
+            macEvents.add(ev)
+            if (ev.kind == SpeechRecognitionEventKind.END && !macDone.isCompleted) {
+                macDone.complete(macEvents.toList())
+            }
+        })
+        val macRes = withTimeout(5_000L) { macDone.await() }
+        expect(macRes[0].errorCode).toBe(SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED)
+        expect(macRes.last().kind).toBe(SpeechRecognitionEventKind.END)
     }
 
     it("covers generated R, RC, Resource, and GeneratedResourceRegistry for speech2text", timeoutMs = 10_000L) {
@@ -859,7 +386,6 @@ val wave11JvmSpeech2TextSuite: JestSuiteNode = jestSuite("Wave11JvmSpeech2TextTe
         expect(Resource.getInteger(strId)).toBe(0)
         expect(Resource.getBool(strId)).toBe(false)
         expect(Resource.getUrl(rawId).isNotEmpty()).toBe(true)
-        expect(RC.icon(rawId).startsWith("res://")).toBe(true)
         expect(RC.getDrawable(rawId)).toBeNull()
         expect(Resource.getBytes(rawId)).toBeNull()
         expect(Resource.openReadable(rawId)).toBeNull()

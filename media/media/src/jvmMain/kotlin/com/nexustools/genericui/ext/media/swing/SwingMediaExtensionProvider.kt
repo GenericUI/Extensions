@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.media.swing
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.media.LibVlcCodecSupportProvider
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.vlc.VlcAudioOutputDevice
@@ -16,12 +19,12 @@ import com.nexustools.genericui.swing.SwingAudioPlayerImpl
 import com.nexustools.genericui.swing.SwingMediaSessionManagerImpl
 import com.nexustools.genericui.swing.SwingVideoPlayerImpl
 import com.nexustools.genericui.util.WeakReference
-import com.sun.jna.Function
 import com.sun.jna.Platform
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.player.base.AudioDevice
 import uk.co.caprica.vlcj.player.base.MediaPlayer
-import java.io.File
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Wires JVM/Swing `libvlcj` (`uk.co.caprica.vlcj`) media playback into [MediaExtension].
@@ -35,13 +38,7 @@ object SwingMediaExtensionProvider {
     private var queryFactory: MediaPlayerFactory? = null
     private var queryRuntimeProbedAvailability: Boolean? = null
 
-    @Volatile
-    internal var opusFixDirOverrideForTests: String? = null
-
-    internal val vlcConfigHandlerForTests: VlcBackendConfigHandler
-        get() = vlcConfigHandler
-
-    private val vlcConfigHandler = object : VlcBackendConfigHandler {
+    internal val vlcConfigHandler: VlcBackendConfigHandler = object : VlcBackendConfigHandler {
         override fun onVlcConfigurationChanged(configuration: VlcConfiguration) {
             for (player in snapshotActiveVideoPlayers()) {
                 player.applyVlcConfiguration(configuration)
@@ -65,7 +62,10 @@ object SwingMediaExtensionProvider {
                         )
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx1: Throwable) {
+                if (caughtEx1 is CancellationException) throw caughtEx1
+                if (caughtEx1 is Error) throw caughtEx1
+                catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
                 emptyList()
             }
         }
@@ -88,7 +88,10 @@ object SwingMediaExtensionProvider {
                         mapVlcjDevices(matched?.devices)
                     }
                 )
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 emptyList()
             }
         }
@@ -144,99 +147,20 @@ object SwingMediaExtensionProvider {
         synchronized(queryFactoryLock) {
             val factory = queryFactory
             queryFactory = null
-            queryRuntimeProbedAvailability = null
-            try { factory?.release() } catch (_: Throwable) {}
+            try { factory?.release() } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
         }
-    }
-
-    private fun findSwingOpusFixPluginsDir(): File? {
-        val osFolder = when {
-            Platform.isMac() -> "macos"
-            Platform.isWindows() -> "windows"
-            Platform.isLinux() -> "linux"
-            else -> return null
-        }
-        val expectedFiles = when {
-            Platform.isMac() -> listOf("libgenericui_opus_fix_plugin.dylib")
-            Platform.isWindows() -> listOf("libgenericui_opus_fix_plugin.dll")
-            else -> listOf(
-                "libgenericui_opus_fix_x64_plugin.so",
-                "libgenericui_opus_fix_arm64_plugin.so",
-                "libgenericui_opus_fix_plugin.so"
-            )
-        }
-        val jarParent = try {
-            File(SwingMediaExtensionProvider::class.java.protectionDomain.codeSource.location.toURI()).parentFile
-        } catch (_: Throwable) {
-            null
-        }
-        val userDir = System.getProperty("user.dir")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
-        val envOverride = (opusFixDirOverrideForTests ?: System.getenv("GENERICUI_VLC_OPUS_FIX_DIR"))
-            ?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
-
-        val candidates = buildList {
-            if (envOverride != null) add(envOverride)
-            if (jarParent != null) {
-                add(File(jarParent, "opus_fix_plugins"))
-                add(File(jarParent, "../Frameworks/opus_fix_plugins"))
-                add(File(jarParent, "../generated/genericui/nativeBundle/vlc/$osFolder/opus_fix_plugins"))
-            }
-            if (userDir != null) {
-                add(File(userDir, "opus_fix_plugins"))
-                add(File(userDir, "build/generated/genericui/nativeBundle/vlc/$osFolder/opus_fix_plugins"))
-                add(File(userDir, "../build/generated/genericui/nativeBundle/vlc/$osFolder/opus_fix_plugins"))
-            }
-        }
-        return candidates.firstOrNull { dir ->
-            dir.isDirectory && expectedFiles.any { fileName -> File(dir, fileName).isFile }
-        }
-    }
-
-    private fun readNativeEnvVar(name: String): String? = (try {
-        val ptr = Function.getFunction(Platform.C_LIBRARY_NAME, "getenv")
-            .invokePointer(arrayOf<Any>(name))
-        ptr?.getString(0L)
-    } catch (_: Throwable) {
-        null
-    }) ?: System.getenv(name)
-
-    private fun writeNativeEnvVar(name: String, value: String) {
-        try {
-            if (Platform.isWindows()) {
-                Function.getFunction("kernel32", "SetEnvironmentVariableA")
-                    .invokeInt(arrayOf<Any>(name, value))
-                Function.getFunction("msvcrt", "_putenv")
-                    .invokeInt(arrayOf<Any>("$name=$value"))
-            } else {
-                Function.getFunction(Platform.C_LIBRARY_NAME, "setenv")
-                    .invokeInt(arrayOf<Any>(name, value, 1))
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun ensureOpusFixPluginPathConfigured() {
-        val opusFixDir = findSwingOpusFixPluginsDir()?.absolutePath ?: return
-        val existing = readNativeEnvVar("VLC_PLUGIN_PATH")?.trim().orEmpty()
-        val existingEntries = existing.split(File.pathSeparatorChar).filter { it.isNotBlank() }
-        if (existingEntries.any { it == opusFixDir }) return
-        val nextValue = if (existing.isEmpty()) {
-            opusFixDir
-        } else {
-            "$opusFixDir${File.pathSeparator}$existing"
-        }
-        writeNativeEnvVar("VLC_PLUGIN_PATH", nextValue)
     }
 
     internal fun createMediaPlayerFactorySafely(args: List<String>): MediaPlayerFactory? {
-        ensureOpusFixPluginPathConfigured()
         return try {
             MediaPlayerFactory(*args.toTypedArray())
         } catch (_: LinkageError) {
             null
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             if (args.isNotEmpty() && t.message == "Failed to get a new native library instance") {
-                try { MediaPlayerFactory() } catch (_: Throwable) { null }
+                try { MediaPlayerFactory() } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}"); null }
             } else {
                 null
             }
@@ -247,38 +171,45 @@ object SwingMediaExtensionProvider {
         mediaPlayer: MediaPlayer?,
         config: VlcConfiguration,
         previousModule: String,
-        previousDeviceId: String
+        previousDeviceId: String,
+        forceReapply: Boolean = false
     ): Pair<String, String> {
         val player = mediaPlayer ?: return previousModule to previousDeviceId
-        val nextModule = if (config.audioOutputModule.isNotBlank()) {
-            try { player.audio().setOutput(config.audioOutputModule) } catch (_: Throwable) {}
-            config.audioOutputModule
-        } else if (previousModule.isNotBlank()) {
-            try { player.audio().setOutput("any") } catch (_: Throwable) {}
-            ""
-        } else {
-            ""
+        val nextModule = config.audioOutputModule
+        val moduleChanged = forceReapply || nextModule != previousModule
+        if (moduleChanged) {
+            if (nextModule.isNotBlank()) {
+                try { player.audio().setOutput(nextModule) } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
+            } else if (previousModule.isNotBlank()) {
+                try { player.audio().setOutput("any") } catch (caughtEx6: Throwable) { if (caughtEx6 is CancellationException) throw caughtEx6; if (caughtEx6 is Error) throw caughtEx6; catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}") }
+            }
         }
-        val nextDeviceId = if (config.audioOutputDeviceId.isNotBlank()) {
-            try {
-                player.audio().setOutputDevice(
-                    config.audioOutputModule.ifBlank { null },
-                    config.audioOutputDeviceId
-                )
-            } catch (_: Throwable) {
+        val nextDeviceId = config.audioOutputDeviceId
+        val deviceChanged = forceReapply || nextDeviceId != previousDeviceId || moduleChanged
+        if (deviceChanged) {
+            if (nextDeviceId.isNotBlank()) {
+                try {
+                    player.audio().setOutputDevice(
+                        nextModule.ifBlank { null },
+                        nextDeviceId
+                    )
+                } catch (caughtEx7: Throwable) {
+                    if (caughtEx7 is CancellationException) throw caughtEx7
+                    if (caughtEx7 is Error) throw caughtEx7
+                    catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
+                }
+            } else if (previousDeviceId.isNotBlank()) {
+                try {
+                    player.audio().setOutputDevice(
+                        nextModule.ifBlank { null },
+                        ""
+                    )
+                } catch (caughtEx8: Throwable) {
+                    if (caughtEx8 is CancellationException) throw caughtEx8
+                    if (caughtEx8 is Error) throw caughtEx8
+                    catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
+                }
             }
-            config.audioOutputDeviceId
-        } else if (previousDeviceId.isNotBlank()) {
-            try {
-                player.audio().setOutputDevice(
-                    config.audioOutputModule.ifBlank { null },
-                    ""
-                )
-            } catch (_: Throwable) {
-            }
-            ""
-        } else {
-            ""
         }
         return nextModule to nextDeviceId
     }

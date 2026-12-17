@@ -9,6 +9,8 @@ internal object VlcPlatformCapabilities {
         "--spdif",
         "--no-spdif",
         "--avcodec-hw=",
+        "--videotoolbox",
+        "--no-videotoolbox",
         "--network-caching=",
         "--file-caching=",
         "--aout=",
@@ -61,6 +63,7 @@ internal object VlcPlatformCapabilities {
         )
         VlcDesktopOsKind.MACOS -> listOf(
             VlcVideoRendererMode.AUTO,
+            VlcVideoRendererMode.CAOPENGLLAYER,
             VlcVideoRendererMode.MACOSX,
             VlcVideoRendererMode.OPENGL,
             VlcVideoRendererMode.RV32,
@@ -121,6 +124,7 @@ internal object VlcPlatformCapabilities {
     fun isWindowVoutMode(mode: VlcVideoRendererMode): Boolean = when (mode) {
         VlcVideoRendererMode.DIRECT3D11,
         VlcVideoRendererMode.OPENGL,
+        VlcVideoRendererMode.CAOPENGLLAYER,
         VlcVideoRendererMode.MACOSX,
         VlcVideoRendererMode.XCB_X11,
         VlcVideoRendererMode.WL_SHM -> true
@@ -133,7 +137,8 @@ internal object VlcPlatformCapabilities {
         baseArgs: List<String>,
         config: VlcConfiguration,
         includeVideoOptions: Boolean,
-        allowWindowVoutFlag: Boolean
+        allowWindowVoutFlag: Boolean,
+        isMacOs: Boolean = false
     ): List<String> {
         val merged = baseArgs.filterNot { arg ->
             OVERRIDDEN_ARG_PREFIXES.any { prefix -> arg == prefix || arg.startsWith(prefix) }
@@ -146,16 +151,38 @@ internal object VlcPlatformCapabilities {
         }
         if (includeVideoOptions) {
             merged.add("--avcodec-hw=${config.hardwareDecode.cliValue}")
+            if (isMacOs && config.hardwareDecode == VlcHardwareDecodeMode.NONE) {
+                merged.add("--no-videotoolbox")
+            }
             if (allowWindowVoutFlag && isWindowVoutMode(config.videoRenderer)) {
                 merged.add("--vout=${config.videoRenderer.id}")
             }
+            merged.add("--deinterlace=${config.deinterlaceMode.vlcState}")
             val deinterlace = config.deinterlaceMode.vlcMode
             if (deinterlace != null) {
-                merged.add("--deinterlace=1")
                 merged.add("--deinterlace-mode=$deinterlace")
             }
         }
         return merged
+    }
+
+    internal fun isRemoteUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.startsWith("http://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("rtsp://") ||
+            lower.startsWith("rtmp://")
+    }
+
+    internal fun isRemoteMatroskaUrl(url: String): Boolean {
+        if (!isRemoteUrl(url)) return false
+        val lower = url.trim().lowercase()
+        return lower.contains(".mkv") ||
+            lower.contains(".webm") ||
+            lower.contains(".mka") ||
+            lower.contains("%2emkv") ||
+            lower.contains("%2ewebm") ||
+            lower.contains("%2emka")
     }
 
     fun buildMediaOptions(
@@ -163,7 +190,8 @@ internal object VlcPlatformCapabilities {
         seekOffsetSeconds: Double,
         includeVideoOptions: Boolean,
         allowWindowVoutOption: Boolean,
-        includeHttpReconnect: Boolean = false
+        includeHttpReconnect: Boolean = false,
+        isMacOs: Boolean = false
     ): List<String> {
         val options = mutableListOf<String>()
         if (seekOffsetSeconds > 0.0) {
@@ -180,15 +208,11 @@ internal object VlcPlatformCapabilities {
         }
         if (includeVideoOptions) {
             options.add(":avcodec-hw=${config.hardwareDecode.cliValue}")
+            if (isMacOs && config.hardwareDecode == VlcHardwareDecodeMode.NONE) {
+                options.add(":no-videotoolbox")
+            }
             if (allowWindowVoutOption && isWindowVoutMode(config.videoRenderer)) {
                 options.add(":vout=${config.videoRenderer.id}")
-            }
-            val deinterlace = config.deinterlaceMode.vlcMode
-            if (deinterlace != null) {
-                options.add(":deinterlace=1")
-                options.add(":deinterlace-mode=$deinterlace")
-            } else {
-                options.add(":deinterlace=0")
             }
         }
         return options

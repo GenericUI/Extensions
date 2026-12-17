@@ -23,6 +23,7 @@ import com.nexustools.knode.schema.SchemaEvalContext
 import com.nexustools.knode.schema.SchemaJsonCodec
 import com.nexustools.knode.schema.SchemaNode
 import com.nexustools.knode.schema.SchemaValueCodec
+import kotlinx.coroutines.CancellationException
 
 internal class SchemaAsyncGroupController(
     private val asyncSpec: SchemaAsyncGroupSpec,
@@ -124,6 +125,10 @@ internal class SchemaAsyncGroupController(
 
         val result = try {
             asyncSpec.loader.invoke()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             SchemaAsyncResult.failed<List<SchemaNode>>(t)
         }

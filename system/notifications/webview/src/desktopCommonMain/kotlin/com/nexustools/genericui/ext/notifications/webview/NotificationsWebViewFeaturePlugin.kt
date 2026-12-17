@@ -14,8 +14,9 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] (`genericui.notifications`) bridging W3C `window.Notification` inside
@@ -27,21 +28,13 @@ class NotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
     override val capabilityKey: String = WebViewCapabilities.FEATURE_NOTIFICATIONS
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val activeIdsByWebView = LinkedHashMap<String, LinkedHashSet<String>>()
     private val tagToIdByWebView = LinkedHashMap<String, LinkedHashMap<String, String>>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting per-WebView notification tracking maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -168,7 +161,12 @@ class NotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         if (replacedOldId != null) {
             try {
                 Notifications.dismiss(replacedOldId)
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Best-effort cleanup of replaced tag notification.
             }
         }
 
@@ -228,6 +226,10 @@ class NotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
                 }
             }
             BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(true)))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             withLock {
                 activeIdsByWebView[webViewId]?.remove(id)
@@ -252,7 +254,12 @@ class NotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         if (Notifications.isSupported) {
             try {
                 Notifications.dismiss(id)
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Best-effort dismiss on WebView close.
             }
         }
         return BinaryValue.ofBoolean(true)

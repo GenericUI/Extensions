@@ -80,7 +80,7 @@ private class TestAndroidSwService : Service() {
 val androidServiceWorkerRobolectricSuite: JestSuiteNode = jestSuite("AndroidServiceWorkerRobolectricTest") {
     beforeEach {
 
-        AndroidServiceWorkerController.resetForTests()
+        AndroidServiceWorkerController.resetForTesting()
         ServiceWorkerCodecRegistry.register(
             object : ServiceWorkerMessageCodec<EchoReq> {
                 override val typeId: String = "androidtest.EchoReq"
@@ -109,7 +109,7 @@ val androidServiceWorkerRobolectricSuite: JestSuiteNode = jestSuite("AndroidServ
     afterEach {
 
         TestAndroidSwService.activeTestWorker = null
-        AndroidServiceWorkerController.resetForTests()
+        AndroidServiceWorkerController.resetForTesting()
         FragmentRegistry.clear()
         ServiceWorkerCodecRegistry.unregister("androidtest.EchoReq")
         ServiceWorkerCodecRegistry.unregister("androidtest.EchoResp")

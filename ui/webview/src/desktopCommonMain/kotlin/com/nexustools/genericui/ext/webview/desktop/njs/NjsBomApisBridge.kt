@@ -33,7 +33,9 @@ import com.nexustools.njs.runtime.Uint16Array
 import com.nexustools.njs.runtime.Uint32Array
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Uint8ClampedArray
+import kotlin.coroutines.cancellation.CancellationException
 import com.nexustools.njs.runtime.Undefined
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
@@ -443,13 +445,15 @@ class NjsBomApisBridge(
         fun describeTimerCallback(cb: BaseFunction): String {
             val fnName = try {
                 cb.name().trim()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 ""
             }
             if (fnName.isNotEmpty() && fnName != "anonymous") return fnName
             return try {
                 cb.toString().replace('\n', ' ').replace('\r', ' ').take(120)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 "fn"
             }
         }
@@ -1116,32 +1120,69 @@ class NjsBomApisBridge(
         windowObj.defineProperty("outerHeight", fn("get_oh") { _, _ -> jsGlobal.wrap(engine.session.viewportHeight.toDouble()) }, jsGlobal.NOOP)
         windowObj.setHidden("devicePixelRatio", jsGlobal.wrap(1.0))
         windowObj.defineProperty("scrollX", fn("get_sx") { _, _ ->
-            jsGlobal.wrap((engine.document.documentElement?.scrollLeftPx ?: 0.0))
+            engine.ensureLayoutSynced()
+            jsGlobal.wrap(engine.session.rootNode.scrollOffsetX.toDouble())
         }, jsGlobal.NOOP)
         windowObj.defineProperty("scrollY", fn("get_sy") { _, _ ->
-            jsGlobal.wrap((engine.document.documentElement?.scrollTopPx ?: 0.0))
+            engine.ensureLayoutSynced()
+            jsGlobal.wrap(engine.session.rootNode.scrollOffsetY.toDouble())
         }, jsGlobal.NOOP)
         windowObj.setHidden("pageXOffset", windowObj.get("scrollX"))
         windowObj.setHidden("pageYOffset", windowObj.get("scrollY"))
-        windowObj.setHidden("scrollTo", fn("scrollTo") { _, params ->
-            val el = engine.document.documentElement ?: return@fn Undefined
+        val windowScrollToFn = fn("scrollTo") { _, params ->
+            engine.ensureLayoutSynced()
+            val root = engine.session.rootNode
             val arg0 = params.getOrNull(0)
             val isOptsDict = arg0 is GenericObject &&
                 arg0 !is JSNumber.Instance &&
                 arg0 !is JSBoolean.Instance &&
                 arg0 !is JSString.Instance
             val x = if (isOptsDict) {
-                arg0.get("left", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: el.scrollLeftPx
+                arg0.get("left", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: root.scrollOffsetX.toDouble()
             } else {
                 arg0?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
             }
             val y = if (isOptsDict) {
-                arg0.get("top", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: el.scrollTopPx
+                arg0.get("top", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: root.scrollOffsetY.toDouble()
             } else {
                 params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
             }
-            el.scrollLeftPx = x.coerceAtLeast(0.0)
-            el.scrollTopPx = y.coerceAtLeast(0.0)
+            root.scrollTo(x.roundToInt().coerceAtLeast(0), y.roundToInt().coerceAtLeast(0))
+            engine.document.documentElement?.let { el ->
+                el.scrollLeftPx = root.scrollOffsetX.toDouble()
+                el.scrollTopPx = root.scrollOffsetY.toDouble()
+            }
+            events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false, cancelable = false)
+            Undefined
+        }
+        windowObj.setHidden("scrollTo", windowScrollToFn)
+        windowObj.setHidden("scroll", windowScrollToFn)
+        windowObj.setHidden("scrollBy", fn("scrollBy") { _, params ->
+            engine.ensureLayoutSynced()
+            val root = engine.session.rootNode
+            val arg0 = params.getOrNull(0)
+            val isOptsDict = arg0 is GenericObject &&
+                arg0 !is JSNumber.Instance &&
+                arg0 !is JSBoolean.Instance &&
+                arg0 !is JSString.Instance
+            val dx = if (isOptsDict) {
+                arg0.get("left", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: 0.0
+            } else {
+                arg0?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
+            }
+            val dy = if (isOptsDict) {
+                arg0.get("top", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: 0.0
+            } else {
+                params.getOrNull(1)?.takeIf { it !== Undefined && it !== Null }?.toDouble() ?: 0.0
+            }
+            root.scrollTo(
+                (root.scrollOffsetX + dx.roundToInt()).coerceAtLeast(0),
+                (root.scrollOffsetY + dy.roundToInt()).coerceAtLeast(0)
+            )
+            engine.document.documentElement?.let { el ->
+                el.scrollLeftPx = root.scrollOffsetX.toDouble()
+                el.scrollTopPx = root.scrollOffsetY.toDouble()
+            }
             events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false, cancelable = false)
             Undefined
         })
@@ -1777,8 +1818,8 @@ class NjsBomApisBridge(
         layoutSyncRevision = engine.layoutSyncRevision,
         viewportWidth = engine.session.viewportWidth,
         viewportHeight = engine.session.viewportHeight,
-        scrollLeft = engine.document.documentElement?.scrollLeftPx ?: 0.0,
-        scrollTop = engine.document.documentElement?.scrollTopPx ?: 0.0
+        scrollLeft = engine.session.rootNode.scrollOffsetX.toDouble(),
+        scrollTop = engine.session.rootNode.scrollOffsetY.toDouble()
     )
 
     private fun evaluateResizeObservers() {
@@ -1988,9 +2029,10 @@ class NjsBomApisBridge(
 
                 val subGlobal = Global(RuntimeCompiler()).apply { initStandards() }
                 subGlobal.executionDeadlineCheck = jsGlobal.executionDeadlineCheck
-                val subScheduler = NjsEventScheduler().also { subSched ->
+                val subScheduler = NjsEventScheduler(isolatedMicrotasks = true).also { subSched ->
                     subSched.onError = { t -> onConsoleLog("error", "Worker error: ${t.message}") }
                 }
+                subGlobal.microtaskSink = { task -> subScheduler.queueMicrotask(task) }
                 NjsEs6Polyfills.install(subGlobal, subScheduler)
                 val workerScopeObj = GenericObject(subGlobal)
                 subGlobal.setHidden("self", subGlobal)

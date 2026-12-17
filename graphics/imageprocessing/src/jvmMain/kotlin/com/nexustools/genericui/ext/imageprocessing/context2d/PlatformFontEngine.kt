@@ -1,10 +1,13 @@
 package com.nexustools.genericui.ext.imageprocessing.context2d
 
 import com.nexustools.genericui.style.color.RgbaColor
+import java.awt.AWTError
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Font
+import java.awt.FontFormatException
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import java.awt.RenderingHints
 import java.awt.font.FontRenderContext
 import java.awt.font.TextAttribute
@@ -13,6 +16,8 @@ import java.awt.image.BufferedImage
 import java.awt.image.DataBufferByte
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -71,13 +76,34 @@ actual object PlatformFontEngine {
 
     private val availableOsFamiliesLower: Map<String, String> by lazy {
         val map = linkedMapOf<String, String>()
-        runCatching {
+        try {
             val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
             for (name in ge.availableFontFamilyNames) {
                 map.putIfAbsent(name.lowercase(), name)
             }
+        } catch (_: HeadlessException) {
+        } catch (_: AWTError) {
+        } catch (_: UnsatisfiedLinkError) {
         }
         map
+    }
+
+    private fun resolveAwtFontOrNull(
+        fontFamily: String,
+        fontSizePx: Float,
+        fontWeight: Int,
+        fontStyle: ImageBufferFontStyle,
+        fontStretch: ImageBufferFontStretch
+    ): Font? = try {
+        resolveFont(fontFamily, fontSizePx, fontWeight, fontStyle, fontStretch)
+    } catch (_: HeadlessException) {
+        null
+    } catch (_: AWTError) {
+        null
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    } catch (_: RuntimeException) {
+        null
     }
 
     private val defaultFrc = FontRenderContext(AffineTransform(), true, true)
@@ -92,9 +118,13 @@ actual object PlatformFontEngine {
         val normalizedFamily = normalizeFamilyToken(family)
         if (normalizedFamily.isEmpty() || fontBytes.size < 12) return false
         val sfntBytes = unwrapWoffIfNeeded(fontBytes) ?: fontBytes
-        val loaded = runCatching {
+        val loaded = try {
             Font.createFont(Font.TRUETYPE_FONT, ByteArrayInputStream(sfntBytes))
-        }.getOrNull() ?: return FallbackPlatformFontEngine.registerFontFace(family, sfntBytes, weight, italic)
+        } catch (_: FontFormatException) {
+            null
+        } catch (_: IOException) {
+            null
+        } ?: return FallbackPlatformFontEngine.registerFontFace(family, sfntBytes, weight, italic)
 
         synchronized(lock) {
             registeredFonts.removeAll {
@@ -133,11 +163,10 @@ actual object PlatformFontEngine {
         if (shouldDelegateToFallbackRegisteredFont(fontFamily, fontWeight, fontStyle)) {
             return FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         }
-        val resolved = runCatching {
-            resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
-        }.getOrNull() ?: return FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+        val resolved = resolveAwtFontOrNull(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+            ?: return FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
 
-        return runCatching {
+        return try {
             val lm = resolved.getLineMetrics("Hg", defaultFrc)
             FontLineMetrics(
                 ascent = lm.ascent.coerceAtLeast(safeSize * 0.5f),
@@ -146,7 +175,13 @@ actual object PlatformFontEngine {
                 xHeight = safeSize * 0.52f,
                 capHeight = (lm.ascent * 0.78f).coerceAtLeast(safeSize * 0.6f)
             )
-        }.getOrElse {
+        } catch (_: HeadlessException) {
+            FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+        } catch (_: AWTError) {
+            FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+        } catch (_: UnsatisfiedLinkError) {
+            FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+        } catch (_: RuntimeException) {
             FallbackPlatformFontEngine.fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         }
     }
@@ -171,12 +206,11 @@ actual object PlatformFontEngine {
                 fontVariantCaps, letterSpacingPx, wordSpacingPx, textAlign, textBaseline
             )
         }
-        val primary = runCatching {
-            resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
-        }.getOrNull() ?: return FallbackPlatformFontEngine.measureText(
-            text, fontFamily, safeSize, fontWeight, fontStyle, fontStretch,
-            fontVariantCaps, letterSpacingPx, wordSpacingPx, textAlign, textBaseline
-        )
+        val primary = resolveAwtFontOrNull(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
+            ?: return FallbackPlatformFontEngine.measureText(
+                text, fontFamily, safeSize, fontWeight, fontStyle, fontStretch,
+                fontVariantCaps, letterSpacingPx, wordSpacingPx, textAlign, textBaseline
+            )
 
         val effectiveText = applySmallCaps(text, fontVariantCaps)
         val metrics = fontMetrics(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
@@ -289,9 +323,7 @@ actual object PlatformFontEngine {
             )
             return
         }
-        val primary = runCatching {
-            resolveFont(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
-        }.getOrNull()
+        val primary = resolveAwtFontOrNull(fontFamily, safeSize, fontWeight, fontStyle, fontStretch)
         if (primary == null) {
             FallbackPlatformFontEngine.renderText(
                 text, x, y, maxWidth, fontFamily, safeSize, fontWeight, fontStyle, fontStretch,
@@ -943,7 +975,7 @@ actual object PlatformFontEngine {
                         }
                     }
                     decoded
-                } catch (_: Throwable) {
+                } catch (_: DataFormatException) {
                     return null
                 } finally {
                     inflater.end()

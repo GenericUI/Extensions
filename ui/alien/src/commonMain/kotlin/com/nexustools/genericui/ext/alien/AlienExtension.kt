@@ -8,6 +8,7 @@ import com.nexustools.genericui.ext.alien.impl.AlienHostCanvasContainerAlienImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.util.WeakReference
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -65,6 +66,7 @@ object AlienExtension {
     )
 
     private val componentLayerModes = mutableListOf<WeakLayerModeEntry>()
+    private val extensionImplLock = KNodePlatformLock()
     private val extensionImplProvidersRef =
         AtomicReference<List<AlienExtensionImplProvider>>(emptyList())
 
@@ -74,14 +76,14 @@ object AlienExtension {
      * Registration is idempotent while preserving insertion order.
      */
     fun registerAlienExtensionImpl(provider: AlienExtensionImplProvider) {
-        while (true) {
+        extensionImplLock.withLock {
             val current = extensionImplProvidersRef.load()
             if (current.any { it === provider }) return
             val updated = ArrayList<AlienExtensionImplProvider>(current.size + 1).apply {
                 addAll(current)
                 add(provider)
             }
-            if (extensionImplProvidersRef.compareAndSet(current, updated)) return
+            extensionImplProvidersRef.store(updated)
         }
     }
 
@@ -89,11 +91,10 @@ object AlienExtension {
      * Unregisters a previously registered [AlienExtensionImplProvider].
      */
     fun unregisterAlienExtensionImpl(provider: AlienExtensionImplProvider) {
-        while (true) {
+        extensionImplLock.withLock {
             val current = extensionImplProvidersRef.load()
             if (current.none { it === provider }) return
-            val updated = current.filter { it !== provider }
-            if (extensionImplProvidersRef.compareAndSet(current, updated)) return
+            extensionImplProvidersRef.store(current.filter { it !== provider })
         }
     }
 
@@ -112,13 +113,6 @@ object AlienExtension {
             if (created != null) return created
         }
         return null
-    }
-
-    /**
-     * Clears all registered [AlienExtensionImplProvider] entries (primarily for isolated unit tests).
-     */
-    fun clearAlienExtensionImplsForTests() {
-        extensionImplProvidersRef.store(emptyList())
     }
 
     /**

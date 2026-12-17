@@ -3,6 +3,7 @@
 package com.nexustools.genericui.desktop.system
 
 import com.nexustools.genericui.component.system.MediaSessionMetadata
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaque
@@ -24,51 +25,111 @@ import kotlinx.cinterop.set
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.value
-import platform.windows.CallNextHookEx
 import platform.windows.DWORDVar
 import platform.windows.FindWindowExW
 import platform.windows.GetActiveWindow
 import platform.windows.GetCurrentProcessId
-import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
 import platform.windows.GetWindowThreadProcessId
-import platform.windows.HHOOK
 import platform.windows.HRESULT
 import platform.windows.HWND
-import platform.windows.KBDLLHOOKSTRUCT
 import platform.windows.LPARAM
 import platform.windows.LRESULT
 import platform.windows.LoadLibraryW
-import platform.windows.SetWindowsHookExW
+import platform.windows.UINT
 import platform.windows.ULONG
 import platform.windows.ULONGLONG
-import platform.windows.UnhookWindowsHookEx
-import platform.windows.WH_KEYBOARD_LL
 import platform.windows.WM_KEYDOWN
+import platform.windows.WM_NCDESTROY
 import platform.windows.WM_SYSKEYDOWN
 import platform.windows.WPARAM
 import kotlin.math.roundToLong
 
+private val winSessionBridgeLock = KNodePlatformLock()
 private val activeWinMediaSessionBridges = mutableListOf<DesktopMediaSessionPlatformBridge>()
-private var winMediaSessionKeyHook: HHOOK? = null
+private var winMediaSessionSubclassedHwnd: HWND? = null
+private const val MEDIA_SESSION_SUBCLASS_ID: ULong = 0x47554D53uL
+private const val WIN_WM_APPCOMMAND: Int = 0x0319
+private const val WIN_APPCMD_MEDIA_NEXTTRACK: Int = 11
+private const val WIN_APPCMD_MEDIA_PREVIOUSTRACK: Int = 12
+private const val WIN_APPCMD_MEDIA_PLAY_PAUSE: Int = 14
+private const val WIN_APPCMD_MEDIA_PLAY: Int = 46
+private const val WIN_APPCMD_MEDIA_PAUSE: Int = 47
+
+private object WinMediaSessionSubclass {
+    private var loaded = false
+    private var fnSetWindowSubclass: CPointer<
+        CFunction<(HWND?, CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM, ULong, ULong) -> LRESULT>>, ULong, ULong) -> Int>
+        >? = null
+    private var fnRemoveWindowSubclass: CPointer<
+        CFunction<(HWND?, CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM, ULong, ULong) -> LRESULT>>, ULong) -> Int>
+        >? = null
+    private var fnDefSubclassProc: CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM) -> LRESULT>>? = null
+
+    fun ensureLoaded(): Boolean = winSessionBridgeLock.withLock {
+        if (loaded) {
+            return@withLock fnSetWindowSubclass != null && fnRemoveWindowSubclass != null && fnDefSubclassProc != null
+        }
+        loaded = true
+        val comctl = LoadLibraryW("comctl32.dll") ?: return@withLock false
+        fnSetWindowSubclass = GetProcAddress(comctl, "SetWindowSubclass")?.reinterpret()
+        fnRemoveWindowSubclass = GetProcAddress(comctl, "RemoveWindowSubclass")?.reinterpret()
+        fnDefSubclassProc = GetProcAddress(comctl, "DefSubclassProc")?.reinterpret()
+        fnSetWindowSubclass != null && fnRemoveWindowSubclass != null && fnDefSubclassProc != null
+    }
+
+    fun install(hwnd: HWND): Boolean {
+        if (!ensureLoaded()) return false
+        val fn = fnSetWindowSubclass ?: return false
+        return fn.invoke(hwnd, staticCFunction(::winMediaSessionSubclassProc), MEDIA_SESSION_SUBCLASS_ID, 0uL) != 0
+    }
+
+    fun remove(hwnd: HWND) {
+        val fn = fnRemoveWindowSubclass ?: return
+        fn.invoke(hwnd, staticCFunction(::winMediaSessionSubclassProc), MEDIA_SESSION_SUBCLASS_ID)
+    }
+
+    fun defProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+        val fn = fnDefSubclassProc ?: return 0L
+        return fn.invoke(hwnd, msg, wParam, lParam)
+    }
+}
 
 @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
-private fun winMediaSessionKeyboardHookProc(nCode: Int, wParam: WPARAM, lParam: LPARAM): LRESULT {
-    if (nCode >= 0 && (wParam.toInt() == WM_KEYDOWN || wParam.toInt() == WM_SYSKEYDOWN)) {
-        val kb = lParam.toCPointer<KBDLLHOOKSTRUCT>()
-        if (kb != null) {
-            val vkCode = kb.pointed.vkCode.toInt()
-            for (bridge in activeWinMediaSessionBridges.toList()) {
-                bridge.handleVirtualKey(vkCode)
+private fun winMediaSessionSubclassProc(
+    hwnd: HWND?,
+    msg: UINT,
+    wParam: WPARAM,
+    lParam: LPARAM,
+    @Suppress("UNUSED_PARAMETER") uIdSubclass: ULong,
+    @Suppress("UNUSED_PARAMETER") dwRefData: ULong
+): LRESULT {
+    val msgInt = msg.toInt()
+    val snapshot = winSessionBridgeLock.withLock { activeWinMediaSessionBridges.toList() }
+    if (msgInt == WM_KEYDOWN || msgInt == WM_SYSKEYDOWN) {
+        val vkCode = wParam.toInt()
+        for (bridge in snapshot) {
+            if (bridge.handleVirtualKey(vkCode)) return 0L
+        }
+    } else if (msgInt == WIN_WM_APPCOMMAND) {
+        val appCmd = ((lParam ushr 16) and 0x0FFFL).toInt()
+        for (bridge in snapshot) {
+            if (bridge.handleAppCommand(appCmd)) return 1L
+        }
+    } else if (msgInt == WM_NCDESTROY && hwnd != null) {
+        WinMediaSessionSubclass.remove(hwnd)
+        winSessionBridgeLock.withLock {
+            if (winMediaSessionSubclassedHwnd == hwnd) {
+                winMediaSessionSubclassedHwnd = null
             }
         }
     }
-    return CallNextHookEx(winMediaSessionKeyHook, nCode, wParam, lParam)
+    return WinMediaSessionSubclass.defProc(hwnd, msg, wParam, lParam)
 }
 
 /**
  * Windows (`mingwX64`) actual [DesktopMediaSessionPlatformBridge] driving Win32 taskbar
- * progress/tooltip state (`ITaskbarList3`) and `WH_KEYBOARD_LL` multimedia key dispatch.
+ * progress/tooltip state (`ITaskbarList3`) and per-HWND `SetWindowSubclass` multimedia dispatch.
  */
 internal actual class DesktopMediaSessionPlatformBridge actual constructor(
     private val backendToolkit: String
@@ -98,10 +159,12 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
     private var onSeekTo: ((Double) -> Unit)? = null
 
     init {
-        if (this !in activeWinMediaSessionBridges) {
-            activeWinMediaSessionBridges.add(this)
+        winSessionBridgeLock.withLock {
+            if (this !in activeWinMediaSessionBridges) {
+                activeWinMediaSessionBridges.add(this)
+            }
         }
-        syncKeyboardHook()
+        syncWindowSubclass()
     }
 
     actual fun updateMetadata(metadata: MediaSessionMetadata) {
@@ -131,7 +194,39 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
         this.onNext = onNext
         this.onPrevious = onPrevious
         this.onSeekTo = onSeekTo
-        syncKeyboardHook()
+        syncWindowSubclass()
+    }
+
+    fun handleAppCommand(appCommand: Int): Boolean {
+        if (disposed) return false
+        return when (appCommand) {
+            WIN_APPCMD_MEDIA_PLAY_PAUSE -> {
+                val cb = if (playing) onPause else onPlay
+                cb?.invoke()
+                cb != null
+            }
+            WIN_APPCMD_MEDIA_PLAY -> {
+                val cb = onPlay ?: return false
+                cb()
+                true
+            }
+            WIN_APPCMD_MEDIA_PAUSE -> {
+                val cb = onPause ?: return false
+                cb()
+                true
+            }
+            WIN_APPCMD_MEDIA_NEXTTRACK -> {
+                val cb = onNext ?: return false
+                cb()
+                true
+            }
+            WIN_APPCMD_MEDIA_PREVIOUSTRACK -> {
+                val cb = onPrevious ?: return false
+                cb()
+                true
+            }
+            else -> false
+        }
     }
 
     fun handleVirtualKey(vkCode: Int): Boolean {
@@ -156,19 +251,31 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
         }
     }
 
-    private fun syncKeyboardHook() {
-        val wantsHook = !disposed && activeWinMediaSessionBridges.isNotEmpty() &&
+    private fun syncWindowSubclass() {
+        val wantsSubclass = winSessionBridgeLock.withLock { !disposed && activeWinMediaSessionBridges.isNotEmpty() } &&
             (onPlay != null || onPause != null || onNext != null || onPrevious != null)
-        if (wantsHook && winMediaSessionKeyHook == null) {
-            winMediaSessionKeyHook = SetWindowsHookExW(
-                WH_KEYBOARD_LL,
-                staticCFunction(::winMediaSessionKeyboardHookProc),
-                GetModuleHandleW(null),
-                0u
-            )
-        } else if (activeWinMediaSessionBridges.isEmpty() && winMediaSessionKeyHook != null) {
-            UnhookWindowsHookEx(winMediaSessionKeyHook)
-            winMediaSessionKeyHook = null
+        if (wantsSubclass) {
+            val hwnd = resolveActiveHwnd()
+            if (hwnd != null) {
+                winSessionBridgeLock.withLock {
+                    if (winMediaSessionSubclassedHwnd != hwnd) {
+                        winMediaSessionSubclassedHwnd?.let { old -> WinMediaSessionSubclass.remove(old) }
+                        if (WinMediaSessionSubclass.install(hwnd)) {
+                            winMediaSessionSubclassedHwnd = hwnd
+                        }
+                    }
+                }
+            }
+        } else {
+            val shouldRemove = winSessionBridgeLock.withLock { activeWinMediaSessionBridges.isEmpty() }
+            if (shouldRemove) {
+                winSessionBridgeLock.withLock {
+                    winMediaSessionSubclassedHwnd?.let { old ->
+                        WinMediaSessionSubclass.remove(old)
+                        winMediaSessionSubclassedHwnd = null
+                    }
+                }
+            }
         }
     }
 
@@ -290,8 +397,10 @@ internal actual class DesktopMediaSessionPlatformBridge actual constructor(
     actual fun dispose() {
         if (disposed) return
         disposed = true
-        activeWinMediaSessionBridges.remove(this)
-        syncKeyboardHook()
+        winSessionBridgeLock.withLock {
+            activeWinMediaSessionBridges.remove(this)
+        }
+        syncWindowSubclass()
         val comPtr = taskbarList3Ptr
         taskbarList3Ptr = null
         if (comPtr != null) {

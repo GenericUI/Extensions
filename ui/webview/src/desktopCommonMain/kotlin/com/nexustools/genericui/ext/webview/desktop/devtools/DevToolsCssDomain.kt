@@ -5,6 +5,7 @@ import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomSelectorMatcher
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.knode.codecs.BinaryValue
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Implements CDP `CSS.*` commands (`enable`, `getMatchedStylesForNode`, `getComputedStyleForNode`,
@@ -83,7 +84,8 @@ internal class DevToolsCssDomain(
                 if (selectorText.isEmpty() || selectorText.startsWith("@")) continue
                 val matches = try {
                     WebDomSelectorMatcher.matches(el, selectorText)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                     false
                 }
                 if (!matches) continue

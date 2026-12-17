@@ -9,10 +9,10 @@ import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 /**
  * Server-side [ContextMenuNativeImpl].
  */
-class RemoteContextMenuNativeImpl(
+internal class RemoteContextMenuNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.CONTEXT_MENU,
     componentClassPrefix = "dropdown-menu",
@@ -30,7 +30,5 @@ class RemoteContextMenuNativeImpl(
         )
     }
 
-    override fun hide() {
-        emitProps(RemotePropEntry.ofBoolean("popupVisible", false))
-    }
+    override fun hide() = emitBoolProp("popupVisible", false)
 }

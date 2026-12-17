@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.text2speech.swing
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.text2speech.SpeechDefaultSettings
 import com.nexustools.genericui.ext.text2speech.SpeechOptions
 import com.nexustools.genericui.ext.text2speech.SpeechStatus
@@ -12,6 +15,8 @@ import com.nexustools.genericui.ext.text2speech.Text2SpeechNativeImpl
 import com.nexustools.genericui.ext.text2speech.Text2SpeechStateSupport
 import com.nexustools.genericui.ext.text2speech.Text2SpeechUnsupportedException
 import com.nexustools.genericui.threading.GenericUiThreading
+
+private val catchLogger = NullLogger("genericui:text2speech")
 
 /**
  * JVM Swing implementation of [Text2SpeechNativeImpl] delegating to the active host OS
@@ -98,7 +103,10 @@ internal class SwingText2SpeechImpl(
         if (state.isDisposed) return
         try {
             driver?.dispose()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
         state.markDisposed()
     }

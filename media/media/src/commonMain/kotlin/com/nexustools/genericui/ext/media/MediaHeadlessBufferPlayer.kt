@@ -28,7 +28,9 @@ import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.nulllogger.NullLogger
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -95,7 +97,8 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) {}
     override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) {}
 
-    private val frameLock = AtomicInt(0)
+    private val logger = NullLogger("genericui:media:headless")
+    private val frameLock = KNodePlatformLock()
     private val frameSlots = arrayOfNulls<ImageBuffer>(3)
     private var ringWriteIndex = 0
     private var latestSlotIndex = -1
@@ -154,13 +157,19 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
     private fun cancelActiveReadableStream() {
         readableSourceGeneration += 1L
         for (disp in activeReadableDisposables) {
-            try { disp.dispose() } catch (_: Throwable) {}
+            try { disp.dispose() } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed disposing readable listener:", t.message ?: t)
+            }
         }
         activeReadableDisposables.clear()
         val prev = activeReadable
         activeReadable = null
         if (prev != null) {
-            try { prev.close() } catch (_: Throwable) {}
+            try { prev.close() } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed closing readable stream:", t.message ?: t)
+            }
         }
     }
 
@@ -323,7 +332,10 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
             val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
             if (readable != null) {
                 if (generation != readableSourceGeneration) {
-                    try { readable.close() } catch (_: Throwable) {}
+                    try { readable.close() } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
+                        logger.warn("Failed closing stale resource readable:", t.message ?: t)
+                    }
                     return@runOnLogicAsync
                 }
                 consumeReadableStream(readable, generation, sourceLabel, options)
@@ -376,7 +388,10 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
             }
             chunks.clear()
             for (disp in activeReadableDisposables) {
-                try { disp.dispose() } catch (_: Throwable) {}
+                try { disp.dispose() } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
+                    logger.warn("Failed disposing readable listener on completion:", t.message ?: t)
+                }
             }
             activeReadableDisposables.clear()
             activeReadable = null
@@ -424,7 +439,9 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         }
         try {
             readable.resume()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed resuming readable stream:", t.message ?: t)
         }
     }
 
@@ -921,14 +938,5 @@ open class MediaHeadlessBufferPlayer : VideoPlayerNativeImpl<Any?> {
         }
     }
 
-    private inline fun <T> withFrameLock(block: () -> T): T {
-        while (!frameLock.compareAndSet(0, 1)) {
-            // brief spin
-        }
-        return try {
-            block()
-        } finally {
-            frameLock.store(0)
-        }
-    }
+    private inline fun <T> withFrameLock(block: () -> T): T = frameLock.withLock(block)
 }

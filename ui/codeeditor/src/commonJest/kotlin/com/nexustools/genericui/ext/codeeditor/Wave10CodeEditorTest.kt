@@ -59,7 +59,9 @@ val wave10CodeEditorSuite: JestSuiteNode = jestSuite("Wave10CodeEditorTest") {
         )
         blankEditor.setDiagnostics(listOf(diag))
         val gutterNodes = ArrayList<AbstractComponent>()
-        collectDescendants(blankEditor.gutterColumn.rowsContainerForTests, gutterNodes)
+        for (row in blankEditor.gutterColumn.renderedRows) {
+            collectDescendants(row, gutterNodes)
+        }
         val bpBtn = gutterNodes.filterIsInstance<StyledButton>().firstOrNull { it.hasClass("code-gutter-bp") }
         val foldBtn = gutterNodes.filterIsInstance<StyledButton>().firstOrNull { it.hasClass("code-gutter-fold-btn") }
         val diagText = gutterNodes.filterIsInstance<Text>().firstOrNull { it.hasClass("code-gutter-diag") }

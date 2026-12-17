@@ -195,13 +195,13 @@ val canvas2dRemoteExtensionSuite: JestSuiteNode = jestSuite("Canvas2DRemoteExten
         expect(native.captureFrameToRgba().size).toEqual(96 * 80 * 4)
         expect(native.captureFrameToJpeg(80).size > 4).toBe(true)
 
-        var badOpErr: Throwable? = null
+        var badOpErr: IllegalArgumentException? = null
         try {
             Canvas2DRemoteCommandOp.fromCode(127)
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             badOpErr = t
         }
-        expect(badOpErr is IllegalArgumentException).toBe(true)
+        expect(badOpErr).toBeNotNull()
         replayBuf.dispose()
     }
 }

@@ -297,7 +297,7 @@ val canvas3DAlienExtensionSuite: JestSuiteNode = jestSuite("Canvas3DAlienExtensi
 
     beforeEach {
 
-        AlienExtension.clearAlienExtensionImplsForTests()
+        Canvas3DAlienExtension.unregister()
         Canvas3DRegistry.resetForTesting()
         hostFactory = TestHostNativeFactory()
         GenericUI.initialize(hostFactory, "Canvas3DAlienTestApp")
@@ -307,7 +307,6 @@ val canvas3DAlienExtensionSuite: JestSuiteNode = jestSuite("Canvas3DAlienExtensi
     afterEach {
 
         Canvas3DAlienExtension.unregister()
-        AlienExtension.clearAlienExtensionImplsForTests()
         Canvas3DRegistry.resetForTesting()
 
     }

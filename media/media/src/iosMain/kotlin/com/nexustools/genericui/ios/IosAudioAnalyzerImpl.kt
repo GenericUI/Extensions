@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
 /**
  * iOS `MTAudioProcessingTap` + [AudioPcmFftAnalyzer] implementation of [AudioAnalyzerNativeImpl].
  */
-class IosAudioAnalyzerImpl(
+internal class IosAudioAnalyzerImpl(
     initialFftSize: Int = 2048
 ) : AudioAnalyzerNativeImpl {
 

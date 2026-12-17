@@ -28,6 +28,7 @@ import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Symbol
 import com.nexustools.njs.runtime.Uint16Array
+import kotlin.coroutines.cancellation.CancellationException
 import com.nexustools.njs.runtime.Uint32Array
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Uint8ClampedArray
@@ -2214,7 +2215,8 @@ class NjsWebCryptoBridge(
         }
         return try {
             KNodeBuffer.from(standard, KNodeBufferEncoding.BASE64).toByteArray()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             null
         }
     }

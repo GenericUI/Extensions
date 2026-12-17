@@ -418,15 +418,11 @@ val wave11GpuCoverageSuite: JestSuiteNode = jestSuite("Wave11GpuCoverageTest") {
             val ctx = GpuComputeFactory.createComputeContext(forceSoftware = false)
             try {
                 if (ctx is LwjglVulkanComputeContext) {
-                    val badPipeErr = runCatching { ctx.bindComputePipeline(VKComputePipeline(999999L, "bad")) }.isFailure
-                    expect(badPipeErr).toBe(true)
-                    val noPipeErr = runCatching { ctx.pushComputeConstants(0, byteArrayOf(1, 2, 3, 4)) }.isFailure
-                    expect(noPipeErr).toBe(true)
-                    val badIndErr = runCatching { ctx.dispatchComputeIndirect(VKBuffer(999999L, 16L, emptySet())) }.isFailure
-                    expect(badIndErr).toBe(true)
+                    expect { ctx.bindComputePipeline(VKComputePipeline(999999L, "bad")) }.toThrow()
+                    expect { ctx.pushComputeConstants(0, byteArrayOf(1, 2, 3, 4)) }.toThrow()
+                    expect { ctx.dispatchComputeIndirect(VKBuffer(999999L, 16L, emptySet())) }.toThrow()
                     ctx.bindComputeGroup(0, VKBindGroup(999999L))
-                    val badDispatchErr = runCatching { ctx.dispatchCompute(1) }.isFailure
-                    expect(badDispatchErr).toBe(true)
+                    expect { ctx.dispatchCompute(1) }.toThrow()
 
                     val spv = LwjglVulkanComputeContext.compileGlslToSpirv(GpuTestComputeSpirv.AXPY_GLSL)
                     expect(spv.isNotEmpty()).toBe(true)

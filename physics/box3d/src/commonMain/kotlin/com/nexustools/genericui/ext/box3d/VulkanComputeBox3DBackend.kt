@@ -18,6 +18,7 @@ import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.ext.gpu.GpuComputeFactory
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.genericui.ext.gpu.SoftwareVulkanComputeContext
+import kotlinx.coroutines.CancellationException
 import kotlin.math.min
 
 /**
@@ -103,7 +104,11 @@ class VulkanComputeBox3DBackend(
         val built = mutableListOf<VKComputePipeline>()
         return try {
             for ((label, glsl) in sources) {
-                val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glsl, "main") ?: return false
+                val spirv = GpuComputeFactory.compileGlslComputeToSpirv(glsl, "main")
+                if (spirv == null) {
+                    cleanupPartialPipelines(ctx, built)
+                    return false
+                }
                 val mod = ctx.createShaderModule(GpuShaderStageSource(stage = ShaderType.COMPUTE, spirvBytes = spirv))
                 shaderModules.add(mod)
                 val pipe = ctx.createComputePipeline(
@@ -124,16 +129,40 @@ class VulkanComputeBox3DBackend(
             pIntegratePositions = built[4]
             pSolvePositionExport = built[5]
             true
-        } catch (_: Throwable) {
-            for (pipe in built) {
-                try { ctx.destroyComputePipeline(pipe) } catch (_: Throwable) {}
-            }
-            for (mod in shaderModules) {
-                try { ctx.destroyShaderModule(mod) } catch (_: Throwable) {}
-            }
-            shaderModules.clear()
+        } catch (e: CancellationException) {
+            cleanupPartialPipelines(ctx, built)
+            throw e
+        } catch (err: Error) {
+            cleanupPartialPipelines(ctx, built)
+            throw err
+        } catch (_: Exception) {
+            cleanupPartialPipelines(ctx, built)
             false
         }
+    }
+
+    private fun cleanupPartialPipelines(ctx: VKContext, built: List<VKComputePipeline>) {
+        for (pipe in built) {
+            try {
+                ctx.destroyComputePipeline(pipe)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+            }
+        }
+        for (mod in shaderModules) {
+            try {
+                ctx.destroyShaderModule(mod)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+            }
+        }
+        shaderModules.clear()
     }
 
     override fun step(world: World3D, dtSeconds: Float) {
@@ -691,7 +720,12 @@ class VulkanComputeBox3DBackend(
             pSolvePositionExport?.let { ctx.destroyComputePipeline(it) }
             for (mod in shaderModules) ctx.destroyShaderModule(mod)
             shaderModules.clear()
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Continue closing context if resource destruction partially failed.
         }
         closeContext(ctx)
     }
@@ -699,7 +733,11 @@ class VulkanComputeBox3DBackend(
     private fun closeContext(ctx: VKContext) {
         try {
             (ctx as? AutoCloseable)?.close()
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
         }
     }
 

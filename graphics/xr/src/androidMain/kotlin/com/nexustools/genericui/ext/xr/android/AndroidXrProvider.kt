@@ -13,6 +13,7 @@ import com.nexustools.genericui.ext.xr.XrRuntimeInfo
 import com.nexustools.genericui.ext.xr.XrSessionMode
 import com.nexustools.genericui.ext.xr.XrSessionOptions
 import com.nexustools.genericui.ext.xr.XrUnsupportedException
+import kotlinx.coroutines.CancellationException
 import java.io.File
 
 /**
@@ -30,7 +31,11 @@ internal class AndroidXrProvider(
 
     private fun resolveContext(): Context? = try {
         contextProvider()?.let { it.applicationContext ?: it }
-    } catch (_: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (err: Error) {
+        throw err
+    } catch (_: Exception) {
         null
     }
 
@@ -110,7 +115,7 @@ internal class AndroidXrProvider(
 
     private fun safeHasFeature(pm: PackageManager, feature: String): Boolean = try {
         pm.hasSystemFeature(feature)
-    } catch (_: Throwable) {
+    } catch (_: RuntimeException) {
         false
     }
 
@@ -122,7 +127,9 @@ internal class AndroidXrProvider(
             pm.getPackageInfo(pkg, 0)
         }
         true
-    } catch (_: Throwable) {
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    } catch (_: RuntimeException) {
         false
     }
 

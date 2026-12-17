@@ -111,8 +111,8 @@ object AndroidPushNotificationsProvider : PushNotificationsProvider {
         val token = store.readValue(KEY_TOKEN)?.asString()?.takeIf { it.isNotBlank() } ?: return null
         val providerName = store.readValue(KEY_PROVIDER)?.asString()
         val envName = store.readValue(KEY_ENV)?.asString()
-        val provider = providerName?.let { runCatchingEnumProvider(it) } ?: PushProvider.FCM
-        val environment = envName?.let { runCatchingEnumEnv(it) } ?: PushEnvironment.PRODUCTION
+        val provider = providerName?.let { parsePushProvider(it) } ?: PushProvider.FCM
+        val environment = envName?.let { parsePushEnvironment(it) } ?: PushEnvironment.PRODUCTION
         return PushRegistration(
             provider = provider,
             token = token,
@@ -236,6 +236,8 @@ object AndroidPushNotificationsProvider : PushNotificationsProvider {
     private fun requireFirebaseConfigured(context: Context) {
         val apps = try {
             FirebaseApp.getApps(context)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             throw IllegalStateException(
                 "FirebaseApp is not configured for '${context.packageName}': ${t.message}",
@@ -265,9 +267,9 @@ object AndroidPushNotificationsProvider : PushNotificationsProvider {
         }
     }
 
-    private fun runCatchingEnumProvider(raw: String): PushProvider? =
+    private fun parsePushProvider(raw: String): PushProvider? =
         PushProvider.entries.firstOrNull { it.name == raw }
 
-    private fun runCatchingEnumEnv(raw: String): PushEnvironment? =
+    private fun parsePushEnvironment(raw: String): PushEnvironment? =
         PushEnvironment.entries.firstOrNull { it.name == raw }
 }

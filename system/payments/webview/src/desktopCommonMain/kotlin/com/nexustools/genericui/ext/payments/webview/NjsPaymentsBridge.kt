@@ -22,6 +22,7 @@ import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 
 /**
  * Installs W3C Payment Request API (`PaymentRequest`, `PaymentResponse`, `PaymentAddress`,
@@ -92,7 +93,12 @@ internal class NjsPaymentsBridge(
                         PaymentsWebViewFeaturePlugin.CMD_ABORT,
                         BinaryValue.ofObject(linkedMapOf("requestId" to BinaryValue.ofString(targetId)))
                     )
-                } catch (_: Throwable) {
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
+                } catch (_: Exception) {
+                    // Best-effort abort while resetting active payment models for a new document.
                 }
             }
             model.state = "closed"
@@ -657,6 +663,10 @@ internal class NjsPaymentsBridge(
             if (scheduledEpoch != docEpoch) return@queueMicrotask
             try {
                 promise.resolve(work())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
             } catch (t: Throwable) {
                 promise.reject(toJsError(t))
             }

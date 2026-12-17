@@ -137,6 +137,7 @@ val seekBarAndVolumeSliderComponentsSuite: JestSuiteNode = jestSuite("SeekBarAnd
 
         // Immediate non-animated expand/collapse check via semantic class + stylesheet cascade
         vol.setExpanded(true, animate = false)
+        Animator.flushAll()
         expect(vol.isExpanded).toBe(true)
         expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(true)
         expect(kotlin.math.abs((vol.expansionProgress) - (1f)) <= (0.001f)).toBe(true)
@@ -149,6 +150,7 @@ val seekBarAndVolumeSliderComponentsSuite: JestSuiteNode = jestSuite("SeekBarAnd
         expect(vol.getAttribute("data-animated-slider-width-px")).toEqual("92")
 
         vol.setExpanded(false, animate = false)
+        Animator.flushAll()
         expect(vol.isExpanded).toBe(false)
         expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
         expect(kotlin.math.abs((vol.expansionProgress) - (0f)) <= (0.001f)).toBe(true)
@@ -166,6 +168,7 @@ val seekBarAndVolumeSliderComponentsSuite: JestSuiteNode = jestSuite("SeekBarAnd
 
         // Pure CSS :hover interaction expands without toggling EXPANDED_CLASS and collapses cleanly via transition
         vol.dispatchPointerEnter()
+        Animator.flushAll()
         expect(vol.isHovered).toBe(true)
         expect(vol.isExpanded).toBe(true)
         expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
@@ -173,6 +176,7 @@ val seekBarAndVolumeSliderComponentsSuite: JestSuiteNode = jestSuite("SeekBarAnd
         expect(innerSlider.computedStyle?.overflow).toEqual(OverflowBehavior.VISIBLE)
         expect(innerSlider.computedStyle?.animations?.any { it.name == "volumeSliderExpand" } == true).toBe(true)
         vol.dispatchPointerLeave()
+        Animator.flushAll()
         expect(vol.isHovered).toBe(false)
         expect(vol.isExpanded).toBe(false)
         expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)

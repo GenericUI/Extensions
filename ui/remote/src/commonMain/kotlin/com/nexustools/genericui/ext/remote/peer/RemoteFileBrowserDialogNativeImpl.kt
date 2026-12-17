@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
  * Server-side [FileBrowserDialogNativeImpl] failing honestly when the Remote UI host does not relay
  * OS-local file browser dialogs.
  */
-class RemoteFileBrowserDialogNativeImpl(
+internal class RemoteFileBrowserDialogNativeImpl(
     private val backendName: String = "Remote"
 ) : FileBrowserDialogNativeImpl {
     override fun showFileBrowser(

@@ -4,12 +4,13 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.ui.Orientation
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.AlienWidgetNode
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 
 /**
  * Self-rendered virtualized list (`LazyListAlienImpl`) implementing [LazyListNativeImpl].
  */
-class LazyListAlienImpl(
+internal class LazyListAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "list-group",
@@ -43,6 +44,12 @@ class LazyListAlienImpl(
         node.scrollOffsetY = target * 36
         rebuildVisibleWindow(target)
     }
+
+    override fun setScrollContentInsets(insets: EdgeInsets) {
+        node.setScrollContentInsets(insets)
+    }
+
+    override fun getScrollContentInsets(): EdgeInsets = node.scrollContentInsets
 
     private fun rebuildVisibleWindow(firstIndex: Int) {
         clearChildrenNative()

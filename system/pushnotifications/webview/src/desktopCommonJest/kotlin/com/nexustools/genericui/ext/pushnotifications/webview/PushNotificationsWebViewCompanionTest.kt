@@ -95,7 +95,7 @@ val pushNotificationsWebViewCompanionSuite: JestSuiteNode = jestSuite("PushNotif
     beforeEach {
         PushNotificationsExtension.resetForTesting()
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true)
         WebViewFeaturePluginRegistry.unregister(PushNotificationsWebViewFeaturePlugin.PLUGIN_ID)
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
     }

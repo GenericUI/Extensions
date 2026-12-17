@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webview.location
 
 import com.nexustools.knode.location.DeviceMotionData
@@ -19,7 +17,10 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
  * [WebViewFeaturePlugin] (`genericui.location`) bridging W3C Geolocation (`navigator.geolocation`),
@@ -39,23 +40,15 @@ class LocationWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_LOCATION
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, BridgePair>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, BridgePair>()
     private val watchMappingBySessionAndWorkerId = LinkedHashMap<Pair<String, Int>, Int>()
     private var listenersInstalled = false
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -75,8 +68,14 @@ class LocationWebViewFeaturePlugin(
         val pair = withLock {
             bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
         } ?: return false
-        pair.sensors.ensurePollingTimerForCurrentDocument()
         return pair.geo.hasPendingAsyncWork() || pair.sensors.hasPendingAsyncWork()
+    }
+
+    override fun pumpAsyncWork(runtime: WebViewWorkerRuntime) {
+        val pair = withLock {
+            bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
+        } ?: return
+        pair.sensors.pumpActiveSensors()
     }
 
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
@@ -84,6 +83,16 @@ class LocationWebViewFeaturePlugin(
         // WebAlienDocumentEngine.replaceDocument calls onDocumentDisposed on every loadHtml().
         val pair = withLock {
             bridgesByEngine[engine]
+        } ?: return
+        pair.geo.resetForNewDocument()
+        pair.sensors.resetForNewDocument()
+    }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val pair = withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
         } ?: return
         pair.geo.resetForNewDocument()
         pair.sensors.resetForNewDocument()
@@ -127,10 +136,27 @@ class LocationWebViewFeaturePlugin(
         payload: BinaryValue?,
         context: WebViewHostPluginContext
     ): BinaryValue? = when (requestId) {
+        CMD_GEO_PERMISSION -> runBlocking { handleGeoPermissionSuspend(payload) }
+        else -> dispatchSyncPluginRequest(requestId, payload, context)
+    }
+
+    override suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
+    ): BinaryValue? = when (requestId) {
+        CMD_GEO_PERMISSION -> handleGeoPermissionSuspend(payload)
+        else -> dispatchSyncPluginRequest(requestId, payload, context)
+    }
+
+    private fun dispatchSyncPluginRequest(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
+    ): BinaryValue? = when (requestId) {
         CMD_GEO_GET_POSITION -> handleGeoGetPosition(payload, context)
         CMD_GEO_START_WATCH -> handleGeoStartWatch(payload, context)
         CMD_GEO_CLEAR_WATCH -> handleGeoClearWatch(payload, context)
-        CMD_GEO_PERMISSION -> handleGeoPermission(payload)
         CMD_SENSOR_START -> handleSensorStart(payload)
         CMD_SENSOR_STOP -> handleSensorStop(payload)
         CMD_SENSOR_READ -> handleSensorRead(payload)
@@ -279,11 +305,28 @@ class LocationWebViewFeaturePlugin(
         return BinaryValue.ofBoolean(manager.clearWatch(hostWatchId))
     }
 
-    private fun handleGeoPermission(payload: BinaryValue?): BinaryValue {
+    private fun parseSensorKind(kindName: String?): SensorKind? =
+        kindName?.let { name -> SensorKind.entries.firstOrNull { it.name == name } }
+
+    private suspend fun handleGeoPermissionSuspend(payload: BinaryValue?): BinaryValue {
         val request = payload?.get("request")?.asBoolean(false) == true
         var status = manager.permissionStatus()
         if (request && status == LocationPermissionStatus.PROMPT) {
-            manager.requestPermission { res -> status = res }
+            status = suspendCancellableCoroutine { cont ->
+                val onceLock = KNodePlatformLock()
+                var resumed = false
+                manager.requestPermission { res ->
+                    val shouldResume = onceLock.withLock {
+                        if (resumed) false else {
+                            resumed = true
+                            true
+                        }
+                    }
+                    if (shouldResume && cont.isActive) {
+                        cont.resume(res)
+                    }
+                }
+            }
         }
         val str = when (status) {
             LocationPermissionStatus.GRANTED -> "granted"
@@ -295,9 +338,9 @@ class LocationWebViewFeaturePlugin(
 
     private fun handleSensorStart(payload: BinaryValue?): BinaryValue {
         val kindName = payload?.get("kind")?.asString()
-        val kind = kindName?.let { runCatching { SensorKind.valueOf(it) }.getOrNull() }
+        val kind = parseSensorKind(kindName)
             ?: return encodeSensorError("NotSupportedError", "Unknown sensor kind '$kindName'.")
-        val frequency = payload["frequency"]?.asDouble() ?: 60.0
+        val frequency = payload?.get("frequency")?.asDouble() ?: 60.0
         val err = manager.startSensor(kind, frequency)
         if (err != null) {
             return encodeSensorError(mapSensorErrorName(err), err.message)
@@ -314,7 +357,7 @@ class LocationWebViewFeaturePlugin(
 
     private fun handleSensorStop(payload: BinaryValue?): BinaryValue {
         val kindName = payload?.get("kind")?.asString()
-        val kind = kindName?.let { runCatching { SensorKind.valueOf(it) }.getOrNull() }
+        val kind = parseSensorKind(kindName)
             ?: return BinaryValue.ofBoolean(false)
         manager.stopSensor(kind)
         return BinaryValue.ofBoolean(true)
@@ -322,7 +365,7 @@ class LocationWebViewFeaturePlugin(
 
     private fun handleSensorRead(payload: BinaryValue?): BinaryValue {
         val kindName = payload?.get("kind")?.asString()
-        val kind = kindName?.let { runCatching { SensorKind.valueOf(it) }.getOrNull() }
+        val kind = parseSensorKind(kindName)
             ?: return encodeSensorError("NotSupportedError", "Unknown sensor kind '$kindName'.")
         val err = manager.sensorError(kind)
         if (err != null) {
@@ -455,5 +498,7 @@ class LocationWebViewFeaturePlugin(
         const val EVT_GEO_WATCH_UPDATE: String = "geo.watchUpdate"
         const val EVT_DEVICE_ORIENTATION: String = "deviceorientation"
         const val EVT_DEVICE_MOTION: String = "devicemotion"
+        const val EVT_SENSOR_READING: String = "sensor.reading"
+        const val EVT_SENSOR_ERROR: String = "sensor.error"
     }
 }

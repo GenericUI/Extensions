@@ -9,6 +9,7 @@ import kotlin.native.Platform
 internal expect object NativeWorkerPlatformSupport {
     fun currentPid(): Long
     fun resolveExecutableDirectory(): String?
+    fun resolveHelperCandidates(exeDir: String, exeNames: List<String>): List<String>
     fun resolveCurrentWorkingDirectory(): String?
     fun resolveTempBaseDir(): String
     fun fileExists(path: String): Boolean
@@ -55,10 +56,10 @@ actual object WebViewWorkerLauncher {
 
         val primaryExe = toExeName(baseName)
         val candidateStems = linkedSetOf<String>()
-        val rawStem = if (baseName.endsWith(".exe", ignoreCase = true)) {
-            baseName.dropLast(4)
-        } else {
-            baseName
+        val rawStem = when {
+            baseName.endsWith(".exe", ignoreCase = true) -> baseName.dropLast(4)
+            baseName.endsWith(".kexe", ignoreCase = true) -> baseName.dropLast(5)
+            else -> baseName
         }
         when {
             rawStem.endsWith("-wv") -> {
@@ -83,9 +84,16 @@ actual object WebViewWorkerLauncher {
         candidateStems.add(WebViewRuntimeConfigResolver.DEFAULT_DESKTOP_WORKER_BINARY_BASE_NAME)
         candidateStems.add("genericui-webview-process")
 
-        val exeNames = LinkedHashSet<String>(candidateStems.size)
+        val exeNames = LinkedHashSet<String>(candidateStems.size * if (isWin) 1 else 2)
         for (stem in candidateStems) {
-            exeNames.add(toExeName(stem))
+            if (isWin) {
+                exeNames.add(toExeName(stem))
+            } else {
+                exeNames.add(stem)
+                if (!stem.endsWith(".kexe", ignoreCase = true)) {
+                    exeNames.add("$stem.kexe")
+                }
+            }
         }
 
         val candidates = ArrayList<String>()
@@ -95,6 +103,7 @@ actual object WebViewWorkerLauncher {
                 candidates.add("$exeDir$sep$name")
                 candidates.add("$exeDir$sep$baseName$sep$name")
             }
+            candidates.addAll(NativeWorkerPlatformSupport.resolveHelperCandidates(exeDir, exeNames.toList()))
             val parentIdx = maxOf(exeDir.lastIndexOf('/'), exeDir.lastIndexOf('\\'))
             if (parentIdx > 0) {
                 val parentDir = exeDir.substring(0, parentIdx)

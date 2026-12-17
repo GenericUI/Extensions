@@ -33,7 +33,9 @@ object MediaWebViewFeaturePlugin : WebViewFeaturePlugin {
         val mediaSourceBridge = NjsMediaSourceBridge(context, trackListController)
         mediaSourceBridge.install()
         WebMediaElementController.registerMediaSourceBridge(context.engine, mediaSourceBridge)
-        NjsMediaAndAudioBridge(context, trackListController, mediaSourceBridge).install()
+        val mediaAndAudioBridge = NjsMediaAndAudioBridge(context, trackListController, mediaSourceBridge)
+        mediaAndAudioBridge.install()
+        WebMediaElementController.registerMediaAudioBridge(context.engine, mediaAndAudioBridge)
     }
 
     override fun createAlienNodeForElement(
@@ -62,8 +64,12 @@ object MediaWebViewFeaturePlugin : WebViewFeaturePlugin {
         return null
     }
 
+    override fun hasPendingAsyncWork(runtime: WebViewWorkerRuntime): Boolean =
+        WebMediaElementController.hasPendingMediaAudioReadiness(runtime.engine)
+
     override fun pumpAsyncWork(runtime: WebViewWorkerRuntime) {
         WebMediaElementController.pumpMediaSourceBridges(runtime.engine)
+        WebMediaElementController.pumpMediaAudioBridges(runtime.engine)
     }
 
     override fun disposeElementBacking(element: WebDomElement, backingImpl: Any): Boolean {
@@ -77,5 +83,10 @@ object MediaWebViewFeaturePlugin : WebViewFeaturePlugin {
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
         WebMediaElementController.disposeAudioEngines(engine)
         WebMediaElementController.disposeMediaSourceBridges(engine)
+        WebMediaElementController.disposeMediaAudioBridges(engine)
+    }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        WebMediaElementController.unregisterWorkerBridges(runtime.engine)
     }
 }

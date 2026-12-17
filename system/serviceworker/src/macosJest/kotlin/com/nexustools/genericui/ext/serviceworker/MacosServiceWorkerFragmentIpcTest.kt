@@ -1,7 +1,4 @@
-@file:OptIn(
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
-    kotlinx.cinterop.ExperimentalForeignApi::class
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.serviceworker
 
@@ -14,8 +11,10 @@ import com.nexustools.knode.ipc.IpcChannelAddress
 import com.nexustools.knode.ipc.IpcClient
 import com.nexustools.knode.ipc.IpcServer
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import com.nexustools.knode.runtime.KNodePlatformLock
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 import platform.posix.F_OK
@@ -30,7 +29,7 @@ private data class MacosCommand(val name: String)
 private data class MacosPing(val seq: Int)
 private data class MacosPong(val seq: Int, val origin: String)
 private class MacosIpcWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val receivedFromClient = mutableListOf<MacosCommand>()
     val receivedFromFragment = mutableListOf<MacosCommand>()
     val recordedClients = mutableListOf<ServiceWorkerClient>()
@@ -70,14 +69,7 @@ private class MacosIpcWorker : ServiceWorker() {
     fun snapshotDisconnectedClients(): List<String> = withLock { disconnectedClientIds.toList() }
     fun snapshotDisconnectedFragments(): List<String> = withLock { disconnectedFragmentIds.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class MacosIpcRuntime(
     private val descriptor: DesktopEndpointDescriptor,
@@ -282,7 +274,7 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
                 expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
 
                 ServiceWorkerExtension.install(options)
-                ServiceWorkerExtension.installRuntimeOverrideForTests(MacosIpcRuntime(descriptor, worker))
+                ServiceWorkerExtension.installRuntime(MacosIpcRuntime(descriptor, worker))
                 val channel = ServiceWorkerExtension.channel
                 expect(channel.connect()).toBe(true)
 
@@ -299,13 +291,15 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
                     start()
                 }
 
-                val handleDeferred = async {
-                    worker.startFragmentAndAwait<MacosSettingsFragment>(
-                        args = FragmentBundle.of("pane" to "audio"),
-                        timeoutMs = 5_000L
-                    )
+                val handle = coroutineScope {
+                    val handleDeferred = async {
+                        worker.startFragmentAndAwait<MacosSettingsFragment>(
+                            args = FragmentBundle.of("pane" to "audio"),
+                            timeoutMs = 5_000L
+                        )
+                    }
+                    withTimeout(5_000L) { handleDeferred.await() }
                 }
-                val handle = withTimeout(5_000L) { handleDeferred.await() }
                 expect(handle.fragmentId).toEqual("com.test.macos.SettingsFragment")
                 expect(worker.isFragmentActive<MacosSettingsFragment>()).toBe(true)
 
@@ -393,7 +387,7 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
 
             // 2. Valid token handshake + bidirectional typed messages, requests, >256KB payload, disconnect
             ServiceWorkerExtension.install(options)
-            ServiceWorkerExtension.installRuntimeOverrideForTests(MacosIpcRuntime(descriptor, worker))
+            ServiceWorkerExtension.installRuntime(MacosIpcRuntime(descriptor, worker))
             val channel = ServiceWorkerExtension.channel
             val clientReceived = mutableListOf<MacosCommand>()
             val msgSub = channel.onMessage<MacosCommand> { msg -> clientReceived.add(msg) }
@@ -451,7 +445,7 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
 
     it("launchAgentPlistXmlIncludesMachServicesMatchingServiceWorkerLabel") {
 
-            val xml = DesktopOsHelpers.buildLaunchAgentPlistXmlForTest(
+            val xml = DesktopOsHelpers.buildLaunchAgentPlistXml(
                 appId = "com.example.My App&Co",
                 targetExecutablePath = "/Applications/MyApp.app/Contents/MacOS/serviceworker",
                 args = listOf("--background", "--tag=<test>")
@@ -460,11 +454,12 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
             expect(xml.contains("<key>Label</key>\n    <string>$expectedLabel</string>")).toBe(true)
             expect(xml.contains(
                     """
-        <key>MachServices</key>
-        <dict>
-            <key>$expectedLabel</key>
-            <true/>
-        </dict>""".trimStart('\n')
+                        <key>MachServices</key>
+                        <dict>
+                            <key>$expectedLabel</key>
+                            <true/>
+                        </dict>
+                    """.trimIndent().prependIndent("    ")
                 )).toBe(true)
             expect(xml.contains("<string>/Applications/MyApp.app/Contents/MacOS/serviceworker</string>")).toBe(true)
             expect(xml.contains("<string>--tag=&lt;test&gt;</string>")).toBe(true)
@@ -527,7 +522,7 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
                 override fun activeWorker(): ServiceWorker = worker
                 override fun currentBackendTarget(): BackendTarget = BackendTarget.MacOS
             }
-            ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+            ServiceWorkerExtension.installRuntime(runtime)
             val channel = ServiceWorkerExtension.channel
             expect(channel.connect()).toBe(true)
 
@@ -624,5 +619,79 @@ val macosServiceWorkerFragmentIpcSuite: JestSuiteNode = jestSuite("MacosServiceW
             NSFileManager.defaultManager.removeItemAtPath(tempDir, error = null)
         }
 
+    }
+
+    it("macosBlockingIpcDeliversMessagesAndShutsDownInUnder300MsWithInfiniteReceiveTimeout") {
+        val tempDir = createTempDir("genericui-macos-blocking-shutdown")
+        try {
+            val endpointFile = "$tempDir/serviceworker-endpoint.json"
+            val worker = MacosIpcWorker()
+            val options = ServiceWorkerOptions(
+                appId = "com.test.macos.blocking.${getpid()}",
+                appName = "MacosBlockingShutdownTest",
+                hasWorker = true
+            )
+            val host = DesktopServiceWorkerHost(
+                options = options,
+                worker = worker,
+                endpointFilePath = endpointFile,
+                mainBinaryBaseName = "MacosApp",
+                swingMainClassFqn = "",
+                stopEventLoop = {},
+                lockRelease = {}
+            )
+            expect(host.start()).toBe(true)
+            worker.attachAndStart(host, options)
+            val client = DesktopServiceWorkerChannelClient()
+            val disconnectSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var unauthedConn: com.nexustools.knode.ipc.IpcConnection? = null
+            try {
+                val rawEndpoint = DesktopOsHelpers.readTextFileOrNull(endpointFile)
+                expect(rawEndpoint).toBeNotNull(); if (rawEndpoint == null) throw AssertionError("Expected rawEndpoint to be non-null")
+                val descriptor = DesktopEndpointDescriptor.parse(rawEndpoint)
+                expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
+
+                expect(
+                    client.connectToEndpoint(
+                        descriptor = descriptor,
+                        onIncomingEnvelope = {},
+                        onConnectionStateChanged = { isConn ->
+                            if (!isConn && !disconnectSignal.isCompleted) {
+                                disconnectSignal.complete(Unit)
+                            }
+                        }
+                    )
+                ).toBe(true)
+                waitUntil { worker.snapshotConnectedClients().isNotEmpty() }
+
+                val msgEnv = ServiceWorkerEnvelope(
+                    kind = ServiceWorkerEnvelope.KIND_MESSAGE,
+                    typeId = "macos.MacosCommand",
+                    payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString("idle-ping")))
+                )
+                expect(client.sendEnvelope(msgEnv)).toBe(true)
+                waitUntil { worker.snapshotReceivedClient().any { it.name == "idle-ping" } }
+
+                unauthedConn = IpcClient.connect(descriptor.toChannelAddress(), timeoutMs = 1_500)
+                expect(unauthedConn).toBeNotNull()
+
+                delay(50L)
+
+                val shutdownMark = kotlin.time.TimeSource.Monotonic.markNow()
+                host.shutdown()
+                val shutdownElapsedMs = shutdownMark.elapsedNow().inWholeMilliseconds
+                expect(shutdownElapsedMs < 300L).toBe(true)
+
+                withTimeout(300L) { disconnectSignal.await() }
+                expect(client.isConnected).toBe(false)
+            } finally {
+                unauthedConn?.close()
+                client.disconnect()
+                worker.performStop()
+                host.shutdown()
+            }
+        } finally {
+            NSFileManager.defaultManager.removeItemAtPath(tempDir, error = null)
+        }
     }
 }

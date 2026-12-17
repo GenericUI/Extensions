@@ -918,7 +918,7 @@ val remotePeerAndProtocolCoverageSuite: JestSuiteNode = jestSuite("RemotePeerAnd
     }
 
     it("RemoteComponentRegistry and RemoteUiClient/RemoteClientSession handle __app__ stylesheets, connectivity telemetry, and extension commands", timeoutMs = 10000L) {
-        RemoteComponentRegistry.clearForTests()
+        RemoteComponentRegistry.unregisterByKey("custom-ext")
         var serverCmdPayload: ByteArray? = null
         var clientCmdPayload: ByteArray? = null
         var appliedCustomProps: List<RemotePropEntry> = emptyList()
@@ -1054,7 +1054,6 @@ val remotePeerAndProtocolCoverageSuite: JestSuiteNode = jestSuite("RemotePeerAnd
             client.close()
             server.close()
             RemoteComponentRegistry.unregisterByKey("custom-ext")
-            RemoteComponentRegistry.clearForTests()
         }
         expect(serverClosed).toBe(true)
         expect(clientDisconnected).toBe(true)

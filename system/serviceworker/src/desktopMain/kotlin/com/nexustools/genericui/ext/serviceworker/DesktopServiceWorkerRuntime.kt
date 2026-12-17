@@ -221,7 +221,7 @@ internal class DesktopServiceWorkerRuntime(
         releaseMainAppLock()
     }
 
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         channelClient.disconnect()
         activeWorkerInstance?.performStop()
         activeHost?.shutdown()
@@ -400,18 +400,11 @@ internal class DesktopServiceWorkerRuntime(
         return waitForLiveEndpoint(endpointPath, timeoutMs = 3_000L)
     }
 
-    private fun waitForLiveEndpoint(endpointPath: String, timeoutMs: Long): Boolean {
-        var waited = 0L
-        while (waited < timeoutMs) {
+    private fun waitForLiveEndpoint(endpointPath: String, timeoutMs: Long): Boolean =
+        DesktopOsHelpers.waitForEndpointReady(endpointPath, timeoutMs) {
             val desc = DesktopEndpointDescriptor.parse(DesktopOsHelpers.readTextFileOrNull(endpointPath))
-            if (desc != null && probeEndpointAlive(desc)) {
-                return true
-            }
-            DesktopOsHelpers.sleepMillis(50L)
-            waited += 50L
+            desc != null && probeEndpointAlive(desc)
         }
-        return false
-    }
 
     private fun probeEndpointAlive(descriptor: DesktopEndpointDescriptor): Boolean {
         val probe = IpcClient.connect(descriptor.toChannelAddress(), timeoutMs = 400) ?: return false

@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  * backed by a double-buffered [SystemGpuImageBuffer] (`doubleBuffer = true`) that presents
  * swapped RGBA frames into a native Android `ImageView` surface.
  */
-class AndroidCanvas2DImpl(
+internal class AndroidCanvas2DImpl(
     initialWidth: Int = 800,
     initialHeight: Int = 600
 ) : AndroidAbstractCanvasImpl<ImageBuffer2DContext>("android.view.View"), Canvas2DNativeImpl<AndroidViewHandle> {
@@ -43,7 +43,8 @@ class AndroidCanvas2DImpl(
                     nativeWidget.androidView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.FIT_XY
                     }
-                } catch (_: Throwable) {
+                } catch (_: RuntimeException) {
+                    // Unmocked ImageView in host test environment
                 }
             }
         }
@@ -139,7 +140,8 @@ class AndroidCanvas2DImpl(
                     view.background = BitmapDrawable(view.resources, bmp)
                 }
                 view.invalidate()
-            } catch (_: Throwable) {
+            } catch (_: RuntimeException) {
+                // Unmocked Bitmap/ImageView in host test environment
             }
         }
     }

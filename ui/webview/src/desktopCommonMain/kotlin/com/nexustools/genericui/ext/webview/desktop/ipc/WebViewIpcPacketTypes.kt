@@ -22,6 +22,7 @@ object WebViewIpcPacketTypes {
     const val CMD_CLEAR_USER_SCRIPTS: String = "webview.clearUserScripts"
     const val CMD_CLEAR_HTTP_CACHE: String = "webview.clearHttpCache"
     const val CMD_RESIZE: String = "webview.resize"
+    const val CMD_SET_CONTENT_INSETS: String = "webview.setContentInsets"
     const val CMD_SET_COLOR_SCHEME: String = "webview.setColorScheme"
     const val CMD_POINTER_EVENT: String = "webview.pointerEvent"
     const val CMD_WHEEL_EVENT: String = "webview.wheelEvent"

@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webview.usb
 
 import com.nexustools.knode.usb.UsbAlternateInterfaceInfo
@@ -19,8 +17,11 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.usb`) bridging W3C WebUSB (`navigator.usb`, `requestDevice`,
@@ -36,23 +37,15 @@ class UsbWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_USB
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val permittedDeviceIdsByWebView = LinkedHashMap<String, LinkedHashSet<String>>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsUsbBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsUsbBridge>()
     private var listenersInstalled = false
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -74,6 +67,15 @@ class UsbWebViewFeaturePlugin(
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
         val bridge = withLock {
             bridgesByEngine[engine]
+        } ?: return
+        bridge.resetForNewDocument()
+    }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val bridge = withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
         } ?: return
         bridge.resetForNewDocument()
     }
@@ -110,6 +112,14 @@ class UsbWebViewFeaturePlugin(
         requestId: String,
         payload: BinaryValue?,
         context: WebViewHostPluginContext
+    ): BinaryValue? = runBlocking(Dispatchers.IO) {
+        handleHostPluginRequestSuspend(requestId, payload, context)
+    }
+
+    override suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
     ): BinaryValue? = when (requestId) {
         CMD_GET_DEVICES -> handleGetDevices(context)
         CMD_REQUEST_DEVICE -> handleRequestDevice(payload, context)
@@ -129,18 +139,18 @@ class UsbWebViewFeaturePlugin(
         else -> null
     }
 
-    private fun handleGetDevices(context: WebViewHostPluginContext): BinaryValue = runSafe {
+    private suspend fun handleGetDevices(context: WebViewHostPluginContext): BinaryValue = runSafe {
         val permitted = withLock {
             permittedDeviceIdsByWebView[context.webViewId]?.toSet().orEmpty()
         }
         if (permitted.isEmpty()) {
             return@runSafe okResult(BinaryValue.ofArray(emptyList()))
         }
-        val all = runBlocking { usbManager.getDevices() }
+        val all = usbManager.getDevices()
         okResult(BinaryValue.ofArray(all.filter { it.id in permitted }.map(::encodeDevice)))
     }
 
-    private fun handleRequestDevice(
+    private suspend fun handleRequestDevice(
         payload: BinaryValue?,
         context: WebViewHostPluginContext
     ): BinaryValue = runSafe {
@@ -154,7 +164,7 @@ class UsbWebViewFeaturePlugin(
                 serialNumber = f["serialNumber"]?.takeIf { !it.isNull }?.asString()
             )
         }.orEmpty()
-        val chosen = runBlocking { usbManager.requestDevice(filters) }
+        val chosen = usbManager.requestDevice(filters)
         withLock {
             permittedDeviceIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(chosen.id)
         }
@@ -164,105 +174,105 @@ class UsbWebViewFeaturePlugin(
     private fun handleForgetDevice(
         payload: BinaryValue?,
         context: WebViewHostPluginContext
-    ): BinaryValue = runSafe {
+    ): BinaryValue = runSafeSync {
         val id = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
-            ?: return@runSafe errResult(UsbException.TYPE_ERROR, "deviceId is required")
+            ?: return@runSafeSync errResult(UsbException.TYPE_ERROR, "deviceId is required")
         withLock {
             permittedDeviceIdsByWebView[context.webViewId]?.remove(id)
         }
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleOpen(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleOpen(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
-        okResult(encodeDevice(runBlocking { usbManager.open(id) }))
+        okResult(encodeDevice(usbManager.open(id)))
     }
 
-    private fun handleClose(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleClose(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
-        runBlocking { usbManager.close(id) }
+        usbManager.close(id)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleSelectConfiguration(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleSelectConfiguration(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val cfgVal = payload?.get("configurationValue")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "configurationValue is required")
-        okResult(encodeDevice(runBlocking { usbManager.selectConfiguration(id, cfgVal) }))
+        okResult(encodeDevice(usbManager.selectConfiguration(id, cfgVal)))
     }
 
-    private fun handleClaimInterface(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleClaimInterface(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val ifaceNum = payload?.get("interfaceNumber")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "interfaceNumber is required")
-        okResult(encodeDevice(runBlocking { usbManager.claimInterface(id, ifaceNum) }))
+        okResult(encodeDevice(usbManager.claimInterface(id, ifaceNum)))
     }
 
-    private fun handleReleaseInterface(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleReleaseInterface(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val ifaceNum = payload?.get("interfaceNumber")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "interfaceNumber is required")
-        okResult(encodeDevice(runBlocking { usbManager.releaseInterface(id, ifaceNum) }))
+        okResult(encodeDevice(usbManager.releaseInterface(id, ifaceNum)))
     }
 
-    private fun handleSelectAlternate(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleSelectAlternate(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val ifaceNum = payload?.get("interfaceNumber")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "interfaceNumber is required")
         val altSetting = payload["alternateSetting"]?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "alternateSetting is required")
-        okResult(encodeDevice(runBlocking { usbManager.selectAlternateInterface(id, ifaceNum, altSetting) }))
+        okResult(encodeDevice(usbManager.selectAlternateInterface(id, ifaceNum, altSetting)))
     }
 
-    private fun handleControlTransferIn(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleControlTransferIn(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val setup = parseSetup(payload)
         val length = payload?.get("length")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "length is required")
-        val res = runBlocking { usbManager.controlTransferIn(id, setup, length) }
+        val res = usbManager.controlTransferIn(id, setup, length)
         okResult(encodeTransferResult(res))
     }
 
-    private fun handleControlTransferOut(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleControlTransferOut(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val setup = parseSetup(payload)
         val data = payload?.get("data")?.bytesOrNull()
-        val res = runBlocking { usbManager.controlTransferOut(id, setup, data) }
+        val res = usbManager.controlTransferOut(id, setup, data)
         okResult(encodeTransferResult(res))
     }
 
-    private fun handleTransferIn(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleTransferIn(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val ep = payload?.get("endpointNumber")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "endpointNumber is required")
         val length = payload["length"]?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "length is required")
-        val res = runBlocking { usbManager.transferIn(id, ep, length) }
+        val res = usbManager.transferIn(id, ep, length)
         okResult(encodeTransferResult(res))
     }
 
-    private fun handleTransferOut(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleTransferOut(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val ep = payload?.get("endpointNumber")?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "endpointNumber is required")
         val data = payload["data"]?.bytesOrNull() ?: ByteArray(0)
-        val res = runBlocking { usbManager.transferOut(id, ep, data) }
+        val res = usbManager.transferOut(id, ep, data)
         okResult(encodeTransferResult(res))
     }
 
-    private fun handleClearHalt(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleClearHalt(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
         val dir = payload?.get("direction")?.asString()
             ?: throw UsbException(UsbException.TYPE_ERROR, "direction is required")
         val ep = payload["endpointNumber"]?.asInt()
             ?: throw UsbException(UsbException.TYPE_ERROR, "endpointNumber is required")
-        runBlocking { usbManager.clearHalt(id, dir, ep) }
+        usbManager.clearHalt(id, dir, ep)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleReset(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleReset(payload: BinaryValue?): BinaryValue = runSafe {
         val id = requireDeviceId(payload)
-        runBlocking { usbManager.reset(id) }
+        usbManager.reset(id)
         okResult(BinaryValue.ofBoolean(true))
     }
 
@@ -296,11 +306,21 @@ class UsbWebViewFeaturePlugin(
         )
     }
 
-    private inline fun runSafe(block: () -> BinaryValue): BinaryValue = try {
+    private inline fun runSafeSync(block: () -> BinaryValue): BinaryValue = try {
         block()
     } catch (ue: UsbException) {
         errResult(ue.errorName, ue.message ?: ue.errorName)
     } catch (t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
+        errResult("NetworkError", t.message ?: (t::class.simpleName ?: "USB error"))
+    }
+
+    private suspend inline fun runSafe(crossinline block: suspend () -> BinaryValue): BinaryValue = try {
+        block()
+    } catch (ue: UsbException) {
+        errResult(ue.errorName, ue.message ?: ue.errorName)
+    } catch (t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
         errResult("NetworkError", t.message ?: (t::class.simpleName ?: "USB error"))
     }
 

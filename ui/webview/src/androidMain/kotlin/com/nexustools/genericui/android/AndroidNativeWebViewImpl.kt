@@ -2,11 +2,14 @@ package com.nexustools.genericui.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -16,24 +19,32 @@ import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewThemeResolver
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import kotlinx.coroutines.CompletableDeferred
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Android `WebViewNativeImpl` backed by a real `android.webkit.WebView` instance.
  *
  * **Strictly Android Native WebKit — Never Uses NJS.**
  */
-class AndroidNativeWebViewImpl(
+internal class AndroidNativeWebViewImpl(
     val config: WebViewConfig = WebViewConfig()
 ) : AndroidBaseNativeImpl("android.webkit.WebView", "webview"), WebViewNativeImpl<AndroidViewHandle> {
 
     private var currentUrl: String? = null
+    private var currentTitleState: String? = null
     private var currentFaviconUrlState: String? = null
+    private var loadingState: Boolean = false
     private var lastLoadedHtml: String? = null
     private val history = ArrayList<String>()
     private var historyIndex: Int = -1
+    private var lastReportedCanGoBack: Boolean = false
+    private var lastReportedCanGoForward: Boolean = false
     private var messageListener: ((String) -> Unit)? = null
     private var pageFinishedListener: ((String) -> Unit)? = null
+    private var titleChangedListener: ((String) -> Unit)? = null
     private var faviconChangedListener: ((String?) -> Unit)? = null
+    private var loadingChangedListener: ((Boolean) -> Unit)? = null
+    private var navStateChangedListener: ((canGoBack: Boolean, canGoForward: Boolean) -> Unit)? = null
     private var consoleMessageListener: ((WebViewConsoleMessage) -> Unit)? = null
     private var jsErrorListener: ((String) -> Unit)? = null
     private val communicationHandlers = LinkedHashMap<String, (String) -> String>()
@@ -45,6 +56,28 @@ class AndroidNativeWebViewImpl(
         nativeWidget.attributes["allowFileAccess"] = config.allowFileAccess.toString()
         nativeWidget.attributes["colorScheme"] = resolvedThemeState.bsThemeValue
         config.userAgentOverride?.let { nativeWidget.attributes["userAgent"] = it }
+    }
+
+    private fun reportAndroidError(contextLabel: String, err: Throwable) {
+        if (err is CancellationException || err is Error) throw err
+        jsErrorListener?.invoke("$contextLabel: ${err.message ?: err::class.simpleName}")
+    }
+
+    private fun updateLoadingState(loading: Boolean) {
+        if (loadingState != loading) {
+            loadingState = loading
+            loadingChangedListener?.invoke(loading)
+        }
+    }
+
+    private fun notifyNavStateChanged() {
+        val back = canGoBack()
+        val fwd = canGoForward()
+        if (back != lastReportedCanGoBack || fwd != lastReportedCanGoForward) {
+            lastReportedCanGoBack = back
+            lastReportedCanGoForward = fwd
+            navStateChangedListener?.invoke(back, fwd)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -65,7 +98,8 @@ class AndroidNativeWebViewImpl(
         AndroidViewHandle.runOnMainThread {
             try {
                 applyColorSchemeToSettings(view.settings, normalized)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                reportAndroidError("WebView.setColorScheme", t)
             }
         }
     }
@@ -81,14 +115,27 @@ class AndroidNativeWebViewImpl(
         applyColorSchemeToSettings(settings, resolvedThemeState)
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (url != null) currentUrl = url
+                updateLoadingState(true)
+                notifyNavStateChanged()
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val resolved = url ?: currentUrl ?: "about:blank"
                 currentUrl = resolved
+                val viewTitle = view?.title?.takeIf { it.isNotEmpty() }
+                if (viewTitle != null && viewTitle != currentTitleState) {
+                    currentTitleState = viewTitle
+                    titleChangedListener?.invoke(viewTitle)
+                }
                 val fallbackIcon = resolveFallbackFaviconUrl(resolved)
                 updateFaviconUrl(fallbackIcon)
                 if (view != null && config.enableJavaScript) {
                     try {
+                        view.evaluateJavascript(BRIDGE_BOOTSTRAP_JS, null)
                         view.evaluateJavascript(
                             "(function(){var l=document.querySelector('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');return l&&l.href?l.href:'';})();"
                         ) { raw ->
@@ -97,13 +144,37 @@ class AndroidNativeWebViewImpl(
                                 updateFaviconUrl(clean)
                             }
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        reportAndroidError("WebView.onPageFinished", t)
                     }
                 }
+                updateLoadingState(false)
+                notifyNavStateChanged()
                 pageFinishedListener?.invoke(resolved)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame != false) {
+                    updateLoadingState(false)
+                    jsErrorListener?.invoke(error?.description?.toString() ?: "Android WebView load error")
+                }
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                val nextTitle = title ?: ""
+                if (nextTitle != currentTitleState) {
+                    currentTitleState = nextTitle
+                    titleChangedListener?.invoke(nextTitle)
+                }
+            }
+
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                 if (consoleMessage != null) {
                     val level = consoleMessage.messageLevel()?.name?.lowercase() ?: "log"
@@ -152,21 +223,29 @@ class AndroidNativeWebViewImpl(
         nativeWidget.attributes.remove("html")
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
+            updateLoadingState(true)
             AndroidViewHandle.runOnMainThread {
                 try {
                     view.loadUrl(url)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    updateLoadingState(false)
+                    reportAndroidError("WebView.loadUrl", t)
                 }
             }
         } else {
             updateFaviconUrl(resolveFallbackFaviconUrl(url))
+            notifyNavStateChanged()
             pageFinishedListener?.invoke(url)
         }
     }
 
-    override fun getUrl(): String? = currentUrl
+    override fun getUrl(): String? = (nativeWidget.androidView as? WebView)?.url ?: currentUrl
+
+    override fun getTitle(): String? = (nativeWidget.androidView as? WebView)?.title ?: currentTitleState
 
     override fun getFaviconUrl(): String? = currentFaviconUrlState
+
+    override fun isLoading(): Boolean = loadingState
 
     override fun loadHtml(html: String, baseUrl: String?) {
         val effectiveUrl = baseUrl ?: "about:blank"
@@ -176,14 +255,18 @@ class AndroidNativeWebViewImpl(
         nativeWidget.attributes["baseUrl"] = effectiveUrl
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
+            updateLoadingState(true)
             AndroidViewHandle.runOnMainThread {
                 try {
                     view.loadDataWithBaseURL(effectiveUrl, html, "text/html", "UTF-8", null)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    updateLoadingState(false)
+                    reportAndroidError("WebView.loadHtml", t)
                 }
             }
         } else {
             updateFaviconUrl(resolveFallbackFaviconUrl(effectiveUrl))
+            notifyNavStateChanged()
             pageFinishedListener?.invoke(effectiveUrl)
         }
     }
@@ -191,10 +274,13 @@ class AndroidNativeWebViewImpl(
     override fun reload() {
         val view = nativeWidget.androidView as? WebView
         if (view != null) {
+            updateLoadingState(true)
             AndroidViewHandle.runOnMainThread {
                 try {
                     view.reload()
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    updateLoadingState(false)
+                    reportAndroidError("WebView.reload", t)
                 }
             }
         } else {
@@ -202,49 +288,69 @@ class AndroidNativeWebViewImpl(
         }
     }
 
+    override fun stopLoading() {
+        val view = nativeWidget.androidView as? WebView
+        if (view != null) {
+            AndroidViewHandle.runOnMainThread {
+                try {
+                    view.stopLoading()
+                    updateLoadingState(false)
+                } catch (t: Throwable) {
+                    reportAndroidError("WebView.stopLoading", t)
+                }
+            }
+        } else {
+            updateLoadingState(false)
+        }
+    }
+
     override fun goBack() {
-        if (canGoBack()) {
+        val view = nativeWidget.androidView as? WebView
+        if (view != null) {
+            if (!canGoBack()) return
+            AndroidViewHandle.runOnMainThread {
+                try {
+                    view.goBack()
+                } catch (t: Throwable) {
+                    reportAndroidError("WebView.goBack", t)
+                }
+            }
+        } else if (canGoBack()) {
             historyIndex--
             val url = history[historyIndex]
             currentUrl = url
             nativeWidget.attributes["url"] = url
-            val view = nativeWidget.androidView as? WebView
-            if (view != null) {
-                AndroidViewHandle.runOnMainThread {
-                    try {
-                        view.goBack()
-                    } catch (_: Throwable) {
-                    }
-                }
-            } else {
-                pageFinishedListener?.invoke(url)
-            }
+            notifyNavStateChanged()
+            pageFinishedListener?.invoke(url)
         }
     }
 
     override fun goForward() {
-        if (canGoForward()) {
+        val view = nativeWidget.androidView as? WebView
+        if (view != null) {
+            if (!canGoForward()) return
+            AndroidViewHandle.runOnMainThread {
+                try {
+                    view.goForward()
+                } catch (t: Throwable) {
+                    reportAndroidError("WebView.goForward", t)
+                }
+            }
+        } else if (canGoForward()) {
             historyIndex++
             val url = history[historyIndex]
             currentUrl = url
             nativeWidget.attributes["url"] = url
-            val view = nativeWidget.androidView as? WebView
-            if (view != null) {
-                AndroidViewHandle.runOnMainThread {
-                    try {
-                        view.goForward()
-                    } catch (_: Throwable) {
-                    }
-                }
-            } else {
-                pageFinishedListener?.invoke(url)
-            }
+            notifyNavStateChanged()
+            pageFinishedListener?.invoke(url)
         }
     }
 
-    override fun canGoBack(): Boolean = historyIndex > 0
+    override fun canGoBack(): Boolean =
+        (nativeWidget.androidView as? WebView)?.canGoBack() ?: (historyIndex > 0)
 
-    override fun canGoForward(): Boolean = historyIndex >= 0 && historyIndex < history.size - 1
+    override fun canGoForward(): Boolean =
+        (nativeWidget.androidView as? WebView)?.canGoForward() ?: (historyIndex >= 0 && historyIndex < history.size - 1)
 
     override fun evaluateJavascript(script: String, callback: ((String?) -> Unit)?) {
         if (!config.enableJavaScript) {
@@ -253,42 +359,38 @@ class AndroidNativeWebViewImpl(
         }
         nativeWidget.attributes["lastEvaluatedScript"] = script
         val view = nativeWidget.androidView as? WebView
-        if (view != null) {
-            AndroidViewHandle.runOnMainThread {
-                try {
-                    view.evaluateJavascript(script) { result ->
-                        callback?.invoke(result)
-                    }
-                } catch (err: Throwable) {
-                    jsErrorListener?.invoke(err.message ?: "Android WebView evaluateJavascript error")
-                    callback?.invoke(null)
+        if (view == null) {
+            jsErrorListener?.invoke("Android WebView is not attached to a live View; cannot evaluate JavaScript.")
+            callback?.invoke(null)
+            return
+        }
+        AndroidViewHandle.runOnMainThread {
+            try {
+                view.evaluateJavascript(script) { result ->
+                    callback?.invoke(result)
                 }
+            } catch (err: Throwable) {
+                reportAndroidError("Android WebView evaluateJavascript", err)
+                callback?.invoke(null)
             }
-            return
         }
-
-        // Headless host test evaluation support for bridge invocations
-        val callRegex = Regex("genericUi\\.(?:call|callCommunicationFunction)\\s*\\(\\s*['\"]([^'\"]+)['\"](?:\\s*,\\s*['\"]([^'\"]*)['\"])?\\s*\\)")
-        val callMatch = callRegex.find(script)
-        if (callMatch != null) {
-            val fnName = callMatch.groupValues[1]
-            val arg = callMatch.groupValues.getOrElse(2) { "" }
-            callback?.invoke(call(fnName, arg))
-            return
-        }
-        val postRegex = Regex("genericUi\\.postMessage\\s*\\(\\s*['\"]([^'\"]*)['\"]\\s*\\)")
-        val postMatch = postRegex.find(script)
-        if (postMatch != null) {
-            postMessage(postMatch.groupValues[1])
-            callback?.invoke("undefined")
-            return
-        }
-        callback?.invoke(script.trim())
     }
 
     override fun postWebMessage(message: String) {
         nativeWidget.attributes["lastPostedMessage"] = message
-        messageListener?.invoke(message)
+        val view = nativeWidget.androidView as? WebView ?: return
+        if (!config.enableJavaScript) return
+        val escaped = escapeJsStringLiteral(message)
+        AndroidViewHandle.runOnMainThread {
+            try {
+                view.evaluateJavascript(
+                    "window.dispatchEvent(new MessageEvent('message', { data: \"$escaped\" }));",
+                    null
+                )
+            } catch (err: Throwable) {
+                reportAndroidError("Android WebView postWebMessage", err)
+            }
+        }
     }
 
     override fun setOnWebMessageReceived(listener: ((String) -> Unit)?) {
@@ -299,8 +401,20 @@ class AndroidNativeWebViewImpl(
         pageFinishedListener = listener
     }
 
+    override fun setOnTitleChanged(listener: ((String) -> Unit)?) {
+        titleChangedListener = listener
+    }
+
     override fun setOnFaviconChanged(listener: ((String?) -> Unit)?) {
         faviconChangedListener = listener
+    }
+
+    override fun setOnLoadingChanged(listener: ((Boolean) -> Unit)?) {
+        loadingChangedListener = listener
+    }
+
+    override fun setOnNavStateChanged(listener: ((canGoBack: Boolean, canGoForward: Boolean) -> Unit)?) {
+        navStateChangedListener = listener
     }
 
     private fun updateFaviconUrl(next: String?) {
@@ -336,8 +450,32 @@ class AndroidNativeWebViewImpl(
             callback?.invoke(null)
             return
         }
-        val res = communicationHandlers[name]?.invoke(payloadJson)
-        callback?.invoke(res)
+        val view = nativeWidget.androidView as? WebView
+        if (view == null) {
+            callback?.invoke(null)
+            return
+        }
+        val escapedName = escapeJsStringLiteral(name)
+        val escapedPayload = escapeJsStringLiteral(payloadJson)
+        val script = """
+            (function() {
+                var fn = (window.__genericUiGuestFunctions && window.__genericUiGuestFunctions["$escapedName"]) || window["$escapedName"];
+                if (typeof fn !== "function") return null;
+                var out = fn("$escapedPayload");
+                return out === undefined || out === null ? null : String(out);
+            })();
+        """.trimIndent()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                view.evaluateJavascript(script) { raw ->
+                    val decoded = decodeEvaluateJavascriptResult(raw)
+                    callback?.invoke(decoded)
+                }
+            } catch (err: Throwable) {
+                reportAndroidError("Android WebView callCommunicationFunction", err)
+                callback?.invoke(null)
+            }
+        }
     }
 
     override fun setOnConsoleMessage(listener: ((WebViewConsoleMessage) -> Unit)?) {
@@ -360,5 +498,95 @@ class AndroidNativeWebViewImpl(
             }
         }
         done.await()
+    }
+
+    override fun dispose() {
+        messageListener = null
+        pageFinishedListener = null
+        titleChangedListener = null
+        faviconChangedListener = null
+        loadingChangedListener = null
+        navStateChangedListener = null
+        consoleMessageListener = null
+        jsErrorListener = null
+        communicationHandlers.clear()
+        val view = nativeWidget.androidView as? WebView
+        if (view != null) {
+            AndroidViewHandle.runOnMainThread {
+                try {
+                    view.stopLoading()
+                    view.removeJavascriptInterface("genericUi")
+                    view.webViewClient = WebViewClient()
+                    view.webChromeClient = null
+                    view.destroy()
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
+                    println("[GenericUI WebView] Android WebView dispose error: ${t.message}")
+                }
+            }
+        }
+        super.dispose()
+    }
+
+    companion object {
+        private val BRIDGE_BOOTSTRAP_JS = """
+            (function() {
+                window.__genericUiGuestFunctions = window.__genericUiGuestFunctions || {};
+                if (window.genericUi && !window.genericUi.registerFunction) {
+                    window.genericUi.registerFunction = function(name, fn) {
+                        if (typeof fn === "function") {
+                            window.__genericUiGuestFunctions[String(name)] = fn;
+                        }
+                    };
+                }
+            })();
+        """.trimIndent()
+
+        private fun escapeJsStringLiteral(text: String): String =
+            text.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t")
+                .replace("<", "\\u003c")
+
+        private fun decodeEvaluateJavascriptResult(raw: String?): String? {
+            if (raw == null || raw == "null" || raw == "undefined") return null
+            if (raw.length >= 2 && raw.first() == '"' && raw.last() == '"') {
+                val sb = StringBuilder(raw.length - 2)
+                var i = 1
+                val end = raw.length - 1
+                while (i < end) {
+                    val c = raw[i]
+                    if (c == '\\' && i + 1 < end) {
+                        when (val next = raw[i + 1]) {
+                            '\\' -> { sb.append('\\'); i += 2 }
+                            '"' -> { sb.append('"'); i += 2 }
+                            'n' -> { sb.append('\n'); i += 2 }
+                            'r' -> { sb.append('\r'); i += 2 }
+                            't' -> { sb.append('\t'); i += 2 }
+                            'u' -> {
+                                if (i + 5 < end) {
+                                    val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                                    if (code != null) {
+                                        sb.append(code.toChar())
+                                        i += 6
+                                        continue
+                                    }
+                                }
+                                sb.append(c)
+                                i++
+                            }
+                            else -> { sb.append(next); i += 2 }
+                        }
+                    } else {
+                        sb.append(c)
+                        i++
+                    }
+                }
+                return sb.toString()
+            }
+            return raw
+        }
     }
 }

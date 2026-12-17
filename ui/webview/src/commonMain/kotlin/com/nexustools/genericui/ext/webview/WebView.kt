@@ -6,7 +6,9 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.ThemeScope
@@ -97,6 +99,21 @@ class WebView(
 
     val resolvedTheme: ThemeMode
         get() = WebViewThemeResolver.resolveTheme(this, config.themeMode)
+
+    var isInnerTextInputFocused: Boolean = false
+        set(value) {
+            val effective = if (isDisposed) false else value
+            field = effective
+            InputFocusManager.setEditableInputFocused(effective, this)
+        }
+
+    var contentInsets: EdgeInsets = EdgeInsets.ZERO
+        set(value) {
+            if (field != value) {
+                field = value
+                activeWebViewImpl(autoCreate = false)?.setContentInsets(value)
+            }
+        }
 
     var onWebMessageReceived: ((String) -> Unit)? = null
         set(value) {
@@ -339,6 +356,8 @@ class WebView(
     }
 
     override fun dispose() {
+        isInnerTextInputFocused = false
+        InputFocusManager.setEditableInputFocused(false, this)
         boundApplication?.removeThemeChangeListener(appThemeChangeListener)
         boundApplication = null
         if (systemThemeHookInstalled) {
@@ -423,6 +442,7 @@ class WebView(
     private fun syncWebViewStateTo(impl: WebViewNativeImpl<*>, loadPendingPage: Boolean = true) {
         bindThemeObservers()
         applyResolvedColorScheme(WebViewThemeResolver.resolveTheme(this, config.themeMode), force = true, targetImpl = impl)
+        impl.setContentInsets(contentInsets)
         impl.setOnWebMessageReceived(onWebMessageReceived)
         impl.setOnPageFinished(onPageFinished)
         impl.setOnConsoleMessage(onConsoleMessage)

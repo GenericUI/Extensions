@@ -7,7 +7,7 @@ import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
  * Server-side [NetworkMonitorNativeImpl] failing honestly when the Remote UI host does not relay
  * OS-local network connectivity monitoring.
  */
-class RemoteNetworkMonitorNativeImpl(
+internal class RemoteNetworkMonitorNativeImpl(
     private val backendName: String = "Remote"
 ) : NetworkMonitorNativeImpl {
     override fun isOnline(): Boolean {

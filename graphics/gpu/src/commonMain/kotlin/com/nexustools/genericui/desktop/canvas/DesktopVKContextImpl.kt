@@ -663,16 +663,8 @@ open class DesktopVKContextImpl(
         return out
     }
 
-    private fun resolveWarpDecay(uniforms: FloatArray): Float = when {
-        uniforms.size == 4 && uniforms[0] in 0.5f..1.0f -> uniforms[0].coerceIn(0f, 1f)
-        uniforms.size >= 12 && uniforms[11] in 0.5f..0.9999f && uniforms[1] >= 1.0f -> uniforms[11].coerceIn(0f, 1f)
-        uniforms.size >= 2 -> uniforms[1].coerceIn(0f, 1f)
-        uniforms.size == 1 -> uniforms[0].coerceIn(0f, 1f)
-        else -> 0.98f
-    }
-
-    private fun isMilkdrop12FloatCompUniforms(uniforms: FloatArray): Boolean =
-        uniforms.size == 12 && uniforms[11] == 0f && uniforms[1] >= 0.5f
+    private fun resolveWarpDecay(uniforms: FloatArray): Float =
+        uniforms.getOrElse(0) { 0.98f }.coerceIn(0f, 1f)
 
     private fun evaluateFragment(
         u: Float,
@@ -699,15 +691,14 @@ open class DesktopVKContextImpl(
             }
 
             if ((fragFlags and 2) != 0) {
-                val isMd12 = isMilkdrop12FloatCompUniforms(uniforms)
-                val gamma = (if (isMd12) uniforms[1] else uniforms.getOrElse(0) { 1f }).coerceAtLeast(0.1f)
-                val echoZoom = (if (isMd12) uniforms[2] else uniforms.getOrElse(2) { 1f }).coerceAtLeast(0.01f)
-                val echoAlpha = (if (isMd12) uniforms[3] else uniforms.getOrElse(1) { 0f }).coerceIn(0f, 1f)
-                val echoOrient = (if (isMd12) uniforms[4] else uniforms.getOrElse(6) { 0f }).roundToInt()
-                val brighten = (if (isMd12) uniforms[5] else uniforms.getOrElse(7) { 0f }) > 0.5f
-                val darken = (if (isMd12) uniforms[6] else uniforms.getOrElse(8) { 0f }) > 0.5f
-                val solarize = (if (isMd12) uniforms[7] else uniforms.getOrElse(9) { 0f }) > 0.5f
-                val invert = (if (isMd12) uniforms[8] else uniforms.getOrElse(10) { 0f }) > 0.5f
+                val gamma = uniforms.getOrElse(0) { 1f }.coerceAtLeast(0.1f)
+                val echoAlpha = uniforms.getOrElse(1) { 0f }.coerceIn(0f, 1f)
+                val echoZoom = uniforms.getOrElse(2) { 1f }.coerceAtLeast(0.01f)
+                val echoOrient = uniforms.getOrElse(6) { 0f }.roundToInt()
+                val brighten = uniforms.getOrElse(7) { 0f } > 0.5f
+                val darken = uniforms.getOrElse(8) { 0f } > 0.5f
+                val solarize = uniforms.getOrElse(9) { 0f } > 0.5f
+                val invert = uniforms.getOrElse(10) { 0f } > 0.5f
 
                 var cr = sampled[0]
                 var cg = sampled[1]
@@ -885,16 +876,16 @@ open class DesktopVKContextImpl(
         targetW: Int,
         targetH: Int
     ) {
-        val isMd12 = isMilkdrop12FloatCompUniforms(uniforms)
-        val blendProgress = (if (isMd12) uniforms[0] else 1f).coerceIn(0f, 1f)
-        val gamma = (if (isMd12) uniforms[1] else uniforms.getOrElse(0) { 1f }).coerceAtLeast(0.1f)
-        val echoZoom = (if (isMd12) uniforms[2] else uniforms.getOrElse(2) { 1f }).coerceAtLeast(0.01f)
-        val echoAlpha = (if (isMd12) uniforms[3] else uniforms.getOrElse(1) { 0f }).coerceIn(0f, 1f)
-        val echoOrient = (if (isMd12) uniforms[4] else uniforms.getOrElse(6) { 0f }).roundToInt()
-        val brighten = (if (isMd12) uniforms[5] else uniforms.getOrElse(7) { 0f }) > 0.5f
-        val darken = (if (isMd12) uniforms[6] else uniforms.getOrElse(8) { 0f }) > 0.5f
-        val solarize = (if (isMd12) uniforms[7] else uniforms.getOrElse(9) { 0f }) > 0.5f
-        val invert = (if (isMd12) uniforms[8] else uniforms.getOrElse(10) { 0f }) > 0.5f
+        val blendEnabled = pipeline?.blend?.enabled == true
+        val blendProgress = uniforms.getOrElse(11) { if (blendEnabled) 0.5f else 1f }.coerceIn(0f, 1f)
+        val gamma = uniforms.getOrElse(0) { 1f }.coerceAtLeast(0.1f)
+        val echoAlpha = uniforms.getOrElse(1) { 0f }.coerceIn(0f, 1f)
+        val echoZoom = uniforms.getOrElse(2) { 1f }.coerceAtLeast(0.01f)
+        val echoOrient = uniforms.getOrElse(6) { 0f }.roundToInt()
+        val brighten = uniforms.getOrElse(7) { 0f } > 0.5f
+        val darken = uniforms.getOrElse(8) { 0f } > 0.5f
+        val solarize = uniforms.getOrElse(9) { 0f } > 0.5f
+        val invert = uniforms.getOrElse(10) { 0f } > 0.5f
 
         val applyGamma = abs(gamma - 1f) > 0.001f
         val invGamma = if (applyGamma) 1f / gamma else 1f
@@ -1255,8 +1246,7 @@ open class DesktopVKContextImpl(
         ) {
             val decay = resolveWarpDecay(uniforms)
             val decayFixed = (decay * 256f).roundToInt().coerceIn(0, 256)
-            val wrapRepeat = (uniforms.size == 4 && uniforms[1] > 0.5f) ||
-                sampler.addressModeU == VKAddressMode.REPEAT
+            val wrapRepeat = sampler.addressModeU == VKAddressMode.REPEAT
             var i = 0
             while (i + 5 < vertices.size) {
                 val v0 = vertices[i]

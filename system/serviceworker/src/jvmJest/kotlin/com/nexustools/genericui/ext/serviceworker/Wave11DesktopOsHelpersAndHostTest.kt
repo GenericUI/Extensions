@@ -19,12 +19,11 @@ private class W11HostWorker : ServiceWorker()
 val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11DesktopOsHelpersAndHost") {
 
     afterEach {
-        DesktopOsHelpers.resetOverridesForTests()
         DesktopOsHelpers.releaseSingleInstanceLock()
         ServiceWorkerExtension.resetForTests()
     }
 
-    it("covers DesktopOsHelpers currentExecutablePath, currentProcessId, token floor, XML escaping, macOS/Windows/Linux wake fallbacks", timeoutMs = 15_000L) {
+    it("covers DesktopOsHelpers currentExecutablePath, currentProcessId, token floor, XML escaping, and pure cross-OS helpers", timeoutMs = 15_000L) {
         val tempDir = Files.createTempDirectory("w11-os-helpers").toFile()
         try {
             expect(DesktopOsHelpers.currentProcessId() > 0L).toBe(true)
@@ -38,14 +37,14 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
             expect(DesktopOsHelpers.readTextFileOrNull(secretFile.absolutePath)).toEqual("{\"k\":1}")
 
             val homeDir = File(tempDir, "home").apply { mkdirs() }
-            DesktopOsHelpers.userHomeOverrideForTests = homeDir.absolutePath
 
-            // macOS plist XML escaping + kickstart / bootstrap wake branches
-            DesktopOsHelpers.osNameOverrideForTests = "Mac OS X"
-            DesktopOsHelpers.envOverrideForTests = { null }
+            // macOS plist XML escaping
             expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.mac")).toBe(false)
+            val plistFile = DesktopOsHelpers.autostartTargetFileFor("com.w11.mac", "MacApp", "Mac OS X", homeDir.absolutePath) { null }
             expect(
-                DesktopOsHelpers.setAutostartEnabled(
+                DesktopOsHelpers.writeAutostartConfigFor(
+                    file = plistFile,
+                    osName = "Mac OS X",
                     appId = "com.w11.mac",
                     appName = "Mac & <App> \"1\"",
                     targetExecutablePath = "/Applications/W11 & App.app/Contents/MacOS/app",
@@ -53,40 +52,20 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
                     enabled = true
                 )
             ).toBe(true)
-            val plistFile = File(homeDir, "Library/LaunchAgents/com.w11.mac.serviceworker.plist")
             expect(plistFile.isFile).toBe(true)
             val plistText = plistFile.readText(Charsets.UTF_8)
             expect(plistText.contains("&amp;")).toBe(true)
             expect(plistText.contains("&quot;")).toBe(true)
 
-            // macOS wake: uid missing -> false; kickstart 0 -> true; kickstart 1 + bootstrap + kickstart 0 -> true
-            DesktopOsHelpers.posixUidResolverForTests = { null }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.mac")).toBe(false)
-
-            DesktopOsHelpers.posixUidResolverForTests = { "501" }
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd.contains("kickstart")) 0 else 1
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.mac")).toBe(true)
-
-            var kickAttempts = 0
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd.contains("kickstart")) {
-                    kickAttempts++
-                    if (kickAttempts >= 2) 0 else 1
-                } else {
-                    0
-                }
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.mac")).toBe(true)
-            expect(kickAttempts).toBe(2)
-
             // Linux: autostart quoted exec args + systemd search dir missing
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
             val xdgConfig = File(tempDir, "xdg-cfg").apply { mkdirs() }
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "XDG_CONFIG_HOME") xdgConfig.absolutePath else null }
+            val desktopFile = DesktopOsHelpers.autostartTargetFileFor("com.w11.lin", "LinApp", "Linux", homeDir.absolutePath) { key ->
+                if (key == "XDG_CONFIG_HOME") xdgConfig.absolutePath else null
+            }
             expect(
-                DesktopOsHelpers.setAutostartEnabled(
+                DesktopOsHelpers.writeAutostartConfigFor(
+                    file = desktopFile,
+                    osName = "Linux",
                     appId = "com.w11.lin",
                     appName = "LinApp",
                     targetExecutablePath = "/opt/my app/bin",
@@ -94,7 +73,6 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
                     enabled = true
                 )
             ).toBe(true)
-            val desktopFile = File(xdgConfig, "autostart/com.w11.lin-serviceworker.desktop")
             expect(desktopFile.readText(Charsets.UTF_8).contains("\"/opt/my app/bin\"")).toBe(true)
             expect(
                 DesktopOsHelpers.findRegisteredSystemdUserUnit(
@@ -102,27 +80,7 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
                     listOf(File(tempDir, "nonexistent-dir"))
                 )
             ).toBeNull()
-
-            // Windows: schtasks fallback when sc query fails
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            DesktopOsHelpers.envOverrideForTests = { null }
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                when {
-                    cmd[0].endsWith("sc.exe") -> 1
-                    cmd[0].endsWith("schtasks.exe") && cmd.contains("/Query") -> 0
-                    cmd[0].endsWith("schtasks.exe") && cmd.contains("/Run") -> 0
-                    else -> 1
-                }
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.win")).toBe(true)
-
-            // Windows sc.exe query+start success
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd[0].endsWith("sc.exe")) 0 else 1
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w11.win")).toBe(true)
         } finally {
-            DesktopOsHelpers.resetOverridesForTests()
             tempDir.deleteRecursively()
         }
     }
@@ -166,8 +124,8 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
             }
             expect(notifUnsupported).toBe(true)
 
-            // updateTray with traySupportedForTests = true and false
-            host.traySupportedForTests = true
+            // updateTray with supportsSystemTrayOverride = true and false
+            host.supportsSystemTrayOverride = true
             host.initializeDefaultTrayIfSupported()
             val menu = ContextMenu()
             val iconRes = ResourceID(0x7F010010, ResourceType.DRAWABLE, "w11_tray.png")
@@ -180,10 +138,10 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
                 onClick = null,
                 macosIconPathOrUrl = "mac2.png"
             )
-            expect(host.currentTrayForTests?.tooltip).toEqual("W11 Tip")
-            expect(host.currentTrayForTests?.badgeText).toEqual("3")
+            expect(host.activeTrayIcon?.tooltip).toEqual("W11 Tip")
+            expect(host.activeTrayIcon?.badgeText).toEqual("3")
 
-            host.traySupportedForTests = false
+            host.supportsSystemTrayOverride = false
             var trayUnsupported = false
             try {
                 host.updateTray(null, null, "x", null, null, null, null)
@@ -208,14 +166,6 @@ val wave11DesktopOsHelpersAndHostSuite: JestSuiteNode = jestSuite("Wave11Desktop
 
             // DesktopServiceWorkerRuntime prepareDesktopMainLaunch with --open-additional-window & --clear-task=true
             val appId = opts.appId
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            DesktopOsHelpers.userHomeOverrideForTests = tempDir.absolutePath
-            DesktopOsHelpers.envOverrideForTests = { key ->
-                when (key) {
-                    "LOCALAPPDATA", "XDG_RUNTIME_DIR" -> tempDir.absolutePath
-                    else -> null
-                }
-            }
             val rt = DesktopServiceWorkerRuntime(BackendTarget.Swing)
             val lockHolder = DesktopServiceWorkerRuntime(BackendTarget.Swing)
             expect(

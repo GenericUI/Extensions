@@ -1,5 +1,10 @@
 package com.nexustools.genericui.web
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
+private val catchLogger = NullLogger("genericui:media")
+
 internal actual object WebMediaElementBridge {
 
     actual fun attachMediaElementListeners(element: WebDomElement) {
@@ -146,6 +151,8 @@ internal actual object WebMediaElementBridge {
                         peer.currentTime = 0.001
                     }
                 } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    if (e is Error) throw e
                     WebBrowserDomBridge.dispatchBrowserElementEvent(
                         element,
                         "error",
@@ -194,6 +201,8 @@ internal actual object WebMediaElementBridge {
                 }
                 true
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (e is Error) throw e
                 onRejected?.invoke(e.message ?: "Playback failed")
                 false
             }
@@ -298,7 +307,10 @@ internal actual object WebMediaElementBridge {
             } else {
                 false
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             false
         }
     }
@@ -309,7 +321,10 @@ internal actual object WebMediaElementBridge {
         try {
             val u = url
             js("if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') { URL.revokeObjectURL(u); }")
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
     }
 
@@ -325,7 +340,10 @@ internal actual object WebMediaElementBridge {
             val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
             val blob: dynamic = js("new Blob(parts, { type: resolvedMime })")
             js("URL.createObjectURL(blob)") as? String
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             null
         }
     }
@@ -370,6 +388,8 @@ internal actual object WebMediaElementBridge {
                         })
                         onSourceOpen()
                     } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        if (t is Error) throw t
                         onError(t.message ?: "Failed to create MSE SourceBuffer for $mimeType")
                     }
                 }
@@ -387,6 +407,8 @@ internal actual object WebMediaElementBridge {
                         sb.appendBuffer(byteArrayToUint8Array(bytes, copyForTransfer = false))
                         true
                     } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        if (t is Error) throw t
                         onError(t.message ?: "MSE appendBuffer failed")
                         false
                     }
@@ -398,7 +420,10 @@ internal actual object WebMediaElementBridge {
                         if ((ms.readyState as? String) == "open" && (sourceBuffer?.updating as? Boolean) != true) {
                             ms.endOfStream()
                         }
-                    } catch (_: Throwable) {
+                    } catch (caughtEx4: Throwable) {
+                        if (caughtEx4 is CancellationException) throw caughtEx4
+                        if (caughtEx4 is Error) throw caughtEx4
+                        catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                     }
                 }
 
@@ -409,13 +434,18 @@ internal actual object WebMediaElementBridge {
                         if ((ms.readyState as? String) == "open") {
                             ms.endOfStream()
                         }
-                    } catch (_: Throwable) {
+                    } catch (caughtEx5: Throwable) {
+                        if (caughtEx5 is CancellationException) throw caughtEx5
+                        if (caughtEx5 is Error) throw caughtEx5
+                        catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
                     }
                     sourceBuffer = null
                     revokeObjectUrl(url)
                 }
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             onError(t.message ?: "Failed to initialize MediaSource")
             null
         }
@@ -443,7 +473,7 @@ internal actual object WebMediaElementBridge {
             val timerId = WebBrowserDomBridge.setTimeoutId(180) {
                 if (!acked && !closed) {
                     closed = true
-                    try { port1.close() } catch (_: Throwable) {}
+                    try { port1.close() } catch (caughtEx6: Throwable) { if (caughtEx6 is CancellationException) throw caughtEx6; if (caughtEx6 is Error) throw caughtEx6; catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}") }
                     onTimeoutOrFail()
                 }
             }
@@ -484,7 +514,10 @@ internal actual object WebMediaElementBridge {
                         payload.data = u8
                         port1.postMessage(payload, js("[u8.buffer]"))
                         true
-                    } catch (_: Throwable) {
+                    } catch (caughtEx7: Throwable) {
+                        if (caughtEx7 is CancellationException) throw caughtEx7
+                        if (caughtEx7 is Error) throw caughtEx7
+                        catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
                         false
                     }
                 }
@@ -495,7 +528,10 @@ internal actual object WebMediaElementBridge {
                         val payload: dynamic = js("({})")
                         payload.type = "end"
                         port1.postMessage(payload)
-                    } catch (_: Throwable) {
+                    } catch (caughtEx8: Throwable) {
+                        if (caughtEx8 is CancellationException) throw caughtEx8
+                        if (caughtEx8 is Error) throw caughtEx8
+                        catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
                     }
                 }
 
@@ -506,7 +542,10 @@ internal actual object WebMediaElementBridge {
                         payload.type = "error"
                         payload.message = message
                         port1.postMessage(payload)
-                    } catch (_: Throwable) {
+                    } catch (caughtEx9: Throwable) {
+                        if (caughtEx9 is CancellationException) throw caughtEx9
+                        if (caughtEx9 is Error) throw caughtEx9
+                        catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
                     }
                 }
 
@@ -518,12 +557,18 @@ internal actual object WebMediaElementBridge {
                         val payload: dynamic = js("({})")
                         payload.type = "cancel"
                         port1.postMessage(payload)
-                    } catch (_: Throwable) {
+                    } catch (caughtEx10: Throwable) {
+                        if (caughtEx10 is CancellationException) throw caughtEx10
+                        if (caughtEx10 is Error) throw caughtEx10
+                        catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
                     }
-                    try { port1.close() } catch (_: Throwable) {}
+                    try { port1.close() } catch (caughtEx11: Throwable) { if (caughtEx11 is CancellationException) throw caughtEx11; if (caughtEx11 is Error) throw caughtEx11; catchLogger.debug("Recovered exception: ${caughtEx11.message ?: caughtEx11}") }
                 }
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx12: Throwable) {
+            if (caughtEx12 is CancellationException) throw caughtEx12
+            if (caughtEx12 is Error) throw caughtEx12
+            catchLogger.debug("Recovered exception: ${caughtEx12.message ?: caughtEx12}")
             null
         }
     }

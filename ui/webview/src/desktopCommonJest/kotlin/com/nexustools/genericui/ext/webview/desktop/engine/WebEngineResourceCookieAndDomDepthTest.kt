@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.webview.desktop.engine
 
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.alien.system.SystemAlienBootstrap
 import com.nexustools.genericui.ext.webview.desktop.css.WebCssStylesheetCompiler
@@ -307,7 +308,7 @@ val webEngineResourceCookieAndDomDepthSuite: JestSuiteNode = jestSuite("WebEngin
             )
             for (fn in unsupported) {
                 var threw = false
-                try { fn() } catch (_: UnsupportedOperationException) { threw = true }
+                try { fn() } catch (_: UnsupportedBackendCapabilityException) { threw = true }
                 expect(threw).toBe(true)
             }
         } finally {

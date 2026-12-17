@@ -899,4 +899,235 @@ val overlayStageGestureSuite: JestSuiteNode = jestSuite("OverlayStageGestureTest
 
         overlay.dispose()
     }
+
+    it("overlayRootAndHostWakeHiddenOverlayAndForwardClicksWithoutMutatingTargetListeners") {
+
+        var playPauseCount = 0
+        var fullscreenCount = 0
+        val initialTarget = Container("stage-initial")
+        val nextTarget = Container("stage-next")
+        val overlay = YoutubePlayerOverlay()
+        val host = OverlayHostBox(
+            content = initialTarget,
+            initialOverlay = overlay
+        )
+        host.actions = MediaOverlayActions.applyTo(
+            OverlayActions(onToggleFullscreen = { fullscreenCount++ }),
+            MediaOverlayActions(onPlayPause = { playPauseCount++ })
+        )
+        host.applyStyleSheet(OverlayExtension.defaultStyleSheet())
+
+        // targetComponent listeners must remain untouched (null) by OverlayHostBox.
+        expect(initialTarget.onPointerEnter).toBeNull()
+        expect(initialTarget.onPointerMove).toBeNull()
+        expect(initialTarget.onPointerDown).toBeNull()
+
+        // 1. Hide overlay completely (simulating fullscreen auto-hide with cursor hidden).
+        overlay.autoHideController.hideOverlay(instant = true)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(true)
+        expect(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(true)
+
+        // Moving over overlayRoot wakes the overlay and restores cursor-hidden classes.
+        host.overlayRoot.onPointerMove?.invoke(PointerEvent(x = 120f, y = 80f))
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+        expect(host.overlayRoot.hasClass("gui-overlay-cursor-hidden")).toBe(false)
+        expect(initialTarget.hasClass("gui-overlay-host-target-cursor-hidden")).toBe(false)
+
+        // 2. Hide again; clicking overlayRoot wakes overlay + routes stage play/pause click;
+        //    double-clicking overlayRoot routes fullscreen toggle.
+        overlay.autoHideController.hideOverlay(instant = true)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+        host.overlayRoot.onPointerDown?.invoke(PointerEvent(x = 60f, y = 60f))
+        host.overlayRoot.onPointerUp?.invoke(PointerEvent(x = 60f, y = 60f))
+        host.overlayRoot.onClick?.invoke()
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+        UiTimerScheduler.advanceTimeBy(OverlayInputRouter.DEFAULT_CLICK_DEBOUNCE_MS + 20)
+        expect(playPauseCount).toEqual(1)
+
+        overlay.autoHideController.hideOverlay(instant = true)
+        host.overlayRoot.onDoubleClick?.invoke()
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+        expect(fullscreenCount).toEqual(1)
+
+        // 3. Moving or entering on OverlayHostBox itself wakes hidden overlay without mutating setContent target.
+        overlay.autoHideController.hideOverlay(instant = true)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+        host.onPointerMove?.invoke(PointerEvent(x = 40f, y = 40f))
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        host.setContent(nextTarget)
+        expect(nextTarget.onPointerEnter).toBeNull()
+        expect(nextTarget.onPointerMove).toBeNull()
+        expect(nextTarget.onPointerDown).toBeNull()
+        overlay.autoHideController.hideOverlay(instant = true)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+        host.onPointerEnter?.invoke(PointerEvent(x = 40f, y = 40f))
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        host.dispose()
+
+    }
+
+    it("overlayHostBoxDragWhileHudHiddenTriggersSystemMoveWithoutMutatingTargetListenersAndIsolatedControlsStopPropagation") {
+
+        val factory = FakeStageTestFactory()
+        GenericUI.initialize(factory)
+
+        val window = Window("Hidden HUD Host Drag")
+        val targetSurface = Container("video-surface")
+        val overlay = YoutubePlayerOverlay()
+        val host = OverlayHostBox(
+            content = targetSurface,
+            initialOverlay = overlay
+        ).apply {
+            windowDragEnabled = true
+        }
+        var playPauseCount = 0
+        var fullscreenCount = 0
+        host.actions = MediaOverlayActions.applyTo(
+            OverlayActions(onToggleFullscreen = { fullscreenCount++ }),
+            MediaOverlayActions(onPlayPause = { playPauseCount++ })
+        )
+        window.setContent(host)
+        window.show(factory)
+
+        val fakeWindowImpl = factory.createdWindows.single()
+
+        // targetComponent listeners must remain completely untouched by OverlayHostBox.
+        expect(targetSurface.onPointerEnter).toBeNull()
+        expect(targetSurface.onPointerMove).toBeNull()
+        expect(targetSurface.onPointerDown).toBeNull()
+        expect(targetSurface.onPointerUp).toBeNull()
+        expect(targetSurface.onClick).toBeNull()
+        expect(targetSurface.onDoubleClick).toBeNull()
+
+        // Hide HUD completely, then drag directly on OverlayHostBox (e.g. bubbled from video surface).
+        overlay.autoHideController.hideOverlay(instant = true)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+
+        host.onPointerDown?.invoke(PointerEvent(x = 40f, y = 40f, screenX = 100f, screenY = 100f))
+        host.onPointerMove?.invoke(PointerEvent(x = 65f, y = 45f, screenX = 125f, screenY = 105f))
+        expect(fakeWindowImpl.startSystemMoveCount).toEqual(1)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        host.onPointerUp?.invoke(PointerEvent(x = 65f, y = 45f, screenX = 125f, screenY = 105f))
+        host.onClick?.invoke()
+        UiTimerScheduler.advanceTimeBy(OverlayInputRouter.DEFAULT_CLICK_DEBOUNCE_MS + 10)
+        expect(playPauseCount).toEqual(0)
+
+        // Subsequent single-click and double-click on OverlayHostBox work cleanly without double-firing.
+        host.onClick?.invoke()
+        host.onClick?.invoke()
+        UiTimerScheduler.advanceTimeBy(OverlayInputRouter.DEFAULT_CLICK_DEBOUNCE_MS + 10)
+        expect(playPauseCount).toEqual(1)
+
+        host.onDoubleClick?.invoke()
+        host.onDoubleClick?.invoke()
+        expect(fullscreenCount).toEqual(1)
+
+        // isolateInteractiveComponent stops propagation on pointer down, move, and up while preserving prior handlers.
+        val isolatedBtn = Button("Isolated Control")
+        var prevDownCount = 0
+        var prevMoveCount = 0
+        var prevUpCount = 0
+        isolatedBtn.onPointerDown = { prevDownCount++ }
+        isolatedBtn.onPointerMove = { prevMoveCount++ }
+        isolatedBtn.onPointerUp = { prevUpCount++ }
+        overlay.inputRouter.isolateInteractiveComponent(isolatedBtn)
+
+        val downEv = PointerEvent(x = 5f, y = 5f)
+        val moveEv = PointerEvent(x = 15f, y = 5f)
+        val upEv = PointerEvent(x = 15f, y = 5f)
+        isolatedBtn.onPointerDown?.invoke(downEv)
+        isolatedBtn.onPointerMove?.invoke(moveEv)
+        isolatedBtn.onPointerUp?.invoke(upEv)
+
+        expect(downEv.isPropagationStopped).toBe(true)
+        expect(moveEv.isPropagationStopped).toBe(true)
+        expect(upEv.isPropagationStopped).toBe(true)
+        expect(prevDownCount).toEqual(1)
+        expect(prevMoveCount).toEqual(1)
+        expect(prevUpCount).toEqual(1)
+
+        host.dispose()
+        window.close()
+
+    }
+
+    it("touchStageTapIgnoresSameGestureAfterOverlayPointerClickAndSuppressedIsolatedControls") {
+        val factory = FakeStageTestFactory()
+        GenericUI.initialize(factory)
+
+        val window = Window("Touch Dedup Test")
+        val targetSurface = Container("video-surface")
+        val overlay = YoutubePlayerOverlay().apply {
+            autoHideController.showOverlay(scheduleHide = false)
+        }
+        val host = OverlayHostBox(
+            content = targetSurface,
+            initialOverlay = overlay
+        )
+        window.setContent(host)
+        window.show(factory)
+
+        val router = overlay.inputRouter
+        router.isTouchPrimaryMode = true
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        // Gesture 1: Overlay pointer click toggles HUD true -> false and marks current gesture handled
+        router.handlePointerDown(PointerEvent(x = 200f, y = 100f))
+        router.handlePointerClick(
+            stateProvider = { overlay.state },
+            actionsProvider = { overlay.actions }
+        )
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+
+        // A bubbled handleStageTap in the same gesture must NOT double-toggle HUD back to true
+        router.handleStageTap(
+            tapX = 200f,
+            stageWidth = 400f,
+            stateProvider = { overlay.state },
+            actionsProvider = { overlay.actions }
+        )
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+
+        // Gesture 2: Isolated control press/release/click sets isolatedClickSuppressed, suppressing handleStageTap
+        overlay.autoHideController.showOverlay(scheduleHide = false)
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+        val isolatedBtn = Button("Isolated Stage Control")
+        router.isolateInteractiveComponent(isolatedBtn)
+        isolatedBtn.onPointerDown?.invoke(PointerEvent(x = 10f, y = 10f))
+        isolatedBtn.onPointerUp?.invoke(PointerEvent(x = 10f, y = 10f))
+        isolatedBtn.onClick?.invoke()
+        router.handleStageTap(
+            tapX = 200f,
+            stageWidth = 400f,
+            stateProvider = { overlay.state },
+            actionsProvider = { overlay.actions }
+        )
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        // Gesture 3: Next UI turn + fresh pointer down resets gesture guards so stage taps toggle cleanly (even consecutively)
+        UiTimerScheduler.advanceTimeBy(1)
+        router.handlePointerDown(PointerEvent(x = 200f, y = 100f))
+        router.handlePointerUp(PointerEvent(x = 200f, y = 100f))
+        router.handleStageTap(
+            tapX = 200f,
+            stageWidth = 400f,
+            stateProvider = { overlay.state },
+            actionsProvider = { overlay.actions }
+        )
+        expect(overlay.autoHideController.isOverlayVisible).toBe(false)
+        router.handleStageTap(
+            tapX = 200f,
+            stageWidth = 400f,
+            stateProvider = { overlay.state },
+            actionsProvider = { overlay.actions }
+        )
+        expect(overlay.autoHideController.isOverlayVisible).toBe(true)
+
+        host.dispose()
+        window.close()
+    }
 }

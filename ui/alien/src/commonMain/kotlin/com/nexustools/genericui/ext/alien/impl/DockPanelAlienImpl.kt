@@ -12,7 +12,7 @@ import com.nexustools.genericui.window.TitleBar
 /**
  * Self-rendered Bootstrap 5.3 `.card` dock panel (`DockPanelAlienImpl`) implementing [DockPanelNativeImpl].
  */
-class DockPanelAlienImpl(
+internal class DockPanelAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "card",

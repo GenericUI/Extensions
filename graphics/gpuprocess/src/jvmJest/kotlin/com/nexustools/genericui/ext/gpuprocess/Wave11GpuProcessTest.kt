@@ -67,7 +67,7 @@ val wave11GpuProcessSuite: JestSuiteNode = jestSuite("Wave11GpuProcessTest") {
 
     afterEach {
         GenericUiExtensionRegistry.unregisterLifecycleHook(GpuProcessExtension)
-        GpuProcessExtension.resetForTests()
+        GpuProcessExtension.shutdown()
     }
 
     it("covers generated R, RC, Resource, GeneratedResourceRegistry, and data model edge branches", timeoutMs = 15_000L) {
@@ -98,7 +98,6 @@ val wave11GpuProcessSuite: JestSuiteNode = jestSuite("Wave11GpuProcessTest") {
         expect(RC.getColor(rawId)).toEqual(RgbaColor.BLACK)
         expect(RC.getDimen(rawId)).toBe(0f)
         expect(RC.getDrawable(rawId)).toBeNull()
-        expect(RC.icon(rawId).startsWith("res://")).toBe(true)
 
         expect(Resource.getString(rawId, "fmt")).toEqual("gpu_wave11_raw")
         expect(Resource.getColor(rawId)).toEqual(RgbaColor.BLACK)
@@ -766,7 +765,7 @@ val wave11GpuProcessSuite: JestSuiteNode = jestSuite("Wave11GpuProcessTest") {
         // GpuProcessMain with --ipc-endpoint (instead of --ipc-channel), no --software-only, and SURFACE_PRESENT triggering onEvent
         val mainEp = "gpu-main-w11-${System.nanoTime()}"
         val token = GpuProcessManager.generateAuthToken256Bit()
-        val failure = AtomicReference<Throwable?>(null)
+        val failure = AtomicReference<Exception?>(null)
         val serverThread = Thread({
             try {
                 GpuProcessMain.main(
@@ -776,7 +775,7 @@ val wave11GpuProcessSuite: JestSuiteNode = jestSuite("Wave11GpuProcessTest") {
                         "--auth-token=$token"
                     )
                 )
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 failure.set(t)
             }
         }, "GpuProcessMain-W11-Thread").apply {

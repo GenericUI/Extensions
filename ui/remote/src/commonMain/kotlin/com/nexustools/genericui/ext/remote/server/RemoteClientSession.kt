@@ -22,6 +22,7 @@ import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnection
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 
@@ -175,12 +176,22 @@ class RemoteClientSession(
             w
         }
         if (sendGoodbye && connection.isOpen) {
-            runCatching {
+            try {
                 send(RemoteGoodbyeMessage(reason = reason, clean = true))
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
             }
         }
-        runCatching { winToClose?.close() }
-        runCatching { connection.close() }
+        try {
+            winToClose?.close()
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
+        }
+        try {
+            connection.close()
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
+        }
         RemoteComponentRegistry.notifyServerSessionClosed(this)
     }
 }

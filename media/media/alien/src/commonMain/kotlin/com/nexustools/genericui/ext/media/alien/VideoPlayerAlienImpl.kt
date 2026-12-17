@@ -377,6 +377,8 @@ class VideoPlayerAlienImpl(
 
     override fun isPlaying(): Boolean = delegate.isPlaying()
 
+    override fun isBuffering(): Boolean? = delegate.isBuffering()
+
     override fun setPlaybackSpeed(speed: Float) {
         delegate.setPlaybackSpeed(speed)
     }

@@ -13,18 +13,12 @@ import javax.swing.JPanel
 @JestSuite
 val wave10SwingMediaControlsSuite: JestSuiteNode = jestSuite("Wave10SwingMediaControlsTest") {
 
-    it("covers SwingMediaControlsImpl headless sync branch, keyEventDispatcher lambda, and active dispose cleanup", timeoutMs = 10_000L) {
-        val headlessImpl = SwingMediaControlsImpl()
-        headlessImpl.headlessOverrideForTests = true
-        headlessImpl.setActive(true)
-        expect(headlessImpl.isActive()).toBe(true)
-        headlessImpl.dispose()
-
+    it("covers SwingMediaControlsImpl activation, handleKeyEvent dispatch, and active dispose cleanup", timeoutMs = 10_000L) {
         val activeImpl = SwingMediaControlsImpl()
         val events = ArrayList<MediaControlEvent>()
         activeImpl.setListener(MediaControlListener { events.add(it) })
-        activeImpl.headlessOverrideForTests = false
         activeImpl.setActive(true)
+        expect(activeImpl.isActive()).toBe(true)
 
         val panel = JPanel()
         val pressedMatch = KeyEvent(
@@ -43,13 +37,14 @@ val wave10SwingMediaControlsSuite: JestSuiteNode = jestSuite("Wave10SwingMediaCo
             KeyEvent.VK_AGAIN,
             KeyEvent.CHAR_UNDEFINED
         )
-        expect(activeImpl.dispatchKeyEventForTests(pressedMatch)).toBe(true)
-        expect(activeImpl.dispatchKeyEventForTests(released)).toBe(false)
+        expect(activeImpl.handleKeyEvent(pressedMatch)).toBe(true)
+        expect(activeImpl.handleKeyEvent(released)).toBe(false)
         expect(events.size).toEqual(1)
         expect(events[0].action).toEqual(MediaControlAction.PLAY_PAUSE)
 
         // Dispose directly while active so dispatcherInstalled cleanup runs
         activeImpl.dispose()
         expect(activeImpl.isDisposed).toBe(true)
+        expect(activeImpl.handleKeyEvent(pressedMatch)).toBe(false)
     }
 }

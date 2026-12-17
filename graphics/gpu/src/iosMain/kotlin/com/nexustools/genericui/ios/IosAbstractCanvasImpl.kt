@@ -26,6 +26,7 @@ import platform.UIKit.UIImageView
 import platform.UIKit.UIView
 import platform.darwin.NSObject
 import platform.objc.sel_registerName
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
@@ -79,7 +80,11 @@ abstract class IosAbstractCanvasImpl<C>(
         if (displayLink != null) {
             try {
                 displayLink?.paused = false
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
             }
             return
         }
@@ -93,7 +98,11 @@ abstract class IosAbstractCanvasImpl<C>(
             )
             link.addToRunLoop(NSRunLoop.mainRunLoop, forMode = NSRunLoopCommonModes)
             displayLink = link
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
         }
     }
 
@@ -101,7 +110,11 @@ abstract class IosAbstractCanvasImpl<C>(
         try {
             displayLink?.paused = true
             displayLink?.invalidate()
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
         }
         displayLink = null
         displayLinkTarget = null

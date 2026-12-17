@@ -63,7 +63,7 @@ object DaemonGuiExtension : ApplicationLifecycleExtensionHook {
         // Managed DaemonGuiServiceWorker handles background shutdown independently.
     }
 
-    fun resetForTests() {
+    fun resetForTesting() {
         options = DaemonGuiOptions()
         settingsSchema = null
         lifecycleHookRegistered = false

@@ -22,6 +22,8 @@ import com.nexustools.genericui.ext.alien.impl.AlienImpl
 import com.nexustools.genericui.ext.alien.impl.ContainerAlienImpl
 import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuContext2DBackend
 import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuImageBuffer
+import com.nexustools.genericui.ext.media.MediaExtension
+import com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -276,42 +278,48 @@ val wave7MediaAlienSuite: JestSuiteNode = jestSuite("Wave7MediaAlienTest") {
         )
         GenericUI.initialize(session.alienFactory, "Wave7MediaAlienRegTest")
 
-        MediaAlienExtension.unregister()
-        MediaAlienExtension.unregister() // idempotent when already unregistered
-        expect(MediaAlienExtension.isRegistered).toBe(false)
-
-        MediaAlienExtension.register()
-        MediaAlienExtension.register() // idempotent when already registered
-        expect(MediaAlienExtension.isRegistered).toBe(true)
-
-        // Provider returns null for non-VideoPlayer components (hits else -> null branch) and VideoPlayerAlienImpl for VideoPlayer
-        expect(session.alienFactory.createExtensionNativeImpl(Container())).toBeNull()
-        val createdVideoImpl = session.alienFactory.createExtensionNativeImpl(VideoPlayer())
+        MediaExtension.clearProviders()
+        MediaExtension.registerProviders(videoPlayer = { MediaHeadlessBufferPlayer() })
         try {
-            expect(createdVideoImpl is VideoPlayerAlienImpl).toBe(true)
+            MediaAlienExtension.unregister()
+            MediaAlienExtension.unregister() // idempotent when already unregistered
+            expect(MediaAlienExtension.isRegistered).toBe(false)
+
+            MediaAlienExtension.register()
+            MediaAlienExtension.register() // idempotent when already registered
+            expect(MediaAlienExtension.isRegistered).toBe(true)
+
+            // Provider returns null for non-VideoPlayer components (hits else -> null branch) and VideoPlayerAlienImpl for VideoPlayer
+            expect(session.alienFactory.createExtensionNativeImpl(Container())).toBeNull()
+            val createdVideoImpl = session.alienFactory.createExtensionNativeImpl(VideoPlayer())
+            try {
+                expect(createdVideoImpl is VideoPlayerAlienImpl).toBe(true)
+            } finally {
+                createdVideoImpl?.dispose()
+            }
+
+            // Default constructor path on VideoPlayerAlienImpl
+            val defaultImpl = VideoPlayerAlienImpl()
+            try {
+                expect(defaultImpl.videoPlayerComponent).toBeNull()
+                expect(defaultImpl.isDisposed).toBe(false)
+            } finally {
+                defaultImpl.dispose()
+            }
+
+            // Pre-disposed delegate skip path
+            val preDisposed = FakeVideoDelegate().apply { dispose() }
+            val implWithDisposedDelegate = VideoPlayerAlienImpl(delegateOverride = preDisposed)
+            implWithDisposedDelegate.dispose()
+            expect(implWithDisposedDelegate.isDisposed).toBe(true)
         } finally {
-            createdVideoImpl?.dispose()
-        }
-
-        // Default constructor path on VideoPlayerAlienImpl
-        val defaultImpl = VideoPlayerAlienImpl()
-        try {
-            expect(defaultImpl.videoPlayerComponent).toBeNull()
-            expect(defaultImpl.isDisposed).toBe(false)
-        } finally {
-            defaultImpl.dispose()
-        }
-
-        // Pre-disposed delegate skip path
-        val preDisposed = FakeVideoDelegate().apply { dispose() }
-        val implWithDisposedDelegate = VideoPlayerAlienImpl(delegateOverride = preDisposed)
-        implWithDisposedDelegate.dispose()
-        expect(implWithDisposedDelegate.isDisposed).toBe(true)
-
-        if (prevFactory != null) {
-            GenericUI.initialize(prevFactory)
-        } else {
-            GenericUI.activeFactory = null
+            MediaAlienExtension.unregister()
+            MediaExtension.clearProviders()
+            if (prevFactory != null) {
+                GenericUI.initialize(prevFactory)
+            } else {
+                GenericUI.activeFactory = null
+            }
         }
     }
 

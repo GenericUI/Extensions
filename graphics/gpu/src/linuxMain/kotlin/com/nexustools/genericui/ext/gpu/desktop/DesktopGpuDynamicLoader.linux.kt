@@ -23,6 +23,7 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
 import platform.posix.RTLD_LAZY
+import platform.posix.dlclose
 import platform.posix.dlopen
 import platform.posix.dlsym
 import platform.posix.readlink
@@ -62,9 +63,26 @@ actual object DesktopGpuDynamicLoader {
         if (probedVulkan) return
         probedVulkan = true
         val handle = openBundledOrSystemSo("libvulkan.so.1", "libvulkan.so")
-        if (handle != null && dlsym(handle, "vkCreateInstance") != null) {
-            vulkanHardwareAvailable = true
-            vulkanSoftwareAvailable = true // Mesa Lavapipe / SwiftShader
+        if (handle != null) {
+            try {
+                if (dlsym(handle, "vkCreateInstance") != null) {
+                    vulkanHardwareAvailable = true
+                }
+            } finally {
+                dlclose(handle)
+            }
+        }
+        val swHandle = openBundledOrSystemSo("libvk_swiftshader.so", "libvulkan_lvp.so")
+        if (swHandle != null) {
+            try {
+                if (dlsym(swHandle, "vk_icdGetInstanceProcAddr") != null ||
+                    dlsym(swHandle, "vkCreateInstance") != null
+                ) {
+                    vulkanSoftwareAvailable = true
+                }
+            } finally {
+                dlclose(swHandle)
+            }
         }
     }
 
@@ -73,9 +91,21 @@ actual object DesktopGpuDynamicLoader {
         probedAngle = true
         val egl = openBundledOrSystemSo("libEGL.so.1", "libEGL.so")
         val gles = openBundledOrSystemSo("libGLESv2.so.2", "libGLESv2.so")
-        if (egl != null && gles != null && dlsym(egl, "eglGetDisplay") != null) {
-            angleHardwareAvailable = true
-            angleSoftwareAvailable = true // Mesa llvmpipe / softpipe
+        try {
+            if (egl != null && gles != null && dlsym(egl, "eglGetDisplay") != null && dlsym(gles, "glClear") != null) {
+                angleHardwareAvailable = true
+            }
+        } finally {
+            if (gles != null) dlclose(gles)
+            if (egl != null) dlclose(egl)
+        }
+        val swHandle = openBundledOrSystemSo("libvk_swiftshader.so", "libGLESv2_swiftshader.so")
+        if (swHandle != null) {
+            try {
+                angleSoftwareAvailable = true
+            } finally {
+                dlclose(swHandle)
+            }
         }
     }
 
@@ -104,13 +134,14 @@ actual object DesktopGpuDynamicLoader {
     ): VKContextInfo {
         ensureVulkanProbed()
         val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !vulkanHardwareAvailable
+        val effectiveAcceleration = if (isSoftware) GpuAcceleration.SOFTWARE else GpuAcceleration.HARDWARE
         val name = if (isSoftware) "Mesa Lavapipe / SwiftShader" else "Linux Vulkan GPU"
         return VKContextInfo(
             backend = VKBackendKind.VULKAN_NATIVE,
             apiVersion = apiVersion,
             deviceName = name,
             deviceType = if (isSoftware) VKDeviceType.CPU else VKDeviceType.DISCRETE_GPU,
-            acceleration = acceleration,
+            acceleration = effectiveAcceleration,
             graphicsExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
             computeExecutionMode = if (isSoftware) GpuExecutionMode.SOFTWARE else GpuExecutionMode.HARDWARE,
             adapterName = name,
@@ -125,16 +156,21 @@ actual object DesktopGpuDynamicLoader {
     actual fun queryAngleContextInfo(
         acceleration: GpuAcceleration,
         version: GLContextVersion
-    ): GLContextInfo = GLContextInfo(
-        backend = GLBackendKind.MESA_EGL,
-        version = version,
-        shadingLanguage = when (version) {
-            GLContextVersion.ES_3_0 -> GLShadingLanguage.GLSL_ES_300
-            GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
-            GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
-        },
-        acceleration = acceleration,
-        renderer = if (acceleration == GpuAcceleration.SOFTWARE) "Mesa llvmpipe (EGL)" else "Mesa EGL / GLESv2",
-        vendor = "Mesa"
-    )
+    ): GLContextInfo {
+        ensureAngleProbed()
+        val isSoftware = acceleration == GpuAcceleration.SOFTWARE || !angleHardwareAvailable
+        val effectiveAcceleration = if (isSoftware) GpuAcceleration.SOFTWARE else GpuAcceleration.HARDWARE
+        return GLContextInfo(
+            backend = GLBackendKind.MESA_EGL,
+            version = version,
+            shadingLanguage = when (version) {
+                GLContextVersion.ES_3_0 -> GLShadingLanguage.GLSL_ES_300
+                GLContextVersion.ES_3_1 -> GLShadingLanguage.GLSL_ES_310
+                GLContextVersion.ES_3_2 -> GLShadingLanguage.GLSL_ES_320
+            },
+            acceleration = effectiveAcceleration,
+            renderer = if (isSoftware) "Mesa llvmpipe (EGL)" else "Mesa EGL / GLESv2",
+            vendor = "Mesa"
+        )
+    }
 }

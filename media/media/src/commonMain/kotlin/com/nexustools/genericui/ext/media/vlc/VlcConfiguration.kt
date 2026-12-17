@@ -38,7 +38,7 @@ data class VlcConfiguration(
         label = "Deinterlace Mode",
         description = "LibVLC video deinterlacing filter mode."
     )
-    val deinterlaceMode: VlcDeinterlaceMode = VlcDeinterlaceMode.OFF,
+    val deinterlaceMode: VlcDeinterlaceMode = VlcDeinterlaceMode.AUTO,
     @SchemaField(
         label = "S/PDIF Passthrough",
         description = "Pass compressed AC3/DTS bitstreams directly to digital outputs.",

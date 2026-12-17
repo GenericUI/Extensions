@@ -203,7 +203,9 @@ class NjsNetworkAndHostBridge(
                     if (detected != ImageFormat.UNKNOWN && detected != ImageFormat.SVG) {
                         predecoded = try {
                             ImageLoader.loadFromBytes(fetched.bytes)
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            if (t is CancellationException || t is Error) throw t
+                            onConsoleLog("warn", "Failed to predecode async image '$resolvedUrl': ${t.message}")
                             null
                         }
                     }
@@ -356,9 +358,8 @@ class NjsNetworkAndHostBridge(
             fun visit(el: WebDomElement) {
                 if (shouldStop()) return
                 if (el.lowerTagName == "iframe" && !iframeStates.containsKey(el)) {
-                    if (deferHiddenIframes && isHiddenOrZeroAreaIframe(el)) {
-                        val iframeLabel = "deferredIframe:${el.getAttribute("src")?.take(80).orEmpty()}"
-                        scheduleDeferredIframeLoad(el, iframeLabel)
+                    if (deferHiddenIframes && isHiddenOrZeroAreaIframe(el) && isInitialPageLoadActiveProvider?.invoke() != false) {
+                        deferredIframeLoads.add(el)
                     } else {
                         deferredIframeLoads.remove(el)
                         val jsObj = registry.wrapNode(el)
@@ -378,36 +379,35 @@ class NjsNetworkAndHostBridge(
         }
     }
 
-    private fun scheduleDeferredIframeLoad(
-        el: WebDomElement,
-        iframeLabel: String
-    ) {
-        if (!deferredIframeLoads.add(el)) return
-        scheduler.setTimeout(500.0, iframeLabel) {
-            deferredIframeLoads.remove(el)
-            val stopped = (activeIframeShouldStop?.invoke() == true) ||
+    fun flushDeferredIframes(shouldStop: () -> Boolean = { false }) {
+        if (deferredIframeLoads.isEmpty()) return
+        val pending = deferredIframeLoads.toList()
+        deferredIframeLoads.clear()
+        val prevShouldStop = activeIframeShouldStop
+        val flushStopCheck: () -> Boolean = {
+            shouldStop() ||
+                (prevShouldStop?.invoke() == true) ||
                 (jsGlobal.executionDeadlineCheck?.invoke() == true)
-            if (stopped || !el.isConnected || el.ownerDocument !== engine.document || iframeStates.containsKey(el)) {
-                return@setTimeout
-            }
-            if (isInitialPageLoadActiveProvider?.invoke() == true) {
-                scheduleDeferredIframeLoad(el, iframeLabel)
-                return@setTimeout
-            }
-            val prevTimerShouldStop = activeIframeShouldStop
-            val deferredStopCheck: () -> Boolean = {
-                (prevTimerShouldStop?.invoke() == true) ||
-                    (jsGlobal.executionDeadlineCheck?.invoke() == true)
-            }
-            activeIframeShouldStop = deferredStopCheck
-            try {
+        }
+        activeIframeShouldStop = flushStopCheck
+        try {
+            for ((idx, el) in pending.withIndex()) {
+                if (flushStopCheck()) {
+                    for (restIdx in idx until pending.size) {
+                        deferredIframeLoads.add(pending[restIdx])
+                    }
+                    break
+                }
+                if (!el.isConnected || el.ownerDocument !== engine.document || iframeStates.containsKey(el)) {
+                    continue
+                }
                 val jsObj = registry.wrapNode(el)
                 if (!iframeStates.containsKey(el)) {
-                    reloadIframeElement(el, jsObj, deferredStopCheck)
+                    reloadIframeElement(el, jsObj, flushStopCheck)
                 }
-            } finally {
-                activeIframeShouldStop = prevTimerShouldStop
             }
+        } finally {
+            activeIframeShouldStop = prevShouldStop
         }
     }
 
@@ -1628,7 +1628,8 @@ class NjsNetworkAndHostBridge(
                             inputState?.url
                                 ?: (input as? GenericObject)?.get("url", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()
                                 ?: input?.takeIf { it !== Undefined && it !== Null }?.toString().orEmpty()
-                        } catch (_: Throwable) {
+                        } catch (t2: Throwable) {
+                            if (t2 is CancellationException || t2 is Error) throw t2
                             ""
                         }
                         val rawMethod = try {
@@ -1636,7 +1637,8 @@ class NjsNetworkAndHostBridge(
                                 ?: inputState?.method
                                 ?: input?.get("method", Scopable.OR_NULL)?.takeIf { it !== Undefined && it !== Null }?.toString()?.uppercase()
                                 ?: "GET"
-                        } catch (_: Throwable) {
+                        } catch (t2: Throwable) {
+                            if (t2 is CancellationException || t2 is Error) throw t2
                             "GET"
                         }
                         onConsoleLog(

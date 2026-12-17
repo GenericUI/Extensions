@@ -123,7 +123,7 @@ val wave7NotificationsWebViewCoverageSuite: JestSuiteNode = jestSuite("Wave7Noti
 
     it("covers NjsNotificationBridge call-without-new, EventTarget options/once/remove/dispatch, primitive data, and host exception handling", timeoutMs = 30_000L) {
         val provider = W7WebViewNotificationProvider(permission = PermissionStatus.GRANTED)
-        NotificationsExtension.installProviderOverrideForTests(provider)
+        NotificationsExtension.installProvider(provider)
         NotificationsWebViewExtension.register()
 
         val plugin = WebViewFeaturePluginRegistry.find(NotificationsWebViewFeaturePlugin.PLUGIN_ID)
@@ -279,7 +279,7 @@ val wave7NotificationsWebViewCoverageSuite: JestSuiteNode = jestSuite("Wave7Noti
 
         // Unsupported provider branch
         val unsupportedProvider = W7WebViewNotificationProvider(isSupported = false)
-        NotificationsExtension.installProviderOverrideForTests(unsupportedProvider)
+        NotificationsExtension.installProvider(unsupportedProvider)
         expect(plugin.handleHostPluginRequest(NotificationsWebViewFeaturePlugin.CMD_PERMISSION, null, hostCtx)?.asString()).toEqual("denied")
         expect(plugin.handleHostPluginRequest(NotificationsWebViewFeaturePlugin.CMD_REQUEST_PERMISSION, null, hostCtx)?.asString()).toEqual("denied")
         val unsupShow = plugin.handleHostPluginRequest(
@@ -300,7 +300,7 @@ val wave7NotificationsWebViewCoverageSuite: JestSuiteNode = jestSuite("Wave7Noti
             permission = PermissionStatus.PERMANENTLY_DENIED,
             throwOnRequestPermission = true
         )
-        NotificationsExtension.installProviderOverrideForTests(supportedProvider)
+        NotificationsExtension.installProvider(supportedProvider)
         expect(plugin.handleHostPluginRequest(NotificationsWebViewFeaturePlugin.CMD_PERMISSION, null, hostCtx)?.asString()).toEqual("denied")
         expect(plugin.handleHostPluginRequest(NotificationsWebViewFeaturePlugin.CMD_REQUEST_PERMISSION, null, hostCtx)?.asString()).toEqual("denied")
         expect(plugin.handleHostPluginRequest(NotificationsWebViewFeaturePlugin.CMD_SHOW, null, hostCtx)?.get("ok")?.asBoolean(true)).toBe(false)

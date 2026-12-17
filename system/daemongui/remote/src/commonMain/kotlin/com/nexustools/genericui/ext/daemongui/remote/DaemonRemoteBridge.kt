@@ -1,42 +1,41 @@
 package com.nexustools.genericui.ext.daemongui.remote
 
+import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.ext.daemongui.DaemonCursesSession
 import com.nexustools.genericui.ext.daemongui.DaemonDashboardFragment
 import com.nexustools.genericui.ext.daemongui.DaemonLogViewerFragment
 import com.nexustools.genericui.ext.daemongui.DaemonSettingsFragment
 import com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor
-import com.nexustools.knode.daemon.DaemonIpcBridge
-import com.nexustools.knode.daemon.DaemonLogLevel
 import com.nexustools.genericui.ext.remote.protocol.RemoteTransportKind
+import com.nexustools.genericui.ext.remote.server.RemoteClientSession
+import com.nexustools.genericui.ext.remote.server.RemoteUiServer
 import com.nexustools.genericui.ext.remote.transport.RemoteConnectConfig
 import com.nexustools.genericui.ext.remote.transport.RemoteServerConfig
 import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnection
-import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnector
-import com.nexustools.genericui.ext.remote.transport.RemoteTransportListener
-import com.nexustools.knode.io.KNodeDisposable
+import com.nexustools.knode.daemon.DaemonIpcBridge
+import com.nexustools.knode.daemon.DaemonLogLevel
 import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Projects [DaemonDashboardFragment], [DaemonSettingsFragment], and [DaemonLogViewerFragment]
- * over `:extensions:ui:remote` transports (`TCP`, `TLS`, `IPC`, `WEBSOCKET`, `IN_MEMORY`).
- *
- * Uses [RemoteTransportConnector], [RemoteServerConfig], [RemoteConnectConfig], and
- * [DaemonCursesSession] to bind a remote-capable management endpoint and track connected clients.
+ * over `:extensions:ui:remote` transports (`TCP`, `TLS`, `IPC`, `WEBSOCKET`, `IN_MEMORY`) using
+ * [RemoteUiServer] and [RemoteClientSession].
  */
 class DaemonRemoteBridge(
     val supervisor: DaemonSupervisor,
     val ipcBridge: DaemonIpcBridge? = null,
     private val sessionFactory: () -> DaemonCursesSession = {
         DaemonCursesSession(supervisor = supervisor, ipcBridge = ipcBridge)
+    },
+    private val remoteFragmentFactory: (RemoteClientSession) -> Fragment = { _ ->
+        DaemonDashboardFragment(supervisor)
     }
 ) : Disposable {
 
     private val lock = KNodePlatformLock()
-    private val activeConnections = mutableListOf<RemoteTransportConnection>()
-    private val disposables = mutableListOf<KNodeDisposable>()
 
-    private var listener: RemoteTransportListener? = null
+    private var remoteServer: RemoteUiServer? = null
     private var managedSession: DaemonCursesSession? = null
 
     var activeServerConfig: RemoteServerConfig? = null
@@ -52,20 +51,25 @@ class DaemonRemoteBridge(
         get() = RemoteTransportKind.entries
 
     val isListening: Boolean
-        get() = listener?.isListening == true
+        get() = lock.withLock { remoteServer }?.isListening == true
 
     val boundPort: Int
-        get() = listener?.boundPort ?: 0
+        get() = lock.withLock { remoteServer }?.let { if (it.isListening) it.boundPort else 0 } ?: 0
 
     val boundAddress: String
-        get() = listener?.boundAddress.orEmpty()
+        get() = lock.withLock { remoteServer }?.let { if (it.isListening) it.boundAddress else "" }.orEmpty()
 
     val activeConnectionCount: Int
-        get() = lock.withLock { activeConnections.size }
+        get() = activeSessions().size
 
     var onClientConnected: ((RemoteTransportConnection) -> Unit)? = null
     var onClientDisconnected: ((RemoteTransportConnection) -> Unit)? = null
+    var onClientSessionConnected: ((RemoteClientSession) -> Unit)? = null
+    var onClientSessionDisconnected: ((RemoteClientSession) -> Unit)? = null
     var onError: ((Throwable) -> Unit)? = null
+
+    fun activeSessions(): List<RemoteClientSession> =
+        lock.withLock { remoteServer }?.activeSessions().orEmpty()
 
     fun ensureSession(): DaemonCursesSession = lock.withLock {
         managedSession ?: sessionFactory().also { managedSession = it }
@@ -123,20 +127,16 @@ class DaemonRemoteBridge(
         if (isDisposed) return false
         stop()
         ensureSession()
-        val transportListener = RemoteTransportConnector.listen(config)
-        val connHandle = transportListener.onConnection { conn ->
-            lock.withLock {
-                activeConnections += conn
-            }
-            conn.onClose {
-                lock.withLock {
-                    activeConnections.remove(conn)
-                }
-                onClientDisconnected?.invoke(conn)
-            }
-            onClientConnected?.invoke(conn)
+        val server = RemoteUiServer(config = config, sessionFactory = remoteFragmentFactory)
+        server.onClientConnected = { session ->
+            onClientSessionConnected?.invoke(session)
+            onClientConnected?.invoke(session.connection)
         }
-        val errHandle = transportListener.onError { err ->
+        server.onClientDisconnected = { session ->
+            onClientSessionDisconnected?.invoke(session)
+            onClientDisconnected?.invoke(session.connection)
+        }
+        server.onError = { err ->
             supervisor.appendLog(
                 level = DaemonLogLevel.WARN,
                 message = "Remote UI bridge error: ${err.message ?: err}",
@@ -144,22 +144,21 @@ class DaemonRemoteBridge(
             )
             onError?.invoke(err)
         }
+        server.start()
         lock.withLock {
-            listener = transportListener
+            remoteServer = server
             activeServerConfig = config
             activeConnectConfig = buildConnectConfig(
                 transport = config.transport,
                 host = config.host,
-                port = transportListener.boundPort.takeIf { it > 0 } ?: config.port,
+                port = server.boundPort.takeIf { it > 0 } ?: config.port,
                 ipcChannelName = config.ipcChannelName,
-                ipcEndpointAddress = transportListener.boundAddress,
+                ipcEndpointAddress = server.boundAddress,
                 inMemoryEndpointName = config.inMemoryEndpointName,
                 sessionToken = config.requireToken.orEmpty()
             )
-            disposables += connHandle
-            disposables += errHandle
         }
-        return transportListener.isListening
+        return server.isListening
     }
 
     suspend fun startFromConnectConfig(config: RemoteConnectConfig): Boolean {
@@ -188,35 +187,27 @@ class DaemonRemoteBridge(
         ensureSession().openLogs()
     }
 
-    fun activeRoute(): String? = managedSession?.activeRoute
+    fun activeRoute(): String? = lock.withLock { managedSession }?.activeRoute
 
     fun stop() {
-        val toDispose = mutableListOf<KNodeDisposable>()
-        val connsToClose = mutableListOf<RemoteTransportConnection>()
-        var currentListener: RemoteTransportListener? = null
-        lock.withLock {
-            toDispose.addAll(disposables)
-            disposables.clear()
-            connsToClose.addAll(activeConnections)
-            activeConnections.clear()
-            currentListener = listener
-            listener = null
+        val serverToClose = lock.withLock {
+            val s = remoteServer
+            remoteServer = null
+            s
         }
-        for (d in toDispose) {
-            d.dispose()
-        }
-        for (conn in connsToClose) {
-            conn.close()
-        }
-        currentListener?.close()
+        serverToClose?.close()
     }
 
     override fun dispose() {
-        if (isDisposed) return
-        isDisposed = true
+        val sessionToDispose = lock.withLock {
+            if (isDisposed) return
+            isDisposed = true
+            val s = managedSession
+            managedSession = null
+            s
+        }
         stop()
-        managedSession?.dispose()
-        managedSession = null
+        sessionToDispose?.dispose()
     }
 
     private fun defaultChannelName(): String {

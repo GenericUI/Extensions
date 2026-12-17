@@ -19,7 +19,7 @@ private class TestWebHostRoot(private val factory: NativeFactory) : Div() {
 val webSvgNativeImplSuite: JestSuiteNode = jestSuite("WebSvgNativeImplTest") {
     afterEach {
 
-        SvgExtension.resetProviderForTests()
+        SvgExtension.clearProvider()
 
     }
 

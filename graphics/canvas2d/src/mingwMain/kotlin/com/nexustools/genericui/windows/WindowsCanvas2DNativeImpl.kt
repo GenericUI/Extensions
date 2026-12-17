@@ -8,7 +8,7 @@ import com.nexustools.genericui.desktop.canvas.DesktopCanvas2DNativeImpl
  * Windows Direct2D (`ID2D1Factory1` / `ID2D1DeviceContext` + DirectWrite `IDWriteFactory`)
  * implementation of [com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl] synchronized with `DwmFlush()` VBlank.
  */
-class WindowsCanvas2DNativeImpl(
+internal class WindowsCanvas2DNativeImpl(
     initialWidth: Int = 800,
     initialHeight: Int = 600,
     preferVulkan: Boolean = true

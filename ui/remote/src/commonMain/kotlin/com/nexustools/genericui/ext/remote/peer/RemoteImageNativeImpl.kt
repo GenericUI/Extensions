@@ -10,12 +10,13 @@ import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.nativeimpl.content.ImageNativeImpl
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlinx.coroutines.CancellationException
 
 /**
  * Server-side [ImageNativeImpl] replicating URL/placeholder/fit/tint properties and PNG-encoded
  * [ImageBuffer] frames to the client.
  */
-class RemoteImageNativeImpl(
+internal class RemoteImageNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseNativeImpl(
@@ -54,7 +55,8 @@ class RemoteImageNativeImpl(
         }
         val pngBytes = try {
             LibPngCodec.encode(buffer)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             throw UnsupportedBackendCapabilityException("image.setImageBuffer", "Remote")
         }
         if (pngBytes.isEmpty()) {

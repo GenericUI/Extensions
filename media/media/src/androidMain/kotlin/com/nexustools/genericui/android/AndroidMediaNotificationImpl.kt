@@ -1,5 +1,8 @@
 package com.nexustools.genericui.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -34,6 +37,8 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.system.MediaNotificationNativeImpl
 import kotlinx.coroutines.Job
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Android `MediaSession` + `Notification.MediaStyle` + foreground `Service` implementation
@@ -241,7 +246,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             }
             lastPostedNotificationSnapshot = currentNotificationStructuralSnapshot()
             true
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             this.isShowing = false
             this.boundService = null
             lastPostedNotificationSnapshot = null
@@ -261,7 +269,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                     @Suppress("DEPRECATION")
                     service.stopForeground(true)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
             boundService = null
         }
@@ -269,7 +280,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(notificationId)
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
         }
     }
 
@@ -305,7 +319,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             nm?.notify(activeNotificationId, notification)
             notificationPostCount++
             lastPostedNotificationSnapshot = structuralSnapshot
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
         }
     }
 
@@ -322,7 +339,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
         }
     }
@@ -370,7 +390,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                 val b64 = trimmed.substringAfter(";base64,")
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Throwable) {
+            } catch (caughtEx6: Throwable) {
+                if (caughtEx6 is CancellationException) throw caughtEx6
+                if (caughtEx6 is Error) throw caughtEx6
+                catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
                 null
             }
             if (bmp != null) {
@@ -399,7 +422,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
                     } else {
                         null
                     }
-                } catch (_: Throwable) {
+                } catch (caughtEx7: Throwable) {
+                    if (caughtEx7 is CancellationException) throw caughtEx7
+                    if (caughtEx7 is Error) throw caughtEx7
+                    catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
                     null
                 }
             } else {
@@ -522,7 +548,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             }
         }
         Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-    } catch (_: Throwable) {
+    } catch (caughtEx8: Throwable) {
+        if (caughtEx8 is CancellationException) throw caughtEx8
+        if (caughtEx8 is Error) throw caughtEx8
+        catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
         null
     }
 
@@ -670,7 +699,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             lastSessionPlaybackStateSnapshot = pbSnapshot
         }
         session
-    } catch (_: Throwable) {
+    } catch (caughtEx9: Throwable) {
+        if (caughtEx9 is CancellationException) throw caughtEx9
+        if (caughtEx9 is Error) throw caughtEx9
+        catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
         null
     }
 
@@ -693,7 +725,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
             }
             actionReceiver = receiver
             receiverContext = appCtx
-        } catch (_: Throwable) {
+        } catch (caughtEx10: Throwable) {
+            if (caughtEx10 is CancellationException) throw caughtEx10
+            if (caughtEx10 is Error) throw caughtEx10
+            catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
         }
     }
 
@@ -806,7 +841,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         }
         builder.setStyle(mediaStyle)
         builder.build()
-    } catch (_: Throwable) {
+    } catch (caughtEx11: Throwable) {
+        if (caughtEx11 is CancellationException) throw caughtEx11
+        if (caughtEx11 is Error) throw caughtEx11
+        catchLogger.debug("Recovered exception: ${caughtEx11.message ?: caughtEx11}")
         null
     }
 
@@ -873,7 +911,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         if (receiver != null && ctx != null) {
             try {
                 ctx.unregisterReceiver(receiver)
-            } catch (_: Throwable) {
+            } catch (caughtEx12: Throwable) {
+                if (caughtEx12 is CancellationException) throw caughtEx12
+                if (caughtEx12 is Error) throw caughtEx12
+                catchLogger.debug("Recovered exception: ${caughtEx12.message ?: caughtEx12}")
             }
         }
         actionReceiver = null
@@ -881,7 +922,10 @@ class AndroidMediaNotificationImpl : MediaNotificationNativeImpl {
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
-        } catch (_: Throwable) {
+        } catch (caughtEx13: Throwable) {
+            if (caughtEx13 is CancellationException) throw caughtEx13
+            if (caughtEx13 is Error) throw caughtEx13
+            catchLogger.debug("Recovered exception: ${caughtEx13.message ?: caughtEx13}")
         }
         mediaSession = null
         sessionActivitySet = false

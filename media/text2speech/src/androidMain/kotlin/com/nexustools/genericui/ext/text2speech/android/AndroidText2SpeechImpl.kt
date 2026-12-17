@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.text2speech.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -30,6 +33,8 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+private val catchLogger = NullLogger("genericui:text2speech")
 
 /**
  * Android implementation of [Text2SpeechNativeImpl] backed by `android.speech.tts.TextToSpeech`.
@@ -66,7 +71,10 @@ internal class AndroidText2SpeechImpl(
     init {
         val ctx = try {
             contextProvider()?.let { it.applicationContext ?: it }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             null
         }
         if (ctx == null) {
@@ -95,6 +103,8 @@ internal class AndroidText2SpeechImpl(
                         initLatch.await(500L, TimeUnit.MILLISECONDS)
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    if (t is Error) throw t
                     servicePresent = false
                     initFailed = true
                     unavailableReason = t.message ?: "Failed to construct Android TextToSpeech."
@@ -163,7 +173,10 @@ internal class AndroidText2SpeechImpl(
             val text = synchronized(lock) { activeTexts.remove(utteranceId) }
             try {
                 ttsEngine?.stop()
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
             emitLogicEvent(
                 Text2SpeechEvent(
@@ -204,7 +217,10 @@ internal class AndroidText2SpeechImpl(
         }
         try {
             ttsEngine?.stop()
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
         }
         for ((id, txt) in cleared) {
             emitLogicEvent(
@@ -223,12 +239,18 @@ internal class AndroidText2SpeechImpl(
         val tts = synchronized(lock) { ttsEngine } ?: return emptyList()
         val defId = synchronized(lock) { initialDefaultVoice?.name } ?: try {
             tts.defaultVoice?.name
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
             null
         }
         val rawVoices = try {
             tts.voices
-        } catch (_: Throwable) {
+        } catch (caughtEx5: Throwable) {
+            if (caughtEx5 is CancellationException) throw caughtEx5
+            if (caughtEx5 is Error) throw caughtEx5
+            catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             null
         } ?: return emptyList()
         return rawVoices.map { v -> toSpeechVoice(v, isDefault = (defId != null && v.name == defId)) }
@@ -239,7 +261,10 @@ internal class AndroidText2SpeechImpl(
         val tts = synchronized(lock) { ttsEngine } ?: return null
         val def = synchronized(lock) { initialDefaultVoice } ?: try {
             tts.defaultVoice
-        } catch (_: Throwable) {
+        } catch (caughtEx6: Throwable) {
+            if (caughtEx6 is CancellationException) throw caughtEx6
+            if (caughtEx6 is Error) throw caughtEx6
+            catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
             null
         } ?: return null
         return toSpeechVoice(def, isDefault = true)
@@ -270,11 +295,17 @@ internal class AndroidText2SpeechImpl(
         if (engine != null) {
             try {
                 engine.stop()
-            } catch (_: Throwable) {
+            } catch (caughtEx7: Throwable) {
+                if (caughtEx7 is CancellationException) throw caughtEx7
+                if (caughtEx7 is Error) throw caughtEx7
+                catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
             }
             try {
                 engine.shutdown()
-            } catch (_: Throwable) {
+            } catch (caughtEx8: Throwable) {
+                if (caughtEx8 is CancellationException) throw caughtEx8
+                if (caughtEx8 is Error) throw caughtEx8
+                catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
             }
         }
     }
@@ -376,12 +407,18 @@ internal class AndroidText2SpeechImpl(
                     )
                 }
             })
-        } catch (_: Throwable) {
+        } catch (caughtEx9: Throwable) {
+            if (caughtEx9 is CancellationException) throw caughtEx9
+            if (caughtEx9 is Error) throw caughtEx9
+            catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
         }
 
         val defVoice = try {
             engine.defaultVoice
-        } catch (_: Throwable) {
+        } catch (caughtEx10: Throwable) {
+            if (caughtEx10 is CancellationException) throw caughtEx10
+            if (caughtEx10 is Error) throw caughtEx10
+            catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
             null
         }
         synchronized(lock) {
@@ -420,7 +457,10 @@ internal class AndroidText2SpeechImpl(
         if (!options.voiceId.isNullOrBlank()) {
             val allVoices = try {
                 engine.voices?.toList().orEmpty()
-            } catch (_: Throwable) {
+            } catch (caughtEx11: Throwable) {
+                if (caughtEx11 is CancellationException) throw caughtEx11
+                if (caughtEx11 is Error) throw caughtEx11
+                catchLogger.debug("Recovered exception: ${caughtEx11.message ?: caughtEx11}")
                 emptyList()
             }
             val matched = allVoices.firstOrNull { it.name.equals(options.voiceId.trim(), ignoreCase = true) }
@@ -439,20 +479,29 @@ internal class AndroidText2SpeechImpl(
             }
             try {
                 engine.voice = matched
-            } catch (_: Throwable) {
+            } catch (caughtEx12: Throwable) {
+                if (caughtEx12 is CancellationException) throw caughtEx12
+                if (caughtEx12 is Error) throw caughtEx12
+                catchLogger.debug("Recovered exception: ${caughtEx12.message ?: caughtEx12}")
             }
         } else if (!options.languageTag.isNullOrBlank()) {
             try {
                 val locale = Locale.forLanguageTag(options.languageTag)
                 engine.setLanguage(locale)
-            } catch (_: Throwable) {
+            } catch (caughtEx13: Throwable) {
+                if (caughtEx13 is CancellationException) throw caughtEx13
+                if (caughtEx13 is Error) throw caughtEx13
+                catchLogger.debug("Recovered exception: ${caughtEx13.message ?: caughtEx13}")
             }
         } else {
             val defVoice = synchronized(lock) { initialDefaultVoice }
             if (defVoice != null) {
                 try {
                     engine.voice = defVoice
-                } catch (_: Throwable) {
+                } catch (caughtEx14: Throwable) {
+                    if (caughtEx14 is CancellationException) throw caughtEx14
+                    if (caughtEx14 is Error) throw caughtEx14
+                    catchLogger.debug("Recovered exception: ${caughtEx14.message ?: caughtEx14}")
                 }
             }
         }
@@ -460,11 +509,17 @@ internal class AndroidText2SpeechImpl(
         // Apply rate/pitch or restore 1.0f system multipliers when null.
         try {
             engine.setSpeechRate(options.rate ?: 1.0f)
-        } catch (_: Throwable) {
+        } catch (caughtEx15: Throwable) {
+            if (caughtEx15 is CancellationException) throw caughtEx15
+            if (caughtEx15 is Error) throw caughtEx15
+            catchLogger.debug("Recovered exception: ${caughtEx15.message ?: caughtEx15}")
         }
         try {
             engine.setPitch(options.pitch ?: 1.0f)
-        } catch (_: Throwable) {
+        } catch (caughtEx16: Throwable) {
+            if (caughtEx16 is CancellationException) throw caughtEx16
+            if (caughtEx16 is Error) throw caughtEx16
+            catchLogger.debug("Recovered exception: ${caughtEx16.message ?: caughtEx16}")
         }
 
         val bundle = options.volume?.let { vol ->
@@ -487,7 +542,10 @@ internal class AndroidText2SpeechImpl(
 
         val res = try {
             engine.speak(req.text, queueFlag, bundle, req.utteranceId)
-        } catch (_: Throwable) {
+        } catch (caughtEx17: Throwable) {
+            if (caughtEx17 is CancellationException) throw caughtEx17
+            if (caughtEx17 is Error) throw caughtEx17
+            catchLogger.debug("Recovered exception: ${caughtEx17.message ?: caughtEx17}")
             TextToSpeech.ERROR
         }
         if (res != TextToSpeech.SUCCESS) {
@@ -512,7 +570,10 @@ internal class AndroidText2SpeechImpl(
         val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
         val services = pm.queryIntentServices(intent, 0)
         services.isNotEmpty()
-    } catch (_: Throwable) {
+    } catch (caughtEx18: Throwable) {
+        if (caughtEx18 is CancellationException) throw caughtEx18
+        if (caughtEx18 is Error) throw caughtEx18
+        catchLogger.debug("Recovered exception: ${caughtEx18.message ?: caughtEx18}")
         false
     }
 
@@ -523,7 +584,10 @@ internal class AndroidText2SpeechImpl(
             val rawPitch = Settings.Secure.getInt(cr, Settings.Secure.TTS_DEFAULT_PITCH, 100)
             systemDefaultRateMultiplier = (rawRate / 100f).takeIf { it > 0f } ?: 1.0f
             systemDefaultPitchMultiplier = (rawPitch / 100f).takeIf { it > 0f } ?: 1.0f
-        } catch (_: Throwable) {
+        } catch (caughtEx19: Throwable) {
+            if (caughtEx19 is CancellationException) throw caughtEx19
+            if (caughtEx19 is Error) throw caughtEx19
+            catchLogger.debug("Recovered exception: ${caughtEx19.message ?: caughtEx19}")
             systemDefaultRateMultiplier = 1.0f
             systemDefaultPitchMultiplier = 1.0f
         }

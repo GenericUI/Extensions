@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
  * Self-rendered Bootstrap 5.3 `.modal` dialog window (`DialogWindowAlienImpl`)
  * implementing [DialogWindowNativeImpl].
  */
-class DialogWindowAlienImpl(
+internal class DialogWindowAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "modal-content",

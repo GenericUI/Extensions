@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeI
  * Self-rendered Bootstrap 5.3 bottom navigation bar (`BottomNavigationBarAlienImpl`)
  * implementing [BottomNavigationBarNativeImpl].
  */
-class BottomNavigationBarAlienImpl(
+internal class BottomNavigationBarAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "navbar",

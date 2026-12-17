@@ -133,8 +133,8 @@ val wave13ThreeJsCoverageSuite: JestSuiteNode = jestSuite("Wave13ThreeJsCoverage
         expect(defAsset.animations.isEmpty()).toBe(true)
         expect(defAsset.skins.isEmpty()).toBe(true)
 
-        expect(runCatching { GltfJsonParser("{\"a\":1").parseRoot() }.isFailure).toBe(true)
-        expect(runCatching { GltfJsonParser("[1, 2").parseRoot() }.isFailure).toBe(true)
+        expect { GltfJsonParser("{\"a\":1").parseRoot() }.toThrow()
+        expect { GltfJsonParser("[1, 2").parseRoot() }.toThrow()
 
         val bin = mutableListOf<Byte>()
         val pos = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)

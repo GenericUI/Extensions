@@ -6,6 +6,7 @@ import com.nexustools.genericui.image.ImageDecodeOptions
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
+import kotlinx.coroutines.CancellationException
 
 /**
  * Cross-platform 2D texture loader (`THREE.TextureLoader`) backed directly by
@@ -31,7 +32,11 @@ class TextureLoader {
             )
             applyImageBufferToTexture(buffer, texture)
             onLoad?.invoke(texture)
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
             onError?.invoke(t)
         }
         return texture

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * WebSocket client adapter backed by `knode:extensions:websockets:client` ([WebSocketClient])
@@ -104,7 +105,8 @@ class KNodeWebSocketNativeAdapter {
         if (previousClient != null) {
             try {
                 previousClient.terminate()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
             }
             eventLoop.stop(0)
             previousJob?.join()
@@ -199,7 +201,8 @@ class KNodeWebSocketNativeAdapter {
         if (abortedByDispose) {
             try {
                 wsClient.terminate()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
             }
             openSignal.complete(false)
             eventLoop.stop(0)
@@ -303,7 +306,8 @@ class KNodeWebSocketNativeAdapter {
         signalToComplete?.complete(false)
         try {
             clientToTerminate?.terminate()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
         }
         eventLoop.stop(0)
         eventLoopJob?.cancel()

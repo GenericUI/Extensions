@@ -4,6 +4,7 @@ import com.nexustools.genericui.ext.webview.WebView
 import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Typed async CDP JSON-RPC client layered over [WebViewDevToolsSession].
@@ -17,7 +18,9 @@ class DevToolsProtocolClient(
         val raw = session.sendCommand(method, paramsJson)
         return try {
             if (raw.isBlank()) BinaryValue.Null else BinaryObjectCodec.jsonToValue(raw)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Ignoring malformed CDP response for '$method': ${t.message}")
             BinaryValue.Null
         }
     }

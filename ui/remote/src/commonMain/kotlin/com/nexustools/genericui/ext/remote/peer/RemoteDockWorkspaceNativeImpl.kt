@@ -13,7 +13,7 @@ import com.nexustools.genericui.nativeimpl.dock.DockWorkspaceNativeImpl
 /**
  * Server-side [DockWorkspaceNativeImpl].
  */
-class RemoteDockWorkspaceNativeImpl(
+internal class RemoteDockWorkspaceNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.StyleSheetRegistry
 /**
  * Self-rendered printable page preview container (`BookContainerAlienImpl`) implementing [BookContainerNativeImpl].
  */
-class BookContainerAlienImpl(
+internal class BookContainerAlienImpl(
     private val hostFactory: NativeFactory? = null,
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(

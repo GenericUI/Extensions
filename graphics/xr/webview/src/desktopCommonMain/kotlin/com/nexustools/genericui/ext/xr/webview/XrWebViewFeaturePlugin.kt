@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.xr.webview
 
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
@@ -20,8 +18,9 @@ import com.nexustools.genericui.ext.xr.XrSessionOptions
 import com.nexustools.genericui.ext.xr.XrUnsupportedException
 import com.nexustools.genericui.ext.xr.XrView
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] (`genericui.xr`) bridging the W3C WebXR Device API (`navigator.xr`,
@@ -36,28 +35,17 @@ class XrWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_XR
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsXrBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsXrBridge>()
     private val sessionIdsByWebView = LinkedHashMap<String, MutableSet<String>>()
     private var deviceChangeListenerInstalled = false
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge registries across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
-
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
         val bridge = NjsXrBridge(context)
-        withLock {
+        lock.withLock {
             bridgesByRuntime[context.runtime] = bridge
             bridgesByEngine[context.engine] = bridge
         }
@@ -65,7 +53,7 @@ class XrWebViewFeaturePlugin(
     }
 
     override fun hasPendingAsyncWork(runtime: WebViewWorkerRuntime): Boolean {
-        val bridge = withLock {
+        val bridge = lock.withLock {
             bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
         } ?: return false
         return bridge.hasPendingAsyncWork()
@@ -74,14 +62,14 @@ class XrWebViewFeaturePlugin(
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
         // CRITICAL: Never remove bridges or permanently dispose the plugin on navigation because
         // WebAlienDocumentEngine.replaceDocument calls onDocumentDisposed on every loadHtml().
-        val bridge = withLock {
+        val bridge = lock.withLock {
             bridgesByEngine[engine]
         } ?: return
         bridge.resetForNewDocument()
     }
 
     override fun onHostSessionAttached(context: WebViewHostPluginContext) {
-        val needListener = withLock {
+        val needListener = lock.withLock {
             activeContextsByWebView[context.webViewId] = context
             sessionIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }
             if (!deviceChangeListenerInstalled) {
@@ -99,7 +87,7 @@ class XrWebViewFeaturePlugin(
     }
 
     override fun onHostSessionDetached(context: WebViewHostPluginContext) {
-        val sessionsToEnd = withLock {
+        val sessionsToEnd = lock.withLock {
             if (activeContextsByWebView[context.webViewId] === context) {
                 activeContextsByWebView.remove(context.webViewId)
             }
@@ -127,7 +115,7 @@ class XrWebViewFeaturePlugin(
      * Emits a `devicechange` event to all attached desktop WebView worker sessions.
      */
     fun emitDeviceChange() {
-        val contexts = withLock { activeContextsByWebView.values.toList() }
+        val contexts = lock.withLock { activeContextsByWebView.values.toList() }
         for (ctx in contexts) {
             ctx.emitWorkerPluginEvent(PLUGIN_ID, EVT_DEVICE_CHANGE, BinaryValue.ofObject(emptyMap()))
         }
@@ -145,7 +133,13 @@ class XrWebViewFeaturePlugin(
             )
         val supported = try {
             runBlocking { sessionManager.isSessionSupported(mode) }
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: XrUnsupportedException) {
+            false
+        } catch (_: Exception) {
             false
         }
         return BinaryValue.ofObject(
@@ -177,11 +171,11 @@ class XrWebViewFeaturePlugin(
                     options = XrSessionOptions(requiredFeatures = required, optionalFeatures = optional)
                 )
             }
-            withLock {
+            lock.withLock {
                 sessionIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(session.sessionId)
             }
             session.addEndListener { endedSession ->
-                withLock {
+                lock.withLock {
                     sessionIdsByWebView[context.webViewId]?.remove(endedSession.sessionId)
                 }
                 context.emitWorkerPluginEvent(
@@ -191,9 +185,13 @@ class XrWebViewFeaturePlugin(
                 )
             }
             encodeSessionDescriptor(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
         } catch (ex: XrUnsupportedException) {
             encodeError(ex.domErrorName, ex.message ?: "XR session request rejected.")
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             encodeError("NotSupportedError", t.message ?: "XR session request failed.")
         }
     }
@@ -226,9 +224,13 @@ class XrWebViewFeaturePlugin(
         return try {
             val frame = session.stepFrame(predictedTimeMs)
             encodeFrameResult(session, frame)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
         } catch (ex: XrUnsupportedException) {
             encodeError(ex.domErrorName, ex.message ?: "Failed stepping XR frame.")
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             encodeError("InvalidStateError", t.message ?: "Failed stepping XR frame.")
         }
     }
@@ -258,7 +260,7 @@ class XrWebViewFeaturePlugin(
     ): BinaryValue {
         val sessionId = payload?.get("sessionId")?.asString()
             ?: return BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(false)))
-        withLock {
+        lock.withLock {
             sessionIdsByWebView[context.webViewId]?.remove(sessionId)
         }
         val ended = sessionManager.endSession(sessionId)

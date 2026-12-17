@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -81,11 +79,11 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 
 private class W12MainFrag : Fragment() {
     init {
@@ -186,7 +184,7 @@ private class W12RuntimeHost(
     val sentEnvelopes = mutableListOf<ServiceWorkerEnvelope>()
     val launched = mutableListOf<ServiceWorkerFragmentLaunchRequest>()
     val closed = mutableListOf<Pair<String, String?>>()
-    private val envLock = AtomicBoolean(false)
+    private val envLock = KNodePlatformLock()
 
     override fun configure(options: ServiceWorkerOptions) {}
     override fun isClientConnected(): Boolean = connected
@@ -246,8 +244,7 @@ private class W12RuntimeHost(
 
     override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
         if (!connected || !allowSendToClient) return false
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try { sentEnvelopes.add(envelope) } finally { envLock.store(false) }
+        envLock.withLock { sentEnvelopes.add(envelope) }
         incomingToClient?.invoke(envelope)
         return true
     }
@@ -259,7 +256,7 @@ private class W12RuntimeHost(
     }
 
     override fun disconnectClient(clientId: String) {}
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -485,10 +482,10 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
         minRt.onMainAppShutdown()
         expect(minRt.currentBackendTarget()).toBeNull()
         expect(minRt.activeWorker()).toBeNull()
-        minRt.resetForTests()
+        minRt.resetRuntimeState()
 
         // 2. ServiceWorkerModule.DefaultImpls + ServiceWorkerModuleContext + ServiceWorker detached guards
-        ServiceWorkerExtension.installRuntimeOverrideForTests(
+        ServiceWorkerExtension.installRuntime(
             W12MinimalPlatformRuntime(supportsAutostart = true)
         )
         val detachedWorker = W12Worker()
@@ -503,7 +500,7 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
             autostartFailed = true
         }
         expect(autostartFailed).toBe(true)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(W12RuntimeHost())
+        ServiceWorkerExtension.installRuntime(W12RuntimeHost())
         detachedWorker.openMainWindow("/detached")
         detachedWorker.callSyncHelpers()
         var detachedDispatchErr = false
@@ -522,7 +519,7 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
         ServiceWorkerModuleRegistry.register(fullMod)
 
         val rt = W12RuntimeHost(supportsSystemTray = false, supportsOngoingNotification = false)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val worker = W12Worker()
         rt.worker = worker
         worker.attachAndStart(rt, opts)
@@ -668,7 +665,7 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
             providerInstallers = listOf {
                 ServiceWorkerExtension.install(opts)
                 ServiceWorkerExtension.registerWorkerFactory { worker }
-                ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+                ServiceWorkerExtension.installRuntime(rt)
             },
             fragmentRegistrations = listOf(
                 W12MainFrag::class to { _ -> W12MainFrag() },
@@ -702,18 +699,18 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
             withTimeout(2_000L) {
                 while (!ServiceWorkerExtension.channel.isConnected) delay(10L)
             }
-            // Queue launch request while app is prepared / test activeSecondaryWindowsForTests & activeDialogWindowsForTests
+            // Queue launch request while app is prepared / test activeSecondaryWindows & activeDialogWindows
             val coord = ServiceWorkerUiWindowCoordinator
-            expect(coord.activeSecondaryWindowsForTests().isEmpty()).toBe(true)
-            expect(coord.activeDialogWindowsForTests().isEmpty()).toBe(true)
+            expect(coord.activeSecondaryWindows().isEmpty()).toBe(true)
+            expect(coord.activeDialogWindows().isEmpty()).toBe(true)
 
             // Launch secondary & dialog windows, then inspect lists/counts and re-show hidden secondary/dialog
             coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "w12.sec", route = "/w12-sec", openAdditionalWindow = true))
             coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "w12.dlg", route = "/w12-dlg", openAdditionalWindow = false))
-            expect(coord.activeSecondaryWindowCountForTests()).toBe(1)
-            expect(coord.activeSecondaryWindowsForTests().size).toBe(1)
-            expect(coord.activeDialogWindowCountForTests()).toBe(1)
-            expect(coord.activeDialogWindowsForTests().size).toBe(1)
+            expect(coord.activeSecondaryWindowCount()).toBe(1)
+            expect(coord.activeSecondaryWindows().size).toBe(1)
+            expect(coord.activeDialogWindowCount()).toBe(1)
+            expect(coord.activeDialogWindows().size).toBe(1)
 
             // Hide secondary & dialog and re-launch to hit re-show branches
             factory.windows.last().visibleFlag = false
@@ -739,10 +736,10 @@ val wave12ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave12ServiceWo
             // Shutdown ignores unrelated app, then cleans up active app
             val otherApp = Application(title = "Other")
             coord.onAppShutdown(otherApp)
-            expect(coord.activeSecondaryWindowCountForTests()).toBe(1)
+            expect(coord.activeSecondaryWindowCount()).toBe(1)
             coord.onAppShutdown(app)
-            expect(coord.activeSecondaryWindowCountForTests()).toBe(0)
-            expect(coord.activeDialogWindowCountForTests()).toBe(0)
+            expect(coord.activeSecondaryWindowCount()).toBe(0)
+            expect(coord.activeDialogWindowCount()).toBe(0)
         } finally {
             ServiceWorkerExtension.channel.disconnect()
             ServiceWorkerExtension.channel.reset()

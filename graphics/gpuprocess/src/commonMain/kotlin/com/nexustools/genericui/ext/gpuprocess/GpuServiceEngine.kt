@@ -19,6 +19,8 @@ import com.nexustools.genericui.ext.gpu.GpuExecutionMode
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -52,9 +54,14 @@ class GpuServiceEngine(
     private var restartCountSnapshot: Int = 0
     private var degradedFlag: Boolean = false
     private var shutdownRequested: Boolean = false
+    private val shutdownSignal = CompletableDeferred<Unit>()
 
     val isShutdown: Boolean
         get() = lock.withLock { shutdownRequested }
+
+    suspend fun awaitShutdown() {
+        shutdownSignal.await()
+    }
 
     val capabilities: GpuProcessCapabilities
         get() = lock.withLock { buildCapabilitiesLocked() }
@@ -123,7 +130,11 @@ class GpuServiceEngine(
                     }
                 }
             }
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
             GpuProcessIpcMessage.error(
                 replyToId = msg.id,
                 message = t.message ?: t::class.simpleName ?: "GpuServiceError",
@@ -147,6 +158,7 @@ class GpuServiceEngine(
         namespaces.clear()
         authenticatedClients.clear()
         closeVkContext(vkContext)
+        shutdownSignal.complete(Unit)
     }
 
     private fun handleHelloLocked(msg: GpuProcessIpcMessage, clientId: String): GpuProcessIpcMessage {
@@ -603,8 +615,8 @@ class GpuServiceEngine(
             currentFps = (fpsWindowFrames.toDouble() * 1000.0) / elapsed.toDouble()
             fpsWindowStartMs = now
             fpsWindowFrames = 0L
-        } else if (currentFps == 0.0) {
-            currentFps = 60.0
+        } else if (currentFps == 0.0 && elapsed > 0L) {
+            currentFps = (fpsWindowFrames.toDouble() * 1000.0) / elapsed.toDouble()
         }
     }
 
@@ -615,19 +627,13 @@ class GpuServiceEngine(
         } else {
             GpuPlatformSurfaceBridge.preferredSharedHandleMode()
         }
-        val estimatedVram = when (info.gpuDeviceType) {
-            GpuDeviceType.DISCRETE_GPU -> 4L * 1024L * 1024L * 1024L
-            GpuDeviceType.INTEGRATED_GPU -> 1024L * 1024L * 1024L
-            GpuDeviceType.VIRTUAL_GPU -> 512L * 1024L * 1024L
-            else -> info.computeCapabilities.maxStorageBufferRangeBytes
-        }
         return GpuProcessCapabilities(
             executionMode = if (degradedFlag) GpuExecutionMode.SOFTWARE else info.computeExecutionMode,
             backendKind = backendKind,
             adapterName = info.adapterName.ifBlank { info.deviceName },
             gpuDeviceType = info.gpuDeviceType,
             sharedHandleMode = handleMode,
-            estimatedVramBytes = estimatedVram,
+            estimatedVramBytes = 0L,
             computeSupported = info.computeCapabilities.computeSupported,
             maxWorkGroupSizeX = info.computeCapabilities.maxWorkGroupSizeX,
             maxStorageBufferRangeBytes = info.computeCapabilities.maxStorageBufferRangeBytes

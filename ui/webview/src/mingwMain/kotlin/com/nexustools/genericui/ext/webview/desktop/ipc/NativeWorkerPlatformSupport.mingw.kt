@@ -2,20 +2,27 @@
 
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
 import platform.posix.memset
 import platform.windows.CREATE_NO_WINDOW
 import platform.windows.CloseHandle
 import platform.windows.CreateDirectoryW
+import platform.windows.CreateEventW
 import platform.windows.CreateProcessW
 import platform.windows.FILE_ATTRIBUTE_DIRECTORY
 import platform.windows.GetCurrentDirectoryW
@@ -26,13 +33,18 @@ import platform.windows.GetLastError
 import platform.windows.GetModuleFileNameW
 import platform.windows.GetTempPathW
 import platform.windows.HANDLE
+import platform.windows.HANDLEVar
+import platform.windows.INFINITE
 import platform.windows.INVALID_FILE_ATTRIBUTES
 import platform.windows.MAX_PATH
 import platform.windows.PROCESS_INFORMATION
 import platform.windows.STARTUPINFOW
+import platform.windows.SetEvent
 import platform.windows.TerminateProcess
+import platform.windows.WAIT_OBJECT_0
 import platform.windows.WAIT_TIMEOUT
 import platform.windows.WCHARVar
+import platform.windows.WaitForMultipleObjects
 import platform.windows.WaitForSingleObject
 import kotlin.concurrent.atomics.AtomicBoolean
 
@@ -71,6 +83,8 @@ internal actual object NativeWorkerPlatformSupport {
         }
         return if (sepIdx == 0) resolved.substring(0, 1) else resolved.substring(0, sepIdx)
     }
+
+    actual fun resolveHelperCandidates(exeDir: String, exeNames: List<String>): List<String> = emptyList()
 
     actual fun resolveCurrentWorkingDirectory(): String? = memScoped {
         val len = GetCurrentDirectoryW(0u, null).toInt()
@@ -201,6 +215,46 @@ internal actual object NativeWorkerPlatformSupport {
         override fun waitForExit(timeoutMs: Int): Boolean {
             if (closed.load()) return true
             return WaitForSingleObject(handle, timeoutMs.coerceAtLeast(0).toUInt()) != WAIT_TIMEOUT.toUInt()
+        }
+
+        override fun watchExit(scope: CoroutineScope, onExit: () -> Unit): () -> Unit {
+            if (closed.load() || !isAlive()) {
+                onExit()
+                return {}
+            }
+            val eventLock = KNodePlatformLock()
+            val cancelled = AtomicBoolean(false)
+            var cancelEvent: HANDLE? = CreateEventW(null, 1, 0, null)
+            if (cancelEvent == null) return {}
+
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val ev = eventLock.withLock { cancelEvent } ?: return@launch
+                    val waitRes = memScoped {
+                        val handles = allocArray<HANDLEVar>(2)
+                        handles[0] = handle
+                        handles[1] = ev
+                        WaitForMultipleObjects(2u, handles, 0, INFINITE)
+                    }
+                    if (!cancelled.load() && waitRes == WAIT_OBJECT_0) {
+                        onExit()
+                    }
+                } finally {
+                    eventLock.withLock {
+                        cancelEvent?.let {
+                            CloseHandle(it)
+                            cancelEvent = null
+                        }
+                    }
+                }
+            }
+
+            return {
+                cancelled.store(true)
+                eventLock.withLock {
+                    cancelEvent?.let { SetEvent(it) }
+                }
+            }
         }
 
         override fun exitCodeOrNull(): Int? {

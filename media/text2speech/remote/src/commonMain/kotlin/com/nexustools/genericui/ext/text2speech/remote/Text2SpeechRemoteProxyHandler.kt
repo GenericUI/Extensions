@@ -20,6 +20,8 @@ import com.nexustools.genericui.ext.text2speech.Text2SpeechListener
 import com.nexustools.genericui.ext.text2speech.Text2SpeechUnsupportedException
 import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
+import com.nexustools.knode.nulllogger.NullLogger
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * [RemoteComponentProxyHandler] bridging non-widget `text2speech` service commands, OS default
@@ -205,7 +207,17 @@ class Text2SpeechRemoteProxyHandler : RemoteComponentProxyHandler {
             copy
         }
         for (h in handles) {
-            runCatching { h.cancel() }
+            try {
+                h.cancel()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Error) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
+                logger.warn("Remote client utterance cancel failed: ${t.message}")
+            }
         }
     }
 
@@ -271,6 +283,8 @@ class Text2SpeechRemoteProxyHandler : RemoteComponentProxyHandler {
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             session.sendExtensionCommand(
                 extensionKey = Text2SpeechRemoteExtension.EXTENSION_KEY,
                 componentId = Text2SpeechRemoteExtension.SERVICE_ID,
@@ -292,8 +306,30 @@ class Text2SpeechRemoteProxyHandler : RemoteComponentProxyHandler {
             payload = Text2SpeechRemoteCodec.encodeCapabilities(caps)
         )
         if (caps.isSupported) {
-            val voices = runCatching { engine.listVoices() }.getOrElse { emptyList() }
-            val defaults = runCatching { engine.defaultSettings() }.getOrElse { SpeechDefaultSettings() }
+            val voices = try {
+                engine.listVoices()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Error) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
+                logger.warn("Remote text2speech listVoices snapshot failed: ${t.message}")
+                emptyList()
+            }
+            val defaults = try {
+                engine.defaultSettings()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Error) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
+                logger.warn("Remote text2speech defaultSettings snapshot failed: ${t.message}")
+                SpeechDefaultSettings()
+            }
             session.sendExtensionCommand(
                 extensionKey = Text2SpeechRemoteExtension.EXTENSION_KEY,
                 componentId = Text2SpeechRemoteExtension.SERVICE_ID,
@@ -350,6 +386,8 @@ class Text2SpeechRemoteProxyHandler : RemoteComponentProxyHandler {
     }
 
     companion object {
+        private val logger = NullLogger("genericui:text2speech:remote")
+
         private fun defaultUnsupportedCapabilities(
             session: RemoteServerSessionBridge
         ): Text2SpeechCapabilities {

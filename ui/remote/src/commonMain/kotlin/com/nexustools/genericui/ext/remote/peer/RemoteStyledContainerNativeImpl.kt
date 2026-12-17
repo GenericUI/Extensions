@@ -8,12 +8,12 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
 /**
  * Server-side [StyledContainerNativeImpl] forwarding curated [StyledVisualSpec] visual states.
  */
-class RemoteStyledContainerNativeImpl(
+internal class RemoteStyledContainerNativeImpl(
     componentId: String,
     classPrefix: String,
     htmlTag: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.STYLED_CONTAINER,
     componentClassPrefix = classPrefix,
@@ -21,12 +21,7 @@ class RemoteStyledContainerNativeImpl(
     session = session
 ), StyledContainerNativeImpl<String> {
 
-    private var baseVisuals: StyledVisualSpec = StyledVisualSpec()
+    override fun setStyledVisuals(visuals: StyledVisualSpec) = visualState.updateBase(visuals)
 
-    override fun setStyledVisuals(visuals: StyledVisualSpec) {
-        baseVisuals = visuals
-        syncVisualStates(visuals, null, null, null, null)
-    }
-
-    override fun getStyledVisuals(): StyledVisualSpec = baseVisuals
+    override fun getStyledVisuals(): StyledVisualSpec = visualState.baseVisuals
 }

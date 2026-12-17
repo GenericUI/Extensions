@@ -14,7 +14,7 @@ import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
  * `:extensions:graphics:imageprocessing` [SystemGpuImageBuffer] (`doubleBuffer = true`) and
  * its [GpuAcceleratedContext2DBackend] ([ImageBuffer2DContext]).
  */
-open class DesktopCanvas2DNativeImpl<out W : DesktopNativeWidget>(
+internal open class DesktopCanvas2DNativeImpl<out W : DesktopNativeWidget>(
     nativeWidget: W,
     val nativeApiName: String = "Desktop2D",
     initialWidth: Int = 800,

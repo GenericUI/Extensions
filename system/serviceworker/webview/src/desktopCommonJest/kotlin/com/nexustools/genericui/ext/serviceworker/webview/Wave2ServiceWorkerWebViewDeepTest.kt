@@ -64,7 +64,7 @@ val wave2ServiceWorkerWebViewDeepSuite: JestSuiteNode = jestSuite("Wave2ServiceW
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true)
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
         WebViewFeaturePluginRegistry.unregister("genericui.notifications")
     }

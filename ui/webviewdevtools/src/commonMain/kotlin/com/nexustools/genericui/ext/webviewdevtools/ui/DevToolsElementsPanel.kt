@@ -150,36 +150,38 @@ class DevToolsElementsPanel(
     }
 
     fun render() {
-        val root = controller.domRoot
-        if (root != null) {
-            domTreeView.setRootNodes(listOf(buildTreeNode(root)))
-        } else {
-            domTreeView.setRootNodes(emptyList())
-        }
-        domTreeView.selectedNodeId = controller.selectedNodeId.takeIf { it > 0 }?.toString()
+        controller.withUiRenderLock {
+            val root = controller.domRoot
+            if (root != null) {
+                domTreeView.setRootNodes(listOf(buildTreeNode(root)))
+            } else {
+                domTreeView.setRootNodes(emptyList())
+            }
+            domTreeView.selectedNodeId = controller.selectedNodeId.takeIf { it > 0 }?.toString()
 
-        val inlineText = controller.inlineStyleRule?.cssText.orEmpty()
-        if (inlineStyleField.value != inlineText) {
-            inlineStyleField.value = inlineText
-        }
+            val inlineText = controller.inlineStyleRule?.cssText.orEmpty()
+            if (inlineStyleField.value != inlineText) {
+                inlineStyleField.value = inlineText
+            }
 
-        val bm = controller.boxModel
-        boxModelSummary.text =
-            "Box: ${bm.width}x${bm.height} | Content ${bm.contentWidth.toInt()}x${bm.contentHeight.toInt()} | " +
-                "Pad ${bm.paddingTop.toInt()}/${bm.paddingRight.toInt()}/${bm.paddingBottom.toInt()}/${bm.paddingLeft.toInt()} | " +
-                "Margin ${bm.marginTop.toInt()}/${bm.marginRight.toInt()}/${bm.marginBottom.toInt()}/${bm.marginLeft.toInt()}"
+            val bm = controller.boxModel
+            boxModelSummary.text =
+                "Box: ${bm.width}x${bm.height} | Content ${bm.contentWidth.toInt()}x${bm.contentHeight.toInt()} | " +
+                    "Pad ${bm.paddingTop.toInt()}/${bm.paddingRight.toInt()}/${bm.paddingBottom.toInt()}/${bm.paddingLeft.toInt()} | " +
+                    "Margin ${bm.marginTop.toInt()}/${bm.marginRight.toInt()}/${bm.marginBottom.toInt()}/${bm.marginLeft.toInt()}"
 
-        matchedRulesContainer.clearChildren()
-        for (rule in controller.matchedStyleRules) {
-            matchedRulesContainer.addChild(
-                Text(text = "${rule.selectorText} { ${rule.cssText} }")
-            )
-        }
+            matchedRulesContainer.clearChildren()
+            for (rule in controller.matchedStyleRules) {
+                matchedRulesContainer.addChild(
+                    Text(text = "${rule.selectorText} { ${rule.cssText} }")
+                )
+            }
 
-        val computedRows = controller.computedStyles.entries.take(80).mapIndexed { idx, (k, v) ->
-            TableRow(id = "cs-$idx", cells = listOf(TableCell(k), TableCell(v)))
+            val computedRows = controller.computedStyles.entries.take(80).mapIndexed { idx, (k, v) ->
+                TableRow(id = "cs-$idx", cells = listOf(TableCell(k), TableCell(v)))
+            }
+            computedStylesTable.setRows(computedRows)
         }
-        computedStylesTable.setRows(computedRows)
     }
 
     private fun buildTreeNode(snap: DevToolsDomNodeSnapshot): TreeNode<DevToolsDomNodeSnapshot> {

@@ -55,7 +55,7 @@ val wave7GamepadWebViewSuite: JestSuiteNode = jestSuite("Wave7GamepadWebViewTest
         GamepadManager.shared.pollAll()
     }
 
-    it("covers GamepadEvent/illegal constructors, reset, invalid-state rumble, async connect, polling timer, and plugin lifecycle", timeoutMs = 15_000L) {
+    it("covers GamepadEvent/illegal constructors, reset, invalid-state rumble, async connect, event-driven sync, and plugin lifecycle", timeoutMs = 15_000L) {
         val manager = GamepadManager()
         val plugin = GamepadWebViewFeaturePlugin(manager)
         WebViewFeaturePluginRegistry.register(plugin)
@@ -98,8 +98,8 @@ val wave7GamepadWebViewSuite: JestSuiteNode = jestSuite("Wave7GamepadWebViewTest
         )
 
         try {
-            // Before any document/runtime bridge query, hasPendingAsyncWork starts the interval timer
-            expect(plugin.hasPendingAsyncWork(runtime)).toBe(true)
+            // Event-driven bridge registers no background polling timers.
+            expect(plugin.hasPendingAsyncWork(runtime)).toBe(false)
 
             runtime.loadHtml(
                 """
@@ -199,9 +199,9 @@ val wave7GamepadWebViewSuite: JestSuiteNode = jestSuite("Wave7GamepadWebViewTest
             failNextPoll = false
             expect(consoleLogs.any { it.contains("Gamepad poll host request failed") }).toBe(true)
 
-            // Document disposal resets bridge and timer
+            // Document disposal resets bridge cleanly without starting background polling timers.
             plugin.onDocumentDisposed(runtime.engine)
-            expect(plugin.hasPendingAsyncWork(runtime)).toBe(true)
+            expect(plugin.hasPendingAsyncWork(runtime)).toBe(false)
             expect(jsErrors).toEqual(emptyList<String>())
         } finally {
             plugin.onHostSessionDetached(hostCtx2)

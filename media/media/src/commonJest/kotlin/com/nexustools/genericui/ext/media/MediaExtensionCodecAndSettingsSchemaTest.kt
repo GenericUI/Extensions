@@ -317,6 +317,8 @@ val mediaExtensionCodecAndSettingsSchemaSuite: JestSuiteNode = jestSuite("MediaE
         expect(moduleField.allowUnlistedSavedValue).toBe(true)
         val deviceField = bothSchema.fieldsByKey["audioOutputDeviceId"] as SelectFieldSpec
         expect(deviceField.allowUnlistedSavedValue).toBe(true)
+        val deinterlaceField = bothSchema.fieldsByKey["deinterlaceMode"] as SelectFieldSpec
+        expect(deinterlaceField.defaultValue).toEqual("auto")
 
         val form = SchemaForm(
             schema = bothSchema,

@@ -11,6 +11,9 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginR
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.KNode
+import com.nexustools.knode.model.KNodeFsMkdirOptions
+import com.nexustools.knode.model.KNodeFsRmOptions
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
@@ -44,11 +47,14 @@ val serviceWorkerWebViewCompanionSuite: JestSuiteNode = jestSuite("ServiceWorker
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true)
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
     }
 
     afterEach {
+        (WebViewFeaturePluginRegistry.find(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
+            as? ServiceWorkerWebViewFeaturePlugin)
+            ?.clearOriginPersistence("https://app.test")
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
         ServiceWorkerExtension.resetForTests()
     }
@@ -368,6 +374,113 @@ val serviceWorkerWebViewCompanionSuite: JestSuiteNode = jestSuite("ServiceWorker
         } finally {
             plugin.onHostSessionDetached(hostCtx)
             runtime.dispose()
+        }
+    }
+
+    it("persists ServiceWorker registrations and CacheStorage per origin across plugin restarts and honors domStorageEnabled", timeoutMs = 15_000L) {
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+        val tempRoot = "${KNode.os.tmpdir().trimEnd('/', '\\')}/sw-persist-${kotlin.random.Random.nextInt(100_000, 999_999)}"
+        KNode.fs.mkdirSync(tempRoot, KNodeFsMkdirOptions(recursive = true))
+        try {
+            val origin = "https://persist.example"
+            val plugin1 = ServiceWorkerWebViewFeaturePlugin(customStorageRootDir = tempRoot)
+            val ctxPersist = WebViewHostPluginContext(
+                webViewId = "wv-p1",
+                config = WebViewConfig(domStorageEnabled = true),
+                workerEventEmitter = { _, _, _ -> true }
+            )
+            plugin1.onHostSessionAttached(ctxPersist)
+            try {
+                val regReply = plugin1.handleHostPluginRequest(
+                    ServiceWorkerWebViewFeaturePlugin.CMD_SW_REGISTER,
+                    BinaryValue.ofObject(
+                        linkedMapOf(
+                            "origin" to BinaryValue.ofString(origin),
+                            "scope" to BinaryValue.ofString("https://persist.example/"),
+                            "scriptURL" to BinaryValue.ofString("https://persist.example/sw.js"),
+                            "state" to BinaryValue.ofString("activated"),
+                            "updateViaCache" to BinaryValue.ofString("imports")
+                        )
+                    ),
+                    ctxPersist
+                )
+                expect(regReply?.get("scriptURL")?.asString()).toEqual("https://persist.example/sw.js")
+
+                expect(
+                    plugin1.handleHostPluginRequest(
+                        ServiceWorkerWebViewFeaturePlugin.CMD_CACHE_PUT,
+                        BinaryValue.ofObject(
+                            linkedMapOf(
+                                "origin" to BinaryValue.ofString(origin),
+                                "cacheName" to BinaryValue.ofString("offline-v1"),
+                                "url" to BinaryValue.ofString("https://persist.example/data.txt"),
+                                "method" to BinaryValue.ofString("GET"),
+                                "status" to BinaryValue.ofInt(200),
+                                "statusText" to BinaryValue.ofString("OK"),
+                                "headers" to BinaryValue.ofObject(mapOf("content-type" to BinaryValue.ofString("text/plain"))),
+                                "body" to BinaryValue.ofBytes("persisted-payload".encodeToByteArray())
+                            )
+                        ),
+                        ctxPersist
+                    )?.asBoolean()
+                ).toBe(true)
+            } finally {
+                plugin1.onHostSessionDetached(ctxPersist)
+            }
+
+            // Re-create a brand new plugin instance pointing at the same origin storage directory
+            val plugin2 = ServiceWorkerWebViewFeaturePlugin(customStorageRootDir = tempRoot)
+            val ctxReload = WebViewHostPluginContext(
+                webViewId = "wv-p2",
+                config = WebViewConfig(domStorageEnabled = true),
+                workerEventEmitter = { _, _, _ -> true }
+            )
+            plugin2.onHostSessionAttached(ctxReload)
+            try {
+                val regs = plugin2.handleHostPluginRequest(
+                    ServiceWorkerWebViewFeaturePlugin.CMD_SW_GET_REGISTRATIONS,
+                    BinaryValue.ofObject(linkedMapOf("origin" to BinaryValue.ofString(origin))),
+                    ctxReload
+                )?.arrayElements.orEmpty()
+                expect(regs.size).toEqual(1)
+                expect(regs[0]["scope"]?.asString()).toEqual("https://persist.example/")
+
+                val matched = plugin2.handleHostPluginRequest(
+                    ServiceWorkerWebViewFeaturePlugin.CMD_CACHE_MATCH,
+                    BinaryValue.ofObject(
+                        linkedMapOf(
+                            "origin" to BinaryValue.ofString(origin),
+                            "cacheName" to BinaryValue.ofString("offline-v1"),
+                            "url" to BinaryValue.ofString("https://persist.example/data.txt")
+                        )
+                    ),
+                    ctxReload
+                )
+                expect(matched?.get("body")?.asBytes()?.decodeToString()).toEqual("persisted-payload")
+            } finally {
+                plugin2.onHostSessionDetached(ctxReload)
+            }
+
+            // Ephemeral WebViewConfig(domStorageEnabled = false) must NOT read or write disk state
+            val pluginNoDom = ServiceWorkerWebViewFeaturePlugin(customStorageRootDir = tempRoot)
+            val ctxNoDom = WebViewHostPluginContext(
+                webViewId = "wv-ephem",
+                config = WebViewConfig(domStorageEnabled = false),
+                workerEventEmitter = { _, _, _ -> true }
+            )
+            pluginNoDom.onHostSessionAttached(ctxNoDom)
+            try {
+                val ephemeralRegs = pluginNoDom.handleHostPluginRequest(
+                    ServiceWorkerWebViewFeaturePlugin.CMD_SW_GET_REGISTRATIONS,
+                    BinaryValue.ofObject(linkedMapOf("origin" to BinaryValue.ofString(origin))),
+                    ctxNoDom
+                )?.arrayElements.orEmpty()
+                expect(ephemeralRegs.size).toEqual(0)
+            } finally {
+                pluginNoDom.onHostSessionDetached(ctxNoDom)
+            }
+        } finally {
+            KNode.fs.rmSync(tempRoot, KNodeFsRmOptions(recursive = true, force = true))
         }
     }
 }

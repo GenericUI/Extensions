@@ -107,9 +107,9 @@ val serviceNotificationsDeepCoverageSuite: JestSuiteNode = jestSuite("ServiceNot
         val store = PreferenceStore(appName = "ServiceNotificationsDeepExt")
         store.clear()
         try {
-            ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
-            NotificationsExtension.installProviderOverrideForTests(provider)
-            ServiceNotificationsExtension.installStateStoreForTests(store)
+            ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
+            NotificationsExtension.installProvider(provider)
+            ServiceNotificationsExtension.installStateStore(store)
 
             // registerPoller + install(policy) when poller already present
             val minimalPoller = MinimalDefaultPoller(
@@ -215,7 +215,7 @@ val serviceNotificationsDeepCoverageSuite: JestSuiteNode = jestSuite("ServiceNot
 
             // Unsupported channel/poller error when no poller and no active module
             ServiceNotificationsExtension.resetForTesting()
-            ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+            ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
             var ipcErr: ServiceWorkerIpcException? = null
             try {
                 ServiceNotificationsExtension.dispatchInteraction(
@@ -238,9 +238,9 @@ val serviceNotificationsDeepCoverageSuite: JestSuiteNode = jestSuite("ServiceNot
         val store = PreferenceStore(appName = "ServiceNotificationsDeepMod")
         store.clear()
         try {
-            ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
-            NotificationsExtension.installProviderOverrideForTests(provider)
-            ServiceNotificationsExtension.installStateStoreForTests(store)
+            ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
+            NotificationsExtension.installProvider(provider)
+            ServiceNotificationsExtension.installStateStore(store)
 
             val deepPoller = RecordingDeepPoller { ctx ->
                 if (ctx.pollSequence == 1L) {

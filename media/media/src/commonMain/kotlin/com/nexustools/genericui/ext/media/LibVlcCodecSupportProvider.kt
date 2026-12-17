@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.media
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.media.MediaCapabilitiesReport
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.CodecSupportLevel
@@ -7,6 +10,8 @@ import com.nexustools.genericui.enums.media.MediaContainer
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * [MediaCodecSupportProvider] for LibVLC backends (`desktop` and `swing`) that probes live
@@ -30,7 +35,10 @@ open class LibVlcCodecSupportProvider(
 
     fun isRuntimeAvailable(): Boolean = try {
         runtimeAvailabilityProbe()
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         false
     }
 
@@ -38,13 +46,19 @@ open class LibVlcCodecSupportProvider(
         if (!isRuntimeAvailable()) return false
         val configuredMode = try {
             hardwareDecodeModeProbe()
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             VlcHardwareDecodeMode.NONE
         }
         if (configuredMode == VlcHardwareDecodeMode.NONE) return false
         val supportedModes = try {
             supportedHardwareModesProbe()
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             emptyList()
         }
         return supportedModes.isEmpty() ||
@@ -73,7 +87,10 @@ open class LibVlcCodecSupportProvider(
         val hwActive = isHardwareDecodeActive()
         val renderer = try {
             videoRendererProbe()
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
             VlcVideoRendererMode.AUTO
         }
         val supportsHdrOutput = renderer != VlcVideoRendererMode.RV16 && renderer != VlcVideoRendererMode.RV32

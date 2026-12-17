@@ -24,10 +24,12 @@ import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewResolvedCapabilit
 import com.nexustools.genericui.ext.webview.desktop.plugin.Canvas2DWebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewCoreFeaturePlugins
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePluginRegistry
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageColorSpace
+import kotlin.coroutines.cancellation.CancellationException
 import com.nexustools.genericui.image.ImageEncodeOptions
 import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
@@ -136,6 +138,9 @@ class WebAlienDocumentEngine(
     var layoutSyncRevision: Long = 0L
         private set
 
+    var contentInsets: EdgeInsets = EdgeInsets.ZERO
+        private set
+
     private val domToAlienImpl = LinkedHashMap<WebDomElement, Any>()
     private val alienToDom = LinkedHashMap<AlienWidgetNode, WebDomElement>()
     private val lastSyncedComputedStyle = LinkedHashMap<WebDomElement, ComputedStyle>()
@@ -190,7 +195,8 @@ class WebAlienDocumentEngine(
         val href = baseEl?.getAttribute("href")?.trim()?.takeIf { it.isNotEmpty() } ?: return rawUrl
         return try {
             resourceLoader.resolveUrl(href, rawUrl)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             rawUrl
         }
     }
@@ -233,7 +239,8 @@ class WebAlienDocumentEngine(
         if (chosenHref != null) {
             return try {
                 resourceLoader.resolveUrl(chosenHref, resolvedBase)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 null
             }
         }
@@ -290,7 +297,9 @@ class WebAlienDocumentEngine(
             try {
                 prev.onDocumentMutated = null
                 prev.dispose()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI WebView] Error disposing replaced iframe sub-engine: ${t.message}")
             }
         }
         iframeSubEngines[iframeEl] = subEngine
@@ -363,6 +372,26 @@ class WebAlienDocumentEngine(
             session.repaintManager.markFullViewportDirty()
         }
     }
+
+    fun setContentInsets(top: Float, right: Float, bottom: Float, left: Float) {
+        val next = EdgeInsets(
+            top = top.roundToInt().coerceAtLeast(0),
+            right = right.roundToInt().coerceAtLeast(0),
+            bottom = bottom.roundToInt().coerceAtLeast(0),
+            left = left.roundToInt().coerceAtLeast(0)
+        )
+        if (contentInsets != next) {
+            contentInsets = next
+            session.rootNode.setScrollContentInsets(next)
+            styleDirty = true
+            domTreeDirty = true
+            session.repaintManager.markFullViewportDirty()
+        } else if (session.rootNode.scrollContentInsets != next) {
+            session.rootNode.setScrollContentInsets(next)
+        }
+    }
+
+    internal fun findDomElementForAlienNode(node: AlienWidgetNode): WebDomElement? = alienToDom[node]
 
     internal fun isStylesheetDirty(): Boolean = styleDirty
 
@@ -1357,6 +1386,7 @@ class WebAlienDocumentEngine(
     private fun syncDomTreeToAlien() {
         alienToDom.clear()
         session.rootNode.clearChildren()
+        session.rootNode.setScrollContentInsets(contentInsets)
         val canvasBg = resolveViewportCanvasBackground()
         val canvasBgImg = resolveViewportCanvasBackgroundImage()
         val (viewportOverflowX, viewportOverflowY) = resolveViewportOverflowAxes()
@@ -2173,13 +2203,14 @@ class WebAlienDocumentEngine(
         val hasPaintContainment = "paint" in containTokens || "content" in containTokens || "strict" in containTokens
 
         val rawComputed = resolvedStyle.computedStyle
+        val unobstructedViewportH = (session.viewportHeight - contentInsets.top - contentInsets.bottom).coerceAtLeast(1)
         val targetComputed = when {
             element === document.documentElement -> rawComputed.copy(
                 overflow = OverflowBehavior.VISIBLE,
                 overflowX = OverflowBehavior.VISIBLE,
                 overflowY = OverflowBehavior.VISIBLE,
                 width = rawComputed.width ?: CssLength.PERCENT_100,
-                minHeight = rawComputed.minHeight ?: CssLength.px(session.viewportHeight.toFloat())
+                minHeight = rawComputed.minHeight ?: CssLength.px(unobstructedViewportH.toFloat())
             )
             element === document.body -> {
                 val docSt = document.documentElement?.let {
@@ -2225,11 +2256,14 @@ class WebAlienDocumentEngine(
             extraDisp != "none" &&
             !element.hasAttribute("hidden") &&
             !isHiddenByClosedDetails(element)
-        if (node.bounds.width > 0 && node.bounds.height > 0) {
+        val scrollTargetNode = if (element === document.documentElement) session.rootNode else node
+        if (scrollTargetNode.bounds.width > 0 && scrollTargetNode.bounds.height > 0 && scrollTargetNode.scrollHeight > 0) {
             val sx = element.scrollLeftPx.roundToInt()
             val sy = element.scrollTopPx.roundToInt()
-            if (node.scrollOffsetX != sx || node.scrollOffsetY != sy) {
-                node.scrollTo(sx, sy)
+            if (scrollTargetNode.scrollOffsetX != sx || scrollTargetNode.scrollOffsetY != sy) {
+                scrollTargetNode.scrollTo(sx, sy)
+                element.scrollLeftPx = scrollTargetNode.scrollOffsetX.toDouble()
+                element.scrollTopPx = scrollTargetNode.scrollOffsetY.toDouble()
             }
         }
     }
@@ -2253,7 +2287,11 @@ class WebAlienDocumentEngine(
             }
             for (c in node.childNodes) walk(c)
         }
-        document.documentElement?.let { walk(it) }
+        document.documentElement?.let { docEl ->
+            walk(docEl)
+            docEl.scrollLeftPx = session.rootNode.scrollOffsetX.toDouble()
+            docEl.scrollTopPx = session.rootNode.scrollOffsetY.toDouble()
+        }
     }
 
     private fun installDocumentHooks(doc: WebDomDocument) {
@@ -2274,7 +2312,9 @@ class WebAlienDocumentEngine(
             try {
                 subEngine.onDocumentMutated = null
                 subEngine.dispose()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI WebView] Error disposing iframe sub-engine: ${t.message}")
             }
         }
         iframeSubEngines.clear()

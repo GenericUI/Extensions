@@ -6,21 +6,28 @@
 
 package com.nexustools.genericui.ext.serviceworker
 
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.UIntVar
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.cinterop.CFunction
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.invoke
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
-import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import kotlinx.coroutines.CancellationException
+import platform.posix.SEEK_END
+import platform.posix.SEEK_SET
+import platform.posix._wfopen
 import platform.posix.atexit
 import platform.posix.fclose
 import platform.posix.fread
@@ -29,9 +36,6 @@ import platform.posix.ftell
 import platform.posix.fwrite
 import platform.posix.getenv
 import platform.posix.memset
-import platform.posix.SEEK_END
-import platform.posix.SEEK_SET
-import platform.posix._wfopen
 import platform.windows.CTRL_BREAK_EVENT
 import platform.windows.CTRL_CLOSE_EVENT
 import platform.windows.CTRL_C_EVENT
@@ -44,11 +48,20 @@ import platform.windows.CreateProcessW
 import platform.windows.DETACHED_PROCESS
 import platform.windows.DeleteFileW
 import platform.windows.ERROR_ALREADY_EXISTS
+import platform.windows.FILE_NOTIFY_CHANGE_FILE_NAME
+import platform.windows.FILE_NOTIFY_CHANGE_LAST_WRITE
+import platform.windows.FILE_NOTIFY_CHANGE_SIZE
+import platform.windows.FindCloseChangeNotification
+import platform.windows.FindFirstChangeNotificationW
+import platform.windows.FindNextChangeNotification
 import platform.windows.GetCurrentProcessId
-import platform.windows.GetExitCodeProcess
 import platform.windows.GetLastError
 import platform.windows.GetModuleFileNameW
+import platform.windows.GetModuleHandleW
+import platform.windows.GetProcAddress
 import platform.windows.HANDLE
+import platform.windows.INVALID_HANDLE_VALUE
+import platform.windows.LoadLibraryW
 import platform.windows.MAX_PATH
 import platform.windows.MOVEFILE_COPY_ALLOWED
 import platform.windows.MOVEFILE_REPLACE_EXISTING
@@ -57,9 +70,11 @@ import platform.windows.PROCESS_INFORMATION
 import platform.windows.STARTUPINFOW
 import platform.windows.SetConsoleCtrlHandler
 import platform.windows.Sleep
-import platform.windows.TerminateProcess
+import platform.windows.WAIT_OBJECT_0
 import platform.windows.WaitForSingleObject
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
 private val mingwAtexitShutdownHandler = staticCFunction<Unit> {
@@ -81,10 +96,15 @@ internal actual object DesktopOsHelpers {
 
     private const val CREATE_NEW_PROCESS_GROUP_FLAG: UInt = 0x00000200u
     private const val CREATE_BREAKAWAY_FROM_JOB_FLAG: UInt = 0x01000000u
-    private const val CREATE_NO_WINDOW_FLAG: UInt = 0x08000000u
+    private const val CSIDL_APPDATA: Int = 0x001a
+    private const val CSIDL_LOCAL_APPDATA: Int = 0x001c
+    private const val SC_MANAGER_CONNECT: UInt = 0x0001u
+    private const val SERVICE_START: UInt = 0x0010u
+    private const val ERROR_SERVICE_ALREADY_RUNNING: UInt = 1056u
 
+    private val locksLock = KNodePlatformLock()
     private val heldMutexHandles = linkedMapOf<String, HANDLE>()
-    private val shutdownLock = AtomicBoolean(false)
+    private val shutdownLock = KNodePlatformLock()
     private val shutdownHooksRegistered = AtomicBoolean(false)
     private val shutdownHooksExecuted = AtomicBoolean(false)
     private val shutdownHooks = mutableListOf<() -> Unit>()
@@ -101,7 +121,8 @@ internal actual object DesktopOsHelpers {
         val cleanId = sanitizeId(appId)
         val localAppData = getenv("LOCALAPPDATA")?.toKString()?.takeIf { it.isNotBlank() }
             ?: getenv("USERPROFILE")?.toKString()?.takeIf { it.isNotBlank() }?.let { "$it\\AppData\\Local" }
-            ?: "C:\\Temp"
+            ?: resolveShellFolderPath(CSIDL_LOCAL_APPDATA)
+            ?: error("Unable to resolve LOCALAPPDATA or Windows shell folder for service worker runtime data")
         return "${localAppData.trimEnd('\\', '/')}\\$cleanId"
     }
 
@@ -147,7 +168,8 @@ internal actual object DesktopOsHelpers {
         DeleteFileW(path.replace('/', '\\')) != 0
 
     actual fun acquireSingleInstanceLock(lockKey: String, lockFilePath: String): Boolean {
-        if (heldMutexHandles.containsKey(lockKey)) {
+        val alreadyHeld = locksLock.withLock { heldMutexHandles.containsKey(lockKey) }
+        if (alreadyHeld) {
             return false
         }
         val mutexName = "Local\\$lockKey"
@@ -156,23 +178,39 @@ internal actual object DesktopOsHelpers {
             CloseHandle(handle)
             return false
         }
-        heldMutexHandles[lockKey] = handle
+        val stored = locksLock.withLock {
+            if (heldMutexHandles.containsKey(lockKey)) {
+                false
+            } else {
+                heldMutexHandles[lockKey] = handle
+                true
+            }
+        }
+        if (!stored) {
+            CloseHandle(handle)
+            return false
+        }
         return true
     }
 
     actual fun releaseSingleInstanceLock(lockKey: String) {
-        val h = heldMutexHandles.remove(lockKey) ?: return
+        val h = locksLock.withLock { heldMutexHandles.remove(lockKey) } ?: return
         CloseHandle(h)
     }
 
     actual fun releaseSingleInstanceLock() {
-        for (key in heldMutexHandles.keys.toList()) {
-            releaseSingleInstanceLock(key)
+        val handles = locksLock.withLock {
+            val copy = heldMutexHandles.values.toList()
+            heldMutexHandles.clear()
+            copy
+        }
+        for (h in handles) {
+            CloseHandle(h)
         }
     }
 
     actual fun registerShutdownHook(hook: () -> Unit) {
-        withShutdownLock {
+        shutdownLock.withLock {
             if (!shutdownHooks.contains(hook)) {
                 shutdownHooks.add(hook)
             }
@@ -187,18 +225,17 @@ internal actual object DesktopOsHelpers {
         if (!shutdownHooksExecuted.compareAndSet(expectedValue = false, newValue = true)) {
             return
         }
-        val hooks = withShutdownLock { shutdownHooks.toList() }
+        val hooks = shutdownLock.withLock { shutdownHooks.toList() }
         for (entry in hooks) {
-            runCatching { entry() }
-        }
-    }
-
-    private inline fun <T> withShutdownLock(block: () -> T): T {
-        while (!shutdownLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            shutdownLock.store(false)
+            try {
+                entry()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Best-effort shutdown hook failure must not prevent subsequent cleanup hooks.
+            }
         }
     }
 
@@ -314,23 +351,80 @@ internal actual object DesktopOsHelpers {
         return candidate to emptyList()
     }
 
-    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean {
-        val sysRoot = (getenv("SystemRoot")?.toKString()?.takeIf { it.isNotBlank() } ?: "C:\\Windows")
-            .trimEnd('\\', '/')
-        val scExe = "$sysRoot\\System32\\sc.exe"
-        val schtasksExe = "$sysRoot\\System32\\schtasks.exe"
-        val candidates = serviceNameCandidates(appId)
-        for (name in candidates) {
-            if (runHiddenCommand(scExe, listOf("query", name)) == 0) {
-                return runHiddenCommand(scExe, listOf("start", name)) == 0
+    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean = memScoped {
+        val advapi = GetModuleHandleW("advapi32.dll") ?: LoadLibraryW("advapi32.dll") ?: return@memScoped false
+        val fnOpenScm = GetProcAddress(advapi, "OpenSCManagerW")
+            ?.reinterpret<CFunction<(CPointer<UShortVar>?, CPointer<UShortVar>?, UInt) -> COpaquePointer?>>()
+            ?: return@memScoped false
+        val fnOpenService = GetProcAddress(advapi, "OpenServiceW")
+            ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, UInt) -> COpaquePointer?>>()
+            ?: return@memScoped false
+        val fnStartService = GetProcAddress(advapi, "StartServiceW")
+            ?.reinterpret<CFunction<(COpaquePointer?, UInt, COpaquePointer?) -> Int>>()
+            ?: return@memScoped false
+        val fnCloseServiceHandle = GetProcAddress(advapi, "CloseServiceHandle")
+            ?.reinterpret<CFunction<(COpaquePointer?) -> Int>>()
+            ?: return@memScoped false
+
+        val scm = fnOpenScm(null, null, SC_MANAGER_CONNECT) ?: return@memScoped false
+        try {
+            for (name in serviceNameCandidates(appId)) {
+                val svc = fnOpenService(scm, name.wcstr.ptr, SERVICE_START) ?: continue
+                try {
+                    if (fnStartService(svc, 0u, null) != 0) {
+                        return@memScoped true
+                    }
+                    if (GetLastError() == ERROR_SERVICE_ALREADY_RUNNING) {
+                        return@memScoped true
+                    }
+                } finally {
+                    fnCloseServiceHandle(svc)
+                }
             }
+            false
+        } finally {
+            fnCloseServiceHandle(scm)
         }
-        for (name in candidates) {
-            if (runHiddenCommand(schtasksExe, listOf("/Query", "/TN", name)) == 0) {
-                return runHiddenCommand(schtasksExe, listOf("/Run", "/TN", name)) == 0
+    }
+
+    actual fun waitForEndpointReady(
+        endpointPath: String,
+        timeoutMs: Long,
+        isReady: () -> Boolean
+    ): Boolean {
+        if (isReady()) return true
+        if (timeoutMs <= 0L) return false
+
+        val normalized = endpointPath.replace('/', '\\')
+        val parentDir = normalized.substringBeforeLast('\\', "").ifEmpty { "." }
+        ensureDirectoryExists(parentDir)
+
+        val notifyFilter = (FILE_NOTIFY_CHANGE_FILE_NAME or FILE_NOTIFY_CHANGE_SIZE or FILE_NOTIFY_CHANGE_LAST_WRITE).toUInt()
+        val changeHandle = FindFirstChangeNotificationW(parentDir, 0, notifyFilter)
+        if (changeHandle == null || changeHandle == INVALID_HANDLE_VALUE) {
+            return isReady()
+        }
+        try {
+            if (isReady()) return true
+            val start = TimeSource.Monotonic.markNow()
+            val totalBudget = timeoutMs.milliseconds
+            while (true) {
+                val elapsed = start.elapsedNow()
+                if (elapsed >= totalBudget) break
+                val remainingMs = (totalBudget - elapsed).inWholeMilliseconds.coerceAtLeast(1L)
+                val waitRes = WaitForSingleObject(changeHandle, remainingMs.toUInt())
+                if (waitRes != WAIT_OBJECT_0.toUInt()) {
+                    break
+                }
+                if (isReady()) return true
+                if (FindNextChangeNotification(changeHandle) == 0) {
+                    break
+                }
             }
+            return isReady()
+        } finally {
+            FindCloseChangeNotification(changeHandle)
         }
-        return false
     }
 
     internal fun serviceNameCandidates(appId: String): List<String> {
@@ -342,57 +436,16 @@ internal actual object DesktopOsHelpers {
         ).distinct()
     }
 
-    private fun runHiddenCommand(
-        executablePath: String,
-        args: List<String>,
-        timeoutMs: Long = 2_000L
-    ): Int = memScoped {
-        val exeWin = executablePath.replace('/', '\\')
-        val cmdLine = buildString {
-            append('"').append(exeWin).append('"')
-            for (arg in args) {
-                append(' ')
-                if (arg.any { it.isWhitespace() || it == '"' }) {
-                    append('"').append(arg.replace("\"", "\\\"")).append('"')
-                } else {
-                    append(arg)
-                }
-            }
-        }
-        val si = alloc<STARTUPINFOW>()
-        memset(si.ptr, 0, sizeOf<STARTUPINFOW>().convert())
-        si.cb = sizeOf<STARTUPINFOW>().toUInt()
-        val pi = alloc<PROCESS_INFORMATION>()
-        memset(pi.ptr, 0, sizeOf<PROCESS_INFORMATION>().convert())
-        val cmdBuf = cmdLine.wcstr.getPointer(this)
-        val ok = CreateProcessW(
-            null,
-            cmdBuf,
-            null,
-            null,
-            0,
-            CREATE_NO_WINDOW_FLAG,
-            null,
-            null,
-            si.ptr,
-            pi.ptr
-        ) != 0
-        if (!ok) return@memScoped -1
-        val procHandle = pi.hProcess
-        val threadHandle = pi.hThread
-        return@memScoped try {
-            if (procHandle == null) return@memScoped -1
-            val waitResult = WaitForSingleObject(procHandle, timeoutMs.toUInt())
-            if (waitResult != 0u) {
-                TerminateProcess(procHandle, 1u)
-                -1
-            } else {
-                val exitCode = alloc<UIntVar>()
-                if (GetExitCodeProcess(procHandle, exitCode.ptr) != 0) exitCode.value.toInt() else -1
-            }
-        } finally {
-            procHandle?.let { CloseHandle(it) }
-            threadHandle?.let { CloseHandle(it) }
+    private fun resolveShellFolderPath(csidl: Int): String? = memScoped {
+        val shell32 = GetModuleHandleW("shell32.dll") ?: LoadLibraryW("shell32.dll") ?: return@memScoped null
+        val fnSHGetFolderPathW = GetProcAddress(shell32, "SHGetFolderPathW")
+            ?.reinterpret<CFunction<(COpaquePointer?, Int, COpaquePointer?, UInt, CPointer<UShortVar>) -> Int>>()
+            ?: return@memScoped null
+        val buf = allocArray<UShortVar>(MAX_PATH + 1)
+        if (fnSHGetFolderPathW(null, csidl, null, 0u, buf) == 0) {
+            buf.toKString().takeIf { it.isNotBlank() }
+        } else {
+            null
         }
     }
 
@@ -427,7 +480,8 @@ internal actual object DesktopOsHelpers {
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
         val appData = getenv("APPDATA")?.toKString()?.takeIf { it.isNotBlank() }
             ?: getenv("USERPROFILE")?.toKString()?.takeIf { it.isNotBlank() }?.let { "$it\\AppData\\Roaming" }
-            ?: "C:\\Temp"
+            ?: resolveShellFolderPath(CSIDL_APPDATA)
+            ?: error("Unable to resolve APPDATA or Windows shell folder for autostart shortcut")
         return "${appData.trimEnd('\\', '/')}\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\$cleanName.lnk"
     }
 

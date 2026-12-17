@@ -11,7 +11,9 @@ import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.FloatVar
 import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
@@ -28,12 +30,49 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 
 /**
+ * Primary video track geometry and sample aspect ratio from `libvlc_media_tracks_get`.
+ */
+internal data class LibVlcVideoTrackInfo(
+    val width: Int,
+    val height: Int,
+    val sarNum: Int,
+    val sarDen: Int,
+    val orientation: Int
+)
+
+/**
  * Shared Kotlin/Native bindings to the official `libvlc` C API (`libvlc.h`, `libvlc_media.h`,
  * `libvlc_media_player.h`) used by the `:kde`, `:gtk`, `:windows`, and `:macos` media extension backends.
  */
 object LibVlcBindings {
     const val SLAVE_TYPE_SUBTITLE: Int = 0
     const val SLAVE_TYPE_AUDIO: Int = 1
+
+    const val EVENT_MEDIA_PLAYER_OPENING: Int = 0x102
+    const val EVENT_MEDIA_PLAYER_BUFFERING: Int = 0x103
+    const val EVENT_MEDIA_PLAYER_PLAYING: Int = 0x104
+    const val EVENT_MEDIA_PLAYER_PAUSED: Int = 0x105
+    const val EVENT_MEDIA_PLAYER_STOPPED: Int = 0x106
+    const val EVENT_MEDIA_PLAYER_END_REACHED: Int = 0x109
+    const val EVENT_MEDIA_PLAYER_ENCOUNTERED_ERROR: Int = 0x10A
+    const val EVENT_MEDIA_PLAYER_TIME_CHANGED: Int = 0x10B
+    const val EVENT_MEDIA_PLAYER_POSITION_CHANGED: Int = 0x10C
+    const val EVENT_MEDIA_PLAYER_SEEKABLE_CHANGED: Int = 0x10D
+    const val EVENT_MEDIA_PLAYER_PAUSABLE_CHANGED: Int = 0x10E
+    const val EVENT_MEDIA_PLAYER_LENGTH_CHANGED: Int = 0x111
+    const val EVENT_MEDIA_PLAYER_VOUT: Int = 0x112
+    const val EVENT_MEDIA_PLAYER_ES_ADDED: Int = 0x114
+    const val EVENT_MEDIA_PLAYER_ES_DELETED: Int = 0x115
+    const val EVENT_MEDIA_PLAYER_ES_SELECTED: Int = 0x116
+    const val EVENT_MEDIA_PLAYER_MUTED: Int = 0x118
+    const val EVENT_MEDIA_PLAYER_UNMUTED: Int = 0x119
+    const val EVENT_MEDIA_PLAYER_AUDIO_VOLUME: Int = 0x11A
+
+    // libvlc_track_type_t values (used in ESAdded / ESDeleted / ESSelected events)
+    const val TRACK_TYPE_UNKNOWN: Int = -1
+    const val TRACK_TYPE_AUDIO: Int = 0
+    const val TRACK_TYPE_VIDEO: Int = 1
+    const val TRACK_TYPE_TEXT: Int = 2
 
     private val libHandle: COpaquePointer? by lazy { LibVlcDynamicLoader.openLibVlc() }
 
@@ -86,8 +125,10 @@ object LibVlcBindings {
             ?.reinterpret<CFunction<(Int, CPointer<CPointerVar<ByteVar>>?) -> COpaquePointer?>>()
             ?: return null
         invokeLibVlcNew(fn, args)?.let { return it }
-        if (args.any { it.startsWith("--avcodec-") }) {
-            val safeFallbackArgs = args.filterNot { it.startsWith("--avcodec-") }
+        if (args.any { it.startsWith("--avcodec-") || it == "--videotoolbox" || it == "--no-videotoolbox" }) {
+            val safeFallbackArgs = args.filterNot {
+                it.startsWith("--avcodec-") || it == "--videotoolbox" || it == "--no-videotoolbox"
+            }
             invokeLibVlcNew(fn, safeFallbackArgs)?.let { return it }
         }
         if (args.isNotEmpty()) {
@@ -158,6 +199,57 @@ object LibVlcBindings {
         fn.invoke(media)
     }
 
+    internal fun libvlc_media_get_primary_video_track(media: COpaquePointer?): LibVlcVideoTrackInfo? {
+        if (media == null) return null
+        val getTracksFn = symbol("libvlc_media_tracks_get")
+            ?.reinterpret<CFunction<(COpaquePointer, COpaquePointer) -> UInt>>()
+            ?: return null
+        val releaseTracksFn = symbol("libvlc_media_tracks_release")
+            ?.reinterpret<CFunction<(COpaquePointer, UInt) -> Unit>>()
+            ?: return null
+        return memScoped {
+            val tracksOut = alloc<COpaquePointerVar>()
+            tracksOut.value = null
+            val count = getTracksFn.invoke(media, tracksOut.ptr)
+            val tracksHead = tracksOut.value
+            if (count == 0u || tracksHead == null) {
+                return@memScoped null
+            }
+            val safeCount = count.toInt().coerceIn(0, 64)
+            var result: LibVlcVideoTrackInfo? = null
+            try {
+                val tracksArray = tracksHead.reinterpret<COpaquePointerVar>()
+                for (i in 0 until safeCount) {
+                    val trackPtr = (tracksArray + i)!!.pointed.value?.reinterpret<ByteVar>() ?: continue
+                    // libvlc_media_track_t (64-bit): +12 i_type (1=video), +24 u.video pointer
+                    val trackType = (trackPtr + 12)!!.reinterpret<IntVar>().pointed.value
+                    if (trackType != 1) continue
+                    val videoPtr = (trackPtr + 24)!!.reinterpret<COpaquePointerVar>().pointed.value
+                        ?.reinterpret<ByteVar>() ?: continue
+                    // libvlc_video_track_t: +0 i_height, +4 i_width, +8 i_sar_num, +12 i_sar_den, +24 i_orientation
+                    val height = (videoPtr + 0)!!.reinterpret<UIntVar>().pointed.value.toInt()
+                    val width = (videoPtr + 4)!!.reinterpret<UIntVar>().pointed.value.toInt()
+                    if (width > 0 && height > 0) {
+                        val sarNum = (videoPtr + 8)!!.reinterpret<UIntVar>().pointed.value.toInt()
+                        val sarDen = (videoPtr + 12)!!.reinterpret<UIntVar>().pointed.value.toInt()
+                        val orientation = (videoPtr + 24)!!.reinterpret<IntVar>().pointed.value
+                        result = LibVlcVideoTrackInfo(
+                            width = width,
+                            height = height,
+                            sarNum = sarNum,
+                            sarDen = sarDen,
+                            orientation = orientation
+                        )
+                        break
+                    }
+                }
+            } finally {
+                releaseTracksFn.invoke(tracksHead, count)
+            }
+            result
+        }
+    }
+
     fun libvlc_media_player_new(instance: COpaquePointer?): COpaquePointer? {
         if (instance == null) return null
         val fn = symbol("libvlc_media_player_new")
@@ -196,6 +288,46 @@ object LibVlcBindings {
             ?.reinterpret<CFunction<(COpaquePointer, Int) -> Unit>>()
             ?: return
         fn.invoke(player, doPause)
+    }
+
+    fun libvlc_media_player_pause(player: COpaquePointer?) {
+        if (player == null) return
+        val fn = symbol("libvlc_media_player_pause")
+            ?.reinterpret<CFunction<(COpaquePointer) -> Unit>>()
+            ?: return
+        fn.invoke(player)
+    }
+
+    fun libvlc_media_player_can_pause(player: COpaquePointer?): Boolean {
+        if (player == null) return false
+        val fn = symbol("libvlc_media_player_can_pause")
+            ?.reinterpret<CFunction<(COpaquePointer) -> Int>>()
+            ?: return false
+        return fn.invoke(player) != 0
+    }
+
+    fun libvlc_media_player_has_vout(player: COpaquePointer?): UInt {
+        if (player == null) return 0u
+        val fn = symbol("libvlc_media_player_has_vout")
+            ?.reinterpret<CFunction<(COpaquePointer) -> UInt>>()
+            ?: return 0u
+        return fn.invoke(player)
+    }
+
+    fun libvlc_media_player_get_position(player: COpaquePointer?): Float {
+        if (player == null) return -1f
+        val fn = symbol("libvlc_media_player_get_position")
+            ?.reinterpret<CFunction<(COpaquePointer) -> Float>>()
+            ?: return -1f
+        return fn.invoke(player)
+    }
+
+    fun libvlc_media_player_set_position(player: COpaquePointer?, pos: Float) {
+        if (player == null) return
+        val fn = symbol("libvlc_media_player_set_position")
+            ?.reinterpret<CFunction<(COpaquePointer, Float) -> Unit>>()
+            ?: return
+        fn.invoke(player, pos)
     }
 
     fun libvlc_media_player_stop(player: COpaquePointer?) {
@@ -270,6 +402,22 @@ object LibVlcBindings {
         return fn.invoke(player)
     }
 
+    fun libvlc_media_player_is_seekable(player: COpaquePointer?): Boolean {
+        if (player == null) return false
+        val fn = symbol("libvlc_media_player_is_seekable")
+            ?.reinterpret<CFunction<(COpaquePointer) -> Int>>()
+            ?: return true
+        return fn.invoke(player) != 0
+    }
+
+    fun libvlc_video_get_track_count(player: COpaquePointer?): Int {
+        if (player == null) return -1
+        val fn = symbol("libvlc_video_get_track_count")
+            ?.reinterpret<CFunction<(COpaquePointer) -> Int>>()
+            ?: return -1
+        return fn.invoke(player)
+    }
+
     fun libvlc_audio_set_volume(player: COpaquePointer?, volumePercent: Int): Int {
         if (player == null) return -1
         val fn = symbol("libvlc_audio_set_volume")
@@ -294,13 +442,16 @@ object LibVlcBindings {
         fn.invoke(player, status)
     }
 
-    fun libvlc_audio_get_mute(player: COpaquePointer?): Boolean {
-        if (player == null) return false
+    fun libvlc_audio_get_mute_raw(player: COpaquePointer?): Int {
+        if (player == null) return -1
         val fn = symbol("libvlc_audio_get_mute")
             ?.reinterpret<CFunction<(COpaquePointer) -> Int>>()
-            ?: return false
-        return fn.invoke(player) > 0
+            ?: return -1
+        return fn.invoke(player)
     }
+
+    fun libvlc_audio_get_mute(player: COpaquePointer?): Boolean =
+        libvlc_audio_get_mute_raw(player) > 0
 
     fun libvlc_audio_output_list_get(instance: COpaquePointer?): COpaquePointer? {
         if (instance == null) return null
@@ -368,34 +519,35 @@ object LibVlcBindings {
         player: COpaquePointer?,
         config: VlcConfiguration,
         previousModule: String,
-        previousDeviceId: String
+        previousDeviceId: String,
+        forceReapply: Boolean = false
     ): Pair<String, String> {
         if (player == null || !isAvailable) return previousModule to previousDeviceId
-        val nextModule = if (config.audioOutputModule.isNotBlank()) {
-            libvlc_audio_output_set(player, config.audioOutputModule)
-            config.audioOutputModule
-        } else if (previousModule.isNotBlank()) {
-            libvlc_audio_output_set(player, "any")
-            ""
-        } else {
-            ""
+        val nextModule = config.audioOutputModule
+        val moduleChanged = forceReapply || nextModule != previousModule
+        if (moduleChanged) {
+            if (nextModule.isNotBlank()) {
+                libvlc_audio_output_set(player, nextModule)
+            } else if (previousModule.isNotBlank()) {
+                libvlc_audio_output_set(player, "any")
+            }
         }
-        val nextDeviceId = if (config.audioOutputDeviceId.isNotBlank()) {
-            libvlc_audio_output_device_set(
-                player = player,
-                module = config.audioOutputModule.ifBlank { null },
-                deviceId = config.audioOutputDeviceId
-            )
-            config.audioOutputDeviceId
-        } else if (previousDeviceId.isNotBlank()) {
-            libvlc_audio_output_device_set(
-                player = player,
-                module = config.audioOutputModule.ifBlank { null },
-                deviceId = ""
-            )
-            ""
-        } else {
-            ""
+        val nextDeviceId = config.audioOutputDeviceId
+        val deviceChanged = forceReapply || nextDeviceId != previousDeviceId || moduleChanged
+        if (deviceChanged) {
+            if (nextDeviceId.isNotBlank()) {
+                libvlc_audio_output_device_set(
+                    player = player,
+                    module = nextModule.ifBlank { null },
+                    deviceId = nextDeviceId
+                )
+            } else if (previousDeviceId.isNotBlank()) {
+                libvlc_audio_output_device_set(
+                    player = player,
+                    module = nextModule.ifBlank { null },
+                    deviceId = ""
+                )
+            }
         }
         return nextModule to nextDeviceId
     }
@@ -594,13 +746,45 @@ object LibVlcBindings {
         fn.invoke(player, factor)
     }
 
-    fun libvlc_video_set_deinterlace(player: COpaquePointer?, mode: String?) {
+    fun libvlc_video_set_mouse_input(player: COpaquePointer?, on: UInt) {
         if (player == null) return
-        val fn = symbol("libvlc_video_set_deinterlace")
+        val fn = symbol("libvlc_video_set_mouse_input")
+            ?.reinterpret<CFunction<(COpaquePointer, UInt) -> Unit>>()
+            ?: return
+        fn.invoke(player, on)
+    }
+
+    fun libvlc_video_set_key_input(player: COpaquePointer?, on: UInt) {
+        if (player == null) return
+        val fn = symbol("libvlc_video_set_key_input")
+            ?.reinterpret<CFunction<(COpaquePointer, UInt) -> Unit>>()
+            ?: return
+        fn.invoke(player, on)
+    }
+
+    fun libvlc_video_set_crop_geometry(player: COpaquePointer?, geometry: String?) {
+        if (player == null) return
+        val fn = symbol("libvlc_video_set_crop_geometry")
             ?.reinterpret<CFunction<(COpaquePointer, CPointer<ByteVar>?) -> Unit>>()
             ?: return
         memScoped {
-            fn.invoke(player, mode?.cstr?.ptr)
+            fn.invoke(player, geometry?.cstr?.ptr)
+        }
+    }
+
+    fun libvlc_video_take_snapshot(
+        player: COpaquePointer?,
+        num: UInt,
+        filePath: String,
+        width: UInt = 0u,
+        height: UInt = 0u
+    ): Int {
+        if (player == null) return -1
+        val fn = symbol("libvlc_video_take_snapshot")
+            ?.reinterpret<CFunction<(COpaquePointer, UInt, CPointer<ByteVar>, UInt, UInt) -> Int>>()
+            ?: return -1
+        return memScoped {
+            fn.invoke(player, num, filePath.cstr.ptr, width, height)
         }
     }
 
@@ -662,6 +846,108 @@ object LibVlcBindings {
             ?.reinterpret<CFunction<(COpaquePointer, COpaquePointer?, COpaquePointer?, COpaquePointer?, COpaquePointer?, COpaquePointer?, COpaquePointer?) -> Unit>>()
             ?: return
         fn.invoke(player, playCb, pauseCb, resumeCb, flushCb, drainCb, opaque)
+    }
+
+    fun libvlc_media_player_event_manager(player: COpaquePointer?): COpaquePointer? {
+        if (player == null) return null
+        val fn = symbol("libvlc_media_player_event_manager")
+            ?.reinterpret<CFunction<(COpaquePointer) -> COpaquePointer?>>()
+            ?: return null
+        return fn.invoke(player)
+    }
+
+    fun libvlc_event_attach(
+        eventManager: COpaquePointer?,
+        eventType: Int,
+        callback: COpaquePointer?,
+        userData: COpaquePointer?
+    ): Int {
+        if (eventManager == null || callback == null) return -1
+        val fn = symbol("libvlc_event_attach")
+            ?.reinterpret<CFunction<(COpaquePointer, Int, COpaquePointer, COpaquePointer?) -> Int>>()
+            ?: return -1
+        return fn.invoke(eventManager, eventType, callback, userData)
+    }
+
+    fun libvlc_event_detach(
+        eventManager: COpaquePointer?,
+        eventType: Int,
+        callback: COpaquePointer?,
+        userData: COpaquePointer?
+    ) {
+        if (eventManager == null || callback == null) return
+        val fn = symbol("libvlc_event_detach")
+            ?.reinterpret<CFunction<(COpaquePointer, Int, COpaquePointer, COpaquePointer?) -> Unit>>()
+            ?: return
+        fn.invoke(eventManager, eventType, callback, userData)
+    }
+
+    internal fun readEventType(eventPtr: COpaquePointer?): Int {
+        if (eventPtr == null) return -1
+        return eventPtr.reinterpret<IntVar>().pointed.value
+    }
+
+    internal fun readEventBufferingCache(eventPtr: COpaquePointer?): Float {
+        if (eventPtr == null) return 100f
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<FloatVar>().pointed.value
+    }
+
+    internal fun readEventBufferingNewCache(eventPtr: COpaquePointer?): Float =
+        readEventBufferingCache(eventPtr)
+
+    internal fun readEventTimeChangedMs(eventPtr: COpaquePointer?): Long {
+        if (eventPtr == null) return -1L
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<LongVar>().pointed.value
+    }
+
+    internal fun readEventPositionChanged(eventPtr: COpaquePointer?): Float {
+        if (eventPtr == null) return 0f
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<FloatVar>().pointed.value
+    }
+
+    internal fun readEventSeekableChanged(eventPtr: COpaquePointer?): Boolean {
+        if (eventPtr == null) return true
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<IntVar>().pointed.value != 0
+    }
+
+    internal fun readEventPausableChanged(eventPtr: COpaquePointer?): Boolean {
+        if (eventPtr == null) return true
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<IntVar>().pointed.value != 0
+    }
+
+    internal fun readEventLengthChangedMs(eventPtr: COpaquePointer?): Long {
+        if (eventPtr == null) return -1L
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<LongVar>().pointed.value
+    }
+
+    internal fun readEventVoutCount(eventPtr: COpaquePointer?): Int {
+        if (eventPtr == null) return 0
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<IntVar>().pointed.value
+    }
+
+    internal fun readEventEsType(eventPtr: COpaquePointer?): Int {
+        if (eventPtr == null) return TRACK_TYPE_UNKNOWN
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<IntVar>().pointed.value
+    }
+
+    internal fun readEventEsId(eventPtr: COpaquePointer?): Int {
+        if (eventPtr == null) return -1
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 20)!!.reinterpret<IntVar>().pointed.value
+    }
+
+    internal fun readEventAudioVolume(eventPtr: COpaquePointer?): Float {
+        if (eventPtr == null) return 1.0f
+        val base = eventPtr.reinterpret<ByteVar>()
+        return (base + 16)!!.reinterpret<FloatVar>().pointed.value
     }
 
     fun libvlc_video_set_format(player: COpaquePointer?, chroma: String, width: Int, height: Int, pitch: Int) {

@@ -543,7 +543,7 @@ very_long_word_that_exceeds_available_width</div>
                 </head>
                 <body>
                     <div id="scroller" style="width: 100px; height: 100px; overflow: auto;">
-                        <div id="cssBox" style="width: 50px; height: 250px;">Box</div>
+                        <div id="cssBox" style="width: 200px; height: 250px;">Box</div>
                     </div>
                     <div id="animBox" style="width: 50px; height: 50px;">Anim</div>
                     <form id="fm" action="/submit">

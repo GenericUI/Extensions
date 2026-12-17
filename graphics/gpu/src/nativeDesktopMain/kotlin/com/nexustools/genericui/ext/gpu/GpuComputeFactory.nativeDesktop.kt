@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.gpu
 import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.desktop.NativeVulkanComputeContext
+import kotlinx.coroutines.CancellationException
 
 actual object GpuComputeFactory {
     actual val supportsRuntimeGlslCompilation: Boolean = false
@@ -19,7 +20,11 @@ actual object GpuComputeFactory {
                 hw.destroy()
                 SoftwareVulkanComputeContext()
             }
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             SoftwareVulkanComputeContext()
         }
     }

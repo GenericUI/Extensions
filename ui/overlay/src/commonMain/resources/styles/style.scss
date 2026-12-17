@@ -97,6 +97,7 @@
         border-right-width: 0px;
         border-left-width: 0px;
         border-bottom-width: 1px;
+        opacity: 1;
         pointer-events: auto;
         backdrop-filter: none;
     }
@@ -445,6 +446,7 @@
     display: flex;
     flex-direction: column;
     flex: 0 0 auto;
+    overflow: visible;
     padding: 6px 8px;
     border-radius: 0px;
     border-width: 0px;
@@ -464,6 +466,7 @@
     display: flex;
     flex-direction: column;
     flex: 0 0 auto;
+    overflow: visible;
     width: 100%;
     padding: 0px;
     border-radius: 0px;
@@ -485,7 +488,7 @@
     background-color: rgba(0, 0, 0, 0.58);
     color: #ffffff;
     backdrop-filter: blur(12px);
-    padding: 4px 12px;
+    padding: clamp(4px, 0.65vmin, 10px) clamp(10px, 1.35vmin, 22px);
     border-radius: 8px;
     border-width: 0px;
     border-style: none;
@@ -495,6 +498,10 @@
 
 .subtitle-banner-label {
     color: #ffffff;
+    font-size: clamp(12px, 6px + 2.15vmin, 44px);
+    font-weight: 600;
+    line-height: 1.32;
+    text-align: center;
     pointer-events: none;
 }
 

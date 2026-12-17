@@ -15,8 +15,9 @@ object WebRemoteTransportDriver : RemoteTransportDriver {
                 InMemoryRemoteTransportRegistry.connect(config.inMemoryEndpointName)
             RemoteTransportKind.WEBSOCKET -> {
                 val targetUrl = config.wsUrl.trim().ifEmpty {
-                    val scheme = if (config.tlsRejectUnauthorized) "ws" else "ws"
-                    "$scheme://${config.host}:${config.port}/remote"
+                    val host = config.host.ifBlank { "127.0.0.1" }
+                    val scheme = if (!config.tlsServerName.isNullOrBlank() || !config.tlsCaPem.isNullOrBlank()) "wss" else "ws"
+                    "$scheme://$host:${config.port}/remote"
                 }
                 val ws = WebSocketClient(
                     WebSocketClientOptions(
@@ -26,7 +27,7 @@ object WebRemoteTransportDriver : RemoteTransportDriver {
                     )
                 )
                 ws.connectAwait()
-                WebSocketClientRemoteTransportConnection(ws, "ws://$targetUrl")
+                WebSocketClientRemoteTransportConnection(ws, targetUrl)
             }
             RemoteTransportKind.TCP,
             RemoteTransportKind.TLS,

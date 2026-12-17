@@ -4,6 +4,7 @@ import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentBundle
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.system.BackendTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -84,6 +85,10 @@ class ServiceWorkerModuleContext internal constructor(
     ): Disposable = onRequest(requestType) { client, request, reply ->
         try {
             reply.send(handler(client, request))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             if (!reply.isCompleted) {
                 reply.fail(t.message ?: t::class.simpleName ?: "ServiceWorker module request error")

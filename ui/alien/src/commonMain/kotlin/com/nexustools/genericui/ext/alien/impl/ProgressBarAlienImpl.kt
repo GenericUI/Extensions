@@ -14,7 +14,7 @@ import com.nexustools.genericui.style.color.RgbaColor
  * Self-rendered Bootstrap 5.3 `.progress` + `.progress-bar` (`ProgressBarAlienImpl`)
  * implementing [ProgressBarNativeImpl].
  */
-class ProgressBarAlienImpl(
+internal class ProgressBarAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "progress",

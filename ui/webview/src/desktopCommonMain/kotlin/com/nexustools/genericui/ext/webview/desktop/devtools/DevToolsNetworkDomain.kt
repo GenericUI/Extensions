@@ -12,6 +12,7 @@ import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scope
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.TimeSource
 
 /**
@@ -213,8 +214,9 @@ internal class DevToolsNetworkDomain(
                 jsGlobal.compiler?.compile(installWrapper, "devtools-network-hook", false)
             }
             compiled?.exec(jsGlobal, s)
-        } catch (_: Throwable) {
-            // Best-effort hook; main navigation & subresources remain tracked directly in Kotlin.
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Network JS hook install skipped: ${t.message}")
         }
     }
 

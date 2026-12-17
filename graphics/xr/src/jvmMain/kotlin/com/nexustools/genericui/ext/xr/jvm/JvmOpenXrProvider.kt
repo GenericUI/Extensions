@@ -10,11 +10,11 @@ import com.nexustools.genericui.ext.xr.XrSessionOptions
 import com.nexustools.genericui.ext.xr.XrUnsupportedException
 import com.nexustools.genericui.ext.xr.internal.OpenXrManifestParser
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.io.IOException
 
 /**
- * JVM desktop [XrProvider] probing OpenXR runtime manifests (`XR_RUNTIME_JSON`, Windows Registry
- * `ActiveRuntime`, Linux/macOS XDG manifests), loader shared libraries (`openxr_loader.dll`,
+ * JVM desktop [XrProvider] probing OpenXR runtime manifests (`XR_RUNTIME_JSON`, Windows standard
+ * Khronos manifest paths, Linux/macOS XDG manifests), loader shared libraries (`openxr_loader.dll`,
  * `libopenxr_loader.so.1`, `libopenxr_loader.dylib`), and active XR compositor processes via
  * [ProcessHandle].
  */
@@ -40,7 +40,9 @@ internal class JvmOpenXrProvider : XrProvider {
             if (f.isFile && f.canRead()) {
                 try {
                     OpenXrManifestParser.parse(f.readText())
-                } catch (_: Throwable) {
+                } catch (_: IOException) {
+                    null
+                } catch (_: SecurityException) {
                     null
                 }
             } else {
@@ -124,13 +126,17 @@ internal class JvmOpenXrProvider : XrProvider {
         val envJson = System.getenv("XR_RUNTIME_JSON")?.trim()?.takeIf { it.isNotEmpty() }
         if (envJson != null && File(envJson).isFile) return envJson
 
+        val candidates = ArrayList<String>()
         if (isWindows) {
-            val regPath = queryWindowsActiveRuntimeRegistry()
-            if (regPath != null && File(regPath).isFile) return regPath
-            return null
+            System.getenv("ProgramData")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                candidates.add("$it\\Khronos\\OpenXR\\1\\active_runtime.json")
+            }
+            System.getenv("LOCALAPPDATA")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                candidates.add("$it\\Khronos\\OpenXR\\1\\active_runtime.json")
+            }
+            return candidates.firstOrNull { File(it).isFile }
         }
 
-        val candidates = ArrayList<String>()
         System.getenv("XDG_CONFIG_HOME")?.trim()?.takeIf { it.isNotEmpty() }?.let {
             candidates.add("$it/openxr/1/active_runtime.json")
         }
@@ -142,7 +148,9 @@ internal class JvmOpenXrProvider : XrProvider {
             candidates.add("/usr/local/share/openxr/1/active_runtime.json")
         } else if (isMac) {
             candidates.add("/usr/local/share/openxr/1/active_runtime.json")
-            candidates.add("/opt/homebrew/share/openxr/1/active_runtime.json")
+            System.getenv("HOMEBREW_PREFIX")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                candidates.add("$it/share/openxr/1/active_runtime.json")
+            }
         }
         return candidates.firstOrNull { File(it).isFile }
     }
@@ -167,9 +175,19 @@ internal class JvmOpenXrProvider : XrProvider {
                 searchDirs.add("$root\\System32")
             }
         } else if (isMac) {
+            System.getenv("DYLD_LIBRARY_PATH").orEmpty()
+                .split(File.pathSeparatorChar)
+                .filter { it.isNotBlank() }
+                .forEach { searchDirs.add(it) }
             searchDirs.add("/usr/local/lib")
-            searchDirs.add("/opt/homebrew/lib")
+            System.getenv("HOMEBREW_PREFIX")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                searchDirs.add("$it/lib")
+            }
         } else {
+            System.getenv("LD_LIBRARY_PATH").orEmpty()
+                .split(File.pathSeparatorChar)
+                .filter { it.isNotBlank() }
+                .forEach { searchDirs.add(it) }
             searchDirs.add("/usr/lib")
             searchDirs.add("/usr/lib/x86_64-linux-gnu")
             searchDirs.add("/usr/lib/aarch64-linux-gnu")
@@ -206,35 +224,9 @@ internal class JvmOpenXrProvider : XrProvider {
                 }
             }
             matched
-        } catch (_: Throwable) {
+        } catch (_: UnsupportedOperationException) {
             null
-        }
-    }
-
-    private fun queryWindowsActiveRuntimeRegistry(): String? {
-        return try {
-            val proc = ProcessBuilder(
-                "reg", "query",
-                "HKLM\\SOFTWARE\\Khronos\\OpenXR\\1",
-                "/v", "ActiveRuntime"
-            ).redirectErrorStream(true).start()
-            val finished = proc.waitFor(1200L, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return null
-            }
-            val output = proc.inputStream.bufferedReader().use { it.readText() }
-            for (line in output.lineSequence()) {
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("ActiveRuntime", ignoreCase = true)) continue
-                val idx = trimmed.indexOf("REG_SZ", ignoreCase = true)
-                if (idx >= 0) {
-                    val value = trimmed.substring(idx + 6).trim()
-                    if (value.isNotEmpty()) return value
-                }
-            }
-            null
-        } catch (_: Throwable) {
+        } catch (_: SecurityException) {
             null
         }
     }

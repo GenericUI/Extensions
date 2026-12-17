@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.text2speech.apple
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.text2speech.SpeechDefaultSettings
 import com.nexustools.genericui.ext.text2speech.SpeechOptions
 import com.nexustools.genericui.ext.text2speech.SpeechQueueMode
@@ -21,10 +24,9 @@ import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
-import platform.AVFAudio.AVSpeechBoundaryImmediate
+import platform.AVFAudio.AVSpeechBoundary
 import platform.AVFAudio.AVSpeechSynthesisVoice
-import platform.AVFAudio.AVSpeechSynthesisVoiceGenderFemale
-import platform.AVFAudio.AVSpeechSynthesisVoiceGenderMale
+import platform.AVFAudio.AVSpeechSynthesisVoiceGender
 import platform.AVFAudio.AVSpeechSynthesisVoiceQualityEnhanced
 import platform.AVFAudio.AVSpeechSynthesisVoiceQualityPremium
 import platform.AVFAudio.AVSpeechSynthesizer
@@ -38,6 +40,8 @@ import platform.Foundation.NSThread
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+
+private val catchLogger = NullLogger("genericui:text2speech")
 
 /**
  * Shared Apple (`macosMain` & `iosMain`) bridge wrapping `AVSpeechSynthesizer`,
@@ -58,7 +62,10 @@ internal class AppleAvSpeechBridge(
 
     private val available: Boolean = try {
         AVSpeechSynthesisVoice.speechVoices().isNotEmpty()
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         false
     }
 
@@ -119,7 +126,7 @@ internal class AppleAvSpeechBridge(
             onBeforeSpeak()
             val synth = ensureSynthesizer()
             if (options.queueMode == SpeechQueueMode.FLUSH) {
-                synth.stopSpeakingAtBoundary(AVSpeechBoundaryImmediate)
+                synth.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate)
             }
             val utterance = AVSpeechUtterance.speechUtteranceWithString(text)
             if (selectedVoice != null) {
@@ -155,7 +162,7 @@ internal class AppleAvSpeechBridge(
         ensureOperational()
         runOnAppleMain {
             if (!state.isDisposed) {
-                synthesizer?.pauseSpeakingAtBoundary(AVSpeechBoundaryImmediate)
+                synthesizer?.pauseSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate)
             }
         }
     }
@@ -173,7 +180,7 @@ internal class AppleAvSpeechBridge(
         ensureOperational()
         runOnAppleMain {
             if (!state.isDisposed) {
-                synthesizer?.stopSpeakingAtBoundary(AVSpeechBoundaryImmediate)
+                synthesizer?.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate)
                 onAfterStopOrDispose()
             }
         }
@@ -183,13 +190,19 @@ internal class AppleAvSpeechBridge(
         ensureOperational()
         val defaultLang = try {
             AVSpeechSynthesisVoice.currentLanguageCode()
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             null
         }
         val defaultVoiceId = defaultLang?.let {
             try {
                 AVSpeechSynthesisVoice.voiceWithLanguage(it)?.identifier
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                 null
             }
         }
@@ -197,8 +210,8 @@ internal class AppleAvSpeechBridge(
             .filterIsInstance<AVSpeechSynthesisVoice>()
             .map { avVoice ->
                 val gender = when (avVoice.gender) {
-                    AVSpeechSynthesisVoiceGenderMale -> SpeechVoiceGender.MALE
-                    AVSpeechSynthesisVoiceGenderFemale -> SpeechVoiceGender.FEMALE
+                    AVSpeechSynthesisVoiceGender.AVSpeechSynthesisVoiceGenderMale -> SpeechVoiceGender.MALE
+                    AVSpeechSynthesisVoiceGender.AVSpeechSynthesisVoiceGenderFemale -> SpeechVoiceGender.FEMALE
                     else -> SpeechVoiceGender.UNSPECIFIED
                 }
                 val quality = when (avVoice.quality) {
@@ -231,7 +244,10 @@ internal class AppleAvSpeechBridge(
             defaultVoiceId = defVoice?.id,
             defaultLanguageTag = defVoice?.languageTag ?: try {
                 AVSpeechSynthesisVoice.currentLanguageCode()
-            } catch (_: Throwable) {
+            } catch (caughtEx4: Throwable) {
+                if (caughtEx4 is CancellationException) throw caughtEx4
+                if (caughtEx4 is Error) throw caughtEx4
+                catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                 null
             },
             rate = 1.0f,
@@ -252,9 +268,12 @@ internal class AppleAvSpeechBridge(
         if (synth != null) {
             runOnAppleMain {
                 try {
-                    synth.stopSpeakingAtBoundary(AVSpeechBoundaryImmediate)
+                    synth.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate)
                     synth.delegate = null
-                } catch (_: Throwable) {
+                } catch (caughtEx5: Throwable) {
+                    if (caughtEx5 is CancellationException) throw caughtEx5
+                    if (caughtEx5 is Error) throw caughtEx5
+                    catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
                 }
                 onAfterStopOrDispose()
             }

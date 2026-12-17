@@ -13,6 +13,7 @@ import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 import kotlin.reflect.KClass
 
@@ -398,7 +399,8 @@ class AlienImplProvider(
         ) {
             try {
                 alienRoot.ensureNativeImpl()
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
             }
         }
         if (isCreatingNativeImpl) {
@@ -416,7 +418,8 @@ class AlienImplProvider(
         ) {
             try {
                 alienRoot.ensureNativeImpl()
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
             }
         }
         if (isCreatingNativeImpl) {

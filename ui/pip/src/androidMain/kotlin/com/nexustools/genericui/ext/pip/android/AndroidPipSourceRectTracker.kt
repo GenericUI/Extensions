@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import com.nexustools.genericui.android.AndroidBaseNativeImpl
 import com.nexustools.genericui.core.AbstractComponent
+import kotlinx.coroutines.CancellationException
 
 /**
  * Tracks a PiP target's Android [View] in window coordinates (`getLocationInWindow`), computes its
@@ -162,7 +163,12 @@ class AndroidPipSourceRectTracker(
 
     private fun resolveComponentView(component: AbstractComponent?): View? {
         if (component == null) return null
-        val impl = try { component.ensureNativeImpl() } catch (_: Throwable) { null } as? AndroidBaseNativeImpl
+        val impl = try {
+            component.ensureNativeImpl()
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            null
+        } as? AndroidBaseNativeImpl
         return impl?.nativeWidget?.androidView
     }
 
@@ -185,15 +191,10 @@ class AndroidPipSourceRectTracker(
     }
 
     private fun detachVtoListeners() {
-        val savedVto = observedVto
-        if (savedVto != null && savedVto.isAlive) {
-            try { savedVto.removeOnScrollChangedListener(scrollChangedListener) } catch (_: Throwable) {}
-            try { savedVto.removeOnGlobalLayoutListener(globalLayoutListener) } catch (_: Throwable) {}
-        }
+        removeVtoListeners(observedVto, includeScroll = true, globalListener = globalLayoutListener)
         val currentVto = observedView?.viewTreeObserver
-        if (currentVto != null && currentVto !== savedVto && currentVto.isAlive) {
-            try { currentVto.removeOnScrollChangedListener(scrollChangedListener) } catch (_: Throwable) {}
-            try { currentVto.removeOnGlobalLayoutListener(globalLayoutListener) } catch (_: Throwable) {}
+        if (currentVto !== observedVto) {
+            removeVtoListeners(currentVto, includeScroll = true, globalListener = globalLayoutListener)
         }
         observedVto = null
     }
@@ -201,8 +202,8 @@ class AndroidPipSourceRectTracker(
     private fun detachObservedListeners() {
         detachVtoListeners()
         observedView?.let { v ->
-            try { v.removeOnLayoutChangeListener(layoutChangeListener) } catch (_: Throwable) {}
-            try { v.removeOnAttachStateChangeListener(attachStateListener) } catch (_: Throwable) {}
+            runIgnoringLifecycleErrors { v.removeOnLayoutChangeListener(layoutChangeListener) }
+            runIgnoringLifecycleErrors { v.removeOnAttachStateChangeListener(attachStateListener) }
         }
         observedView = null
     }
@@ -218,16 +219,33 @@ class AndroidPipSourceRectTracker(
     }
 
     private fun detachFallbackListeners() {
-        val savedVto = fallbackVto
-        if (savedVto != null && savedVto.isAlive) {
-            try { savedVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) } catch (_: Throwable) {}
-        }
+        removeVtoListeners(fallbackVto, includeScroll = false, globalListener = fallbackGlobalLayoutListener)
         val currentVto = fallbackView?.viewTreeObserver
-        if (currentVto != null && currentVto !== savedVto && currentVto.isAlive) {
-            try { currentVto.removeOnGlobalLayoutListener(fallbackGlobalLayoutListener) } catch (_: Throwable) {}
+        if (currentVto !== fallbackVto) {
+            removeVtoListeners(currentVto, includeScroll = false, globalListener = fallbackGlobalLayoutListener)
         }
         fallbackVto = null
         fallbackView = null
+    }
+
+    private fun removeVtoListeners(
+        vto: ViewTreeObserver?,
+        includeScroll: Boolean,
+        globalListener: ViewTreeObserver.OnGlobalLayoutListener
+    ) {
+        if (vto == null || !vto.isAlive) return
+        if (includeScroll) {
+            runIgnoringLifecycleErrors { vto.removeOnScrollChangedListener(scrollChangedListener) }
+        }
+        runIgnoringLifecycleErrors { vto.removeOnGlobalLayoutListener(globalListener) }
+    }
+
+    private inline fun runIgnoringLifecycleErrors(block: () -> Unit) {
+        try {
+            block()
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+        }
     }
 
     companion object {

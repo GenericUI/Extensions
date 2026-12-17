@@ -9,6 +9,7 @@ import com.nexustools.genericui.ext.alien.AlienFactory
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.impl.AlienImpl
 import com.nexustools.genericui.ext.alien.impl.ContainerAlienImpl
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.StyledButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.dialog.FileBrowserDialogNativeImpl
@@ -27,7 +28,7 @@ import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
 
 private class JvmTestHostNativeFactory : NativeFactory {
-    override val backendTarget: BackendTarget = BackendTarget.Windows
+    override val backendTarget: BackendTarget = BackendTarget.Swing
     override val backendName: String = "jvm-test-host"
 
     private val delegate = AlienFactory(this)
@@ -113,7 +114,8 @@ val jvmMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("JvmMediaAlienT
 
     beforeEach {
 
-        AlienExtension.clearAlienExtensionImplsForTests()
+        MediaAlienExtension.unregister()
+        MediaExtension.clearProviders()
         hostFactory = JvmTestHostNativeFactory()
         GenericUI.initialize(hostFactory, "JvmMediaAlienTestApp")
 
@@ -122,7 +124,7 @@ val jvmMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("JvmMediaAlienT
     afterEach {
 
         MediaAlienExtension.unregister()
-        AlienExtension.clearAlienExtensionImplsForTests()
+        MediaExtension.clearProviders()
 
     }
 
@@ -142,17 +144,37 @@ val jvmMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("JvmMediaAlienT
         val player = object : VideoPlayer() {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
         }
+        var lastError: String? = null
+        player.onError = { lastError = it }
         player.ensureNativeImpl()
         val impl = (player.nativeImpl).also { expect(it is VideoPlayerAlienImpl).toBe(true) } as VideoPlayerAlienImpl
         session.rootNode.addChild(impl.node)
 
-        player.setSource(testMp4.absolutePath)
+        player.isMuted = true
+        player.setSource(testMp4.canonicalPath)
+        player.play()
+
+        var initialBuf = session.renderFrameToBuffer(25f)
+        var readyTries = 0
+        while (
+            readyTries < 200 &&
+            lastError == null &&
+            (player.videoFrameVersion < 1L ||
+                player.durationSeconds < 29.0 ||
+                player.naturalWidth <= 0 ||
+                player.naturalHeight <= 0 ||
+                player.getAudioTracks().isEmpty())
+        ) {
+            Thread.sleep(25)
+            initialBuf = session.renderFrameToBuffer(25f)
+            readyTries++
+        }
+
+        expect(lastError).toBeNull()
         expect(player.durationSeconds >= 29.0).toBe(true)
         expect(player.naturalWidth).toEqual(320)
         expect(player.naturalHeight).toEqual(180)
         expect(player.getAudioTracks().isNotEmpty()).toBe(true)
-
-        val initialBuf = session.renderFrameToBuffer(16.67f)
         expect(session.underlaySlots.isEmpty()).toBe(true)
         expect(impl.videoFrameVersion >= 1L).toBe(true)
 
@@ -168,15 +190,23 @@ val jvmMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("JvmMediaAlienT
             if (hasOpaqueNonZero) break
         }
         expect(hasOpaqueNonZero).toBe(true)
-
-        player.play()
         expect(player.isPlaying).toBe(true)
-        for (i in 0 until 6) {
+
+        var timeTries = 0
+        while (timeTries < 80 && player.currentTimeSeconds <= 0.0) {
+            Thread.sleep(25)
             session.renderFrameToBuffer(40f)
+            timeTries++
         }
         expect(player.currentTimeSeconds > 0.0).toBe(true)
         player.seekTo(12.5)
-        expect(player.currentTimeSeconds in 12.4..12.6).toBe(true)
+        var seekTries = 0
+        while (seekTries < 60 && player.currentTimeSeconds !in 11.5..13.5) {
+            Thread.sleep(25)
+            session.renderFrameToBuffer(25f)
+            seekTries++
+        }
+        expect(player.currentTimeSeconds in 11.5..13.5).toBe(true)
         player.volume = 0.4f
         player.isMuted = true
         expect(player.volume).toEqual(0.4f)

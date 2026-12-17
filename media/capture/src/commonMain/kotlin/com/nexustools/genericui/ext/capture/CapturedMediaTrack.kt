@@ -1,7 +1,12 @@
 package com.nexustools.genericui.ext.capture
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.knode.runtime.KNodePlatformLock
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * Represents an active or ended captured audio or video media track (analogous to W3C
@@ -98,7 +103,10 @@ open class CapturedMediaTrack(
         }
         val pulled = try {
             frameReader?.invoke()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             null
         } ?: return null
         return if (isMuted) silenceOrBlankCopy(pulled) else pulled
@@ -166,7 +174,10 @@ open class CapturedMediaTrack(
         } ?: return
         try {
             onStopAction?.invoke()
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
         for (listener in listenersSnapshot) {
             listener()

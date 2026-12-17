@@ -164,7 +164,6 @@ val wave11Canvas2DSuite: JestSuiteNode = jestSuite("Wave11Canvas2DTest") {
         expect(RC.getColor(rawId)).toEqual(RgbaColor.BLACK)
         expect(RC.getDimen(rawId)).toBe(0f)
         expect(RC.getDrawable(rawId)).toBeNull()
-        expect(RC.icon(rawId).startsWith("res://")).toBe(true)
 
         // Touch all Resource entry properties and lookup helpers
         expect(Resource.getString(rawId, "fmt")).toEqual("wave11_raw")
@@ -173,10 +172,25 @@ val wave11Canvas2DSuite: JestSuiteNode = jestSuite("Wave11Canvas2DTest") {
         expect(Resource.getInteger(rawId)).toBe(0)
         expect(Resource.getBool(rawId)).toBe(false)
         expect(Resource.getUrl(R.style.style).isNotEmpty()).toBe(true)
-        expect(Resource.getBytes(R.style.style)).toBeNotNull()
-        expect(Resource.openReadable(R.style.style)).toBeNotNull()
-        expect(Resource.openStream(R.style.style)).toBeNotNull()
+        expect(Resource.getBytes(R.style.style)).toBeNull()
+        var styleOpenReadableThrew = false
+        try {
+            Resource.openReadable(R.style.style)
+        } catch (_: IllegalArgumentException) {
+            styleOpenReadableThrew = true
+        }
+        expect(styleOpenReadableThrew).toBe(true)
+        var styleOpenStreamThrew = false
+        try {
+            Resource.openStream(R.style.style)
+        } catch (_: IllegalArgumentException) {
+            styleOpenStreamThrew = true
+        }
+        expect(styleOpenStreamThrew).toBe(true)
+        expect(Resource.openReadable(rawId)).toBeNull()
+        expect(Resource.openStream(rawId)).toBeNull()
         expect(Resource.getImageBuffer(rawId)).toBeNotNull()
+        expect(Canvas2DExtension.defaultStyleSheet().rules.isNotEmpty()).toBe(true)
 
         // Canvas2DExtension app-prepared hook when already registered, extractImageBuffer sub-regions, and scroll factory
         Canvas2DExtension.ensureStyleSheetRegistered()

@@ -163,9 +163,9 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
         val store = PreferenceStore(appName = "ServiceNotificationsTestDedupCursor")
         store.clear()
 
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Gtk)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceNotificationsExtension.installStateStoreForTests(store)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Gtk)
+        NotificationsExtension.installProvider(provider)
+        ServiceNotificationsExtension.installStateStore(store)
 
         var batchIndex = 0
         val poller = ScriptedPoller { _ ->
@@ -257,9 +257,9 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
         val worker = ServiceWorkerExtension.activeWorker()
             ?: throw AssertionError("Expected active DefaultCompositeServiceWorker")
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Gtk)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceNotificationsExtension.installStateStoreForTests(store)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Gtk)
+        NotificationsExtension.installProvider(provider)
+        ServiceNotificationsExtension.installStateStore(store)
         ServiceNotificationsExtension.install(
             ScriptedPoller { _ ->
                 listOf(
@@ -305,9 +305,9 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
         val provider = RecordingNotificationProvider(isSupported = true, backendTarget = BackendTarget.Windows)
         val store = PreferenceStore(appName = "ServiceNotificationsTestBackoff")
         store.clear()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Windows)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceNotificationsExtension.installStateStoreForTests(store)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Windows)
+        NotificationsExtension.installProvider(provider)
+        ServiceNotificationsExtension.installStateStore(store)
 
         val recoveredDeferred = CompletableDeferred<Unit>()
         var attempts = 0
@@ -353,9 +353,9 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
         val provider = RecordingNotificationProvider(isSupported = true, backendTarget = BackendTarget.Swing)
         val store = PreferenceStore(appName = "ServiceNotificationsTestIpc")
         store.clear()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceNotificationsExtension.installStateStoreForTests(store)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
+        NotificationsExtension.installProvider(provider)
+        ServiceNotificationsExtension.installStateStore(store)
 
         var counter = 0
         val poller = ScriptedPoller {
@@ -464,9 +464,9 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
     }
 
     it("is unsupported and fails fast on iOS even when NotificationProvider.isSupported is true") {
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = false, backendTarget = BackendTarget.IOS)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = false, backendTarget = BackendTarget.IOS)
         val iosLocalProvider = RecordingNotificationProvider(isSupported = true, backendTarget = BackendTarget.IOS)
-        NotificationsExtension.installProviderOverrideForTests(iosLocalProvider)
+        NotificationsExtension.installProvider(iosLocalProvider)
 
         var pollerFactoryInvoked = false
         ServiceNotificationsExtension.install(NotificationPollingPolicy())
@@ -511,12 +511,12 @@ val serviceNotificationsPollingSuite: JestSuiteNode = jestSuite("ServiceNotifica
     }
 
     it("is unsupported when NotificationProvider.isSupported is false even if ServiceWorker is supported") {
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
         val unsupportedProvider = RecordingNotificationProvider(
             isSupported = false,
             backendTarget = BackendTarget.Curses
         )
-        NotificationsExtension.installProviderOverrideForTests(unsupportedProvider)
+        NotificationsExtension.installProvider(unsupportedProvider)
 
         expect(ServiceNotificationsExtension.isSupported).toBe(false)
 

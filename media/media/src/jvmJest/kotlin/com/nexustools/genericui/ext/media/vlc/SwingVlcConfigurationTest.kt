@@ -130,5 +130,7 @@ val swingVlcConfigurationSuite: JestSuiteNode = jestSuite("SwingVlcConfiguration
         expect(MediaExtension.supportsVlcConfiguration).toBe(false)
         expect(MediaExtension.vlcConfiguration).toEqual(VlcConfiguration())
 
+        expect(VlcConfiguration().deinterlaceMode).toEqual(VlcDeinterlaceMode.AUTO)
+        expect(VlcConfiguration().deinterlaceMode.vlcState).toEqual(-1)
     }
 }

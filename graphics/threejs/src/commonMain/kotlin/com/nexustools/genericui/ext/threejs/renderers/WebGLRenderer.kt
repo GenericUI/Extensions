@@ -68,7 +68,7 @@ class WebGLRenderer(
     val config: WebGLRendererConfig = WebGLRendererConfig(),
     val canvas: Canvas3D = Canvas3D(
         backend = if (config.preferVulkanWhenAvailable) GpuBackendType.VULKAN else GpuBackendType.OPENGL_ES,
-        acceleration = GpuAccelerationPolicy.HARDWARE_PREFERRED,
+        acceleration = config.acceleration,
         width = 800,
         height = 600
     )

@@ -44,13 +44,36 @@ kotlin {
     }
 
     sourceSets {
-        commonMain.dependencies {
-            api(project(":common"))
-            api(project(":extensions:data:schema"))
-            api("com.nexustools.knode.extensions:aitooling:0.1.0-SNAPSHOT")
-            api("com.nexustools.knode.extensions:schema:0.1.0-SNAPSHOT")
-            api(libs.kotlinx.coroutines.core)
+        val commonMain by getting {
+            dependencies {
+                api(project(":common"))
+                api(project(":extensions:data:schema"))
+                api("com.nexustools.knode.extensions:aitooling:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:schema:0.1.0-SNAPSHOT")
+                api(libs.kotlinx.coroutines.core)
+            }
         }
+        val systemMain = maybeCreate("systemMain").apply {
+            dependsOn(commonMain)
+            dependencies {
+                api(project(":system"))
+            }
+        }
+        jvmMain.get().dependsOn(systemMain)
+        androidMain.get().dependsOn(systemMain)
+        iosArm64Main.get().dependsOn(systemMain)
+        iosSimulatorArm64Main.get().dependsOn(systemMain)
+        macosArm64Main.get().dependsOn(systemMain)
+        mingwX64Main.get().dependsOn(systemMain)
+        linuxX64Main.get().dependsOn(systemMain)
+        linuxArm64Main.get().dependsOn(systemMain)
+
+        val webMain = maybeCreate("webMain").apply {
+            dependsOn(commonMain)
+        }
+        jsMain.get().dependsOn(webMain)
+        wasmJsMain.get().dependsOn(webMain)
+
         val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
@@ -58,46 +81,4 @@ kotlin {
             }
         }
     }
-}
-
-val syncPrecompileAiChatStyleScss by tasks.registering {
-    val scssFile = layout.projectDirectory.file("src/commonMain/resources/styles/style.scss")
-    val targetKtFile = layout.projectDirectory.file(
-        "src/commonMain/kotlin/com/nexustools/genericui/ext/aichat/AiChatPrecompiledStyleSheet.kt"
-    )
-    inputs.file(scssFile)
-    outputs.file(targetKtFile)
-    doLast {
-        val scssSource = scssFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
-        val escapedScss = scssSource.replace("$", "\${'$'}")
-        val currentKt = targetKtFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n")
-        val beginMarker = "// BEGIN_PRECOMPILED_AICHAT_SCSS"
-        val endMarker = "// END_PRECOMPILED_AICHAT_SCSS"
-        val beginIdx = currentKt.indexOf(beginMarker)
-        val endIdx = currentKt.indexOf(endMarker)
-        if (beginIdx >= 0 && endIdx > beginIdx) {
-            val replacementBlock = buildString {
-                append(beginMarker).append("\n")
-                append("    const val STYLE_SCSS_SOURCE: String = \"\"\"\n")
-                append(escapedScss).append("\n")
-                append("\"\"\"\n")
-                append("    ").append(endMarker)
-            }
-            val updatedKt = currentKt.substring(0, beginIdx) +
-                replacementBlock +
-                currentKt.substring(endIdx + endMarker.length)
-            if (updatedKt != currentKt) {
-                targetKtFile.asFile.writeText(updatedKt, Charsets.UTF_8)
-            }
-        }
-    }
-}
-
-tasks.matching {
-    it.name.startsWith("compile") ||
-        it.name.contains("SourcesJar") ||
-        it.name == "verifyKNodeJestOnlyTests" ||
-        it.name == "verifyGenericUiJestOnlyTests"
-}.configureEach {
-    dependsOn(syncPrecompileAiChatStyleScss)
 }

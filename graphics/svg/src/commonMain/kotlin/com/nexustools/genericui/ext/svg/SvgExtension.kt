@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.svg
 
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Registry and platform provider bridge for `:extensions:graphics:svg`.
@@ -12,32 +13,49 @@ import com.nexustools.genericui.core.NativeFactory
  * - `:extensions:graphics:svg:alien` can plug in via `NativeFactory.createExtensionNativeImpl`.
  */
 object SvgExtension {
+    private val lock = KNodePlatformLock()
     private var svgNativeFactory: ((Svg, NativeFactory) -> SvgNativeImpl<*>)? = null
     private var isInstallingDefaults: Boolean = false
 
     fun registerProvider(factory: (Svg, NativeFactory) -> SvgNativeImpl<*>) {
-        svgNativeFactory = factory
+        lock.withLock {
+            svgNativeFactory = factory
+        }
     }
 
-    fun hasRegisteredProvider(): Boolean = svgNativeFactory != null
+    fun hasRegisteredProvider(): Boolean = lock.withLock {
+        svgNativeFactory != null
+    }
 
-    fun resetProviderForTests() {
-        svgNativeFactory = null
+    fun clearProvider() {
+        lock.withLock {
+            svgNativeFactory = null
+        }
     }
 
     private fun ensureDefaultProvidersInstalled() {
-        if (isInstallingDefaults || svgNativeFactory != null) return
-        isInstallingDefaults = true
+        val shouldInstall = lock.withLock {
+            if (isInstallingDefaults || svgNativeFactory != null) {
+                false
+            } else {
+                isInstallingDefaults = true
+                true
+            }
+        }
+        if (!shouldInstall) return
         try {
             installPlatformDefaultSvgProviders()
         } finally {
-            isInstallingDefaults = false
+            lock.withLock {
+                isInstallingDefaults = false
+            }
         }
     }
 
     fun createSvgNative(svg: Svg, factory: NativeFactory): SvgNativeImpl<*> {
         ensureDefaultProvidersInstalled()
-        return svgNativeFactory?.invoke(svg, factory)
+        val provider = lock.withLock { svgNativeFactory }
             ?: throw IllegalStateException("No SvgNativeImpl provider registered in SvgExtension")
+        return provider(svg, factory)
     }
 }

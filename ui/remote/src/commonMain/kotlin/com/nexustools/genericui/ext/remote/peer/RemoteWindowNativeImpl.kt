@@ -25,7 +25,7 @@ import com.nexustools.genericui.window.WindowConfiguration
  * Server-side [WindowNativeImpl] whose titlebar/menu/navbar capabilities mirror the connected
  * client's negotiated [TitleCapabilities] and stream live window chrome updates over the wire.
  */
-class RemoteWindowNativeImpl(
+internal class RemoteWindowNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

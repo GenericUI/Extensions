@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.canvas3d.webview
 
 import com.nexustools.genericui.ext.alien.AlienWidgetNode
@@ -10,9 +8,9 @@ import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.Null
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] providing desktop WebGL 1 & WebGL 2 `<canvas>` contexts backed by
@@ -23,22 +21,11 @@ object Canvas3DWebViewFeaturePlugin : WebViewFeaturePlugin {
     override val capabilityKey: String = WebViewCapabilities.FEATURE_WEBGL
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val bridgesByContext = LinkedHashMap<WebViewWorkerPluginContext, NjsWebGlBridge>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting per-worker bridge registry.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
-
     private fun getOrCreateBridge(context: WebViewWorkerPluginContext): NjsWebGlBridge {
-        return withLock {
+        return lock.withLock {
             bridgesByContext.getOrPut(context) {
                 NjsWebGlBridge(context).also { it.installConstructors() }
             }
@@ -94,7 +81,7 @@ object Canvas3DWebViewFeaturePlugin : WebViewFeaturePlugin {
     ): Boolean {
         val disposed = WebCanvas3DContextController.disposeElementBacking(element, backingImpl)
         if (disposed) {
-            val activeBridges = withLock { bridgesByContext.values.toList() }
+            val activeBridges = lock.withLock { bridgesByContext.values.toList() }
             for (bridge in activeBridges) {
                 bridge.disposeElementContext(element)
             }

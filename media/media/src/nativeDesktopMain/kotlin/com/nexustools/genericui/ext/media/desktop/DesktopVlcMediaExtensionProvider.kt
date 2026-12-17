@@ -1,7 +1,6 @@
 @file:OptIn(
     kotlinx.cinterop.ExperimentalForeignApi::class,
-    kotlin.experimental.ExperimentalNativeApi::class,
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class
+    kotlin.experimental.ExperimentalNativeApi::class
 )
 
 package com.nexustools.genericui.ext.media.desktop
@@ -25,8 +24,8 @@ import com.nexustools.genericui.ext.media.vlc.VlcMediaPlayerSettingsProvider
 import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.genericui.ext.media.vlc.VlcVideoRendererMode
 import com.nexustools.genericui.util.WeakReference
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.COpaquePointer
-import kotlin.concurrent.atomics.AtomicInt
 import kotlin.native.OsFamily
 import kotlin.native.Platform
 
@@ -36,12 +35,15 @@ import kotlin.native.Platform
  * `:kde`, `:gtk`, `:windows`, and `:macos`.
  */
 object DesktopVlcMediaExtensionProvider {
-    private val registryLock = AtomicInt(0)
+    private val registryLock = KNodePlatformLock()
     private val videoPlayers = mutableListOf<WeakReference<DesktopLibVlcVideoPlayerImpl<*>>>()
     private val audioPlayers = mutableListOf<WeakReference<DesktopLibVlcAudioPlayerImpl>>()
 
-    private val queryInstanceLock = AtomicInt(0)
+    private val queryInstanceLock = KNodePlatformLock()
     private var queryVlcInstance: COpaquePointer? = null
+    private var queryVlcRefCount: Int = 0
+    private var queryInstanceReleasePending: Boolean = false
+    private var queryInitGeneration: Long = 0L
 
     private val vlcConfigHandler = object : VlcBackendConfigHandler {
         override fun onVlcConfigurationChanged(configuration: VlcConfiguration) {
@@ -92,47 +94,85 @@ object DesktopVlcMediaExtensionProvider {
         else -> VlcDesktopOsKind.OTHER
     }
 
-    private inline fun <T> withRegistryLock(block: () -> T): T {
-        while (!registryLock.compareAndSet(0, 1)) {
-            // brief spin
-        }
-        return try {
-            block()
-        } finally {
-            registryLock.store(0)
-        }
-    }
+    private inline fun <T> withRegistryLock(block: () -> T): T =
+        registryLock.withLock(block)
 
     private inline fun <T> withQueryVlcInstance(block: (COpaquePointer?) -> T): T {
-        while (!queryInstanceLock.compareAndSet(0, 1)) {
-            // brief spin
+        val (existing, initGen) = queryInstanceLock.withLock {
+            val current = queryVlcInstance
+            if (current != null && !queryInstanceReleasePending) {
+                queryVlcRefCount++
+                current to queryInitGeneration
+            } else {
+                null to queryInitGeneration
+            }
+        }
+        var acquired = existing
+        if (acquired == null && LibVlcBindings.isAvailable) {
+            val created = LibVlcBindings.libvlc_new(listOf("--no-video", "--quiet"))
+            var redundantToRelease: COpaquePointer? = null
+            if (created != null) {
+                acquired = queryInstanceLock.withLock {
+                    val current = queryVlcInstance
+                    if (current != null && !queryInstanceReleasePending) {
+                        redundantToRelease = created
+                        queryVlcRefCount++
+                        current
+                    } else if (queryInitGeneration != initGen) {
+                        redundantToRelease = created
+                        null
+                    } else {
+                        queryInstanceReleasePending = false
+                        queryVlcInstance = created
+                        queryVlcRefCount++
+                        created
+                    }
+                }
+                if (redundantToRelease != null) {
+                    LibVlcBindings.libvlc_release(redundantToRelease)
+                }
+            }
+        }
+        if (acquired == null) {
+            return block(null)
         }
         return try {
-            if (!LibVlcBindings.isAvailable) {
-                block(null)
-            } else {
-                val inst = queryVlcInstance ?: LibVlcBindings.libvlc_new(
-                    listOf("--no-video", "--quiet")
-                )?.also { queryVlcInstance = it }
-                block(inst)
-            }
+            block(acquired)
         } finally {
-            queryInstanceLock.store(0)
+            val toRelease = queryInstanceLock.withLock {
+                queryVlcRefCount--
+                if (queryVlcRefCount == 0 && queryInstanceReleasePending) {
+                    val inst = queryVlcInstance
+                    queryVlcInstance = null
+                    queryInstanceReleasePending = false
+                    inst
+                } else {
+                    null
+                }
+            }
+            if (toRelease != null) {
+                LibVlcBindings.libvlc_release(toRelease)
+            }
         }
     }
 
     private fun releaseQueryVlcInstance() {
-        while (!queryInstanceLock.compareAndSet(0, 1)) {
-            // brief spin
-        }
-        try {
+        val toRelease = queryInstanceLock.withLock {
+            queryInitGeneration++
             val inst = queryVlcInstance
-            queryVlcInstance = null
-            if (inst != null) {
-                LibVlcBindings.libvlc_release(inst)
+            if (inst == null) {
+                null
+            } else if (queryVlcRefCount > 0) {
+                queryInstanceReleasePending = true
+                null
+            } else {
+                queryVlcInstance = null
+                queryInstanceReleasePending = false
+                inst
             }
-        } finally {
-            queryInstanceLock.store(0)
+        }
+        if (toRelease != null) {
+            LibVlcBindings.libvlc_release(toRelease)
         }
     }
 

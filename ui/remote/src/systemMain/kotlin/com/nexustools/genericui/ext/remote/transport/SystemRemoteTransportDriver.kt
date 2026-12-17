@@ -7,6 +7,7 @@ import com.nexustools.knode.ipc.IpcChannelAddress
 import com.nexustools.knode.ipc.IpcClient
 import com.nexustools.knode.ipc.IpcExtension
 import com.nexustools.knode.ipc.IpcServer
+import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.model.KNodeNetConnectOptions
 import com.nexustools.knode.model.KNodeNetListenOptions
@@ -22,7 +23,9 @@ import com.nexustools.knode.websockets.client.WebSocketClient
 import com.nexustools.knode.websockets.client.WebSocketClientOptions
 import com.nexustools.knode.websockets.server.WebSocketServer
 import com.nexustools.knode.websockets.server.WebSocketServerOptions
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * Full-featured system transport driver supporting:
@@ -72,6 +75,7 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
         val loop = KNodeEventLoop.current()
         var connected = false
         var failed: Throwable? = null
+        val signal = CompletableDeferred<Unit>()
         val socket = KNodeNet.connect(
             KNodeNetConnectOptions(
                 port = config.port,
@@ -80,13 +84,18 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
                 timeoutMs = config.connectTimeoutMs
             )
         )
-        socket.onConnect { connected = true }
-        socket.onError { err ->
-            if (!connected) failed = err
+        val connectSub = socket.onConnect {
+            connected = true
+            signal.complete(Unit)
         }
-        awaitCondition(loop, config.connectTimeoutMs) {
-            connected || failed != null || socket.destroyed
+        val errorSub = socket.onError { err ->
+            if (!connected && failed == null) failed = err
+            signal.complete(Unit)
         }
+        val closeSub = socket.onClose {
+            signal.complete(Unit)
+        }
+        awaitEventSignal(loop, config.connectTimeoutMs, signal, connectSub, errorSub, closeSub)
         failed?.let {
             socket.destroy()
             throw it
@@ -102,6 +111,7 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
         val loop = KNodeEventLoop.current()
         var connected = false
         var failed: Throwable? = null
+        val signal = CompletableDeferred<Unit>()
         val caList = config.tlsCaPem?.takeIf { it.isNotBlank() }?.let {
             listOf(KNodeBuffer.from(it, KNodeBufferEncoding.UTF8))
         } ?: emptyList()
@@ -115,13 +125,18 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
                 timeoutMs = config.connectTimeoutMs
             )
         )
-        socket.onSecureConnect { connected = true }
-        socket.onError { err ->
-            if (!connected) failed = err
+        val connectSub = socket.onSecureConnect {
+            connected = true
+            signal.complete(Unit)
         }
-        awaitCondition(loop, config.connectTimeoutMs) {
-            connected || failed != null || socket.destroyed
+        val errorSub = socket.onError { err ->
+            if (!connected && failed == null) failed = err
+            signal.complete(Unit)
         }
+        val closeSub = socket.onClose {
+            signal.complete(Unit)
+        }
+        awaitEventSignal(loop, config.connectTimeoutMs, signal, connectSub, errorSub, closeSub)
         failed?.let {
             socket.destroy()
             throw it
@@ -175,11 +190,19 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
         val loop = KNodeEventLoop.current()
         var listening = false
         var failed: Throwable? = null
+        val signal = CompletableDeferred<Unit>()
         val server = KNodeNet.createServer(KNodeNetServerOptions(noDelay = true))
         val listener = NetServerRemoteTransportListener(server, scheme = "tcp")
-        server.onListening { listening = true }
-        server.onError { err ->
-            if (!listening) failed = err
+        val listenSub = server.onListening {
+            listening = true
+            signal.complete(Unit)
+        }
+        val errorSub = server.onError { err ->
+            if (!listening && failed == null) failed = err
+            signal.complete(Unit)
+        }
+        val closeSub = server.onClose {
+            signal.complete(Unit)
         }
         server.listen(
             KNodeNetListenOptions(
@@ -187,7 +210,7 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
                 host = config.host.ifBlank { "127.0.0.1" }
             )
         )
-        awaitCondition(loop, 5_000L) { listening || failed != null }
+        awaitEventSignal(loop, 5_000L, signal, listenSub, errorSub, closeSub)
         failed?.let {
             listener.close()
             throw it
@@ -199,6 +222,7 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
         val loop = KNodeEventLoop.current()
         var listening = false
         var failed: Throwable? = null
+        val signal = CompletableDeferred<Unit>()
         val certBuf = config.tlsCertPem?.let { KNodeBuffer.from(it, KNodeBufferEncoding.UTF8) }
         val keyBuf = config.tlsKeyPem?.let { KNodeBuffer.from(it, KNodeBufferEncoding.UTF8) }
         val caList = config.tlsCaPem?.let { listOf(KNodeBuffer.from(it, KNodeBufferEncoding.UTF8)) } ?: emptyList()
@@ -210,9 +234,16 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
             )
         )
         val listener = NetServerRemoteTransportListener(tlsServer, scheme = "tls")
-        tlsServer.onListening { listening = true }
-        tlsServer.onError { err ->
-            if (!listening) failed = err
+        val listenSub = tlsServer.onListening {
+            listening = true
+            signal.complete(Unit)
+        }
+        val errorSub = tlsServer.onError { err ->
+            if (!listening && failed == null) failed = err
+            signal.complete(Unit)
+        }
+        val closeSub = tlsServer.onClose {
+            signal.complete(Unit)
         }
         tlsServer.listen(
             KNodeNetListenOptions(
@@ -220,7 +251,7 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
                 host = config.host.ifBlank { "127.0.0.1" }
             )
         )
-        awaitCondition(loop, 5_000L) { listening || failed != null }
+        awaitEventSignal(loop, 5_000L, signal, listenSub, errorSub, closeSub)
         failed?.let {
             listener.close()
             throw it
@@ -261,19 +292,42 @@ object SystemRemoteTransportDriver : RemoteTransportDriver {
         return WebSocketServerRemoteTransportListener(wsServer, actualPort, scheme)
     }
 
-    private suspend fun awaitCondition(
+    private suspend fun awaitEventSignal(
         loop: KNodeEventLoop,
         timeoutMs: Long,
-        predicate: () -> Boolean
+        signal: CompletableDeferred<Unit>,
+        vararg disposables: KNodeDisposable
     ) {
-        val maxSteps = (timeoutMs.coerceAtLeast(200L) / 2L).toInt().coerceAtLeast(100)
-        var step = 0
-        while (!predicate() && step < maxSteps) {
-            if (!loop.isRunning) {
-                loop.runOnce()
+        val normalizedTimeoutMs = timeoutMs.coerceAtLeast(200L)
+        try {
+            if (loop.isRunning) {
+                withTimeoutOrNull(normalizedTimeoutMs) {
+                    signal.await()
+                }
+                return
             }
-            delay(2)
-            step++
+            val startMark = TimeSource.Monotonic.markNow()
+            while (!signal.isCompleted) {
+                val remainingMs = normalizedTimeoutMs - startMark.elapsedNow().inWholeMilliseconds
+                if (remainingMs <= 0L) break
+                if (!loop.runOnce()) {
+                    val nextDelayMs = loop.nextTimerDelayMs()
+                    if (nextDelayMs == null && loop.isAutoPumpEnabled) {
+                        withTimeoutOrNull(remainingMs) {
+                            signal.await()
+                        }
+                    } else {
+                        val waitMs = (nextDelayMs?.coerceIn(1L, 50L) ?: 50L).coerceAtMost(remainingMs)
+                        withTimeoutOrNull(waitMs) {
+                            signal.await()
+                        }
+                    }
+                }
+            }
+        } finally {
+            for (d in disposables) {
+                d.dispose()
+            }
         }
     }
 }

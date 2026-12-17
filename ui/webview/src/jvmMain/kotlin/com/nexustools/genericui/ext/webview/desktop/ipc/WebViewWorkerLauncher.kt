@@ -1,11 +1,13 @@
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
 import com.nexustools.knode.ipc.IpcChannelAddress
+import kotlinx.coroutines.CoroutineScope
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 actual object WebViewWorkerLauncher {
     private const val MAX_LOG_LINES: Int = 200
@@ -123,6 +125,19 @@ actual object WebViewWorkerLauncher {
 
         override fun waitForExit(timeoutMs: Int): Boolean =
             process.waitFor(timeoutMs.coerceAtLeast(0).toLong(), TimeUnit.MILLISECONDS)
+
+        override fun watchExit(scope: CoroutineScope, onExit: () -> Unit): () -> Unit {
+            val cancelled = AtomicBoolean(false)
+            val future = process.onExit().thenRun {
+                if (!cancelled.get()) {
+                    onExit()
+                }
+            }
+            return {
+                cancelled.set(true)
+                future.cancel(false)
+            }
+        }
 
         override fun exitCodeOrNull(): Int? =
             if (process.isAlive) null else process.exitValue()

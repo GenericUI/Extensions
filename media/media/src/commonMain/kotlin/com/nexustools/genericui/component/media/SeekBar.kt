@@ -341,11 +341,21 @@ open class SeekBar(
     }
 
     private fun wireHoverPreviewHandlers() {
+        val baseSelfEnter = this.onPointerEnter
+        val baseTrackEnter = trackButton.onPointerEnter
         val baseSelfMove = this.onPointerMove
         val baseTrackMove = trackButton.onPointerMove
         val baseKnobMove = knobButton.onPointerMove
         val baseSelfLeave = this.onPointerLeave
 
+        this.onPointerEnter = { event ->
+            baseSelfEnter?.invoke(event)
+            emitTrackHover(event.x)
+        }
+        trackButton.onPointerEnter = { event ->
+            baseTrackEnter?.invoke(event)
+            emitTrackHover(event.x)
+        }
         this.onPointerMove = { event ->
             baseSelfMove?.invoke(event)
             emitTrackHover(event.x)

@@ -365,34 +365,39 @@ val wave2MediaCaptureDeepSuite: JestSuiteNode = jestSuite("Wave2MediaCaptureDeep
         expect(endedClone.readFrame()).toBeNull()
     }
 
-    it("covers MediaStreamRecorderEncoder MIME matrix, VINT sizing, and multi-chunk WAV/WebM MediaRecordingSession", timeoutMs = 15_000L) {
+    it("covers MediaStreamRecorderEncoder MIME matrix and multi-chunk WAV MediaRecordingSession", timeoutMs = 15_000L) {
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("")).toBe(true)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/wave")).toBe(true)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/x-wav;codecs=pcm")).toBe(true)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/pcm")).toBe(true)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/l16")).toBe(true)
-        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("video/webm;codecs=vp9,vorbis")).toBe(true)
+        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("video/webm;codecs=vp9,vorbis")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=vp8")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/wav;codecs=opus")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=aac")).toBe(false)
 
-        expect(MediaStreamRecorderEncoder.resolveMimeType(hasAudio = false, hasVideo = true)).toEqual("video/webm;codecs=vp8")
-        expect(MediaStreamRecorderEncoder.resolveMimeType(hasAudio = true, hasVideo = true)).toEqual("video/webm;codecs=vp8,opus")
-        expect(MediaStreamRecorderEncoder.resolveMimeType(hasAudio = true, hasVideo = false)).toEqual("audio/webm;codecs=opus")
+        expect(MediaStreamRecorderEncoder.resolveMimeType(hasAudio = true, hasVideo = false)).toEqual("audio/wav;codecs=pcm")
 
-        var badMimeErr: MediaCaptureException? = null
+        var videoUnsupported = false
+        try {
+            MediaStreamRecorderEncoder.resolveMimeType(hasAudio = false, hasVideo = true)
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            videoUnsupported = true
+        }
+        expect(videoUnsupported).toBe(true)
+
+        var badMimeErr: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException? = null
         try {
             MediaStreamRecorderEncoder.resolveMimeType(hasAudio = true, hasVideo = false, requestedMimeType = "video/mp4")
-        } catch (e: MediaCaptureException) {
+        } catch (e: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
             badMimeErr = e
         }
-        expect(badMimeErr?.errorName).toEqual(MediaCaptureException.NOT_SUPPORTED_ERROR)
+        expect(badMimeErr).toBeNotNull()
 
         expect(MediaStreamRecorderEncoder.isWavMimeType("audio/l16")).toBe(true)
         expect(MediaStreamRecorderEncoder.isWavMimeType("audio/webm")).toBe(false)
 
-        // Multi-byte VINT (2-byte >= 127 bytes and 3-byte >= 16383 bytes)
         val mediumBlock = MediaStreamRecorderEncoder.WebmBlock(
             trackNumber = 1,
             relativeTimestampMs = 10,
@@ -403,34 +408,13 @@ val wave2MediaCaptureDeepSuite: JestSuiteNode = jestSuite("Wave2MediaCaptureDeep
         expect(mediumBlock == mediumBlockCopy).toBe(true)
         expect(mediumBlock.hashCode()).toEqual(mediumBlockCopy.hashCode())
 
-        val largeWebm = MediaStreamRecorderEncoder.encodeWebm(
-            frames = listOf(
-                CapturedMediaFrame(
-                    trackId = "v1",
-                    kind = CapturedTrackKind.VIDEO,
-                    timestampUs = 50_000L,
-                    width = 160,
-                    height = 120,
-                    rgbaBytes = ByteArray(16_600) { 0x1B.toByte() }
-                ),
-                CapturedMediaFrame(
-                    trackId = "a1",
-                    kind = CapturedTrackKind.AUDIO,
-                    timestampUs = 20_000L,
-                    pcm16Samples = ShortArray(200) { 123 },
-                    sampleRate = 48000,
-                    channelCount = 2
-                )
-            ),
-            mimeType = "video/webm;codecs=vp9,vorbis"
-        )
-        expect(largeWebm[0].toInt() and 0xFF).toEqual(0x1A)
-        expect(largeWebm.decodeToString().contains("V_VP9")).toBe(true)
-        expect(largeWebm.decodeToString().contains("A_VORBIS")).toBe(true)
-
-        // Empty frames fallback WebM
-        val emptyWebm = MediaStreamRecorderEncoder.encodeWebm(emptyList(), mimeType = "audio/webm")
-        expect(emptyWebm[0].toInt() and 0xFF).toEqual(0x1A)
+        var encodeWebmThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebm(emptyList(), mimeType = "audio/webm")
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            encodeWebmThrew = true
+        }
+        expect(encodeWebmThrew).toBe(true)
 
         // MediaRecordingSession invalid state guards
         val idleAudio = CapturedMediaTrack("rec-a", CapturedTrackKind.AUDIO, "Mic", "m0", sampleRate = 44100, channelCount = 1)
@@ -491,33 +475,18 @@ val wave2MediaCaptureDeepSuite: JestSuiteNode = jestSuite("Wave2MediaCaptureDeep
         wavSession.resume() // idempotent
         expect(resumeCallbacks).toEqual(1)
 
-        // Final WAV chunk has no duplicate RIFF header (uses fallback frame since paused push was ignored)
+        // Final WAV chunk has no duplicate RIFF header after pushing real continuation frame
+        idleAudio.pushFrame(
+            CapturedMediaFrame("rec-a", CapturedTrackKind.AUDIO, 2000L, pcm16Samples = shortArrayOf(50, -50), sampleRate = 44100, channelCount = 1)
+        )
         val wavFinal = wavSession.stop()!!
         expect(wavFinal.isFinal).toBe(true)
         expect(wavFinal.sequenceIndex).toEqual(1)
         expect(wavFinal.data.size >= 4 && wavFinal.data.decodeToString(0, 4) != "RIFF").toBe(true)
 
-        // Multi-chunk video+audio WebM session: chunk 0 = full EBML doc, chunk 1 = raw Cluster
-        val vTrack = CapturedMediaTrack("rec-v", CapturedTrackKind.VIDEO, "Cam", "v0", width = 32, height = 24)
-        val aTrack = CapturedMediaTrack("rec-a2", CapturedTrackKind.AUDIO, "Mic", "a0", sampleRate = 48000, channelCount = 1)
-        val webmSession = MediaRecordingSession(listOf(vTrack, aTrack))
-        webmSession.start()
-        vTrack.pushFrame(CapturedMediaFrame("rec-v", CapturedTrackKind.VIDEO, 1000L, width = 32, height = 24, rgbaBytes = ByteArray(16) { 1 }))
-        val c0 = webmSession.requestData()!!
-        expect(c0.data[0].toInt() and 0xFF).toEqual(0x1A)
-        aTrack.pushFrame(CapturedMediaFrame("rec-a2", CapturedTrackKind.AUDIO, 2000L, pcm16Samples = shortArrayOf(500, -500), sampleRate = 48000, channelCount = 1))
-        val c1 = webmSession.stop()!!
-        expect(c1.data[0].toInt() and 0xFF).toEqual(0x1F)
-        expect(c1.data[1].toInt() and 0xFF).toEqual(0x43)
-        expect(c1.data[2].toInt() and 0xFF).toEqual(0xB6)
-        expect(c1.data[3].toInt() and 0xFF).toEqual(0x75)
-        expect(c0 == c1).toBe(false)
-        expect(c0.hashCode() != c1.hashCode()).toBe(true)
-
         // Starting with ended tracks fails with INVALID_STATE_ERROR
-        vTrack.stop()
-        aTrack.stop()
-        val endedSession = MediaRecordingSession(listOf(vTrack, aTrack))
+        idleAudio.stop()
+        val endedSession = MediaRecordingSession(listOf(idleAudio), MediaRecordingOptions(mimeType = "audio/wav"))
         var endedErr: MediaCaptureException? = null
         try {
             endedSession.start()

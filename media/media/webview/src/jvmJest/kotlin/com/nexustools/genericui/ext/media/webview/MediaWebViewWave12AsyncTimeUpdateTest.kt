@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.media.webview
 
 import com.nexustools.genericui.component.media.MediaSourceOptions
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
@@ -161,6 +162,8 @@ val mediaWebViewWave12AsyncTimeUpdateSuite: JestSuiteNode =
         it("videoElementCoalescesAndQueuesTimeUpdateAsynchronouslyWithoutSynchronousPropertyGetterDispatch", timeoutMs = 20_000L) {
             val jsErrors = ArrayList<String>()
             val runtime = createWave12MediaRuntime(jsErrors = jsErrors)
+            MediaExtension.clearProviders()
+            MediaExtension.registerProviders(videoPlayer = { MediaHeadlessBufferPlayer() })
             try {
                 val wavDataUrl = buildMonoWavDataUrl(durationSeconds = 2.0, sampleRateHz = 8000)
                 runtime.loadHtml(
@@ -222,6 +225,7 @@ val mediaWebViewWave12AsyncTimeUpdateSuite: JestSuiteNode =
                 expect(jsErrors).toEqual(emptyList<String>())
             } finally {
                 runtime.dispose()
+                MediaExtension.clearProviders()
             }
         }
     }

@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `.popover` floating surface (`PopoverAlienImpl`) implementing [PopoverNativeImpl].
  */
-class PopoverAlienImpl(
+internal class PopoverAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "popover",

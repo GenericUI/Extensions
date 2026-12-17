@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
 /**
  * Server-side [DropdownNativeImpl].
  */
-class RemoteDropdownNativeImpl(
+internal class RemoteDropdownNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.DROPDOWN,
     componentClassPrefix = "",
@@ -23,10 +23,6 @@ class RemoteDropdownNativeImpl(
 
     private var onItemSelectedListener: ((String) -> Unit)? = null
     private var onPrimaryActionListener: (() -> Unit)? = null
-
-    override fun setLabel(label: String) {
-        emitProps(RemotePropEntry.ofString("label", label))
-    }
 
     override fun setItems(items: List<Pair<String, String>>) {
         emitProps(RemotePropEntry.ofStringPairs("items", items))

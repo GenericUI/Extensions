@@ -17,6 +17,7 @@ import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -247,6 +248,8 @@ internal class NjsServiceWorkerBridge(
         val docOrigin = originOf(docUrl)
         val resolvedScriptUrl = try {
             context.engine.resourceLoader.resolveUrl(rawScriptUrl, docUrl)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             outPromise.reject(domException("TypeError", "Invalid ServiceWorker scriptURL '$rawScriptUrl': ${t.message}"))
             return
@@ -283,6 +286,10 @@ internal class NjsServiceWorkerBridge(
                 var errMsg: String? = null
                 try {
                     fetched = context.engine.resourceLoader.loadSubresourceSync(resolvedScriptUrl, docUrl)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
                 } catch (t: Throwable) {
                     errMsg = t.message ?: t::class.simpleName ?: "Fetch failed"
                 }
@@ -310,6 +317,10 @@ internal class NjsServiceWorkerBridge(
                     baseUrl = docUrl,
                     timeoutMs = 8_000L
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
             } catch (t: Throwable) {
                 errMsg = t.message ?: t::class.simpleName ?: "Fetch failed"
             } finally {
@@ -441,6 +452,10 @@ internal class NjsServiceWorkerBridge(
 
         try {
             executor.start(scriptBody)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             entry.state = "redundant"
             swObj.setHidden("state", jsGlobal.wrap("redundant"))

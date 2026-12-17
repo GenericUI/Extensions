@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
@@ -17,6 +18,7 @@ import com.nexustools.genericui.ext.webview.desktop.njs.NjsWebWorkersBridge
 import com.nexustools.genericui.ext.webview.desktop.njs.WebFormInputValidator
 import com.nexustools.genericui.ext.webview.desktop.njs.WebViewWorkerRuntime
 import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.htmlparser.DomHandler
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -34,6 +36,7 @@ import kotlin.time.TimeSource
 
 private fun createWave4FormsRuntime(jsErrors: MutableList<String>): WebViewWorkerRuntime {
     SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+    var headlessClipText: String? = null
     return WebViewWorkerRuntime(
         initialWidth = 800,
         initialHeight = 600,
@@ -51,7 +54,20 @@ private fun createWave4FormsRuntime(jsErrors: MutableList<String>): WebViewWorke
         onHostBridgeCall = { _, _ -> "{}" },
         onHostPluginRequest = { pluginId, command, payload ->
             if (pluginId == WebViewHostClipboard.PLUGIN_ID) {
-                WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                try {
+                    WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                } catch (_: UnsupportedBackendCapabilityException) {
+                    when (command) {
+                        WebViewHostClipboard.CMD_WRITE_TEXT -> {
+                            headlessClipText = payload?.get("text")?.takeIf { !it.isNull }?.asString() ?: ""
+                            BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(true)))
+                        }
+                        WebViewHostClipboard.CMD_READ_TEXT -> {
+                            BinaryValue.ofObject(linkedMapOf("text" to (headlessClipText?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)))
+                        }
+                        else -> null
+                    }
+                }
             } else {
                 null
             }
@@ -594,7 +610,7 @@ val wave4FormsEditingWorkersSuite: JestSuiteNode = jestSuite("Wave4FormsEditingW
             expect(jsErrors).toEqual(emptyList<String>())
             expect(consoleErrors).toEqual(emptyList<String>())
         } finally {
-            runCatching {
+            try {
                 scope.enter()
                 try {
                     global.compiler?.compile("window.__wInst && window.__wInst.terminate();", "https://w.test/", false)
@@ -602,6 +618,9 @@ val wave4FormsEditingWorkersSuite: JestSuiteNode = jestSuite("Wave4FormsEditingW
                 } finally {
                     scope.exit()
                 }
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                println("Cleanup warning (terminate worker): ${t.message}")
             }
             workers.dispose()
             scheduler.clearAll()

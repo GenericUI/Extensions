@@ -158,8 +158,4 @@ object RemoteComponentRegistry {
             handler.onServerSessionClosed(session)
         }
     }
-
-    fun clearForTests() {
-        handlersRef.store(emptyList())
-    }
 }

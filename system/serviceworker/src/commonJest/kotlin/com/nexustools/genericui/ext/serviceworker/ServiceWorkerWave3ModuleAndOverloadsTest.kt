@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -13,11 +11,11 @@ import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.reflect.KClass
 
 private class Wave3TargetFragment : Fragment()
@@ -75,7 +73,7 @@ private class Wave3HostAndRuntime : ServiceWorkerPlatformRuntime, ServiceWorkerR
     val launchRequests = ArrayList<ServiceWorkerFragmentLaunchRequest>()
     val closeRequests = ArrayList<Pair<String, String?>>()
     val sentToClientEnvelopes = ArrayList<ServiceWorkerEnvelope>()
-    private val envLock = AtomicBoolean(false)
+    private val envLock = KNodePlatformLock()
     var autoMountOnLaunch: Boolean = true
     var failSendToClient: Boolean = false
     var forwardRequestsToClient: Boolean = true
@@ -200,20 +198,11 @@ private class Wave3HostAndRuntime : ServiceWorkerPlatformRuntime, ServiceWorkerR
 
     fun snapshotSentToClient(): List<ServiceWorkerEnvelope> = withEnvLock { sentToClientEnvelopes.toList() }
 
-    private inline fun <T> withEnvLock(block: () -> T): T {
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around in-memory test envelope list.
-        }
-        return try {
-            block()
-        } finally {
-            envLock.store(false)
-        }
-    }
+    private inline fun <T> withEnvLock(block: () -> T): T = envLock.withLock(block)
 
     override fun disconnectClient(clientId: String) {}
 
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -290,9 +279,9 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         )
         FragmentRegistry.registerNoArg(Wave3SecondaryFragment::class) { Wave3SecondaryFragment() }
 
-        // Default install() and installLoopbackRuntimeForTests() with unsupported check
+        // Default install() and installLoopbackRuntime() with unsupported check
         ServiceWorkerExtension.install()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = false, backendTarget = BackendTarget.IOS)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = false, backendTarget = BackendTarget.IOS)
         expect(ServiceWorkerExtension.canOpenAdditionalWindow<Wave3TargetFragment>()).toBe(false)
         val tryFailUnsupported = ServiceWorkerExtension.channel.tryRequest<W3Res>(W3Req("x"))
         expect(tryFailUnsupported.isFailure).toBe(true)
@@ -304,8 +293,8 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         }
         expect(autostartThrew).toBe(true)
 
-        // Default-arg installLoopbackRuntimeForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests()
+        // Default-arg installLoopbackRuntime()
+        ServiceWorkerExtension.installLoopbackRuntime()
         expect(ServiceWorkerExtension.isSupported).toBe(true)
         ServiceWorkerExtension.openMainWindowFromHost(null)
         ServiceWorkerExtension.closeMainWindowFromHost()
@@ -315,7 +304,7 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         val runtime = Wave3HostAndRuntime().apply {
             forwardRequestsToClient = false
         }
-        ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+        ServiceWorkerExtension.installRuntime(runtime)
         val module = Wave3ExerciseModule()
         ServiceWorkerModuleRegistry.register(module)
         ServiceWorkerExtension.configure(ServiceWorkerOptions(appId = "com.w3.test", appName = "W3Test", hasWorker = true))
@@ -393,7 +382,7 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         val runtime = Wave3HostAndRuntime().apply {
             forwardRequestsToClient = false
         }
-        ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+        ServiceWorkerExtension.installRuntime(runtime)
         ServiceWorkerExtension.registerWorkerFactory {
             object : ServiceWorker() {}
         }
@@ -414,14 +403,11 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         expect(worker.activeFragments<Wave3TargetFragment>().size).toBe(4)
 
         // onFragmentMessage & onFragmentRequest (both Reply and suspending Res variants, including throwing)
-        val msgLock = AtomicBoolean(false)
+        val msgLock = KNodePlatformLock()
         val seenFragMsgs = ArrayList<String>()
         val dMsg1 = worker.onFragmentMessage<Wave3TargetFragment, W3Msg> { _, m ->
-            while (!msgLock.compareAndSet(expectedValue = false, newValue = true)) {}
-            try {
+            msgLock.withLock {
                 seenFragMsgs.add("reified:${m.text}")
-            } finally {
-                msgLock.store(false)
             }
         }
         val dReq1 = worker.onFragmentRequest<Wave3TargetFragment, W3Req> { _, r, reply ->
@@ -459,11 +445,8 @@ val serviceWorkerWave3ModuleAndOverloadsSuite: JestSuiteNode = jestSuite("Servic
         )
         withTimeout(3_000L) {
             while (true) {
-                while (!msgLock.compareAndSet(expectedValue = false, newValue = true)) {}
-                val msgDone = try {
+                val msgDone = msgLock.withLock {
                     seenFragMsgs.contains("reified:hi-frag")
-                } finally {
-                    msgLock.store(false)
                 }
                 val respDone = runtime.snapshotSentToClient().any {
                     it.correlationId == 77L && it.kind == ServiceWorkerEnvelope.KIND_RESPONSE

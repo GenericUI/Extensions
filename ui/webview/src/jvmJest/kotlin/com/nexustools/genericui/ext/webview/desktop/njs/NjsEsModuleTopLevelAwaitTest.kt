@@ -45,6 +45,7 @@ private fun pumpTlaTicks(runtime: WebViewWorkerRuntime, checkExpr: String, maxRo
         runtime.stepPeriodicTick(16f)
         val (_, done) = runtime.evaluateJavaScript(checkExpr)
         if (done == "true") break
+        Thread.sleep(5L)
     }
 }
 

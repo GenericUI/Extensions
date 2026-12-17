@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 /**
  * Server-side [DockWindowNativeImpl].
  */
-class RemoteDockWindowNativeImpl(
+internal class RemoteDockWindowNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

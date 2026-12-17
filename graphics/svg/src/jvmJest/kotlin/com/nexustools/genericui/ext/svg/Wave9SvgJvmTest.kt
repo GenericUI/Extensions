@@ -124,7 +124,7 @@ private fun w9ProxyFactory(img: Wave9FakeImageNativeImpl): NativeFactory = Proxy
 val wave9SvgJvmSuite: JestSuiteNode = jestSuite("Wave9SvgJvmTest") {
 
     afterEach {
-        SvgExtension.resetProviderForTests()
+        SvgExtension.clearProvider()
     }
 
     it("covers SvgNativeImpl.DefaultImpls and SystemSvgNativeImpl bounds/style/sync resize branches") {

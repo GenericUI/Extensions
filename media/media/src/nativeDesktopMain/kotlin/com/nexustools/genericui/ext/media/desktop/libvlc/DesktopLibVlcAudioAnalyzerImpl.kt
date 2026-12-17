@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.media.AudioAnalyzerNativeImpl
  * Shared desktop [AudioAnalyzerNativeImpl] fed by `libvlc_audio_set_callbacks` PCM buffers
  * and backed by [AudioPcmFftAnalyzer] (Hann window + radix-2 Cooley-Tukey FFT).
  */
-class DesktopLibVlcAudioAnalyzerImpl(
+internal class DesktopLibVlcAudioAnalyzerImpl(
     initialFftSize: Int = 2048,
     val nativeWidget: DesktopNativeWidget = DesktopNativeWidget("Desktop", "libvlc-audio-analyzer")
 ) : AudioAnalyzerNativeImpl {

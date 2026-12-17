@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.capture
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.PermissionStatus
@@ -36,6 +39,8 @@ import platform.posix.ioctl
 import platform.posix.open
 import platform.posix.read
 import kotlin.time.TimeSource
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * Linux (`linuxMain`) [MediaCaptureProvider] probing `/dev/video*` via V4L2 `VIDIOC_QUERYCAP`
@@ -378,31 +383,29 @@ internal class LinuxMediaCaptureProvider : MediaCaptureProvider {
         frameCount: Int,
         sampleRate: Int,
         channels: Int
-    ): CapturedMediaFrame {
-        val readFn = fnSndPcmReadi
-        val samples = ShortArray(frameCount * channels)
-        if (pcmHandle != null && readFn != null) {
-            memScoped {
-                val buf = allocArray<ByteVar>(samples.size * 2)
-                val framesRead = readFn(pcmHandle, buf, frameCount.toULong()).toInt()
-                if (framesRead > 0) {
-                    val samplePairs = minOf(samples.size, framesRead * channels)
-                    for (i in 0 until samplePairs) {
-                        val lo = buf[i * 2].toInt() and 0xFF
-                        val hi = buf[i * 2 + 1].toInt()
-                        samples[i] = ((hi shl 8) or lo).toShort()
-                    }
-                }
+    ): CapturedMediaFrame? {
+        val readFn = fnSndPcmReadi ?: return null
+        if (pcmHandle == null) return null
+        return memScoped {
+            val buf = allocArray<ByteVar>(frameCount * channels * 2)
+            val framesRead = readFn(pcmHandle, buf, frameCount.toULong()).toInt()
+            if (framesRead <= 0) return@memScoped null
+            val sampleCount = framesRead * channels
+            val samples = ShortArray(sampleCount)
+            for (i in 0 until sampleCount) {
+                val lo = buf[i * 2].toInt() and 0xFF
+                val hi = buf[i * 2 + 1].toInt()
+                samples[i] = ((hi shl 8) or lo).toShort()
             }
+            CapturedMediaFrame(
+                trackId = trackId,
+                kind = CapturedTrackKind.AUDIO,
+                timestampUs = startMark.elapsedNow().inWholeMicroseconds,
+                pcm16Samples = samples,
+                sampleRate = sampleRate,
+                channelCount = channels
+            )
         }
-        return CapturedMediaFrame(
-            trackId = trackId,
-            kind = CapturedTrackKind.AUDIO,
-            timestampUs = startMark.elapsedNow().inWholeMicroseconds,
-            pcm16Samples = samples,
-            sampleRate = sampleRate,
-            channelCount = channels
-        )
     }
 
     private fun ensureAlsaLoaded() {
@@ -487,17 +490,26 @@ internal class LinuxMediaCaptureProvider : MediaCaptureProvider {
     private fun queryPermissionIfActive(permission: PermissionId): PermissionStatus {
         val mgr = try {
             GenericUI.activeFactory?.createPermissionManager()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             null
         } ?: return PermissionStatus.PROMPT_REQUIRED
         return try {
             mgr.checkPermission(permission)
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             PermissionStatus.PROMPT_REQUIRED
         } finally {
             try {
                 mgr.dispose()
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             }
         }
     }

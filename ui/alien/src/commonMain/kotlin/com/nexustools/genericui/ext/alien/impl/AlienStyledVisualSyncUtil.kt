@@ -53,3 +53,56 @@ internal object AlienStyledVisualSyncUtil {
         node.invalidateBounds()
     }
 }
+
+internal class AlienInteractiveVisualsState(
+    private val impl: AlienImpl
+) {
+    var baseVisuals: StyledVisualSpec = StyledVisualSpec()
+    var hoverVisuals: StyledVisualSpec? = null
+    var focusVisuals: StyledVisualSpec? = null
+    var activeVisuals: StyledVisualSpec? = null
+    var disabledVisuals: StyledVisualSpec? = null
+
+    fun sync() {
+        AlienStyledVisualSyncUtil.applyVisualsToNode(impl.node, resolve())
+    }
+
+    fun updateBase(visuals: StyledVisualSpec) {
+        baseVisuals = visuals
+        sync()
+    }
+
+    fun updateHover(visuals: StyledVisualSpec?) {
+        hoverVisuals = visuals
+        sync()
+    }
+
+    fun updateFocus(visuals: StyledVisualSpec?) {
+        focusVisuals = visuals
+        sync()
+    }
+
+    fun updateActive(visuals: StyledVisualSpec?) {
+        activeVisuals = visuals
+        sync()
+    }
+
+    fun updateDisabled(visuals: StyledVisualSpec?) {
+        disabledVisuals = visuals
+        sync()
+    }
+
+    fun resolve(): StyledVisualSpec =
+        AlienStyledVisualSyncUtil.resolveInteractiveVisuals(
+            node = impl.node,
+            baseVisuals = baseVisuals,
+            hoverVisuals = hoverVisuals,
+            focusVisuals = focusVisuals,
+            activeVisuals = activeVisuals,
+            disabledVisuals = disabledVisuals,
+            isEnabled = impl.isEnabled(),
+            isHovered = impl.isHoveredState(),
+            isFocused = impl.isFocusedState(),
+            isActivePressed = impl.isActivePressedState()
+        )
+}

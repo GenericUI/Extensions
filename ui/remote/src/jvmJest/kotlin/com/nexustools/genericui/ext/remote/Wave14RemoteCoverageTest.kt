@@ -120,16 +120,20 @@ val wave14RemoteCoverageSuite: JestSuiteNode = jestSuite("Wave14RemoteCoverageTe
                 )
             )
 
+            val hostRoot = object : Container() {
+                override fun resolveActiveFactory(): NativeFactory = remoteFactory
+            }
+
             // Realize nativeImpl before RemoteClientComponentFactory.applyStyle so RemoteStyleMapper hits lines 267-286
-            val sc = StyledComponent().apply {
-                ExplicitFactory = remoteFactory
-                ensureNativeImpl()
+            val sc = StyledComponent().also {
+                hostRoot.addChild(it)
+                it.ensureNativeImpl()
             }
             RemoteClientComponentFactory.applyStyle(sc, fullMsg)
 
-            val sb = StyledButton("W14Btn").apply {
-                ExplicitFactory = remoteFactory
-                ensureNativeImpl()
+            val sb = StyledButton("W14Btn").also {
+                hostRoot.addChild(it)
+                it.ensureNativeImpl()
             }
             RemoteClientComponentFactory.applyStyle(sb, fullMsg)
             val sbNative = sb.nativeImpl as RemoteStyledButtonNativeImpl
@@ -138,9 +142,9 @@ val wave14RemoteCoverageSuite: JestSuiteNode = jestSuite("Wave14RemoteCoverageTe
             expect(sbNative.getActiveVisuals()).toBeNotNull()
             expect(sbNative.getDisabledVisuals()).toBeNotNull()
 
-            val stf = StyledTextField("W14Input").apply {
-                ExplicitFactory = remoteFactory
-                ensureNativeImpl()
+            val stf = StyledTextField("W14Input").also {
+                hostRoot.addChild(it)
+                it.ensureNativeImpl()
             }
             RemoteClientComponentFactory.applyStyle(stf, fullMsg)
 
@@ -248,7 +252,7 @@ val wave14RemoteCoverageSuite: JestSuiteNode = jestSuite("Wave14RemoteCoverageTe
                 }
             }
             val pushedRemoteFrag = hostFrag.currentFragment as com.nexustools.genericui.ext.remote.client.RemoteFragment
-            pushedRemoteFrag.client.close()
+            pushedRemoteFrag.remoteClient!!.close()
 
             // 2. RemoteUiClient unhandled message (else -> Unit) from server + raw tcp error before HELLO_ACK
             var srvSess: com.nexustools.genericui.ext.remote.server.RemoteClientSession? = null

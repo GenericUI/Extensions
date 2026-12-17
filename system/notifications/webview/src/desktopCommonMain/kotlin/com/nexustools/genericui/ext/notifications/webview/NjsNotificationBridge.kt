@@ -16,6 +16,7 @@ import com.nexustools.njs.runtime.JSString
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 
 /**
  * Installs the W3C `window.Notification` API onto an NJS WebView worker runtime, delegating
@@ -216,7 +217,11 @@ internal class NjsNotificationBridge(
                 command = NotificationsWebViewFeaturePlugin.CMD_SHOW,
                 payload = BinaryValue.ofObject(payloadFields)
             )
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             null
         }
 
@@ -257,7 +262,12 @@ internal class NjsNotificationBridge(
                     command = NotificationsWebViewFeaturePlugin.CMD_CLOSE,
                     payload = BinaryValue.ofObject(mapOf("id" to BinaryValue.ofString(state.id)))
                 )
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                // Best-effort host dismissal when closing WebView notification handle.
             }
         }
         dispatchNotificationEvent(state, "close")

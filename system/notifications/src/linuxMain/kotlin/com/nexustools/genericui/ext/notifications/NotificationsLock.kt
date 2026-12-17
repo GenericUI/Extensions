@@ -1,56 +1,72 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.notifications
 
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.native.concurrent.ThreadLocal
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.free
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.ptr
+import platform.posix.PTHREAD_MUTEX_RECURSIVE
+import platform.posix.pthread_mutex_destroy
+import platform.posix.pthread_mutex_init
+import platform.posix.pthread_mutex_lock
+import platform.posix.pthread_mutex_t
+import platform.posix.pthread_mutex_unlock
+import platform.posix.pthread_mutexattr_destroy
+import platform.posix.pthread_mutexattr_init
+import platform.posix.pthread_mutexattr_settype
+import platform.posix.pthread_mutexattr_t
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.ref.createCleaner
 
-private val linuxTokenAllocLock = AtomicInt(0)
-private var nextLinuxToken: Int = 1
+private class LinuxMutexResource(
+    val mutex: CPointer<pthread_mutex_t>
+)
 
-@ThreadLocal
-private var currentLinuxToken: Int = 0
-
-private fun currentLinuxThreadToken(): Int {
-    val existing = currentLinuxToken
-    if (existing != 0) return existing
-    while (!linuxTokenAllocLock.compareAndSet(0, 1)) {
-        // Spin briefly for unique thread token allocation.
-    }
-    val allocated = try {
-        val tok = nextLinuxToken
-        nextLinuxToken = if (tok == Int.MAX_VALUE) 1 else tok + 1
-        tok
+private fun allocateRecursivePosixMutex(): CPointer<pthread_mutex_t> {
+    val mutex = nativeHeap.alloc<pthread_mutex_t>()
+    var initialized = false
+    try {
+        memScoped {
+            val attr = alloc<pthread_mutexattr_t>()
+            check(pthread_mutexattr_init(attr.ptr) == 0) { "pthread_mutexattr_init failed" }
+            try {
+                check(pthread_mutexattr_settype(attr.ptr, PTHREAD_MUTEX_RECURSIVE.toInt()) == 0) {
+                    "pthread_mutexattr_settype failed"
+                }
+                check(pthread_mutex_init(mutex.ptr, attr.ptr) == 0) {
+                    "pthread_mutex_init failed"
+                }
+                initialized = true
+            } finally {
+                pthread_mutexattr_destroy(attr.ptr)
+            }
+        }
     } finally {
-        linuxTokenAllocLock.store(0)
+        if (!initialized) {
+            nativeHeap.free(mutex)
+        }
     }
-    currentLinuxToken = allocated
-    return allocated
+    return mutex.ptr
 }
 
 internal actual class NotificationsLock actual constructor() {
-    private val ownerToken = AtomicInt(0)
-    private var recursionDepth: Int = 0
+    private val resource = LinuxMutexResource(allocateRecursivePosixMutex())
+
+    @OptIn(ExperimentalNativeApi::class)
+    @Suppress("unused")
+    private val cleaner = createCleaner(resource) { res ->
+        pthread_mutex_destroy(res.mutex)
+        nativeHeap.free(res.mutex)
+    }
 
     actual fun lock() {
-        val me = currentLinuxThreadToken()
-        if (ownerToken.load() == me) {
-            recursionDepth++
-            return
-        }
-        while (!ownerToken.compareAndSet(0, me)) {
-            // Brief spin while peer thread completes notification dispatch.
-        }
-        recursionDepth = 1
+        pthread_mutex_lock(resource.mutex)
     }
 
     actual fun unlock() {
-        val me = currentLinuxThreadToken()
-        if (ownerToken.load() != me) return
-        recursionDepth--
-        if (recursionDepth <= 0) {
-            recursionDepth = 0
-            ownerToken.store(0)
-        }
+        pthread_mutex_unlock(resource.mutex)
     }
 }

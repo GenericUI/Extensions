@@ -636,7 +636,7 @@ private fun createCoordinatorDescriptor(
             )
         )
         ServiceWorkerExtension.registerWorkerFactory { worker }
-        ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+        ServiceWorkerExtension.installRuntime(runtime)
     },
     fragmentRegistrations = listOf(
         MainFrag::class to { _ -> MainFrag() },
@@ -704,7 +704,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                     supportsOngoingNotification = false,
                     supportsAutostart = false
                 )
-                ServiceWorkerExtension.installRuntimeOverrideForTests(iosRuntime)
+                ServiceWorkerExtension.installRuntime(iosRuntime)
                 expect(ServiceWorkerExtension.isSupported).toBe(false)
                 expect(ServiceWorkerExtension.supportsMultipleWindows).toBe(false)
                 expect(ServiceWorkerExtension.supportsFragmentLaunch).toBe(false)
@@ -778,7 +778,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                     supportsAutostart = true,
                     autostartApplyResult = false
                 )
-                ServiceWorkerExtension.installRuntimeOverrideForTests(androidRuntime)
+                ServiceWorkerExtension.installRuntime(androidRuntime)
                 expect(ServiceWorkerExtension.canOpenAdditionalWindow<MultiWindowFrag>()).toBe(false)
                 val androidWorker = TestWorker()
                 androidWorker.attachAndStart(androidRuntime, ServiceWorkerOptions())
@@ -822,7 +822,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                     supportsAutostart = true,
                     connectShouldSucceed = false
                 )
-                ServiceWorkerExtension.installRuntimeOverrideForTests(desktopRuntime)
+                ServiceWorkerExtension.installRuntime(desktopRuntime)
                 expect(ServiceWorkerExtension.canOpenAdditionalWindow<MultiWindowFrag>()).toBe(true)
                 expect(ServiceWorkerExtension.canOpenAdditionalWindow<SingletonFrag>()).toBe(false)
                 expect(ServiceWorkerExtension.canOpenAdditionalWindow<UnregisteredFrag>()).toBe(false)
@@ -895,7 +895,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                     supportsOngoingNotification = false,
                     supportsAutostart = false
                 )
-                ServiceWorkerExtension.installRuntimeOverrideForTests(noDialogRuntime)
+                ServiceWorkerExtension.installRuntime(noDialogRuntime)
                 val webWorker = TestWorker()
                 webWorker.attachAndStart(noDialogRuntime, ServiceWorkerOptions())
                 try {
@@ -935,7 +935,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         timeoutMs = 5_000L
                     )
                     expect(firstHandle.fragmentId).toEqual("com.test.MultiWindowFrag")
-                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(0)
+                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(0)
                     expect(app.mainWindow.fragmentContainer?.currentFragment?.arguments?.getString("tab")).toEqual("one")
 
                     // Launching again with openAdditionalWindow = false updates the open in-window fragment.
@@ -944,15 +944,15 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         openAdditionalWindow = false
                     )
                     waitUntil { app.mainWindow.fragmentContainer?.currentFragment?.arguments?.getString("tab") == "two" }
-                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(0)
+                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(0)
 
                     // Launching with openAdditionalWindow = true spawns secondary window #1.
                     worker.startFragment<MultiWindowFrag>(
                         args = FragmentBundle.of("tab" to "three"),
                         openAdditionalWindow = true
                     )
-                    waitUntil { ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests() == 1 }
-                    val firstWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindowsForTests().single()
+                    waitUntil { ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount() == 1 }
+                    val firstWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindows().single()
                     val firstNativeWin = firstWin.nativeImpl as FakeWindowNativeImpl
                     expect(firstWin.fragmentContainer?.currentFragment?.arguments?.getString("tab")).toEqual("three")
 
@@ -962,7 +962,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         openAdditionalWindow = false
                     )
                     waitUntil { firstWin.fragmentContainer?.currentFragment?.arguments?.getString("tab") == "four" }
-                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(1)
+                    expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(1)
                     expect(firstNativeWin.bringToFrontCalls >= 2).toBe(true)
 
                     // Launching with openAdditionalWindow = true spawns a distinct second Window.
@@ -970,8 +970,8 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         args = FragmentBundle.of("tab" to "five"),
                         openAdditionalWindow = true
                     )
-                    waitUntil { ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests() == 2 }
-                    val windows = ServiceWorkerUiWindowCoordinator.activeSecondaryWindowsForTests()
+                    waitUntil { ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount() == 2 }
+                    val windows = ServiceWorkerUiWindowCoordinator.activeSecondaryWindows()
                     expect(windows.size).toEqual(2)
                     expect(windows[1] !== windows[0]).toBe(true)
                     expect(windows[1].fragmentContainer?.currentFragment?.arguments?.getString("tab")).toEqual("five")
@@ -1007,8 +1007,8 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         timeoutMs = 5_000L
                     )
                     expect(handle.fragmentId).toEqual("com.test.SingletonDialogFrag")
-                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
-                    val dialogWin: DialogWindow = ServiceWorkerUiWindowCoordinator.activeDialogWindowsForTests().single()
+                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
+                    val dialogWin: DialogWindow = ServiceWorkerUiWindowCoordinator.activeDialogWindows().single()
                     val dialogFrag = dialogWin.fragmentContainer?.currentFragment as? SingletonDialogFrag
                     expect(dialogFrag).toBeNotNull(); if (dialogFrag == null) throw AssertionError("Expected dialogFrag to be non-null")
                     expect(dialogWin.ownerWindow === app.mainWindow).toBe(true)
@@ -1025,19 +1025,19 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                         openAdditionalWindow = false
                     )
                     waitUntil { dialogFrag.arguments?.getInt("step") == 2 }
-                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
+                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
                     expect(dialogNative.showDialogCalls >= 2).toBe(true)
 
                     // Closing main window while dialog stays open must NOT exit the UI process.
                     worker.closeFragment<MainFrag>()
                     waitUntil { app.mainWindow.fragmentContainer?.currentFragment == null }
                     expect(fakeApp.exitCalls).toEqual(0)
-                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
+                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
 
                     // Closing final open dialog triggers fragment stop/destroy and clean app.exit(0).
                     worker.closeFragment<SingletonDialogFrag>()
                     waitUntil { fakeApp.exitCalls == 1 }
-                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(0)
+                    expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(0)
                     expect(fakeApp.lastExitCode).toEqual(0)
                     expect(dialogFrag.pausedCount >= 1).toBe(true)
                     expect(dialogFrag.stoppedCount >= 1).toBe(true)
@@ -1067,8 +1067,8 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
                 val fakeApp = factory.apps.single()
                 expect(app.suppressInitialMainWindowShow).toBe(true)
                 expect(app.mainWindow.fragmentContainer?.currentFragment).toBeNull()
-                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
-                val dialogWin = ServiceWorkerUiWindowCoordinator.activeDialogWindowsForTests().single()
+                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
+                val dialogWin = ServiceWorkerUiWindowCoordinator.activeDialogWindows().single()
                 val dialogNative = dialogWin.nativeImpl as FakeDialogWindowNativeImpl
                 expect(dialogWin.ownerWindow).toBeNull()
                 expect(dialogNative.lastOwnerWindow).toBeNull()
@@ -1085,7 +1085,7 @@ val serviceWorkerStartFragmentAndExceptionsSuite: JestSuiteNode = jestSuite("Ser
 
                     // Simulating OS dialog close clears dialog tracking cleanly while keeping main window open.
                     dialogNative.simulateUserClosed()
-                    waitUntil { ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests() == 0 }
+                    waitUntil { ServiceWorkerUiWindowCoordinator.activeDialogWindowCount() == 0 }
                     expect(fakeApp.exitCalls).toEqual(0)
 
                     // Closing the remaining main window exits Process 2 cleanly.

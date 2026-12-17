@@ -11,6 +11,7 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
 import com.nexustools.genericui.ext.schema.SchemaForm
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
+import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.daemon.DaemonIpcBridge
 import com.nexustools.knode.schema.ObjectSchema
 import com.nexustools.knode.schema.SchemaValidationResult
@@ -19,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.coroutines.suspendCoroutine
+import kotlin.coroutines.resume
 
 /**
  * Built-in daemon settings [Fragment] backed by [SchemaForm] (from [DaemonGuiOptions.settingsSchema]
@@ -112,33 +115,50 @@ open class DaemonSettingsFragment(
 
     suspend fun saveAndApply(): Boolean {
         val form = schemaForm ?: return false
-        val validation = form.validateDetailed()
+        val validation = runOnUiSuspending { form.validateDetailed() }
         if (!validation.isValid) {
             val summary = validation.allErrors.firstOrNull() ?: "Please fix validation errors."
-            form.setError(summary)
-            statusText.text = summary
+            runOnUiSuspending {
+                form.setError(summary)
+                statusText.text = summary
+            }
             return false
         }
 
-        val values = form.getData()
+        val values = runOnUiSuspending { form.getData() }
         val bridge = ipcBridge
         if (bridge != null) {
             val ok = bridge.updateConfig(values)
             if (!ok) {
                 val err = "Failed to apply settings over IPC."
-                form.setError(err)
-                statusText.text = err
+                runOnUiSuspending {
+                    form.setError(err)
+                    statusText.text = err
+                }
                 return false
             }
         }
 
-        form.save()
-        form.setBannerMessage("Settings applied successfully.", BootstrapType.SUCCESS)
-        statusText.text = "Saved"
-        syncActionButtons()
-        onDirtyChanged?.invoke(false)
-        onSaved?.invoke(values)
+        runOnUiSuspending {
+            form.save()
+            form.setBannerMessage("Settings applied successfully.", BootstrapType.SUCCESS)
+            statusText.text = "Saved"
+            syncActionButtons()
+            onDirtyChanged?.invoke(false)
+            onSaved?.invoke(values)
+        }
         return true
+    }
+
+    private suspend fun <T> runOnUiSuspending(block: () -> T): T {
+        if (!GenericUiThreading.isSplitThreadingEnabled || GenericUiThreading.isOnUiThread()) {
+            return block()
+        }
+        return suspendCoroutine { cont ->
+            GenericUiThreading.runOnUi {
+                cont.resume(block())
+            }
+        }
     }
 
     fun resetChanges() {

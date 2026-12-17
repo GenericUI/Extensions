@@ -106,7 +106,7 @@ val gpuProcessJvmCoverageSuite: JestSuiteNode = jestSuite("GpuProcessJvmCoverage
         val runtimeDir = Files.createTempDirectory("gpu-main-cov-").toFile()
         val endpoint = "gpu-main-${System.nanoTime()}"
         val token = GpuProcessManager.generateAuthToken256Bit()
-        val threadFailure = AtomicReference<Throwable?>(null)
+        val threadFailure = AtomicReference<Exception?>(null)
         val serverThread = Thread({
             try {
                 GpuProcessMain.main(
@@ -117,7 +117,7 @@ val gpuProcessJvmCoverageSuite: JestSuiteNode = jestSuite("GpuProcessJvmCoverage
                         "--software-only"
                     )
                 )
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 threadFailure.set(t)
             }
         }, "GpuProcessMain-TestThread").apply {

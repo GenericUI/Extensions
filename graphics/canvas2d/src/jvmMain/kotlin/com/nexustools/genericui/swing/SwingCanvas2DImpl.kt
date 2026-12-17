@@ -15,7 +15,7 @@ import javax.swing.JPanel
  * [SystemGpuImageBuffer] (`doubleBuffer = true`) and its [ImageBuffer2DContext], painting
  * the front framebuffer directly inside Swing's `paintComponent`.
  */
-class SwingCanvas2DImpl(
+internal class SwingCanvas2DImpl(
     initialWidth: Int = 800,
     initialHeight: Int = 600
 ) : SwingAbstractCanvasImpl<ImageBuffer2DContext>(SwingCanvas2DPanel()), Canvas2DNativeImpl<JComponent> {

@@ -267,12 +267,10 @@ val wave11MediaCoverageSuite: JestSuiteNode = jestSuite("Wave11MediaCoverageTest
 
     beforeEach {
         MediaExtension.resetProvidersForTest()
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         SwingMediaExtensionProvider.install()
     }
 
     afterEach {
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         MediaExtension.resetProvidersForTest()
     }
 
@@ -344,13 +342,12 @@ val wave11MediaCoverageSuite: JestSuiteNode = jestSuite("Wave11MediaCoverageTest
             // Dispose one pair then trigger vlcConfigHandler so snapshotActive* prunes disposed entries
             v2.dispose()
             a1.dispose()
-            SwingMediaExtensionProvider.vlcConfigHandlerForTests.onVlcConfigurationChanged(VlcConfiguration())
-            val modules = SwingMediaExtensionProvider.vlcConfigHandlerForTests.listAudioOutputModules()
+            SwingMediaExtensionProvider.vlcConfigHandler.onVlcConfigurationChanged(VlcConfiguration())
+            val modules = SwingMediaExtensionProvider.vlcConfigHandler.listAudioOutputModules()
             if (modules.isNotEmpty()) {
-                val devs = SwingMediaExtensionProvider.vlcConfigHandlerForTests.listAudioOutputDevices(modules.first().name)
+                val devs = SwingMediaExtensionProvider.vlcConfigHandler.listAudioOutputDevices(modules.first().name)
                 expect(devs.size >= 0).toBe(true)
             }
-            SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
             SwingMediaExtensionProvider.createMediaPlayerFactorySafely(listOf("--wave11-nonexistent-flag"))?.release()
 
             // SwingMediaSessionManagerImpl keyDispatcher dispatch (KEY_PRESSED + KEY_RELEASED)

@@ -100,7 +100,7 @@ val localNotificationsExtensionSuite: JestSuiteNode = jestSuite("LocalNotificati
             permission = PermissionStatus.PROMPT_REQUIRED,
             permissionOnRequest = PermissionStatus.GRANTED
         )
-        NotificationsExtension.installProviderOverrideForTests(provider)
+        NotificationsExtension.installProvider(provider)
         NotificationsExtension.install(
             NotificationOptions(
                 defaultChannelId = "app.alerts",
@@ -171,7 +171,7 @@ val localNotificationsExtensionSuite: JestSuiteNode = jestSuite("LocalNotificati
             backendTarget = BackendTarget.Swing,
             permission = PermissionStatus.NOT_APPLICABLE
         )
-        NotificationsExtension.installProviderOverrideForTests(unsupported)
+        NotificationsExtension.installProvider(unsupported)
         NotificationsExtension.install(NotificationOptions())
 
         expect(Notifications.isSupported).toBe(false)

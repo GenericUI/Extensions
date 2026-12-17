@@ -1,5 +1,7 @@
 package com.nexustools.genericui.ext.pip.web
 
+import kotlinx.coroutines.CancellationException
+
 private var activeDocumentPipWin: dynamic = null
 private var activeDocumentPipCloseCallback: (() -> Unit)? = null
 private var activeVideoPipElement: dynamic = null
@@ -35,12 +37,14 @@ internal actual object WebPipInteropBridge {
         }
         try {
             doc.addEventListener("visibilitychange", listener)
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
         }
         return {
             try {
                 doc.removeEventListener("visibilitychange", listener)
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
             }
         }
     }
@@ -136,7 +140,8 @@ internal actual object WebPipInteropBridge {
                                     if (playPromise != null && playPromise.catch != null) {
                                         playPromise.catch { _: dynamic -> }
                                     }
-                                } catch (_: Throwable) {
+                                } catch (err: Throwable) {
+                                    if (err is CancellationException || err is Error) throw err
                                 }
                             }
                         }
@@ -146,7 +151,8 @@ internal actual object WebPipInteropBridge {
                             activeDocumentPipCloseCallback = null
                             cb?.invoke()
                         }
-                    } catch (_: Throwable) {
+                    } catch (err: Throwable) {
+                        if (err is CancellationException || err is Error) throw err
                     }
                     onEntered()
                 },
@@ -157,7 +163,8 @@ internal actual object WebPipInteropBridge {
                 }
             )
             true
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             activeDocumentPipWin = null
             activeDocumentPipCloseCallback = null
             false
@@ -176,7 +183,8 @@ internal actual object WebPipInteropBridge {
             } else {
                 null
             }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             null
         }
         val toResume = mutableListOf<dynamic>()
@@ -198,7 +206,8 @@ internal actual object WebPipInteropBridge {
                         playPromise.catch { _: dynamic -> }
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
             }
         }
     }
@@ -210,7 +219,8 @@ internal actual object WebPipInteropBridge {
         if (pipWin != null) {
             try {
                 pipWin.close()
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
             }
         }
     }
@@ -225,7 +235,8 @@ internal actual object WebPipInteropBridge {
             } else {
                 false
             }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             false
         }
     }
@@ -237,7 +248,8 @@ internal actual object WebPipInteropBridge {
             if (el.parentNode != null) {
                 el.parentNode.removeChild(el)
             }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
         }
     }
 
@@ -247,7 +259,8 @@ internal actual object WebPipInteropBridge {
             val el = peer.asDynamic()
             val tag = (el.tagName as? String)?.lowercase()
             tag == "video"
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             false
         }
     }
@@ -276,7 +289,11 @@ internal actual object WebPipInteropBridge {
                 { _: dynamic -> onEntered() },
                 { _: dynamic ->
                     if (activeVideoPipElement === el) {
-                        try { el.removeEventListener("leavepictureinpicture", leaveListener) } catch (_: Throwable) {}
+                        try {
+                            el.removeEventListener("leavepictureinpicture", leaveListener)
+                        } catch (err: Throwable) {
+                            if (err is CancellationException || err is Error) throw err
+                        }
                         activeVideoPipElement = null
                         activeVideoPipLeaveHandler = null
                     }
@@ -284,7 +301,8 @@ internal actual object WebPipInteropBridge {
                 }
             )
             true
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             activeVideoPipElement = null
             activeVideoPipLeaveHandler = null
             false
@@ -297,7 +315,11 @@ internal actual object WebPipInteropBridge {
         activeVideoPipElement = null
         activeVideoPipLeaveHandler = null
         if (el != null && listener != null) {
-            try { el.removeEventListener("leavepictureinpicture", listener) } catch (_: Throwable) {}
+            try {
+                el.removeEventListener("leavepictureinpicture", listener)
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+            }
         }
         if (!hasDomWindow()) return false
         return try {
@@ -308,7 +330,8 @@ internal actual object WebPipInteropBridge {
             } else {
                 false
             }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
             false
         }
     }

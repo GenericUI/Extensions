@@ -33,6 +33,7 @@ import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuDeviceType
 import com.nexustools.genericui.ext.gpu.GpuExecutionMode
+import kotlinx.coroutines.CancellationException
 import org.lwjgl.PointerBuffer
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -379,7 +380,15 @@ class LwjglVulkanComputeContext(
                 val pDescPool = stack.mallocLong(1)
                 checkVk(VK10.vkCreateDescriptorPool(device, descPoolInfo, null, pDescPool), "vkCreateDescriptorPool")
                 descriptorPool = pDescPool[0]
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                memoryProperties.free()
+                VK10.vkDestroyInstance(instance, null)
+                throw e
+            } catch (err: Error) {
+                memoryProperties.free()
+                VK10.vkDestroyInstance(instance, null)
+                throw err
+            } catch (t: Exception) {
                 memoryProperties.free()
                 VK10.vkDestroyInstance(instance, null)
                 throw t
@@ -907,7 +916,12 @@ class LwjglVulkanComputeContext(
                 flushAndWaitCompute()
             }
             VK10.vkDeviceWaitIdle(device)
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Device teardown continues even if final idle synchronization fails.
         }
         for (pipeId in computePipelines.keys.toList()) {
             destroyComputePipeline(VKComputePipeline(pipeId))
@@ -1077,7 +1091,11 @@ class LwjglVulkanComputeContext(
                     VK10.vkDestroyInstance(inst, null)
                 }
             }
-        } catch (_: Throwable) {
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: NoClassDefFoundError) {
+            false
+        } catch (_: Exception) {
             false
         }
 

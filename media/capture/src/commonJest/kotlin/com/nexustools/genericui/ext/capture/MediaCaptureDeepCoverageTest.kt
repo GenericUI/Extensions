@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.capture
 
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.system.PermissionStatus
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
@@ -99,40 +100,53 @@ val mediaCaptureDeepCoverageSuite: JestSuiteNode = jestSuite("MediaCaptureDeepCo
         val videoCaps = tracks[1].getCapabilitiesMap()
         expect(videoCaps["facingMode"]).toEqual(listOf("user"))
 
-        val rec = MediaCaptureExtension.createRecorder(tracks, MediaRecordingOptions(mimeType = "audio/wav"))
+        val rec = MediaCaptureExtension.createRecorder(listOf(tracks[0]), MediaRecordingOptions(mimeType = "audio/wav"))
         expect(rec.mimeType).toEqual("audio/wav")
+        var videoWavErr: UnsupportedBackendCapabilityException? = null
+        try {
+            MediaCaptureExtension.createRecorder(tracks, MediaRecordingOptions(mimeType = "audio/wav"))
+        } catch (e: UnsupportedBackendCapabilityException) {
+            videoWavErr = e
+        }
+        expect(videoWavErr).toBeNotNull()
         tracks.forEach { it.stop() }
     }
 
-    it("covers MediaRecordingSession fallback frames, multi-chunk WAV/WebM, MediaRecordingChunk, and MediaStreamRecorderEncoder", timeoutMs = 15_000L) {
-        // Tracks with null frameReader exercise createFallbackFrameForTrack for both AUDIO and VIDEO
-        val audioTrack = CapturedMediaTrack("fa-1", CapturedTrackKind.AUDIO, "Fallback Mic", "m1", sampleRate = 48000, channelCount = 1)
-        val videoTrack = CapturedMediaTrack("fv-1", CapturedTrackKind.VIDEO, "Fallback Cam", "c1", width = 320, height = 240)
+    it("covers MediaRecordingSession real PCM WAV multi-chunk, null when empty, MediaRecordingChunk, and unsupported codec fail-fast", timeoutMs = 15_000L) {
+        val audioTrack = CapturedMediaTrack("fa-1", CapturedTrackKind.AUDIO, "Test Mic", "m1", sampleRate = 48000, channelCount = 1)
+        val videoTrack = CapturedMediaTrack("fv-1", CapturedTrackKind.VIDEO, "Test Cam", "c1", width = 320, height = 240)
 
         var stopCallbacks = 0
         val wavSession = MediaRecordingSession(listOf(audioTrack), MediaRecordingOptions(mimeType = "audio/wav"))
         wavSession.onStop = { stopCallbacks++ }
         wavSession.start()
-        val wavChunk1 = wavSession.requestData() // emits header + fallback PCM
+        // Empty track without captured frames returns null (no fabricated fallback frame)
+        expect(wavSession.requestData()).toBeNull()
+        // Push genuine PCM16 frames for chunk 0 (RIFF header + PCM) and chunk 1 (raw continuation PCM)
+        wavSession.recordFrame(CapturedMediaFrame("fa-1", CapturedTrackKind.AUDIO, 0L, pcm16Samples = shortArrayOf(100, -100), sampleRate = 48000, channelCount = 1))
+        val wavChunk1 = wavSession.requestData()
         expect(wavChunk1).toBeNotNull()
-        expect(wavChunk1!!.data.size > 44).toBe(true)
-        val wavChunk2 = wavSession.stop() // emits raw PCM without header
+        expect(wavChunk1!!.data.size).toEqual(48)
+        wavSession.recordFrame(CapturedMediaFrame("fa-1", CapturedTrackKind.AUDIO, 1000L, pcm16Samples = shortArrayOf(200, -200), sampleRate = 48000, channelCount = 1))
+        val wavChunk2 = wavSession.stop()
         expect(wavChunk2).toBeNotNull()
+        expect(wavChunk2!!.data.size).toEqual(4)
         expect(stopCallbacks).toEqual(1)
 
-        val webmSession = MediaRecordingSession(listOf(audioTrack, videoTrack), MediaRecordingOptions(mimeType = "video/webm;codecs=vp9,vorbis"))
-        webmSession.start()
-        val webmChunk1 = webmSession.requestData() // full EBML + Segment
-        expect(webmChunk1).toBeNotNull()
-        val webmChunk2 = webmSession.stop() // Cluster-only continuation chunk
-        expect(webmChunk2).toBeNotNull()
+        var webmUnsupported = false
+        try {
+            MediaRecordingSession(listOf(audioTrack, videoTrack), MediaRecordingOptions(mimeType = "video/webm;codecs=vp9,vorbis"))
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            webmUnsupported = true
+        }
+        expect(webmUnsupported).toBe(true)
 
         // MediaRecordingChunk equals/hashCode branches
         val baseChunk = MediaRecordingChunk(byteArrayOf(1, 2), "audio/wav", 100L, 0, isFinal = false)
         expect(baseChunk == baseChunk).toBe(true)
         expect(baseChunk.equals("other")).toBe(false)
         expect(baseChunk == baseChunk.copy(data = byteArrayOf(1, 3))).toBe(false)
-        expect(baseChunk == baseChunk.copy(mimeType = "audio/webm")).toBe(false)
+        expect(baseChunk == baseChunk.copy(mimeType = "audio/pcm")).toBe(false)
         expect(baseChunk == baseChunk.copy(timestampMs = 200L)).toBe(false)
         expect(baseChunk == baseChunk.copy(sequenceIndex = 1)).toBe(false)
         expect(baseChunk == baseChunk.copy(isFinal = true)).toBe(false)
@@ -145,26 +159,31 @@ val mediaCaptureDeepCoverageSuite: JestSuiteNode = jestSuite("MediaCaptureDeepCo
         expect(f1 == f2).toBe(false)
         expect(f1.copy(pcm16Samples = shortArrayOf(1)) == f2).toBe(false)
 
-        // MediaStreamRecorderEncoder default overloads, video-only WebM, and large VINT/UInt sizes
+        // MediaStreamRecorderEncoder genuine WAV encoding & fail-fast WebM rejection
         expect(MediaStreamRecorderEncoder.encodeWav(shortArrayOf(10, -10)).size).toEqual(48)
         expect(MediaStreamRecorderEncoder.encodeWavFromPcmBytes(byteArrayOf(1, 2, 3, 4)).size).toEqual(48)
         expect(MediaStreamRecorderEncoder.encodeWavHeader(4).size).toEqual(44)
 
-        val videoOnly = MediaStreamRecorderEncoder.encodeWebm(
-            frames = listOf(CapturedMediaFrame("v", CapturedTrackKind.VIDEO, 1_000_000L, width = 64, height = 64, rgbaBytes = ByteArray(16))),
-            mimeType = "video/webm;codecs=vp8",
-            hasAudioTrack = false,
-            hasVideoTrack = true
-        )
-        expect(videoOnly.size > 32).toBe(true)
+        var encWebmThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebm(
+                frames = listOf(CapturedMediaFrame("v", CapturedTrackKind.VIDEO, 1_000_000L, width = 64, height = 64, rgbaBytes = ByteArray(16))),
+                mimeType = "video/webm;codecs=vp8",
+                hasAudioTrack = false,
+                hasVideoTrack = true
+            )
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            encWebmThrew = true
+        }
+        expect(encWebmThrew).toBe(true)
 
-        // Exercise 3-byte & 4-byte EBML VINT sizes and 4-byte UInt elements
-        val bigDoc = MediaStreamRecorderEncoder.encodeWebmDocument(
-            hasVideo = true,
-            hasAudio = true,
-            clustersBytes = ByteArray(0x200000) // > 0x1FFFFF triggers 4-byte VINT
-        )
-        expect(bigDoc.size > 0x200000).toBe(true)
+        var encDocThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebmDocument(hasVideo = true, hasAudio = true)
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            encDocThrew = true
+        }
+        expect(encDocThrew).toBe(true)
 
         audioTrack.stop()
         videoTrack.stop()

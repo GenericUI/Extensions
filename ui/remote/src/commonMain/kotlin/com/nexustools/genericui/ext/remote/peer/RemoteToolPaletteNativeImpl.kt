@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 /**
  * Server-side [ToolPaletteNativeImpl].
  */
-class RemoteToolPaletteNativeImpl(
+internal class RemoteToolPaletteNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.capture
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.PermissionStatus
@@ -19,6 +22,8 @@ import javax.sound.sampled.Port
 import javax.sound.sampled.SourceDataLine
 import javax.sound.sampled.TargetDataLine
 import kotlin.time.TimeSource
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * JVM desktop [MediaCaptureProvider] backed by `javax.sound.sampled.AudioSystem` for real
@@ -42,21 +47,11 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
     private val startMark = TimeSource.Monotonic.markNow()
     private var trackOrdinal: Long = 1L
 
-    internal var headlessOverrideForTests: Boolean? = null
-    internal var screenCaptureForTests: ((Rectangle) -> BufferedImage?)? = null
-    internal var screenBoundsProviderForTests: (() -> Rectangle)? = null
-    internal var mixerInfosProviderForTests: (() -> Array<Mixer.Info>)? = null
-    internal var mixerLookupForTests: ((Mixer.Info) -> Mixer)? = null
-    internal var defaultSystemLineLookupForTests: ((DataLine.Info) -> TargetDataLine?)? = null
+    private fun isHeadlessEnv(): Boolean = GraphicsEnvironment.isHeadless()
 
-    private fun isHeadlessEnv(): Boolean =
-        headlessOverrideForTests ?: GraphicsEnvironment.isHeadless()
+    private fun getMixerInfosSafely(): Array<Mixer.Info> = AudioSystem.getMixerInfo()
 
-    private fun getMixerInfosSafely(): Array<Mixer.Info> =
-        mixerInfosProviderForTests?.invoke() ?: AudioSystem.getMixerInfo()
-
-    private fun getMixerSafely(info: Mixer.Info): Mixer =
-        mixerLookupForTests?.invoke(info) ?: AudioSystem.getMixer(info)
+    private fun getMixerSafely(info: Mixer.Info): Mixer = AudioSystem.getMixer(info)
 
     override val backendId: String = "jvm-sampled-audio-awt"
     override val isSupported: Boolean = true
@@ -67,7 +62,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
         val out = ArrayList<MediaDeviceDescriptor>()
         val mixerInfos = try {
             getMixerInfosSafely()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             emptyArray()
         }
         var inputIdx = 0
@@ -75,7 +73,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
         for (info in mixerInfos) {
             val mixer = try {
                 getMixerSafely(info)
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 continue
             }
             val hasInput = try {
@@ -84,7 +85,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
                         line == Port.Info.MICROPHONE ||
                         line == Port.Info.LINE_IN
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                 false
             }
             if (hasInput) {
@@ -108,7 +112,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
                         line == Port.Info.SPEAKER ||
                         line == Port.Info.HEADPHONE
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx4: Throwable) {
+                if (caughtEx4 is CancellationException) throw caughtEx4
+                if (caughtEx4 is Error) throw caughtEx4
+                catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                 false
             }
             if (hasOutput) {
@@ -156,26 +163,24 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
                 "Display capture is unavailable in a headless JVM environment."
             )
         }
-        val customCapture = screenCaptureForTests
-        val robot = if (customCapture == null) {
-            try {
-                Robot()
-            } catch (t: Throwable) {
-                throw MediaCaptureException.notAllowed(
-                    "Display capture via java.awt.Robot was denied or unsupported: ${t.message}",
-                    cause = t
-                )
-            }
-        } else {
-            null
+        val robot = try {
+            Robot()
+        } catch (t: Throwable) {
+            if (t is kotlin.coroutines.cancellation.CancellationException) throw t
+            if (t is Error) throw t
+            throw MediaCaptureException.notAllowed(
+                "Display capture via java.awt.Robot was denied or unsupported: ${t.message}",
+                cause = t
+            )
         }
         val screenBounds = try {
-            screenBoundsProviderForTests?.invoke()
-                ?: GraphicsEnvironment.getLocalGraphicsEnvironment()
-                    .defaultScreenDevice
-                    .defaultConfiguration
-                    .bounds
-        } catch (_: Throwable) {
+            GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .defaultScreenDevice
+                .defaultConfiguration
+                .bounds
+        } catch (t: Throwable) {
+            if (t is kotlin.coroutines.cancellation.CancellationException) throw t
+            if (t is Error) throw t
             val dim = Toolkit.getDefaultToolkit().screenSize
             Rectangle(0, 0, dim.width.coerceAtLeast(1), dim.height.coerceAtLeast(1))
         }
@@ -249,9 +254,14 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
             line.open(format)
             line.start()
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             try {
                 line.close()
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
             throw MediaCaptureException.notReadable(
                 "Failed to open JVM audio capture line '${resolvedDescriptor.label}': ${t.message}",
@@ -277,31 +287,40 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
                 val available = line.available()
                 val toRead = if (available > 0) minOf(buffer.size, available - (available % (channels * 2))) else 0
                 val readBytes = if (toRead > 0) line.read(buffer, 0, toRead) else 0
-                val sampleCount = (readBytes / 2).coerceAtLeast(chunkFrames * channels)
-                val samples = ShortArray(sampleCount)
-                val pairs = readBytes / 2
-                for (i in 0 until pairs) {
-                    val lo = buffer[i * 2].toInt() and 0xFF
-                    val hi = buffer[i * 2 + 1].toInt()
-                    samples[i] = ((hi shl 8) or lo).toShort()
+                val sampleCount = readBytes / 2
+                if (sampleCount <= 0) {
+                    null
+                } else {
+                    val samples = ShortArray(sampleCount)
+                    for (i in 0 until sampleCount) {
+                        val lo = buffer[i * 2].toInt() and 0xFF
+                        val hi = buffer[i * 2 + 1].toInt()
+                        samples[i] = ((hi shl 8) or lo).toShort()
+                    }
+                    CapturedMediaFrame(
+                        trackId = trackId,
+                        kind = CapturedTrackKind.AUDIO,
+                        timestampUs = startMark.elapsedNow().inWholeMicroseconds,
+                        pcm16Samples = samples,
+                        sampleRate = sampleRate,
+                        channelCount = channels
+                    )
                 }
-                CapturedMediaFrame(
-                    trackId = trackId,
-                    kind = CapturedTrackKind.AUDIO,
-                    timestampUs = startMark.elapsedNow().inWholeMicroseconds,
-                    pcm16Samples = samples,
-                    sampleRate = sampleRate,
-                    channelCount = channels
-                )
             },
             onStopAction = {
                 try {
                     line.stop()
-                } catch (_: Throwable) {
+                } catch (caughtEx6: Throwable) {
+                    if (caughtEx6 is CancellationException) throw caughtEx6
+                    if (caughtEx6 is Error) throw caughtEx6
+                    catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
                 }
                 try {
                     line.close()
-                } catch (_: Throwable) {
+                } catch (caughtEx7: Throwable) {
+                    if (caughtEx7 is CancellationException) throw caughtEx7
+                    if (caughtEx7 is Error) throw caughtEx7
+                    catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
                 }
             }
         )
@@ -314,7 +333,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
     ): Pair<TargetDataLine, MediaDeviceDescriptor>? {
         val mixerInfos = try {
             getMixerInfosSafely()
-        } catch (_: Throwable) {
+        } catch (caughtEx8: Throwable) {
+            if (caughtEx8 is CancellationException) throw caughtEx8
+            if (caughtEx8 is Error) throw caughtEx8
+            catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
             emptyArray()
         }
         val candidates = ArrayList<MediaDeviceDescriptor>()
@@ -327,23 +349,26 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
             val info = mixerInfos.firstOrNull { it.name == mixerName } ?: continue
             val mixer: Mixer = try {
                 getMixerSafely(info)
-            } catch (_: Throwable) {
+            } catch (caughtEx9: Throwable) {
+                if (caughtEx9 is CancellationException) throw caughtEx9
+                if (caughtEx9 is Error) throw caughtEx9
+                catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
                 continue
             }
             if (mixer.isLineSupported(lineInfo)) {
                 val line = try {
                     mixer.getLine(lineInfo) as? TargetDataLine
-                } catch (_: Throwable) {
+                } catch (caughtEx10: Throwable) {
+                    if (caughtEx10 is CancellationException) throw caughtEx10
+                    if (caughtEx10 is Error) throw caughtEx10
+                    catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
                     null
                 }
                 if (line != null) return line to desc
             }
         }
         return try {
-            val customDefault = defaultSystemLineLookupForTests
-            val line = if (customDefault != null) {
-                customDefault(lineInfo)
-            } else if (AudioSystem.isLineSupported(lineInfo)) {
+            val line = if (AudioSystem.isLineSupported(lineInfo)) {
                 AudioSystem.getLine(lineInfo) as? TargetDataLine
             } else {
                 null
@@ -358,7 +383,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
             } else {
                 null
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx11: Throwable) {
+            if (caughtEx11 is CancellationException) throw caughtEx11
+            if (caughtEx11 is Error) throw caughtEx11
+            catchLogger.debug("Recovered exception: ${caughtEx11.message ?: caughtEx11}")
             null
         }
     }
@@ -371,8 +399,10 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
         targetHeight: Int
     ): CapturedMediaFrame? {
         val img: BufferedImage = try {
-            screenCaptureForTests?.invoke(bounds) ?: robot?.createScreenCapture(bounds) ?: return null
-        } catch (_: Throwable) {
+            robot?.createScreenCapture(bounds) ?: return null
+        } catch (t: Throwable) {
+            if (t is kotlin.coroutines.cancellation.CancellationException) throw t
+            if (t is Error) throw t
             return null
         }
         val w = minOf(targetWidth, img.width).coerceAtLeast(1)
@@ -415,17 +445,26 @@ internal class JvmMediaCaptureProvider : MediaCaptureProvider {
     private fun queryPermissionIfActive(permission: PermissionId): PermissionStatus {
         val mgr = try {
             GenericUI.activeFactory?.createPermissionManager()
-        } catch (_: Throwable) {
+        } catch (caughtEx12: Throwable) {
+            if (caughtEx12 is CancellationException) throw caughtEx12
+            if (caughtEx12 is Error) throw caughtEx12
+            catchLogger.debug("Recovered exception: ${caughtEx12.message ?: caughtEx12}")
             null
         } ?: return PermissionStatus.PROMPT_REQUIRED
         return try {
             mgr.checkPermission(permission)
-        } catch (_: Throwable) {
+        } catch (caughtEx13: Throwable) {
+            if (caughtEx13 is CancellationException) throw caughtEx13
+            if (caughtEx13 is Error) throw caughtEx13
+            catchLogger.debug("Recovered exception: ${caughtEx13.message ?: caughtEx13}")
             PermissionStatus.PROMPT_REQUIRED
         } finally {
             try {
                 mgr.dispose()
-            } catch (_: Throwable) {
+            } catch (caughtEx14: Throwable) {
+                if (caughtEx14 is CancellationException) throw caughtEx14
+                if (caughtEx14 is Error) throw caughtEx14
+                catchLogger.debug("Recovered exception: ${caughtEx14.message ?: caughtEx14}")
             }
         }
     }

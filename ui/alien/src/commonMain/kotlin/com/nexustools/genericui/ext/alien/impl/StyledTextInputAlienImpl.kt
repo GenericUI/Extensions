@@ -9,7 +9,7 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
 /**
  * Self-rendered [StyledTextInputNativeImpl] implementation (`StyledTextInputAlienImpl`) in `:extensions:alien`.
  */
-class StyledTextInputAlienImpl(
+internal class StyledTextInputAlienImpl(
     multiline: Boolean = false,
     componentClassPrefix: String = if (multiline) "styled-textarea" else "styled-textfield",
     session: AlienRenderSession? = null
@@ -20,85 +20,41 @@ class StyledTextInputAlienImpl(
     session = session
 ), StyledTextInputNativeImpl<Any?> {
 
-    private var baseVisuals: StyledVisualSpec = StyledVisualSpec()
-    private var hoverVisuals: StyledVisualSpec? = null
-    private var focusVisuals: StyledVisualSpec? = null
-    private var activeVisuals: StyledVisualSpec? = null
-    private var disabledVisuals: StyledVisualSpec? = null
-
-    private fun syncCurrentVisuals() {
-        AlienStyledVisualSyncUtil.applyVisualsToNode(node, resolveCurrentVisuals())
-    }
+    private val visualState = AlienInteractiveVisualsState(this)
 
     override fun resolvePlaceholderColor(style: AlienResolvedVisualStyle): RgbaColor =
         resolveCurrentVisuals().placeholderColor ?: super.resolvePlaceholderColor(style)
 
-    override fun setBaseVisuals(visuals: StyledVisualSpec) {
-        baseVisuals = visuals
-        syncCurrentVisuals()
-    }
-
-    override fun getBaseVisuals(): StyledVisualSpec = baseVisuals
-
-    override fun setHoverVisuals(visuals: StyledVisualSpec?) {
-        hoverVisuals = visuals
-        syncCurrentVisuals()
-    }
-
-    override fun getHoverVisuals(): StyledVisualSpec? = hoverVisuals
-
-    override fun setFocusVisuals(visuals: StyledVisualSpec?) {
-        focusVisuals = visuals
-        syncCurrentVisuals()
-    }
-
-    override fun getFocusVisuals(): StyledVisualSpec? = focusVisuals
-
-    override fun setActiveVisuals(visuals: StyledVisualSpec?) {
-        activeVisuals = visuals
-        syncCurrentVisuals()
-    }
-
-    override fun getActiveVisuals(): StyledVisualSpec? = activeVisuals
-
-    override fun setDisabledVisuals(visuals: StyledVisualSpec?) {
-        disabledVisuals = visuals
-        syncCurrentVisuals()
-    }
-
-    override fun getDisabledVisuals(): StyledVisualSpec? = disabledVisuals
+    override fun setBaseVisuals(visuals: StyledVisualSpec) = visualState.updateBase(visuals)
+    override fun getBaseVisuals(): StyledVisualSpec = visualState.baseVisuals
+    override fun setHoverVisuals(visuals: StyledVisualSpec?) = visualState.updateHover(visuals)
+    override fun getHoverVisuals(): StyledVisualSpec? = visualState.hoverVisuals
+    override fun setFocusVisuals(visuals: StyledVisualSpec?) = visualState.updateFocus(visuals)
+    override fun getFocusVisuals(): StyledVisualSpec? = visualState.focusVisuals
+    override fun setActiveVisuals(visuals: StyledVisualSpec?) = visualState.updateActive(visuals)
+    override fun getActiveVisuals(): StyledVisualSpec? = visualState.activeVisuals
+    override fun setDisabledVisuals(visuals: StyledVisualSpec?) = visualState.updateDisabled(visuals)
+    override fun getDisabledVisuals(): StyledVisualSpec? = visualState.disabledVisuals
 
     override fun setHoveredState(hovered: Boolean) {
         super<TextInputAlienImpl>.setHoveredState(hovered)
-        syncCurrentVisuals()
+        visualState.sync()
     }
 
     override fun setFocusedState(focused: Boolean) {
         super<TextInputAlienImpl>.setFocusedState(focused)
-        syncCurrentVisuals()
+        visualState.sync()
     }
 
     override fun setActivePressedState(active: Boolean) {
         super<TextInputAlienImpl>.setActivePressedState(active)
-        syncCurrentVisuals()
+        visualState.sync()
     }
 
     override fun setEnabled(enabled: Boolean) {
         super<TextInputAlienImpl>.setEnabled(enabled)
-        syncCurrentVisuals()
+        visualState.sync()
     }
 
-    override fun resolveCurrentVisuals(): StyledVisualSpec =
-        AlienStyledVisualSyncUtil.resolveInteractiveVisuals(
-            node = node,
-            baseVisuals = baseVisuals,
-            hoverVisuals = hoverVisuals,
-            focusVisuals = focusVisuals,
-            activeVisuals = activeVisuals,
-            disabledVisuals = disabledVisuals,
-            isEnabled = isEnabled(),
-            isHovered = isHoveredState(),
-            isFocused = isFocusedState(),
-            isActivePressed = isActivePressedState()
-        )
+    override fun resolveCurrentVisuals(): StyledVisualSpec = visualState.resolve()
 }

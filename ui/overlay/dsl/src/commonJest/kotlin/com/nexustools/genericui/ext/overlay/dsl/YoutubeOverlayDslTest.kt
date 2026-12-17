@@ -77,7 +77,7 @@ val youtubeOverlayDslSuite: JestSuiteNode = jestSuite("YoutubeOverlayDslTest") {
         expect(standalone.timelinePlacement).toEqual(YoutubeTimelinePlacement.BELOW_CONTROLS)
         standalone.applyStyleSheet(OverlayExtension.defaultStyleSheet())
         expect(standalone.centerPlayPauseButton.isFrosted).toBe(true)
-        expect(standalone.centerPlayPauseButton.computedStyle?.backdropFilter).toEqual(CssFilter(blur = CssLength.px(16f), saturate = 1.2f))
+        expect(standalone.centerPlayPauseButton.computedStyle?.backdropFilter).toEqual(CssFilter(blur = CssLength.px(16f), saturate = 1.25f))
         expect(standalone.playPauseButton.isVisible).toBe(false)
 
         val mounted = root.youtubePlayerOverlay(

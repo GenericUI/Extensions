@@ -247,7 +247,7 @@ val wave8NotificationsSuite: JestSuiteNode = jestSuite("Wave8NotificationsTest")
             dp.shown[4].third(NotificationCallbackEvent(NotificationInteractionKind.DISMISSED))
 
             // Notifications validation guards
-            NotificationsExtension.installProviderOverrideForTests(dp)
+            NotificationsExtension.installProvider(dp)
             var badCh = false
             try {
                 Notifications.ensureChannel(LocalNotificationChannel(id = "   ", name = "Bad"))

@@ -9,7 +9,7 @@ import com.nexustools.genericui.permission.PermissionId
  * Server-side [PermissionManagerNativeImpl] failing honestly when the Remote UI host does not relay
  * OS-local permission queries or prompts.
  */
-class RemotePermissionManagerNativeImpl(
+internal class RemotePermissionManagerNativeImpl(
     private val backendName: String = "Remote"
 ) : PermissionManagerNativeImpl {
     override fun checkPermission(permission: PermissionId): PermissionStatus {

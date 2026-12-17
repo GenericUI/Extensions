@@ -81,10 +81,10 @@ val androidNativeWebViewSuite: JestSuiteNode = jestSuite("AndroidNativeWebViewTe
         impl.postMessage("from-js-interface")
         expect(receivedMessages.contains("from-js-interface")).toBe(true)
 
-        // evaluateJavascript bridge invocation
-        var evalOut: String? = null
+        // Without an attached Android View, evaluateJavascript reports unavailability honestly instead of stubbing via regex
+        var evalOut: String? = "non-null"
         impl.evaluateJavascript("window.genericUi.call('androidEcho', 'via-eval')") { evalOut = it }
-        expect(evalOut).toEqual("android:via-eval")
+        expect(evalOut).toBeNull()
 
         val webView = WebView()
         expect(webView.engineType).toEqual(WebViewEngineType.ANDROID_WEBVIEW)

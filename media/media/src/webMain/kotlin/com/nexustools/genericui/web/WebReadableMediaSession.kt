@@ -1,9 +1,14 @@
 package com.nexustools.genericui.web
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.res.DataUrlCodec
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Streaming tier selected for a Web [KNodeReadable] playback source.
@@ -93,7 +98,10 @@ internal class WebReadableMediaSession(
         }
         try {
             readable.resume()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 
@@ -112,7 +120,10 @@ internal class WebReadableMediaSession(
                         backpressurePaused = true
                         readable.pause()
                     }
-                } catch (_: Throwable) {
+                } catch (caughtEx2: Throwable) {
+                    if (caughtEx2 is CancellationException) throw caughtEx2
+                    if (caughtEx2 is Error) throw caughtEx2
+                    catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 }
                 decideAndStartTier(combined)
             }
@@ -228,7 +239,7 @@ internal class WebReadableMediaSession(
         pendingQueueBytes += bytes.size
         if (pendingQueueBytes >= HIGH_WATER_BYTES && !backpressurePaused) {
             backpressurePaused = true
-            try { readable.pause() } catch (_: Throwable) {}
+            try { readable.pause() } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
         }
         flushMseQueue()
     }
@@ -332,7 +343,7 @@ internal class WebReadableMediaSession(
         pendingQueueBytes += bytes.size
         if (pendingQueueBytes >= HIGH_WATER_BYTES && !backpressurePaused) {
             backpressurePaused = true
-            try { readable.pause() } catch (_: Throwable) {}
+            try { readable.pause() } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}") }
         }
     }
 
@@ -377,7 +388,10 @@ internal class WebReadableMediaSession(
             backpressurePaused = false
             try {
                 readable.resume()
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
         }
     }
@@ -386,22 +400,22 @@ internal class WebReadableMediaSession(
         if (disposed) return
         disposed = true
         for (disp in disposables) {
-            try { disp.dispose() } catch (_: Throwable) {}
+            try { disp.dispose() } catch (caughtEx6: Throwable) { if (caughtEx6 is CancellationException) throw caughtEx6; if (caughtEx6 is Error) throw caughtEx6; catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}") }
         }
         disposables.clear()
         sniffChunks.clear()
         pendingQueue.clear()
         pendingQueueBytes = 0
         blobChunks.clear()
-        try { mseHandle?.close() } catch (_: Throwable) {}
+        try { mseHandle?.close() } catch (caughtEx7: Throwable) { if (caughtEx7 is CancellationException) throw caughtEx7; if (caughtEx7 is Error) throw caughtEx7; catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}") }
         mseHandle = null
-        try { swHandle?.close() } catch (_: Throwable) {}
+        try { swHandle?.close() } catch (caughtEx8: Throwable) { if (caughtEx8 is CancellationException) throw caughtEx8; if (caughtEx8 is Error) throw caughtEx8; catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}") }
         swHandle = null
         trackedObjectUrl?.let { url ->
             WebMediaElementBridge.revokeObjectUrl(url)
         }
         trackedObjectUrl = null
-        try { readable.close() } catch (_: Throwable) {}
+        try { readable.close() } catch (caughtEx9: Throwable) { if (caughtEx9 is CancellationException) throw caughtEx9; if (caughtEx9 is Error) throw caughtEx9; catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}") }
     }
 
     companion object {

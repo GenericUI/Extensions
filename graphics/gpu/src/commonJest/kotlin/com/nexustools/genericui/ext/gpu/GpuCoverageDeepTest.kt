@@ -950,21 +950,21 @@ val gpuCoverageDeepSuite: JestSuiteNode = jestSuite("GpuCoverageDeepTest") {
         vk.setBindGroup(0, bg)
         vk.writeBuffer(ubo, floatArrayOf(0.9f))
         vk.draw(6) // warp quad fast path (clamp)
-        vk.writeBuffer(ubo, floatArrayOf(0f, 0.85f))
+        vk.writeBuffer(ubo, floatArrayOf(0.85f))
         vk.draw(3) // warp triangle fast path
         vk.bindPipeline(warpLinePipe)
         vk.draw(2) // warp evaluateFragment
 
         // Comp quad fast path (echoAlpha=0 doBlend=false & true, echoAlpha>0 doBlend=false) + LINE_LIST evaluateFragment
         vk.bindPipeline(compPipe)
-        vk.pushConstants(compPipe, floatArrayOf(1.0f, 1.2f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        vk.pushConstants(compPipe, floatArrayOf(1.2f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1.0f))
         vk.draw(6)
-        vk.pushConstants(compPipe, floatArrayOf(0.5f, 1.2f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 0f))
+        vk.pushConstants(compPipe, floatArrayOf(1.2f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0.5f))
         vk.draw(6)
-        vk.pushConstants(compPipe, floatArrayOf(1.0f, 1.4f, 1.2f, 0.3f, 2f, 1f, 1f, 1f, 1f, 0f, 0f, 0f))
+        vk.pushConstants(compPipe, floatArrayOf(1.4f, 0.3f, 1.2f, 0f, 0f, 0f, 2f, 1f, 1f, 1f, 1f, 1.0f))
         vk.draw(6)
         vk.bindPipeline(compLinePipe)
-        vk.pushConstants(compLinePipe, floatArrayOf(1.0f, 1.4f, 1.2f, 0.3f, 3f, 1f, 1f, 1f, 1f, 0f, 0f, 0f))
+        vk.pushConstants(compLinePipe, floatArrayOf(1.4f, 0.3f, 1.2f, 0f, 0f, 0f, 3f, 1f, 1f, 1f, 1f, 1.0f))
         vk.draw(2)
 
         vk.endRenderPass()

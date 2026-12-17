@@ -1,17 +1,17 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webviewdevtools
 
 import com.nexustools.genericui.ext.webview.WebView
 import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
+import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicBoolean
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Stateful DevTools session controller bound to a single [WebView] instance.
@@ -47,22 +47,32 @@ class WebViewDevToolsController(
         private set
 
     private var nextConsoleId: Long = 1L
-    private val consoleLock = AtomicBoolean(false)
+    private var networkGeneration: Long = 0L
+    private val consoleLock = KNodePlatformLock()
+    private val stateLock = KNodePlatformLock()
+    private val uiRenderLock = KNodePlatformLock()
     val consoleEntries: MutableList<DevToolsConsoleEntry> = mutableListOf()
 
-    private inline fun <T> withConsoleLock(block: () -> T): T {
-        while (!consoleLock.compareAndSet(false, true)) {
-            // spin until concurrent protocol update releases console buffer
-        }
-        return try {
-            block()
-        } finally {
-            consoleLock.store(false)
-        }
-    }
+    private inline fun <T> withConsoleLock(block: () -> T): T =
+        consoleLock.withLock(block)
+
+    internal inline fun <T> withUiRenderLock(block: () -> T): T =
+        uiRenderLock.withLock(block)
 
     fun snapshotConsoleEntries(): List<DevToolsConsoleEntry> = withConsoleLock {
         consoleEntries.toList()
+    }
+
+    fun snapshotNetworkEntries(): List<DevToolsNetworkEntry> = stateLock.withLock {
+        networkEntries.toList()
+    }
+
+    fun snapshotSources(): List<DevToolsSourceEntry> = stateLock.withLock {
+        sources.values.toList()
+    }
+
+    fun snapshotSource(scriptId: String): DevToolsSourceEntry? = stateLock.withLock {
+        sources[scriptId]
     }
     val networkEntries: MutableList<DevToolsNetworkEntry> = mutableListOf()
     val sources: LinkedHashMap<String, DevToolsSourceEntry> = LinkedHashMap()
@@ -83,18 +93,32 @@ class WebViewDevToolsController(
     }
 
     fun addChangeListener(listener: () -> Unit) {
-        if (!changeListeners.contains(listener)) {
-            changeListeners.add(listener)
+        stateLock.withLock {
+            if (!changeListeners.contains(listener)) {
+                changeListeners.add(listener)
+            }
         }
     }
 
     fun removeChangeListener(listener: () -> Unit) {
-        changeListeners.remove(listener)
+        stateLock.withLock {
+            changeListeners.remove(listener)
+        }
     }
 
     fun notifyStateChanged() {
-        for (listener in changeListeners.toList()) {
-            listener()
+        val dispatch: () -> Unit = {
+            withUiRenderLock {
+                val snapshot = stateLock.withLock { changeListeners.toList() }
+                for (listener in snapshot) {
+                    listener()
+                }
+            }
+        }
+        if (GenericUiThreading.isOnUiThread()) {
+            dispatch()
+        } else {
+            GenericUiThreading.runOnUi(dispatch)
         }
     }
 
@@ -105,11 +129,9 @@ class WebViewDevToolsController(
             devTools.addEventListener(cdpEventListener)
             devTools.setAttached(true)
         }
-        scope.launch {
-            runCatching {
-                client.enableDomains()
-                refreshAll()
-            }
+        launchAsync {
+            client.enableDomains()
+            refreshAll()
         }
     }
 
@@ -124,7 +146,9 @@ class WebViewDevToolsController(
 
     fun dispose() {
         detach()
-        changeListeners.clear()
+        stateLock.withLock {
+            changeListeners.clear()
+        }
         scope.cancel()
     }
 
@@ -153,7 +177,12 @@ class WebViewDevToolsController(
         if (nodeId <= 0) return
         selectedNodeId = nodeId
         inspectModeEnabled = false
-        runCatching { client.highlightNode(nodeId) }
+        try {
+            client.highlightNode(nodeId)
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] highlightNode($nodeId) failed: ${t.message}")
+        }
         refreshSelectedNodeDetails()
         notifyStateChanged()
     }
@@ -172,7 +201,7 @@ class WebViewDevToolsController(
         inspectModeEnabled = enabled
         notifyStateChanged()
         launchAsync {
-            runCatching { client.setInspectMode(enabled) }
+            client.setInspectMode(enabled)
         }
     }
 
@@ -212,7 +241,12 @@ class WebViewDevToolsController(
         withConsoleLock {
             consoleEntries.clear()
         }
-        runCatching { client.clearConsole() }
+        try {
+            client.clearConsole()
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] clearConsole failed: ${t.message}")
+        }
         notifyStateChanged()
     }
 
@@ -223,23 +257,48 @@ class WebViewDevToolsController(
     }
 
     suspend fun clearNetwork() {
-        networkEntries.clear()
-        runCatching { client.clearNetwork() }
+        stateLock.withLock {
+            networkEntries.clear()
+            networkGeneration++
+        }
+        try {
+            client.clearNetwork()
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] clearNetwork failed: ${t.message}")
+        }
         notifyStateChanged()
     }
 
     suspend fun refreshNetwork() {
+        val startGen = stateLock.withLock { networkGeneration }
         val latest = client.getNetworkRequests()
-        networkEntries.clear()
-        networkEntries.addAll(latest)
-        notifyStateChanged()
+        val updated = stateLock.withLock {
+            if (networkGeneration == startGen) {
+                networkEntries.clear()
+                networkEntries.addAll(latest)
+                true
+            } else {
+                false
+            }
+        }
+        if (updated) {
+            notifyStateChanged()
+        }
     }
 
     suspend fun loadNetworkBody(requestId: String): String {
         val body = client.getResponseBody(requestId)
-        val idx = networkEntries.indexOfFirst { it.requestId == requestId }
-        if (idx >= 0) {
-            networkEntries[idx] = networkEntries[idx].copy(responseBody = body)
+        val updated = stateLock.withLock {
+            val idx = networkEntries.indexOfFirst { it.requestId == requestId }
+            if (idx >= 0) {
+                networkEntries[idx] = networkEntries[idx].copy(responseBody = body)
+                true
+            } else {
+                false
+            }
+        }
+        if (updated) {
             notifyStateChanged()
         }
         return body
@@ -247,17 +306,21 @@ class WebViewDevToolsController(
 
     suspend fun refreshSources() {
         val list = client.listSources()
-        for (src in list) {
-            val prevText = sources[src.scriptId]?.sourceText ?: src.sourceText
-            sources[src.scriptId] = src.copy(sourceText = prevText)
+        stateLock.withLock {
+            for (src in list) {
+                val prevText = sources[src.scriptId]?.sourceText ?: src.sourceText
+                sources[src.scriptId] = src.copy(sourceText = prevText)
+            }
         }
         notifyStateChanged()
     }
 
     suspend fun loadSourceText(scriptId: String): String {
         val text = client.getScriptSource(scriptId)
-        sources[scriptId]?.let { existing ->
-            sources[scriptId] = existing.copy(sourceText = text)
+        stateLock.withLock {
+            sources[scriptId]?.let { existing ->
+                sources[scriptId] = existing.copy(sourceText = text)
+            }
         }
         notifyStateChanged()
         return text
@@ -301,14 +364,21 @@ class WebViewDevToolsController(
 
     fun launchAsync(block: suspend () -> Unit) {
         scope.launch {
-            runCatching { block() }
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI DevTools] Async operation failed: ${t.message ?: t::class.simpleName}")
+            }
         }
     }
 
     private fun handleProtocolEvent(method: String, paramsJson: String) {
         val params = try {
             if (paramsJson.isBlank()) BinaryValue.Null else BinaryObjectCodec.jsonToValue(paramsJson)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Ignoring malformed event '$method': ${t.message}")
             BinaryValue.Null
         }
         when (method) {
@@ -343,7 +413,9 @@ class WebViewDevToolsController(
                 notifyStateChanged()
             }
             "Runtime.consoleCleared" -> {
-                consoleEntries.clear()
+                withConsoleLock {
+                    consoleEntries.clear()
+                }
                 notifyStateChanged()
             }
             "Network.requestWillBeSent" -> {
@@ -353,14 +425,16 @@ class WebViewDevToolsController(
                 val reqMethod = req?.get("method")?.asString() ?: "GET"
                 val type = params["type"]?.asString() ?: "Other"
                 if (reqId.isNotEmpty()) {
-                    val idx = networkEntries.indexOfFirst { it.requestId == reqId }
-                    val item = DevToolsNetworkEntry(
-                        requestId = reqId,
-                        url = url,
-                        method = reqMethod,
-                        resourceType = type
-                    )
-                    if (idx >= 0) networkEntries[idx] = item else networkEntries.add(item)
+                    stateLock.withLock {
+                        val idx = networkEntries.indexOfFirst { it.requestId == reqId }
+                        val item = DevToolsNetworkEntry(
+                            requestId = reqId,
+                            url = url,
+                            method = reqMethod,
+                            resourceType = type
+                        )
+                        if (idx >= 0) networkEntries[idx] = item else networkEntries.add(item)
+                    }
                     notifyStateChanged()
                 }
             }
@@ -368,58 +442,85 @@ class WebViewDevToolsController(
                 val reqId = params["requestId"]?.asString().orEmpty()
                 val resp = params["response"] ?: return
                 val timing = resp["timing"]
-                val idx = networkEntries.indexOfFirst { it.requestId == reqId }
-                if (idx >= 0) {
-                    val headersMap = LinkedHashMap<String, String>()
-                    for ((k, v) in resp["headers"]?.mapEntries.orEmpty()) {
-                        headersMap[k] = v.asString().orEmpty()
+                val updated = stateLock.withLock {
+                    val idx = networkEntries.indexOfFirst { it.requestId == reqId }
+                    if (idx >= 0) {
+                        val headersMap = LinkedHashMap<String, String>()
+                        for ((k, v) in resp["headers"]?.mapEntries.orEmpty()) {
+                            headersMap[k] = v.asString().orEmpty()
+                        }
+                        networkEntries[idx] = networkEntries[idx].copy(
+                            status = resp["status"]?.asInt(200) ?: 200,
+                            statusText = resp["statusText"]?.asString().orEmpty(),
+                            mimeType = resp["mimeType"]?.asString().orEmpty(),
+                            responseHeaders = headersMap,
+                            encodedDataLength = resp["encodedDataLength"]?.asLong(0L) ?: 0L,
+                            fromDiskCache = resp["fromDiskCache"]?.asBoolean(false) ?: false,
+                            fromMemoryCache = resp["fromMemoryCache"]?.asBoolean(false) ?: false,
+                            dnsMs = timing?.get("dnsMs")?.asDouble(0.0) ?: 0.0,
+                            connectMs = timing?.get("connectMs")?.asDouble(0.0) ?: 0.0,
+                            tlsMs = timing?.get("tlsMs")?.asDouble(0.0) ?: 0.0,
+                            ttfbMs = timing?.get("ttfbMs")?.asDouble(0.0) ?: 0.0,
+                            downloadMs = timing?.get("downloadMs")?.asDouble(0.0) ?: 0.0,
+                            totalMs = timing?.get("totalMs")?.asDouble(0.0) ?: 0.0
+                        )
+                        true
+                    } else {
+                        false
                     }
-                    networkEntries[idx] = networkEntries[idx].copy(
-                        status = resp["status"]?.asInt(200) ?: 200,
-                        statusText = resp["statusText"]?.asString().orEmpty(),
-                        mimeType = resp["mimeType"]?.asString().orEmpty(),
-                        responseHeaders = headersMap,
-                        encodedDataLength = resp["encodedDataLength"]?.asLong(0L) ?: 0L,
-                        fromDiskCache = resp["fromDiskCache"]?.asBoolean(false) ?: false,
-                        fromMemoryCache = resp["fromMemoryCache"]?.asBoolean(false) ?: false,
-                        dnsMs = timing?.get("dnsMs")?.asDouble(0.0) ?: 0.0,
-                        connectMs = timing?.get("connectMs")?.asDouble(0.0) ?: 0.0,
-                        tlsMs = timing?.get("tlsMs")?.asDouble(0.0) ?: 0.0,
-                        ttfbMs = timing?.get("ttfbMs")?.asDouble(0.0) ?: 0.0,
-                        downloadMs = timing?.get("downloadMs")?.asDouble(0.0) ?: 0.0,
-                        totalMs = timing?.get("totalMs")?.asDouble(0.0) ?: 0.0
-                    )
+                }
+                if (updated) {
                     notifyStateChanged()
                 }
             }
             "Network.loadingFinished" -> {
                 val reqId = params["requestId"]?.asString().orEmpty()
                 val len = params["encodedDataLength"]?.asLong(0L) ?: 0L
-                val idx = networkEntries.indexOfFirst { it.requestId == reqId }
-                if (idx >= 0 && len > 0L) {
-                    networkEntries[idx] = networkEntries[idx].copy(encodedDataLength = len)
+                val updated = if (len > 0L) {
+                    stateLock.withLock {
+                        val idx = networkEntries.indexOfFirst { it.requestId == reqId }
+                        if (idx >= 0) {
+                            networkEntries[idx] = networkEntries[idx].copy(encodedDataLength = len)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    false
+                }
+                if (updated) {
                     notifyStateChanged()
                 }
             }
             "Network.loadingFailed" -> {
                 val reqId = params["requestId"]?.asString().orEmpty()
                 val err = params["errorText"]?.asString().orEmpty()
-                val idx = networkEntries.indexOfFirst { it.requestId == reqId }
-                if (idx >= 0) {
-                    networkEntries[idx] = networkEntries[idx].copy(failed = true, errorText = err)
+                val updated = stateLock.withLock {
+                    val idx = networkEntries.indexOfFirst { it.requestId == reqId }
+                    if (idx >= 0) {
+                        networkEntries[idx] = networkEntries[idx].copy(failed = true, errorText = err)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (updated) {
                     notifyStateChanged()
                 }
             }
             "Debugger.scriptParsed" -> {
                 val id = params["scriptId"]?.asString().orEmpty()
                 if (id.isNotEmpty()) {
-                    sources[id] = DevToolsSourceEntry(
-                        scriptId = id,
-                        url = params["url"]?.asString().orEmpty(),
-                        sourceType = params["sourceType"]?.asString() ?: "script",
-                        cacheStatus = params["cacheStatus"]?.asString() ?: "INLINE",
-                        sourceText = sources[id]?.sourceText.orEmpty()
-                    )
+                    stateLock.withLock {
+                        sources[id] = DevToolsSourceEntry(
+                            scriptId = id,
+                            url = params["url"]?.asString().orEmpty(),
+                            sourceType = params["sourceType"]?.asString() ?: "script",
+                            cacheStatus = params["cacheStatus"]?.asString() ?: "INLINE",
+                            sourceText = sources[id]?.sourceText.orEmpty()
+                        )
+                    }
                     notifyStateChanged()
                 }
             }

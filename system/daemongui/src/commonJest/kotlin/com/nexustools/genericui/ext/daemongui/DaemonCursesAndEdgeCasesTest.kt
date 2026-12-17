@@ -75,7 +75,7 @@ val daemonCursesAndEdgeCasesSuite: JestSuiteNode = jestSuite("DaemonCursesAndEdg
             title = "Service Config",
             nodes = listOf(StringFieldSpec(key = "endpoint", label = "Endpoint", defaultValue = "bg-ep"))
         )
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
         try {
             val opts = DaemonGuiOptions(
                 daemonId = "bg-svc",
@@ -107,7 +107,7 @@ val daemonCursesAndEdgeCasesSuite: JestSuiteNode = jestSuite("DaemonCursesAndEdg
             expect(worker.supervisor.state != DaemonLifecycleState.RUNNING).toBe(true)
             expect(worker.ipcBridge.isServerRunning).toBe(false)
         } finally {
-            DaemonGuiExtension.resetForTests()
+            DaemonGuiExtension.resetForTesting()
         }
     }
 }

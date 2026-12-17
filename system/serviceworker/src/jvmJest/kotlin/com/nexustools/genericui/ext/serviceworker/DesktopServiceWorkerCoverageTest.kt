@@ -196,7 +196,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
         )
         try {
             expect(host.start()).toBe(true)
-            host.traySupportedForTests = true
+            host.supportsSystemTrayOverride = true
             worker.attachAndStart(host, options)
             expect(host.boundTransport.isNotBlank()).toBe(true)
             expect(host.boundAddress.isNotBlank()).toBe(true)
@@ -205,7 +205,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
             val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))!!
 
             // Tray enabled & disabled branches
-            host.traySupportedForTests = false
+            host.supportsSystemTrayOverride = false
             var trayThrew = false
             try {
                 host.updateTray(null, null, null, null, null, null, null)
@@ -214,7 +214,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
             }
             expect(trayThrew).toBe(true)
 
-            host.traySupportedForTests = true
+            host.supportsSystemTrayOverride = true
             host.initializeDefaultTrayIfSupported()
             host.updateTray(
                 iconPathOrUrl = "tray.png",
@@ -225,7 +225,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
                 onClick = null,
                 macosIconPathOrUrl = "mac.png"
             )
-            expect(host.currentTrayForTests).toBeNotNull()
+            expect(host.activeTrayIcon).toBeNotNull()
 
             // Unsupported ongoing notification throws
             var notifThrew = false
@@ -365,7 +365,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
                 malformedThrew = true
             }
             expect(malformedThrew).toBe(true)
-            runtime.resetForTests()
+            runtime.resetRuntimeState()
 
             // runDesktopWorkerMain starts host + worker + invokes eventLoopRunner and cleans up
             var loopRan = false
@@ -417,7 +417,7 @@ val desktopServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("DesktopService
             expect(endpointFile.exists()).toBe(false)
             expect(connStates.contains(false)).toBe(true)
         } finally {
-            runtime.resetForTests()
+            runtime.resetRuntimeState()
             runtimeDataDir.deleteRecursively()
         }
     }

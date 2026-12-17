@@ -26,6 +26,9 @@ object CodeEditorExtension {
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
         GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
+            ensureCodeEditorSystemStylesInstalled()
+        }
         val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
             ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
             ?: Resources.activeTable.getStyleSheet(R.style.style)

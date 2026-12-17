@@ -32,6 +32,7 @@ import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 
 /**
  * Installs the W3C WebXR Device API (`navigator.xr`, `XRSystem`, `XRSession`, `XRRenderState`,
@@ -226,7 +227,12 @@ internal class NjsXrBridge(
                     XrWebViewFeaturePlugin.CMD_END_SESSION,
                     BinaryValue.ofObject(linkedMapOf("sessionId" to BinaryValue.ofString(state.sessionId)))
                 )
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (t: Exception) {
+                context.consoleLogger("warn", "Failed ending XR session '${state.sessionId}': ${t.message}")
             }
         }
         sessionsById.clear()
@@ -561,7 +567,12 @@ internal class NjsXrBridge(
                 BinaryValue.ofObject(linkedMapOf("mode" to BinaryValue.ofString(mode.webName)))
             )
             res?.get("ok")?.asBoolean(false) == true && res["supported"]?.asBoolean(false) == true
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
+            context.consoleLogger("warn", "XR isSessionSupported host check failed: ${t.message}")
             false
         }
         context.scheduler.queueMicrotask {
@@ -610,7 +621,11 @@ internal class NjsXrBridge(
                 XrWebViewFeaturePlugin.CMD_REQUEST_SESSION,
                 payload
             )
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
             context.scheduler.queueMicrotask {
                 if (docEpoch == epoch) {
                     promise.reject(createDomException("NotSupportedError", t.message ?: "Host XR request failed."))
@@ -687,7 +702,12 @@ internal class NjsXrBridge(
                 XrWebViewFeaturePlugin.CMD_UPDATE_RENDER_STATE,
                 BinaryValue.ofObject(map)
             )
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
+            context.consoleLogger("warn", "Failed updating XR render state: ${t.message}")
         }
     }
 
@@ -768,7 +788,12 @@ internal class NjsXrBridge(
                 XrWebViewFeaturePlugin.CMD_STEP_FRAME,
                 BinaryValue.ofObject(reqMap)
             )
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
+            context.consoleLogger("warn", "XR stepFrame host request failed: ${t.message}")
             null
         } ?: return
 
@@ -899,7 +924,12 @@ internal class NjsXrBridge(
                     XrWebViewFeaturePlugin.CMD_END_SESSION,
                     BinaryValue.ofObject(linkedMapOf("sessionId" to BinaryValue.ofString(state.sessionId)))
                 )
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (t: Exception) {
+                context.consoleLogger("warn", "Failed notifying host of XR session end '${state.sessionId}': ${t.message}")
             }
         }
         val endEvt = buildSessionEventObject("end", state.jsObject).apply {

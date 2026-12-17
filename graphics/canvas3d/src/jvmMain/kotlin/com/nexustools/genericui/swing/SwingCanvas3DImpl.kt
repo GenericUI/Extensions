@@ -21,7 +21,7 @@ import javax.swing.JPanel
  * Java Swing Vulkan / OpenGL ES (`LWJGL` runtime-detected via [SwingVKContextImpl] / [SwingGLContextImpl])
  * implementation of [Canvas3DNativeImpl], blitting rendered framebuffer pixels inside Swing's `paintComponent`.
  */
-class SwingCanvas3DImpl(
+internal class SwingCanvas3DImpl(
     override val config: Canvas3DConfig = Canvas3DConfig(),
     override val activeBackend: GpuBackendType = GpuBackendType.VULKAN,
     override val activeAcceleration: GpuAcceleration = GpuAcceleration.HARDWARE,

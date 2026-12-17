@@ -25,16 +25,14 @@ private class W13DesktopWorker : ServiceWorker()
 val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13ServiceWorkerDesktopCoverageTest") {
 
     afterEach {
-        DesktopOsHelpers.resetOverridesForTests()
         DesktopOsHelpers.releaseSingleInstanceLock()
         ServiceWorkerExtension.resetForTests()
     }
 
-    it("covers DesktopOsHelpers locks, spawnDetachedProcess, wake strategies, tokens, and WindowsShortcutWriter") {
+    it("covers DesktopOsHelpers locks, spawnDetachedProcess, path helpers, tokens, and WindowsShortcutWriter") {
         val tmpDir = Files.createTempDirectory("w13-sw-desk-").toFile()
         try {
             val homeDir = File(tmpDir, "home").apply { mkdirs() }
-            DesktopOsHelpers.userHomeOverrideForTests = homeDir.absolutePath
 
             // 1. Token clamping (< 16 -> 16 bytes = 32 hex chars) and sleepMillis(0)
             expect(DesktopOsHelpers.generateRandomHexToken(4).length).toEqual(32)
@@ -58,56 +56,17 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
                 )
             ).toBe(false)
 
-            // 4. resolveSiblingBinaryCommand with non-blank main class on Windows and Linux
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            val winCmd = DesktopOsHelpers.resolveSiblingBinaryCommand("w13-sw", "com.example.MainKt")
-            expect(winCmd).toBeNotNull()
-            expect(winCmd!!.second.last()).toEqual("com.example.MainKt")
+            // 4. resolveSiblingBinaryCommand with non-blank main class
+            val siblingCmd = DesktopOsHelpers.resolveSiblingBinaryCommand("w13-sw", "com.example.MainKt")
+            expect(siblingCmd).toBeNotNull()
+            expect(siblingCmd!!.second.last()).toEqual("com.example.MainKt")
 
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
-            val linCmd = DesktopOsHelpers.resolveSiblingBinaryCommand("w13-sw", "com.example.MainKt")
-            expect(linCmd).toBeNotNull()
+            // 5. runtimeDataDirectoryFor fallbacks when env vars are blank
+            expect(DesktopOsHelpers.runtimeDataDirectoryFor("com.w13.app", "Windows 11", homeDir.absolutePath) { null }.contains("AppData")).toBe(true)
+            expect(DesktopOsHelpers.runtimeDataDirectoryFor("com.w13.app", "Linux", homeDir.absolutePath) { null }.contains(".local")).toBe(true)
 
-            // 5. runtimeDataDirectory fallbacks when env vars are blank
-            DesktopOsHelpers.envOverrideForTests = { null }
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w13.app").contains("AppData")).toBe(true)
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w13.app").contains(".local")).toBe(true)
-
-            // 6. tryWakeWindowsBackgroundService & tryWakeMacosBackgroundService via commandExitCodeRunnerForTests
-            val recordedCmds = mutableListOf<List<String>>()
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "SystemRoot") tmpDir.absolutePath else null }
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                recordedCmds.add(cmd)
-                if (cmd.contains("start") || cmd.contains("query")) 0 else 1
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w13.winwake")).toBe(true)
-            expect(recordedCmds.isNotEmpty()).toBe(true)
-
-            // schtasks branch on Windows when sc query returns non-zero
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd.contains("/Query") || cmd.contains("/Run")) 0 else 1
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w13.winwake")).toBe(true)
-
-            // macOS plist + posixUidResolverForTests kickstart fallback to bootstrap+kickstart
-            DesktopOsHelpers.osNameOverrideForTests = "Mac OS X"
-            val launchAgents = File(homeDir, "Library/LaunchAgents").apply { mkdirs() }
-            File(launchAgents, "com.w13.macwake.serviceworker.plist").writeText("<plist/>", Charsets.UTF_8)
-            DesktopOsHelpers.posixUidResolverForTests = { "501" }
-            var kickstartCalls = 0
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd.contains("kickstart")) {
-                    kickstartCalls++
-                    if (kickstartCalls == 1) 1 else 0
-                } else {
-                    0
-                }
-            }
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w13.macwake")).toBe(true)
-            expect(kickstartCalls).toEqual(2)
+            // 6. tryWakeRegisteredBackgroundService returns false cleanly without CLI shell-outs
+            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w13.nonexistent")).toBe(false)
 
             // 7. WindowsShortcutWriter with empty and full options
             val minLnk = WindowsShortcutWriter.buildLnkBytes("C:\\App\\app.exe")
@@ -120,7 +79,6 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
             expect(minLnk.size < fullLnk.size).toBe(true)
             expect(minLnk[0].toInt()).toEqual(0x4C)
         } finally {
-            DesktopOsHelpers.resetOverridesForTests()
             DesktopOsHelpers.releaseSingleInstanceLock()
             tmpDir.deleteRecursively()
         }
@@ -128,14 +86,10 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
 
     it("covers DesktopServiceWorkerRuntime runDesktopWorkerMain, stale endpoint cleanup, control frames, and DesktopServiceWorkerHost tray/auth/ipc", timeoutMs = 20_000L) {
         val tmpDir = Files.createTempDirectory("w13-sw-host-").toFile()
+        val appId = "com.w13.rt.${System.nanoTime()}"
+        val epDir = File(DesktopOsHelpers.runtimeDataDirectory(appId)).apply { mkdirs() }
         try {
-            val homeDir = File(tmpDir, "home").apply { mkdirs() }
-            DesktopOsHelpers.userHomeOverrideForTests = homeDir.absolutePath
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "XDG_RUNTIME_DIR") tmpDir.absolutePath else null }
-
             val rt = DesktopServiceWorkerRuntime(BackendTarget.Swing)
-            val appId = "com.w13.rt.${System.nanoTime()}"
             val opts = ServiceWorkerOptions(
                 appId = appId,
                 appName = "W13HostApp",
@@ -146,7 +100,6 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
             )
 
             // 1. Stale endpoint file cleanup in connectClient
-            val epDir = File(DesktopOsHelpers.runtimeDataDirectory(appId)).apply { mkdirs() }
             val epFile = File(epDir, "serviceworker-endpoint.json")
             epFile.writeText(
                 DesktopEndpointDescriptor(
@@ -224,7 +177,7 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
             } finally {
                 loopStopped = true
                 workerThread.join(3_000L)
-                rt.resetForTests()
+                rt.resetRuntimeState()
             }
 
             // 4. Direct DesktopServiceWorkerHost tray & notification unsupported & closed client cleanup
@@ -239,7 +192,7 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
                 lockRelease = {}
             )
             try {
-                directHost.traySupportedForTests = false
+                directHost.supportsSystemTrayOverride = false
                 var trayUnsupported = false
                 try {
                     directHost.updateTray(null, null, null, null, null, null, null)
@@ -256,7 +209,7 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
                 }
                 expect(notifUnsupported).toBe(true)
 
-                directHost.traySupportedForTests = true
+                directHost.supportsSystemTrayOverride = true
                 directHost.updateTray(
                     iconPathOrUrl = "custom.png",
                     iconResource = ResourceID(0x7e010001, ResourceType.DRAWABLE, "w13_ic", "gui/drawable/w13_ic.png"),
@@ -272,8 +225,8 @@ val wave13ServiceWorkerDesktopCoverageSuite: JestSuiteNode = jestSuite("Wave13Se
                 directHost.shutdown()
             }
         } finally {
-            DesktopOsHelpers.resetOverridesForTests()
             DesktopOsHelpers.releaseSingleInstanceLock()
+            epDir.deleteRecursively()
             tmpDir.deleteRecursively()
         }
     }

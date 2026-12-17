@@ -18,6 +18,7 @@ import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.StyleSheetRegistry
 import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.math.max
 
 /**
@@ -29,6 +30,7 @@ import kotlin.math.max
 object Canvas2DExtension {
     const val DEFAULT_STYLE_MODULE_ID: String = "ext:canvas2d:style"
 
+    private val lock = KNodePlatformLock()
     private var cachedDefaultStyleSheet: CssStyleSheet? = null
     private var lifecycleHookInstalled: Boolean = false
     private var contextFactory: ((Int, Int) -> ImageBuffer2DContext)? = null
@@ -38,14 +40,17 @@ object Canvas2DExtension {
     private var isInstallingPlatformDefaults: Boolean = false
 
     fun defaultStyleSheet(): CssStyleSheet {
-        cachedDefaultStyleSheet?.let { return it }
+        lock.withLock { cachedDefaultStyleSheet }?.let { return it }
         GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
+            ensureCanvas2DSystemStylesInstalled()
+        }
         val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
             ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
             ?: Resources.activeTable.getStyleSheet(R.style.style)
         val resolved = precompiled?.styleSheet ?: CssStyleSheet.empty()
         if (resolved.rules.isNotEmpty() || resolved.keyframes.isNotEmpty()) {
-            cachedDefaultStyleSheet = resolved
+            lock.withLock { cachedDefaultStyleSheet = resolved }
         }
         return resolved
     }
@@ -58,8 +63,15 @@ object Canvas2DExtension {
         ) {
             ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(DEFAULT_STYLE_MODULE_ID, sheet)
         }
-        if (!lifecycleHookInstalled) {
-            lifecycleHookInstalled = true
+        val shouldRegisterHook = lock.withLock {
+            if (!lifecycleHookInstalled) {
+                lifecycleHookInstalled = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldRegisterHook) {
             GenericUiExtensionRegistry.registerLifecycleHook(
                 object : ApplicationLifecycleExtensionHook {
                     override fun onAppPrepared(app: IApplication, descriptor: GenericUiAppDescriptor) {
@@ -81,47 +93,68 @@ object Canvas2DExtension {
     }
 
     fun registerContextFactory(factory: (width: Int, height: Int) -> ImageBuffer2DContext) {
-        if (!isInstallingPlatformDefaults) {
-            autoInstalledFactoryRef = null
+        lock.withLock {
+            if (!isInstallingPlatformDefaults) {
+                autoInstalledFactoryRef = null
+            }
+            contextFactory = factory
         }
-        contextFactory = factory
     }
 
     fun registerCanvas2DFactory(factory: (width: Int, height: Int) -> Canvas2DNativeImpl<*>) {
-        if (!isInstallingPlatformDefaults) {
-            autoInstalledFactoryRef = null
+        lock.withLock {
+            if (!isInstallingPlatformDefaults) {
+                autoInstalledFactoryRef = null
+            }
+            canvas2dNativeFactory = factory
         }
-        canvas2dNativeFactory = factory
     }
 
     fun registerScrollCanvas2DFactory(
         factory: (viewportWidth: Int, viewportHeight: Int, contentWidth: Int, contentHeight: Int) -> ScrollCanvas2DNativeImpl<*>
     ) {
-        if (!isInstallingPlatformDefaults) {
-            autoInstalledFactoryRef = null
+        lock.withLock {
+            if (!isInstallingPlatformDefaults) {
+                autoInstalledFactoryRef = null
+            }
+            scrollCanvas2dNativeFactory = factory
         }
-        scrollCanvas2dNativeFactory = factory
     }
 
     private fun ensureDefaultProvidersInstalled() {
-        if (isInstallingPlatformDefaults) return
         val currentFactory = GenericUI.activeFactory
-        val needsInstall = canvas2dNativeFactory == null ||
-            (autoInstalledFactoryRef != null && currentFactory !== autoInstalledFactoryRef)
-        if (!needsInstall) return
-        isInstallingPlatformDefaults = true
+        val shouldInstall = lock.withLock {
+            if (isInstallingPlatformDefaults) {
+                false
+            } else {
+                val needsInstall = canvas2dNativeFactory == null ||
+                    (autoInstalledFactoryRef != null && currentFactory !== autoInstalledFactoryRef)
+                if (needsInstall) {
+                    isInstallingPlatformDefaults = true
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        if (!shouldInstall) return
         try {
             installPlatformDefaultCanvas2DProviders()
-            autoInstalledFactoryRef = currentFactory
+            lock.withLock {
+                autoInstalledFactoryRef = currentFactory
+            }
         } finally {
-            isInstallingPlatformDefaults = false
+            lock.withLock {
+                isInstallingPlatformDefaults = false
+            }
         }
     }
 
     fun createCanvas2DNative(width: Int = 800, height: Int = 600): Canvas2DNativeImpl<*> {
         ensureDefaultProvidersInstalled()
-        return canvas2dNativeFactory?.invoke(width, height)
+        val factory = lock.withLock { canvas2dNativeFactory }
             ?: throw IllegalStateException("No Canvas2DNativeImpl provider registered in Canvas2DExtension")
+        return factory(width, height)
     }
 
     fun createScrollCanvas2DNativeOrNull(
@@ -131,7 +164,8 @@ object Canvas2DExtension {
         contentHeight: Int = viewportHeight
     ): ScrollCanvas2DNativeImpl<*>? {
         ensureDefaultProvidersInstalled()
-        return scrollCanvas2dNativeFactory?.invoke(viewportWidth, viewportHeight, contentWidth, contentHeight)
+        val factory = lock.withLock { scrollCanvas2dNativeFactory }
+        return factory?.invoke(viewportWidth, viewportHeight, contentWidth, contentHeight)
     }
 
     fun createScrollCanvas2DNative(
@@ -141,7 +175,8 @@ object Canvas2DExtension {
         contentHeight: Int = viewportHeight
     ): ScrollCanvas2DNativeImpl<*> {
         ensureDefaultProvidersInstalled()
-        return scrollCanvas2dNativeFactory?.invoke(viewportWidth, viewportHeight, contentWidth, contentHeight)
+        val factory = lock.withLock { scrollCanvas2dNativeFactory }
+        return factory?.invoke(viewportWidth, viewportHeight, contentWidth, contentHeight)
             ?: SystemScrollCanvas2DNativeImpl(
                 initialViewportWidth = viewportWidth,
                 initialViewportHeight = viewportHeight,
@@ -171,7 +206,8 @@ object Canvas2DExtension {
 
     fun createContext(width: Int = 800, height: Int = 600, doubleBuffer: Boolean = false): ImageBuffer2DContext {
         ensureDefaultProvidersInstalled()
-        contextFactory?.let { return it(width, height) }
+        val factory = lock.withLock { contextFactory }
+        factory?.let { return it(width, height) }
         return createImageBuffer(
             width = width,
             height = height,

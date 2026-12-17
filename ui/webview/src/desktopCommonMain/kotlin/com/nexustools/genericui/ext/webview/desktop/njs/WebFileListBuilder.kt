@@ -23,6 +23,7 @@ import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Undefined
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Builds W3C `File` (`Blob` subclass) and `FileList` NJS objects, decodes IPC file-chooser
@@ -117,45 +118,80 @@ object WebFileListBuilder {
         if (!WebViewHostUiBridge.isUiLoopActive()) {
             return BinaryValue.ofArray(emptyList())
         }
+        val dialog = buildDialog(payload)
+        val selectedFiles: List<SelectedFile> = if (WebViewHostUiBridge.isOnUiThread()) {
+            showDialogSync(dialog)
+        } else {
+            val deferred = scheduleDialogOnUi(dialog)
+            runBlocking { deferred.await() }
+        }
+        return encodeSelectedFiles(selectedFiles)
+    }
+
+    suspend fun handleHostFileChooserRequestSuspend(command: String, payload: BinaryValue?): BinaryValue? {
+        if (command != CMD_OPEN) return null
+        if (!WebViewHostUiBridge.isUiLoopActive()) {
+            return BinaryValue.ofArray(emptyList())
+        }
+        val dialog = buildDialog(payload)
+        val selectedFiles: List<SelectedFile> = if (WebViewHostUiBridge.isOnUiThread()) {
+            showDialogSync(dialog)
+        } else {
+            scheduleDialogOnUi(dialog).await()
+        }
+        return encodeSelectedFiles(selectedFiles)
+    }
+
+    private fun buildDialog(payload: BinaryValue?): FileOpenDialog {
         val accept = payload?.get("accept")?.asString().orEmpty()
         val multiple = payload?.get("multiple")?.asBoolean(false) ?: false
         val title = payload?.get("title")?.asString()?.takeIf { it.isNotBlank() }
             ?: if (multiple) "Select Files" else "Select File"
         val filters = parseAcceptToFilters(accept)
-        val dialog = FileOpenDialog(
+        return FileOpenDialog(
             title = title,
             allowMultiple = multiple,
             filters = filters
         )
+    }
 
-        val selectedFiles: List<SelectedFile> = if (WebViewHostUiBridge.isOnUiThread()) {
-            var syncResult: List<SelectedFile> = emptyList()
-            dialog.show(
-                onSelected = { files -> syncResult = files },
-                onCancelled = { syncResult = emptyList() }
-            )
-            syncResult
-        } else {
-            val deferred = CompletableDeferred<List<SelectedFile>>()
-            WebViewHostUiBridge.postToUi(requireUiLoop = true, forceAsync = false) {
-                try {
-                    dialog.show(
-                        onSelected = { files -> deferred.complete(files) },
-                        onCancelled = { deferred.complete(emptyList()) }
-                    )
-                } catch (_: Throwable) {
-                    deferred.complete(emptyList())
+    private fun showDialogSync(dialog: FileOpenDialog): List<SelectedFile> {
+        var syncResult: List<SelectedFile> = emptyList()
+        dialog.show(
+            onSelected = { files -> syncResult = files },
+            onCancelled = { syncResult = emptyList() }
+        )
+        return syncResult
+    }
+
+    private fun scheduleDialogOnUi(dialog: FileOpenDialog): CompletableDeferred<List<SelectedFile>> {
+        val deferred = CompletableDeferred<List<SelectedFile>>()
+        WebViewHostUiBridge.postToUi(requireUiLoop = true, forceAsync = false) {
+            try {
+                dialog.show(
+                    onSelected = { files -> deferred.complete(files) },
+                    onCancelled = { deferred.complete(emptyList()) }
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) {
+                    deferred.completeExceptionally(t)
+                    throw t
                 }
+                println("[GenericUI WebView] FileOpenDialog failed: ${t.message}")
+                deferred.complete(emptyList())
             }
-            runBlocking { deferred.await() }
         }
+        return deferred
+    }
 
+    private fun encodeSelectedFiles(selectedFiles: List<SelectedFile>): BinaryValue {
         SystemKNodeBootstrap.ensureDefaultModulesRegistered()
         val outItems = selectedFiles.map { sf ->
             val path = sf.pathOrUri
             val stats = try {
                 if (path.isNotBlank() && KNode.fs.existsSync(path)) KNode.fs.statSync(path) else null
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 null
             }
             val size = stats?.size ?: sf.sizeBytes
@@ -476,7 +512,9 @@ object WebFileListBuilder {
             if (!fs.existsSync(localPath)) return null
             if (fs.statSync(localPath).isDirectory) return null
             fs.readFileSync(localPath).toByteArray()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI WebView] File read error '$localPath': ${t.message}")
             null
         }
     }

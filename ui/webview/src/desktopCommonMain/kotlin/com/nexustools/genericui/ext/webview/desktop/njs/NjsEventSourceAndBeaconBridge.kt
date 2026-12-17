@@ -28,6 +28,7 @@ import com.nexustools.njs.runtime.Undefined
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -496,7 +497,8 @@ class NjsEventSourceAndBeaconBridge(
             val rawUrl = urlArg.toString()
             val resolvedUrl = try {
                 engine.resourceLoader.resolveUrl(rawUrl, engine.document.url)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 return@fn jsGlobal.wrap(false)
             }
             if (!resolvedUrl.startsWith("http://", ignoreCase = true) &&
@@ -681,8 +683,9 @@ class NjsEventSourceAndBeaconBridge(
                     }
                 }
                 loop.run()
-            } catch (_: Throwable) {
-                // sendBeacon is best-effort fire-and-forget per spec
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI WebView] sendBeacon transport error for '$url': ${t.message}")
             } finally {
                 lock.withLock {
                     inFlightBeaconBytes = (inFlightBeaconBytes - bodyBytes.size).coerceAtLeast(0)
@@ -723,11 +726,13 @@ class NjsEventSourceAndBeaconBridge(
                         activeReqAbort = {
                             try {
                                 req.abort()
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                if (t is CancellationException || t is Error) throw t
                             }
                             try {
                                 loop.stop(0)
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                if (t is CancellationException || t is Error) throw t
                             }
                         }
                     }

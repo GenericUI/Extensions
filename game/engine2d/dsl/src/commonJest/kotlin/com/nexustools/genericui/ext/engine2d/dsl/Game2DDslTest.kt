@@ -10,7 +10,7 @@ import com.nexustools.genericui.ext.engine2d.ParticleEmitter2DModule
 import com.nexustools.genericui.ext.engine2d.Sprite2DModule
 import com.nexustools.genericui.ext.engine2d.SvgCharacter2DModule
 import com.nexustools.genericui.ext.engine2d.Tilemap2DModule
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadButton
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -105,6 +105,7 @@ val game2DDslSuite: JestSuiteNode = jestSuite("Game2DDslTest") {
         }
         expect(debugCanvas.id).toEqual("b2d-dbg")
         expect(debugCanvas.hasClass("physics-debug")).toBe(true)
+        debugCanvas.dispatchVBlankFrame(0.0)
         debugCanvas.dispatchVBlankFrame(16.67)
         expect(world.bodies.size).toEqual(2)
         expect(world.bodies[0].position.y < 4f).toBe(true)

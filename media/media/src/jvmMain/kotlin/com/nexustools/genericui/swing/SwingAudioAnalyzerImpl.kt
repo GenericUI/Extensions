@@ -13,7 +13,7 @@ import uk.co.caprica.vlcj.player.base.callback.AudioCallbackAdapter
  * Java Swing [AudioAnalyzerNativeImpl] backed by `libvlcj`'s [AudioCallbackAdapter]
  * and [AudioPcmFftAnalyzer].
  */
-class SwingAudioAnalyzerImpl : AudioCallbackAdapter(), AudioAnalyzerNativeImpl {
+internal class SwingAudioAnalyzerImpl : AudioCallbackAdapter(), AudioAnalyzerNativeImpl {
     private val dsp = AudioPcmFftAnalyzer(
         AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_2048)
     )

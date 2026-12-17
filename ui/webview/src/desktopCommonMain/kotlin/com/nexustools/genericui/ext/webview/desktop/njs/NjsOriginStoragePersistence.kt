@@ -28,6 +28,7 @@ import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Uint8ClampedArray
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Origin-isolated persistent disk storage engine for desktop WebViews backed by `knode:fs`
@@ -222,7 +223,8 @@ class NjsOriginStoragePersistence(
         if (!existsSilently(idbDir)) return emptyList()
         val files = try {
             KNode.fs.readdirSync(idbDir)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             return emptyList()
         }
         val out = ArrayList<PersistedDatabase>()
@@ -252,7 +254,9 @@ class NjsOriginStoragePersistence(
         if (existsSilently(originDir)) {
             try {
                 KNode.fs.rmSync(originDir, KNodeFsRmOptions(recursive = true, force = true))
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowFatal(t)
+                println("[GenericUI WebView] Failed clearing origin storage '$originDir': ${t.message}")
             }
         }
     }
@@ -558,13 +562,18 @@ class NjsOriginStoragePersistence(
         return joinPath(indexedDbDirectoryPath(origin), "$dbHash.btf1")
     }
 
+    private fun rethrowFatal(t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
+    }
+
     private fun ensureDirExists(dir: String): Boolean = try {
         WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
         if (!KNode.fs.existsSync(dir)) {
             KNode.fs.mkdirSync(dir, KNodeFsMkdirOptions(recursive = true))
         }
         true
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowFatal(t)
         false
     }
 
@@ -576,7 +585,8 @@ class NjsOriginStoragePersistence(
             KNode.fs.writeFileSync(tmpPath, KNodeBuffer.wrap(bytes))
             KNode.fs.renameSync(tmpPath, targetPath)
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowFatal(t)
             deleteFileSilently(tmpPath)
             false
         }
@@ -585,14 +595,16 @@ class NjsOriginStoragePersistence(
     private fun readBytesSilently(path: String): ByteArray? = try {
         WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
         KNode.fs.readFileSync(path).toByteArray()
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowFatal(t)
         null
     }
 
     private fun existsSilently(path: String): Boolean = try {
         WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
         KNode.fs.existsSync(path)
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowFatal(t)
         false
     }
 
@@ -603,7 +615,8 @@ class NjsOriginStoragePersistence(
         } else {
             false
         }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowFatal(t)
         false
     }
 

@@ -13,6 +13,7 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
 import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
 import kotlinx.cinterop.ByteVar
@@ -62,6 +63,9 @@ private fun resolveMediaExtensionTestMp4Path(): String {
 
 @JestSuite
 val desktopLibVlcTestMp4PlaybackSuite: JestSuiteNode = jestSuite("DesktopLibVlcTestMp4PlaybackTest") {
+    afterEach {
+        MediaExtension.resetProvidersForTest()
+    }
 
     it("testMediaExtensionTestMp4AssetExistsAndHasValidIsoBmffHeader", timeoutMs = 20_000L) {
         memScoped {
@@ -76,7 +80,7 @@ val desktopLibVlcTestMp4PlaybackSuite: JestSuiteNode = jestSuite("DesktopLibVlcT
                     fseek(fp, 0, SEEK_SET)
                     val header = allocArray<ByteVar>(12)
                     val readCount = fread(header, 1u, 12u, fp)
-                    expect(readCount).toEqual(12u)
+                    expect(readCount.toLong()).toEqual(12L)
                     // Bytes 4..7 must be 'ftyp'
                     expect(header[4]).toEqual('f'.code.toByte())
                     expect(header[5]).toEqual('t'.code.toByte())
@@ -171,24 +175,32 @@ val desktopLibVlcTestMp4PlaybackSuite: JestSuiteNode = jestSuite("DesktopLibVlcT
             expect(playerImpl.isPlaying()).toBe(false)
 
             var attempts = 0
-            while (attempts < 120 && playerImpl.frameSwapCounter <= 0L) {
+            while (attempts < 120 && !playerImpl.isMediaReady()) {
                 usleep(25_000u)
-                // Even if acquireReadFrameBgraPtr() is called before tickVBlank(), tickVBlank() must still dirty vblank
-                playerImpl.acquireReadFrameBgraPtr()
                 playerImpl.tickVBlank()
                 expect(playerImpl.isPlaying()).toBe(false)
                 attempts++
             }
 
-            if (LibVlcBindings.isAvailable) {
-                expect(playerImpl.frameSwapCounter >= 1L).toBe(true)
-            }
             expect(playerImpl.isMediaReady()).toBe(true)
             expect(mediaReadyCalled).toBe(true)
             expect(playerImpl.isPlaying()).toBe(false)
+
+            // Resuming from :start-paused starts frame delivery and dirties VBlank
+            playerImpl.play()
+            var playAttempts = 0
+            while (playAttempts < 120 && playerImpl.frameSwapCounter <= 0L) {
+                usleep(25_000u)
+                // Even if acquireReadFrameBgraPtr() is called before tickVBlank(), tickVBlank() must still dirty vblank
+                playerImpl.acquireReadFrameBgraPtr()
+                playerImpl.tickVBlank()
+                playAttempts++
+            }
             if (LibVlcBindings.isAvailable) {
+                expect(playerImpl.frameSwapCounter >= 1L).toBe(true)
                 expect(widget.attributes["vblankDirtied"]).toEqual(true)
             }
+            expect(playerImpl.isPlaying()).toBe(true)
         } finally {
             playerImpl.dispose()
         }
@@ -210,7 +222,7 @@ val desktopLibVlcTestMp4PlaybackSuite: JestSuiteNode = jestSuite("DesktopLibVlcT
             expect(playerImpl.isMuted()).toBe(false)
 
             var prerollTicks = 0
-            while (prerollTicks < 120 && playerImpl.frameSwapCounter <= 0L) {
+            while (prerollTicks < 120 && !playerImpl.isMediaReady()) {
                 usleep(25_000u)
                 playerImpl.tickVBlank()
                 expect(playerImpl.isMuted()).toBe(false)

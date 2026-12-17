@@ -1,8 +1,13 @@
 package com.nexustools.genericui.ext.speech2text
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
+
+private val catchLogger = NullLogger("genericui:speech2text")
 
 /**
  * Speech-to-text recognizer session controller supporting both the shared singleton ([shared])
@@ -140,6 +145,8 @@ class SpeechRecognizer(
         try {
             provider.start(sessionId, overrideConfig, sessionListener)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             val code = (t as? Speech2TextException)?.errorCode ?: SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED
             lock.withLock {
                 if (activeRunToken == runToken) {
@@ -169,6 +176,8 @@ class SpeechRecognizer(
         try {
             provider.stop(sessionId)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             handleProviderEvent(
                 runToken = lock.withLock { activeRunToken },
                 event = SpeechRecognitionEvent(
@@ -195,6 +204,8 @@ class SpeechRecognizer(
         try {
             provider.abort(sessionId)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             handleProviderEvent(
                 runToken = lock.withLock { activeRunToken },
                 event = SpeechRecognitionEvent(
@@ -285,7 +296,10 @@ class SpeechRecognizer(
         if (wasActive && providerToAbort != null) {
             try {
                 providerToAbort.abort(sessionId)
-            } catch (_: Throwable) {
+            } catch (caughtEx1: Throwable) {
+                if (caughtEx1 is CancellationException) throw caughtEx1
+                if (caughtEx1 is Error) throw caughtEx1
+                catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             }
         }
     }
@@ -303,7 +317,10 @@ class SpeechRecognizer(
         if (wasActive && providerToAbort != null) {
             try {
                 providerToAbort.abort(sessionId)
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
         }
     }

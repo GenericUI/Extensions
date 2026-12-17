@@ -49,7 +49,7 @@ actual object GpuPlatformSurfaceBridge {
         val shmName = "/gush_${fnv1a64Hex(name)}"
         var isNamedShm = true
         var backingPath = shmName
-        var fd = shm_open(shmName, O_CREAT or O_RDWR, 0x180.convert())
+        var fd = shm_open(shmName, O_CREAT or O_RDWR, 0x180)
         if (fd < 0) {
             isNamedShm = false
             backingPath = "/tmp/gush_${fnv1a64Hex(name)}.shm"
@@ -77,7 +77,7 @@ actual object GpuPlatformSurfaceBridge {
         val shmName = "/gush_${fnv1a64Hex(name)}"
         var isNamedShm = true
         var backingPath = shmName
-        var fd = shm_open(shmName, O_RDWR, 0.convert())
+        var fd = shm_open(shmName, O_RDWR, 0)
         if (fd < 0) {
             isNamedShm = false
             backingPath = "/tmp/gush_${fnv1a64Hex(name)}.shm"

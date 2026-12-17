@@ -31,6 +31,11 @@ class AlienEventDispatcher(
      */
     var dragClickSuppressionThresholdPx: Float = 6f
 
+    data class ScrollbarDispatchResult(
+        val handled: Boolean,
+        val scrolledNode: AlienWidgetNode? = null
+    )
+
     private var pointerDownX: Float = 0f
     private var pointerDownY: Float = 0f
     private var hasActivePointerDown: Boolean = false
@@ -214,34 +219,102 @@ class AlienEventDispatcher(
         return if (hit.isUnderlayExtensionSlot) hit else null
     }
 
-    fun dispatchPointerMove(event: PointerEvent): Boolean {
-        val drag = activeScrollbarDrag
-        if (drag != null) {
-            val pointerPos = if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) event.y else event.x
-            val delta = pointerPos - activeScrollbarDragStartPointer
-            val next = AlienScrollbarPainter.shared.computeDragScrollOffset(
-                bar = drag.metrics,
-                startScrollOffset = activeScrollbarDragStartScroll,
-                pointerDeltaPx = delta
-            )
-            if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) {
-                drag.node.scrollTo(drag.node.scrollOffsetX, next)
-            } else {
-                drag.node.scrollTo(next, drag.node.scrollOffsetY)
+    fun dispatchScrollbarPointerEvent(
+        kind: String,
+        x: Float,
+        y: Float,
+        button: Int = 0
+    ): ScrollbarDispatchResult {
+        return when (kind.lowercase()) {
+            "down", "mousedown", "pointerdown" -> {
+                if (button != 0) return ScrollbarDispatchResult(handled = false)
+                val sbHit = hitTestScrollbar(x, y) ?: return ScrollbarDispatchResult(handled = false)
+                val scrolled = handleScrollbarHitAction(sbHit, x, y)
+                session.repaintIfDirty()
+                ScrollbarDispatchResult(handled = true, scrolledNode = scrolled)
             }
-            session.repaintIfDirty()
-            return true
+            "move", "mousemove", "pointermove" -> {
+                if (activeScrollbarDrag != null) {
+                    val scrolled = handleScrollbarDragMove(x, y)
+                    session.repaintIfDirty()
+                    ScrollbarDispatchResult(handled = true, scrolledNode = scrolled)
+                } else {
+                    updateScrollbarHover(x, y)
+                    ScrollbarDispatchResult(handled = false)
+                }
+            }
+            "up", "mouseup", "pointerup", "cancel", "pointercancel" -> {
+                if (finishScrollbarDrag()) {
+                    session.repaintIfDirty()
+                    ScrollbarDispatchResult(handled = true)
+                } else {
+                    ScrollbarDispatchResult(handled = false)
+                }
+            }
+            else -> ScrollbarDispatchResult(handled = false)
         }
+    }
 
-        if (hasActivePointerDown && !pointerDraggedBeyondThreshold) {
-            val dx = event.x - pointerDownX
-            val dy = event.y - pointerDownY
-            if (sqrt(dx * dx + dy * dy) > dragClickSuppressionThresholdPx) {
-                pointerDraggedBeyondThreshold = true
+    private fun handleScrollbarDragMove(pointerX: Float, pointerY: Float): AlienWidgetNode? {
+        val drag = activeScrollbarDrag ?: return null
+        val pointerPos = if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) pointerY else pointerX
+        val delta = pointerPos - activeScrollbarDragStartPointer
+        val next = AlienScrollbarPainter.shared.computeDragScrollOffset(
+            bar = drag.metrics,
+            startScrollOffset = activeScrollbarDragStartScroll,
+            pointerDeltaPx = delta
+        )
+        val prevX = drag.node.scrollOffsetX
+        val prevY = drag.node.scrollOffsetY
+        if (drag.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+            drag.node.scrollTo(drag.node.scrollOffsetX, next)
+        } else {
+            drag.node.scrollTo(next, drag.node.scrollOffsetY)
+        }
+        return if (drag.node.scrollOffsetX != prevX || drag.node.scrollOffsetY != prevY) drag.node else null
+    }
+
+    private fun handleScrollbarHitAction(
+        sbHit: AlienScrollbarPainter.HitResult,
+        pointerX: Float,
+        pointerY: Float
+    ): AlienWidgetNode? {
+        when (sbHit.part) {
+            AlienScrollbarPainter.HitPart.THUMB -> {
+                activeScrollbarDrag = sbHit
+                activeScrollbarDragStartPointer =
+                    if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) pointerY else pointerX
+                activeScrollbarDragStartScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                    sbHit.node.scrollOffsetY
+                } else {
+                    sbHit.node.scrollOffsetX
+                }
+                sbHit.node.activeScrollbarDragAxis = sbHit.axis
+                sbHit.node.invalidateBounds()
+                return null
+            }
+            AlienScrollbarPainter.HitPart.TRACK_BEFORE,
+            AlienScrollbarPainter.HitPart.TRACK_AFTER -> {
+                val prevX = sbHit.node.scrollOffsetX
+                val prevY = sbHit.node.scrollOffsetY
+                val curScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) prevY else prevX
+                val target = AlienScrollbarPainter.shared.computeTrackClickScrollOffset(
+                    bar = sbHit.metrics,
+                    part = sbHit.part,
+                    currentScrollOffset = curScroll
+                )
+                if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
+                    sbHit.node.scrollTo(prevX, target)
+                } else {
+                    sbHit.node.scrollTo(target, prevY)
+                }
+                return if (sbHit.node.scrollOffsetX != prevX || sbHit.node.scrollOffsetY != prevY) sbHit.node else null
             }
         }
+    }
 
-        val sbHover = hitTestScrollbar(event.x, event.y)
+    private fun updateScrollbarHover(pointerX: Float, pointerY: Float) {
+        val sbHover = hitTestScrollbar(pointerX, pointerY)
         val prevSbNode = hoveredScrollbarNode
         val nextSbNode = sbHover?.node
         val nextSbAxis = sbHover?.axis
@@ -258,6 +331,32 @@ class AlienEventDispatcher(
                 nextSbNode.invalidateBounds()
             }
         }
+    }
+
+    private fun finishScrollbarDrag(): Boolean {
+        val activeDrag = activeScrollbarDrag ?: return false
+        activeScrollbarDrag = null
+        activeDrag.node.activeScrollbarDragAxis = null
+        activeDrag.node.invalidateBounds()
+        return true
+    }
+
+    fun dispatchPointerMove(event: PointerEvent): Boolean {
+        if (activeScrollbarDrag != null) {
+            handleScrollbarDragMove(event.x, event.y)
+            session.repaintIfDirty()
+            return true
+        }
+
+        if (hasActivePointerDown && !pointerDraggedBeyondThreshold) {
+            val dx = event.x - pointerDownX
+            val dy = event.y - pointerDownY
+            if (sqrt(dx * dx + dy * dy) > dragClickSuppressionThresholdPx) {
+                pointerDraggedBeyondThreshold = true
+            }
+        }
+
+        updateScrollbarHover(event.x, event.y)
 
         val hit = hitTest(event.x, event.y)
         if (hit !== hoveredNode) {
@@ -303,37 +402,7 @@ class AlienEventDispatcher(
 
         val sbHit = hitTestScrollbar(event.x, event.y)
         if (sbHit != null) {
-            when (sbHit.part) {
-                AlienScrollbarPainter.HitPart.THUMB -> {
-                    activeScrollbarDrag = sbHit
-                    activeScrollbarDragStartPointer = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) event.y else event.x
-                    activeScrollbarDragStartScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
-                        sbHit.node.scrollOffsetY
-                    } else {
-                        sbHit.node.scrollOffsetX
-                    }
-                    sbHit.node.activeScrollbarDragAxis = sbHit.axis
-                    sbHit.node.invalidateBounds()
-                }
-                AlienScrollbarPainter.HitPart.TRACK_BEFORE,
-                AlienScrollbarPainter.HitPart.TRACK_AFTER -> {
-                    val curScroll = if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
-                        sbHit.node.scrollOffsetY
-                    } else {
-                        sbHit.node.scrollOffsetX
-                    }
-                    val target = AlienScrollbarPainter.shared.computeTrackClickScrollOffset(
-                        bar = sbHit.metrics,
-                        part = sbHit.part,
-                        currentScrollOffset = curScroll
-                    )
-                    if (sbHit.axis == AlienScrollbarPainter.Axis.VERTICAL) {
-                        sbHit.node.scrollTo(sbHit.node.scrollOffsetX, target)
-                    } else {
-                        sbHit.node.scrollTo(target, sbHit.node.scrollOffsetY)
-                    }
-                }
-            }
+            handleScrollbarHitAction(sbHit, event.x, event.y)
             session.repaintIfDirty()
             return true
         }
@@ -393,11 +462,7 @@ class AlienEventDispatcher(
     }
 
     fun dispatchPointerUp(event: PointerEvent): Boolean {
-        val activeDrag = activeScrollbarDrag
-        if (activeDrag != null) {
-            activeScrollbarDrag = null
-            activeDrag.node.activeScrollbarDragAxis = null
-            activeDrag.node.invalidateBounds()
+        if (finishScrollbarDrag()) {
             hasActivePointerDown = false
             pointerDraggedBeyondThreshold = false
             session.repaintIfDirty()

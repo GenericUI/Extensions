@@ -6,6 +6,7 @@ import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.websockets.client.WebSocketClient
+import kotlinx.coroutines.CancellationException
 
 /**
  * Cross-platform [RemoteTransportConnection] backed by `knode:extensions:websockets:client`
@@ -31,6 +32,7 @@ class WebSocketClientRemoteTransportConnection(
                     listener(frame)
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 dispatchError(t)
             }
         }

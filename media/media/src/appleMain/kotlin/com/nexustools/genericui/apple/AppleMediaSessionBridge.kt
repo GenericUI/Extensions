@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.apple
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.system.MediaSessionMetadata
 import com.nexustools.genericui.threading.GenericUiThreading
 import platform.MediaPlayer.MPChangePlaybackPositionCommandEvent
@@ -18,6 +21,8 @@ import platform.MediaPlayer.MPNowPlayingPlaybackStateStopped
 import platform.MediaPlayer.MPRemoteCommandCenter
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusCommandFailed
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Shared Apple (`macosMain` and `iosMain` covering `IOS` and `IPadOS`) bridge connecting
@@ -152,7 +157,10 @@ internal class AppleMediaSessionBridge {
                     MPRemoteCommandHandlerStatusSuccess
                 }
             )
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 
@@ -165,7 +173,10 @@ internal class AppleMediaSessionBridge {
             center.nextTrackCommand.enabled = onNext != null
             center.previousTrackCommand.enabled = onPrevious != null
             center.changePlaybackPositionCommand.enabled = onSeekTo != null
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
     }
 
@@ -206,7 +217,10 @@ internal class AppleMediaSessionBridge {
             } else {
                 MPNowPlayingPlaybackStateStopped
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
         }
     }
 
@@ -216,7 +230,10 @@ internal class AppleMediaSessionBridge {
             val center = MPNowPlayingInfoCenter.defaultCenter()
             center.nowPlayingInfo = null
             center.playbackState = MPNowPlayingPlaybackStateStopped
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
         }
         if (remoteCommandsInstalled) {
             try {
@@ -227,7 +244,10 @@ internal class AppleMediaSessionBridge {
                 center.nextTrackCommand.removeTarget(null)
                 center.previousTrackCommand.removeTarget(null)
                 center.changePlaybackPositionCommand.removeTarget(null)
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
             commandTargets.clear()
             remoteCommandsInstalled = false

@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.codeeditor
 
 import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.layout.VStack
+import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.overlay.Popover
 import com.nexustools.genericui.component.typography.Badge
 import com.nexustools.genericui.component.typography.Label
@@ -10,6 +11,9 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
+import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.ui.Placement
 import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
@@ -24,8 +28,16 @@ class CodeDiagnosticHoverPopover(
     title = "Diagnostic",
     placement = Placement.BOTTOM
 ) {
-    private val contentStack = VStack(gapPx = 4).apply {
-        addClass("code-diagnostic-popover-content")
+    private val contentStack = StyledContainer(
+        classPrefix = "code-diagnostic-popover-content",
+        tagName = "genericui:code-diagnostic-popover-content"
+    ).apply {
+        addClass("code-diagnostic-popover-content", "d-flex", "flex-column")
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.COLUMN
+        style.display = CssDisplay.FLEX
+        style.flexDirection = FlexDirection.COLUMN
+        style.gap = CssLength.px(4)
         style.padding = CssEdgeLengths.px(6, 8)
     }
 

@@ -4,54 +4,24 @@ import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider
-import com.nexustools.genericui.res.DataUrlCodec
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
 import java.awt.image.BufferedImage
+import java.io.File
 
-private fun buildWave3MinimalFmp4(): ByteArray {
-    fun box(t: String, payload: ByteArray): ByteArray {
-        val out = ByteArray(8 + payload.size)
-        val n = out.size
-        out[0] = ((n ushr 24) and 0xFF).toByte()
-        out[1] = ((n ushr 16) and 0xFF).toByte()
-        out[2] = ((n ushr 8) and 0xFF).toByte()
-        out[3] = (n and 0xFF).toByte()
-        for (i in 0 until 4) out[4 + i] = t[i].code.toByte()
-        payload.copyInto(out, 8)
-        return out
-    }
-    fun be32(dst: ByteArray, off: Int, v: Int) {
-        dst[off] = ((v ushr 24) and 0xFF).toByte()
-        dst[off + 1] = ((v ushr 16) and 0xFF).toByte()
-        dst[off + 2] = ((v ushr 8) and 0xFF).toByte()
-        dst[off + 3] = (v and 0xFF).toByte()
-    }
-    val ftyp = box("ftyp", ByteArray(8).apply {
-        "isom".forEachIndexed { i, c -> this[i] = c.code.toByte() }
-        be32(this, 4, 512)
-    })
-    val mvhd = box("mvhd", ByteArray(100).apply {
-        be32(this, 12, 1000)
-        be32(this, 16, 4000)
-    })
-    val tkhd = box("tkhd", ByteArray(84).apply {
-        be32(this, 12, 1)
-        be32(this, 76, 160 shl 16)
-        be32(this, 80, 120 shl 16)
-    })
-    val mdhd = box("mdhd", ByteArray(24).apply {
-        be32(this, 12, 1000)
-        be32(this, 16, 4000)
-    })
-    val hdlr = box("hdlr", ByteArray(25).apply {
-        "vide".forEachIndexed { i, c -> this[8 + i] = c.code.toByte() }
-    })
-    val mdia = box("mdia", mdhd + hdlr)
-    val trak = box("trak", tkhd + mdia)
-    val moov = box("moov", mvhd + trak)
-    return ftyp + moov
+private fun resolveWave3TestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4"
+    )
+    val file = candidates.map { File(it) }.firstOrNull { it.isFile }
+        ?: error("Could not locate test.mp4 from ${File(".").canonicalPath}")
+    return file.canonicalPath
 }
 
 @JestSuite
@@ -66,7 +36,7 @@ val swingMediaWave3CoverageExtraSuite: JestSuiteNode = jestSuite("SwingMediaWave
         MediaExtension.resetProvidersForTest()
     }
 
-    it("covers SwingMediaExtensionProvider query/factory helpers and SwingVideoPlayerImpl headless fMP4 fallback lifecycle", timeoutMs = 15_000L) {
+    it("covers SwingMediaExtensionProvider query/factory helpers and SwingVideoPlayerImpl real libvlcj MP4 playback lifecycle", timeoutMs = 15_000L) {
         SwingMediaExtensionProvider.isLibVlcRuntimeAvailable()
         val badFactory = SwingMediaExtensionProvider.createMediaPlayerFactorySafely(listOf("--nonexistent-vlc-opt-xyz"))
         badFactory?.release()
@@ -86,19 +56,27 @@ val swingMediaWave3CoverageExtraSuite: JestSuiteNode = jestSuite("SwingMediaWave
             video.setSource("", MediaSourceOptions())
             expect(video.getDurationSeconds()).toEqual(0.0)
 
-            // Data URL fMP4 triggers MediaHeadlessBufferPlayer fallback inside SwingVideoPlayerImpl
-            val mp4Url = DataUrlCodec.encodeBytes(buildWave3MinimalFmp4(), "video/mp4")
+            // Real test.mp4 playback via libvlcj with offscreen frame capture
+            var lastError: String? = null
+            video.setOnError { lastError = it }
+            val mp4Path = resolveWave3TestMp4Path()
             video.enableOffscreenFrameCapture(true)
-            video.setSource(mp4Url, MediaSourceOptions(seekOffsetSeconds = 0.0))
-            expect(video.isMediaReady()).toBe(true)
-            expect(video.getNaturalVideoWidth()).toEqual(160)
-            expect(video.getNaturalVideoHeight()).toEqual(120)
-
+            video.setSource(mp4Path, MediaSourceOptions(seekOffsetSeconds = 0.0))
             video.play()
-            video.stepHeadlessPlaybackIfNeeded(0.05)
+            if (SwingMediaExtensionProvider.isLibVlcRuntimeAvailable()) {
+                var tries = 0
+                while (tries < 200 && (!video.isMediaReady() || video.getNaturalVideoWidth() <= 0 || video.copyLatestVideoFrame() == null) && lastError == null) {
+                    delay(25L)
+                    tries++
+                }
+                expect(lastError).toBeNull()
+                expect(video.isMediaReady()).toBe(true)
+                expect(video.getNaturalVideoWidth() > 0).toBe(true)
+                expect(video.getNaturalVideoHeight() > 0).toBe(true)
+                expect(video.copyLatestVideoFrame()).toBeNotNull()
+            }
             video.updateDurationOverride(8.0)
             expect(video.getDurationSeconds()).toEqual(8.0)
-            expect(video.copyLatestVideoFrame()).toBeNotNull()
             video.seekTo(1.5)
             expect(video.getCurrentTimeSeconds() >= 1.5).toBe(true)
             video.pause()

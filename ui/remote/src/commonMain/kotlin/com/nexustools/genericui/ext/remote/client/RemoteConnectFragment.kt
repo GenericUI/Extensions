@@ -19,6 +19,7 @@ import com.nexustools.genericui.ext.remote.transport.RemoteConnectConfig
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -138,10 +139,10 @@ open class RemoteConnectFragment(
         GenericUiThreading.logicScope.launch {
             val caps = RemoteClientCapabilitiesSnapshot.capture(window = hostingWindow)
             val client = RemoteUiClient(config, caps)
-            val result = runCatching { client.connect() }
-            GenericUiThreading.runOnUi {
-                connectButton.isEnabled = true
-                result.onSuccess { connected ->
+            try {
+                val connected = client.connect()
+                GenericUiThreading.runOnUi {
+                    connectButton.isEnabled = true
                     statusLabel.text = "Connected to ${connected.serverName}."
                     val customCallback = onConnected
                     if (customCallback != null) {
@@ -154,7 +155,11 @@ open class RemoteConnectFragment(
                             fragmentHost?.pushFragment(RemoteFragment(client = connected))
                         }
                     }
-                }.onFailure { err ->
+                }
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+                GenericUiThreading.runOnUi {
+                    connectButton.isEnabled = true
                     statusLabel.text = "Connection failed: ${err.message ?: err::class.simpleName}"
                 }
             }
@@ -174,9 +179,5 @@ open class RemoteConnectFragment(
         }
         client.flushPendingUiUpdates()
         return client
-    }
-
-    fun triggerConnectForTest() {
-        connectWithConfig(buildConnectConfig())
     }
 }

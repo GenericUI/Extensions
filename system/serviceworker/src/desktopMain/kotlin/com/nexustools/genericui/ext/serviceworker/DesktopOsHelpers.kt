@@ -57,4 +57,10 @@ internal expect object DesktopOsHelpers {
     ): Pair<String, List<String>>?
 
     fun tryWakeRegisteredBackgroundService(appId: String): Boolean
+
+    fun waitForEndpointReady(
+        endpointPath: String,
+        timeoutMs: Long,
+        isReady: () -> Boolean
+    ): Boolean
 }

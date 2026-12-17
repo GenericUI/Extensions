@@ -12,6 +12,7 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.window.IWindow
 import com.nexustools.genericui.window.WindowConfiguration
@@ -82,7 +83,8 @@ abstract class AbstractOverlay(
     )
 
     val inputRouter: OverlayInputRouter = OverlayInputRouter(
-        autoHideController = autoHideController
+        autoHideController = autoHideController,
+        isTextInputFocusedProvider = { InputFocusManager.isTypingInTextInput }
     )
 
     val windowTitleBar: OverlayWindowTitleBar = OverlayWindowTitleBar(
@@ -731,8 +733,13 @@ abstract class AbstractOverlay(
 
     protected open fun onHudVisibilityChanged(visible: Boolean, opacity: Float) {
         val clamped = opacity.coerceIn(0f, 1f)
+        val opacityAttr = when {
+            clamped <= 0f -> "0.0"
+            clamped >= 1f -> "1.0"
+            else -> clamped.toString()
+        }
         setAttribute("hudVisible", visible.toString())
-        setAttribute("data-hud-opacity", clamped.toString())
+        setAttribute("data-hud-opacity", opacityAttr)
     }
 
     protected open fun syncTopBarWindowTitleBarOffset() {

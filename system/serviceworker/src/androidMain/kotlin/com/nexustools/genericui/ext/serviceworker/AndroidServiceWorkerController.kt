@@ -494,6 +494,8 @@ object AndroidServiceWorkerController {
         }
         try {
             ctx.startActivity(launchIntent)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             throw ServiceWorkerFragmentLaunchUnsupportedException(
                 fragmentId = "__main__",
@@ -576,6 +578,8 @@ object AndroidServiceWorkerController {
         launchIntent.putExtras(controlExtras)
         try {
             ctx.startActivity(launchIntent)
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             throw ServiceWorkerFragmentLaunchUnsupportedException(
                 fragmentId = request.fragmentId,
@@ -659,6 +663,8 @@ object AndroidServiceWorkerController {
                     state,
                     PackageManager.DONT_KILL_APP
                 )
+            } catch (err: Error) {
+                throw err
             } catch (t: Throwable) {
                 throw ServiceWorkerAutostartUnsupportedException(
                     backendName = BackendTarget.Android.displayName,
@@ -694,7 +700,7 @@ object AndroidServiceWorkerController {
         disconnectInProcessClient()
     }
 
-    fun resetForTests() {
+    fun resetForTesting() {
         val ipcClient = activeIpcClient
         activeIpcClient = null
         ipcClient?.unbind()

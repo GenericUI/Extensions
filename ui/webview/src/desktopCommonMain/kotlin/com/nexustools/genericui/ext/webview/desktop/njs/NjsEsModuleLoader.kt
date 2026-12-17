@@ -22,6 +22,7 @@ import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Scope
 import com.nexustools.njs.runtime.Symbol
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Implements HTML `<script type="module">`, `<script nomodule>`, `<script type="importmap">`,
@@ -361,7 +362,8 @@ class NjsEsModuleLoader(
         if (dispatchFn != null) {
             val notCanceled = try {
                 dispatchFn.call(windowObj, evt).toBool()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 true
             }
             if (!notCanceled || evt.get("defaultPrevented").toBool()) {
@@ -393,7 +395,8 @@ class NjsEsModuleLoader(
                         jsGlobal.wrap(colno.toDouble()),
                         error
                     )
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                     Undefined
                 }
                 if (res.toBool()) {
@@ -673,7 +676,8 @@ class NjsEsModuleLoader(
                     else -> Unit
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             // Fall through to lexer-aware rewriter which will also collect specifiers or surface SyntaxError
         }
 

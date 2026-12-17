@@ -11,6 +11,8 @@ import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.MediaSourceResolver
 import com.nexustools.genericui.ext.media.ResolvedMediaSource
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
+import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
+import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -139,11 +141,110 @@ private fun buildSynthetic21MsOpusMkvBytes(): ByteArray {
     return ebmlHeader + ebmlId(0x18538067L) + ebmlVint(body.size) + body
 }
 
+private fun buildSyntheticSparseSubtitle51OpusMkvBytes(): ByteArray {
+    val ebmlHeader = ebmlElement(
+        0x1A45DFA3L,
+        ebmlUInt(0x4286L, 1L) +
+            ebmlUInt(0x42F7L, 1L) +
+            ebmlUInt(0x42F2L, 4L) +
+            ebmlUInt(0x42F3L, 8L) +
+            ebmlElement(0x4282L, "matroska".encodeToByteArray()) +
+            ebmlUInt(0x4287L, 4L) +
+            ebmlUInt(0x4285L, 2L)
+    )
+    val segmentInfo = ebmlElement(
+        0x1549A966L,
+        ebmlUInt(0x2AD7B1L, 1_000_000L) +
+            ebmlFloat64(0x4489L, 3000.0)
+    )
+    // RFC 7845 5.1 surround OpusHead (6 channels, mapping family 1, 4 streams, 2 coupled: [0, 4, 1, 2, 3, 5])
+    val opusHead51 = "OpusHead".encodeToByteArray() + byteArrayOf(
+        0x01, 0x06,
+        0x38, 0x01,
+        0x80.toByte(), 0xBB.toByte(), 0x00, 0x00,
+        0x00, 0x00,
+        0x01,
+        0x04, 0x02,
+        0x00, 0x04, 0x01, 0x02, 0x03, 0x05
+    )
+    val audioTrack = ebmlElement(
+        0xAEL,
+        ebmlUInt(0xD7L, 1L) +
+            ebmlUInt(0x73C5L, 1L) +
+            ebmlUInt(0x83L, 2L) +
+            ebmlElement(0x86L, "A_OPUS".encodeToByteArray()) +
+            ebmlElement(0x63A2L, opusHead51) +
+            ebmlElement(0xE1L, ebmlFloat64(0xB5L, 48_000.0) + ebmlUInt(0x9FL, 6L))
+    )
+    val subtitleTrack = ebmlElement(
+        0xAEL,
+        ebmlUInt(0xD7L, 2L) +
+            ebmlUInt(0x73C5L, 2L) +
+            ebmlUInt(0x83L, 17L) +
+            ebmlElement(0x86L, "S_TEXT/UTF8".encodeToByteArray())
+    )
+    val tracks = ebmlElement(0x1654AE6BL, audioTrack + subtitleTrack)
+
+    // 4-stream multi-channel Opus silence packet (streams 0..2 self-delimited, stream 3 final)
+    val multiStreamOpusSilence = byteArrayOf(
+        0xFC.toByte(), 0x01, 0x00,
+        0xFC.toByte(), 0x01, 0x00,
+        0xFC.toByte(), 0x01, 0x00,
+        0xF8.toByte(), 0xFF.toByte(), 0xFE.toByte()
+    )
+    var cluster1Payload = ebmlUInt(0xE7L, 0L)
+    var ptsMs = 0
+    for (idx in 0 until 60) {
+        val durMs = if (idx % 3 == 2) 21 else 20
+        val blockHeader = byteArrayOf(
+            0x81.toByte(),
+            ((ptsMs shr 8) and 0xFF).toByte(),
+            (ptsMs and 0xFF).toByte(),
+            0x00
+        )
+        cluster1Payload += ebmlElement(
+            0xA0L,
+            ebmlElement(0xA1L, blockHeader + multiStreamOpusSilence) +
+                ebmlUInt(0x9BL, durMs.toLong())
+        )
+        if (idx == 0) {
+            val subHeader = byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x00)
+            cluster1Payload += ebmlElement(
+                0xA0L,
+                ebmlElement(0xA1L, subHeader + "Opening line".encodeToByteArray()) +
+                    ebmlUInt(0x9BL, 200L)
+            )
+        }
+        ptsMs += durMs
+    }
+    var cluster2Payload = ebmlUInt(0xE7L, ptsMs.toLong())
+    for (idx in 0 until 60) {
+        val durMs = if (idx % 3 == 2) 21 else 20
+        val relPts = idx * 20
+        val blockHeader = byteArrayOf(
+            0x81.toByte(),
+            ((relPts shr 8) and 0xFF).toByte(),
+            (relPts and 0xFF).toByte(),
+            0x00
+        )
+        cluster2Payload += ebmlElement(
+            0xA0L,
+            ebmlElement(0xA1L, blockHeader + multiStreamOpusSilence) +
+                ebmlUInt(0x9BL, durMs.toLong())
+        )
+    }
+    val body = segmentInfo + tracks +
+        ebmlElement(0x1F43B675L, cluster1Payload) +
+        ebmlElement(0x1F43B675L, cluster2Payload)
+    return ebmlHeader + ebmlId(0x18538067L) + ebmlVint(body.size) + body
+}
+
 @JestSuite
 val desktopLibVlcOpusAndSourceOptionsSuite: JestSuiteNode = jestSuite("DesktopLibVlcOpusAndSourceOptionsTest") {
 
     afterEach {
         MediaExtension.registerMediaSourceResolver(null)
+        MediaExtension.resetProvidersForTest()
     }
 
     it("testMediaSourceResolverAndTimelineOriginOptionsWithoutUrlHeuristics", timeoutMs = 15_000L) {
@@ -222,6 +323,63 @@ val desktopLibVlcOpusAndSourceOptionsSuite: JestSuiteNode = jestSuite("DesktopLi
         } finally {
             audioImpl.stop()
             audioImpl.dispose()
+            analyzer.dispose()
+            remove(mkvPath)
+        }
+    }
+
+    it("testSparseSubtitle51OpusMkvUsesStockDemuxWithoutResetPcrMuting", timeoutMs = 15_000L) {
+        DesktopVlcMediaExtensionProvider.install("macOS")
+        val mediaOptions = VlcPlatformCapabilities.buildMediaOptions(
+            config = VlcConfiguration(),
+            seekOffsetSeconds = 0.0,
+            includeVideoOptions = true,
+            allowWindowVoutOption = true,
+            includeHttpReconnect = true,
+            isMacOs = true
+        )
+        expect(mediaOptions.none { it.contains("avformat") || it.contains("demux=mp4") }).toBe(true)
+
+        val tmpDir = getenv("TMPDIR")?.toKString()?.trimEnd('/') ?: "/tmp"
+        val mkvPath = "$tmpDir/genericui_opus_51_sparse_sub_test.mkv"
+        val data = buildSyntheticSparseSubtitle51OpusMkvBytes()
+        val fp = fopen(mkvPath, "wb")
+        expect(fp != null).toBe(true)
+        try {
+            memScoped {
+                val pinned = allocArray<ByteVar>(data.size)
+                for (i in data.indices) {
+                    pinned[i] = data[i]
+                }
+                fwrite(pinned, 1u, data.size.toULong(), fp)
+            }
+        } finally {
+            fclose(fp)
+        }
+
+        val widget = DesktopNativeWidget("macOS", "libvlc-video")
+        val videoImpl = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "macOS")
+        val analyzer = AudioAnalyzer(AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_1024))
+        var errorMessage: String? = null
+        try {
+            videoImpl.setOnError { msg -> errorMessage = msg }
+            videoImpl.attachAudioAnalyzer(analyzer)
+            videoImpl.setMuted(false)
+            videoImpl.setVolume(0.0f)
+            videoImpl.setSource(mkvPath, MediaSourceOptions(seekOffsetSeconds = 0.0))
+            videoImpl.play()
+            var ticks = 0
+            while (ticks < 60) {
+                usleep(25_000u)
+                videoImpl.tickVBlank()
+                expect(videoImpl.audioMutedForTest() != true).toBe(true)
+                ticks++
+            }
+            expect(errorMessage == null).toBe(true)
+            expect(videoImpl.isMuted()).toBe(false)
+        } finally {
+            videoImpl.stop()
+            videoImpl.dispose()
             analyzer.dispose()
             remove(mkvPath)
         }

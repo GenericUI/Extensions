@@ -2,6 +2,8 @@ package com.nexustools.genericui.ext.gpu.system
 
 import com.nexustools.genericui.ext.gpu.GpuOffscreenContext
 import com.nexustools.genericui.ext.gpu.GpuShaderProgram
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 
 /**
  * Shared system-target (`:extensions:graphics:gpu` `systemMain`) shader program cache for Vulkan (`#version 450`)
@@ -11,6 +13,7 @@ import com.nexustools.genericui.ext.gpu.GpuShaderProgram
  */
 object SystemGpuShaderCache {
 
+    private val lock = KNodePlatformLock()
     private val cachedPrograms = LinkedHashMap<String, GpuShaderProgram>()
 
     /**
@@ -24,12 +27,14 @@ object SystemGpuShaderCache {
         gles300Shader: String
     ): GpuShaderProgram {
         val compositeKey = "${gpuContext.backendType}:${gpuContext.deviceName}:$shaderKey"
-        cachedPrograms[compositeKey]?.let { return it }
+        lock.withLock { cachedPrograms[compositeKey] }?.let { return it }
         val compiled = gpuContext.compileComputeOrFragmentKernel(
             vulkanGlsl450 = vulkanGlsl450,
             gles300Shader = gles300Shader
         )
-        cachedPrograms[compositeKey] = compiled
+        lock.withLock {
+            cachedPrograms[compositeKey] = compiled
+        }
         return compiled
     }
 
@@ -39,16 +44,29 @@ object SystemGpuShaderCache {
     fun clear(gpuContext: GpuOffscreenContext? = null) {
         if (gpuContext != null) {
             val prefix = "${gpuContext.backendType}:${gpuContext.deviceName}:"
-            val toRemove = cachedPrograms.entries.filter { it.key.startsWith(prefix) }
-            for ((k, prog) in toRemove) {
+            val toRemove = lock.withLock {
+                cachedPrograms.entries
+                    .filter { it.key.startsWith(prefix) }
+                    .map { it.key to it.value }
+                    .also { matches ->
+                        for ((k, _) in matches) {
+                            cachedPrograms.remove(k)
+                        }
+                    }
+            }
+            for ((_, prog) in toRemove) {
                 try {
                     gpuContext.destroyShaderProgram(prog)
-                } catch (_: Throwable) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Error) {
+                    throw err
+                } catch (_: Exception) {
+                    // Best-effort cleanup of stale shader handles on context teardown.
                 }
-                cachedPrograms.remove(k)
             }
         } else {
-            cachedPrograms.clear()
+            lock.withLock { cachedPrograms.clear() }
         }
     }
 }

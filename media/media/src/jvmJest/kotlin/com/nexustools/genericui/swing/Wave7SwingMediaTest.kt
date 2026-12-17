@@ -33,7 +33,7 @@ val wave7SwingMediaSuite: JestSuiteNode = jestSuite("Wave7SwingMediaTest") {
         val audio = SwingAudioPlayerImpl()
         val analyzer = AudioAnalyzer()
         try {
-            // Blank source keeps useHeadlessFallbackForCurrentSource = false so all non-fallback branches execute safely
+            // Blank source exercises all non-fallback branches cleanly
             video.setSource("", MediaSourceOptions())
             video.attachAudioAnalyzer(analyzer)
             video.play()

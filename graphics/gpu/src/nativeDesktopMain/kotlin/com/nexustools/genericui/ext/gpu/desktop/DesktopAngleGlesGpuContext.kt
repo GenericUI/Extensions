@@ -110,6 +110,7 @@ class DesktopAngleGlesGpuContext(
     }
 
     override fun uploadBufferFloats(buffer: GpuBuffer, data: FloatArray) {
+        glContext.bindBuffer(GLBufferTarget.ARRAY_BUFFER, GLBuffer(buffer.id.toInt()))
         glContext.bufferData(GLBufferTarget.ARRAY_BUFFER, data, GLBufferUsage.DYNAMIC_DRAW)
     }
 

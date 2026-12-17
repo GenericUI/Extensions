@@ -214,11 +214,11 @@ class DesktopFloatingPipBackend : PipBackend {
 
         val runtimeCaps = createdWindow.titleCapabilities
         val runtimeSupportsCustomChrome = !runtimeCaps.isTitleBarRequired || runtimeCaps.supportsCustomTitleBar
-        if (!runtimeSupportsCustomChrome) {
-            if (createdWindow.isUndecorated) {
-                createdWindow.setUndecorated(false)
-            }
-            overlay.customTitleBarEnabled = false
+        if (createdWindow.isUndecorated != runtimeSupportsCustomChrome) {
+            createdWindow.setUndecorated(runtimeSupportsCustomChrome)
+        }
+        if (overlay.customTitleBarEnabled != runtimeSupportsCustomChrome) {
+            overlay.customTitleBarEnabled = runtimeSupportsCustomChrome
         }
         overlay.syncWindowChrome(createdWindow)
 

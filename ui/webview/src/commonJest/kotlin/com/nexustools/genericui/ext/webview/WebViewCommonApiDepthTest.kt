@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview
 
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.WheelEvent
@@ -474,6 +475,39 @@ val webViewCommonApiDepthSuite: JestSuiteNode = jestSuite("WebViewCommonApiDepth
             if (prevFactory != null) {
                 WebViewExtension.registerProvider(prevEngine, prevFactory)
             }
+        }
+    }
+
+    it("testWebViewInnerTextInputFocusedSyncsWithInputFocusManagerAndClearsOnDispose") {
+        InputFocusManager.reset()
+        val wv1 = WebView()
+        val wv2 = WebView()
+        try {
+            expect(wv1.isInnerTextInputFocused).toBe(false)
+            expect(InputFocusManager.isTypingInTextInput).toBe(false)
+
+            wv1.isInnerTextInputFocused = true
+            expect(wv1.isInnerTextInputFocused).toBe(true)
+            expect(InputFocusManager.isTypingInTextInput).toBe(true)
+
+            // Token isolation: clearing/disposing unfocused wv2 must not clobber focused wv1
+            wv2.isInnerTextInputFocused = false
+            wv2.dispose()
+            expect(InputFocusManager.isTypingInTextInput).toBe(true)
+
+            wv1.isInnerTextInputFocused = false
+            expect(wv1.isInnerTextInputFocused).toBe(false)
+            expect(InputFocusManager.isTypingInTextInput).toBe(false)
+
+            wv1.isInnerTextInputFocused = true
+            expect(InputFocusManager.isTypingInTextInput).toBe(true)
+            wv1.dispose()
+            expect(wv1.isInnerTextInputFocused).toBe(false)
+            expect(InputFocusManager.isTypingInTextInput).toBe(false)
+        } finally {
+            wv1.dispose()
+            wv2.dispose()
+            InputFocusManager.reset()
         }
     }
 }

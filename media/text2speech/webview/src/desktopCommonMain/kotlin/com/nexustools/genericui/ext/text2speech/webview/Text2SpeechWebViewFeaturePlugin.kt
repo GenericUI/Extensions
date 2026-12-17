@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.text2speech.webview
 
 import com.nexustools.genericui.core.Disposable
@@ -17,7 +15,9 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.nulllogger.NullLogger
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.text2speech`) bridging W3C `window.speechSynthesis`,
@@ -35,7 +35,8 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         val clientUtteranceId: String
     )
 
-    private val lock = AtomicInt(0)
+    private val logger = NullLogger("genericui:text2speech:webview")
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val utteranceBindingsByEngineId = LinkedHashMap<String, UtteranceBinding>()
     private val queuedOrderByWebView = LinkedHashMap<String, MutableList<String>>()
@@ -43,16 +44,7 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
     private var attachedEngine: Text2SpeechEngine? = null
     private var attachedListenerDisposable: Disposable? = null
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host TTS tracking maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -79,7 +71,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         if (hadActiveUtterances && Text2Speech.isSupported()) {
             try {
                 Text2Speech.stop()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed stopping Text2Speech on WebView detach:", t.message ?: t)
             }
         }
     }
@@ -113,7 +107,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         }
         try {
             oldDisposable?.dispose()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed disposing previous TTS engine listener:", t.message ?: t)
         }
         if (needAttach && !engine.isDisposed) {
             val disp = engine.addListener(Text2SpeechListener { event ->
@@ -189,7 +185,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         ensureEngineListenerAttached()
         val voices = try {
             Text2Speech.listVoices()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed listing TTS voices:", t.message ?: t)
             emptyList()
         }
         val encoded = voices.map { v ->
@@ -211,7 +209,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         val status = if (supported) {
             try {
                 Text2Speech.defaultEngine().status
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed reading TTS engine status:", t.message ?: t)
                 SpeechStatus.ERROR
             }
         } else {
@@ -258,6 +258,7 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
                 queueMode = SpeechQueueMode.QUEUE
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             return speakError("invalid-argument", t.message ?: "Invalid speech synthesis options")
         }
 
@@ -283,6 +284,7 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             withLock {
                 pendingSpeakBinding = null
             }
@@ -294,7 +296,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         if (Text2Speech.isSupported()) {
             try {
                 Text2Speech.stop()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed stopping TTS during cancel:", t.message ?: t)
             }
         }
         withLock {
@@ -309,7 +313,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         return try {
             Text2Speech.defaultEngine().pause()
             BinaryValue.ofBoolean(true)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed pausing TTS:", t.message ?: t)
             BinaryValue.ofBoolean(false)
         }
     }
@@ -319,7 +325,9 @@ class Text2SpeechWebViewFeaturePlugin : WebViewFeaturePlugin {
         return try {
             Text2Speech.defaultEngine().resume()
             BinaryValue.ofBoolean(true)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed resuming TTS:", t.message ?: t)
             BinaryValue.ofBoolean(false)
         }
     }

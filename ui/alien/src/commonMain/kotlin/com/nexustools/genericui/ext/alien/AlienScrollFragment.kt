@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.alien
 
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
 import kotlin.math.roundToInt
@@ -52,8 +53,11 @@ abstract class AlienScrollFragment : AlienFragment(), IAlien {
     }
 
     fun scrollTo(x: Int, y: Int) {
-        val viewW = (style.width?.resolvePx()?.roundToInt() ?: bounds.width.takeIf { it > 0 } ?: 0)
-        val viewH = (style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 0)
+        val insets = alienImplProvider.renderSession?.rootNode?.scrollContentInsets ?: EdgeInsets.ZERO
+        val rawViewW = (style.width?.resolvePx()?.roundToInt() ?: bounds.width.takeIf { it > 0 } ?: 0)
+        val rawViewH = (style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 0)
+        val viewW = if (rawViewW > 0) (rawViewW - insets.left.coerceAtLeast(0) - insets.right.coerceAtLeast(0)).coerceAtLeast(1) else 0
+        val viewH = if (rawViewH > 0) (rawViewH - insets.top.coerceAtLeast(0) - insets.bottom.coerceAtLeast(0)).coerceAtLeast(1) else 0
         val maxScrollX = if (contentWidth > 0 && viewW > 0) {
             (contentWidth - viewW).coerceAtLeast(0)
         } else {
@@ -80,7 +84,9 @@ abstract class AlienScrollFragment : AlienFragment(), IAlien {
     }
 
     fun scrollToBottom() {
-        val viewH = style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 600
+        val insets = alienImplProvider.renderSession?.rootNode?.scrollContentInsets ?: EdgeInsets.ZERO
+        val rawViewH = style.height?.resolvePx()?.roundToInt() ?: bounds.height.takeIf { it > 0 } ?: 600
+        val viewH = (rawViewH - insets.top.coerceAtLeast(0) - insets.bottom.coerceAtLeast(0)).coerceAtLeast(1)
         val targetY = (contentHeight - viewH).coerceAtLeast(0)
         scrollTo(scrollX, targetY)
     }

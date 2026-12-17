@@ -14,7 +14,7 @@ import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
  * Web `<canvas>` WebGPU (`WebVKContextImpl`) and WebGL2 (`WebGLContextImpl`) implementation
  * of [Canvas3DNativeImpl] with single-flight `requestAnimationFrame` VBlank loop and high-resolution `deltaMs` tracking.
  */
-class WebCanvas3DImpl(
+internal class WebCanvas3DImpl(
     override val config: Canvas3DConfig = Canvas3DConfig(),
     override val activeBackend: GpuBackendType = GpuBackendType.VULKAN,
     override val activeAcceleration: GpuAcceleration = GpuAcceleration.HARDWARE,

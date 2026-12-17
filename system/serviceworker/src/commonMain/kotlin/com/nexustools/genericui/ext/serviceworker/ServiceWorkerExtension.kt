@@ -12,6 +12,7 @@ import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,7 @@ import kotlin.reflect.KClass
  */
 object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
 
+    private val lock = KNodePlatformLock()
     private var runtimeOverride: ServiceWorkerPlatformRuntime? = null
     private var defaultRuntime: ServiceWorkerPlatformRuntime? = null
     private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -44,8 +46,10 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         private set
 
     private val currentRuntime: ServiceWorkerPlatformRuntime
-        get() = runtimeOverride ?: defaultRuntime ?: ServiceWorkerRuntimeProvider.createRuntime().also {
-            defaultRuntime = it
+        get() = lock.withLock {
+            runtimeOverride ?: defaultRuntime ?: ServiceWorkerRuntimeProvider.createRuntime().also {
+                defaultRuntime = it
+            }
         }
 
     /**
@@ -124,8 +128,13 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
     }
 
     fun configure(configuredOptions: ServiceWorkerOptions) {
-        options = configuredOptions
-        currentRuntime.configure(configuredOptions)
+        val runtime = lock.withLock {
+            options = configuredOptions
+            runtimeOverride ?: defaultRuntime ?: ServiceWorkerRuntimeProvider.createRuntime().also {
+                defaultRuntime = it
+            }
+        }
+        runtime.configure(configuredOptions)
     }
 
     /**
@@ -136,12 +145,14 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         if (!isSupported) {
             return
         }
-        registeredWorkerFactory = factory
+        lock.withLock {
+            registeredWorkerFactory = factory
+        }
         ensureLifecycleHookRegistered()
     }
 
     fun hasRegisteredWorkerFactory(): Boolean =
-        isSupported && (registeredWorkerFactory != null || ServiceWorkerModuleRegistry.registeredModuleIds().isNotEmpty())
+        isSupported && (lock.withLock { registeredWorkerFactory } != null || ServiceWorkerModuleRegistry.registeredModuleIds().isNotEmpty())
 
     /**
      * Invoked by generated Desktop main launchers before creating/showing any GUI window.
@@ -178,7 +189,9 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         if (!isSupported) {
             throw ServiceWorkerUnsupportedException(currentBackendName())
         }
-        registeredWorkerFactory = workerFactory
+        lock.withLock {
+            registeredWorkerFactory = workerFactory
+        }
         return currentRuntime.runDesktopWorkerMain(
             args = args,
             options = options,
@@ -223,7 +236,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
 
     internal fun resolvedWorkerFactory(): (() -> ServiceWorker)? {
         if (!isSupported) return null
-        registeredWorkerFactory?.let { return it }
+        lock.withLock { registeredWorkerFactory }?.let { return it }
         if (ServiceWorkerModuleRegistry.registeredModuleIds().isNotEmpty()) {
             return { DefaultCompositeServiceWorker() }
         }
@@ -243,12 +256,19 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
      * or routes to the running main window (via `__genericui.sw.control.openMainWindow`).
      */
     fun onOpenMainWindowRequested(listener: (route: String?) -> Unit): Disposable {
-        openMainWindowListeners.add(listener)
-        return ServiceWorkerDisposableHandle { openMainWindowListeners.remove(listener) }
+        lock.withLock {
+            openMainWindowListeners.add(listener)
+        }
+        return ServiceWorkerDisposableHandle {
+            lock.withLock {
+                openMainWindowListeners.remove(listener)
+            }
+        }
     }
 
     internal fun dispatchOpenMainWindowRequested(route: String?) {
-        for (listener in openMainWindowListeners.toList()) {
+        val snapshot = lock.withLock { openMainWindowListeners.toList() }
+        for (listener in snapshot) {
             listener(route)
         }
     }
@@ -288,7 +308,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         }
     }
 
-    private class LoopbackTestRuntime(
+    private class LoopbackServiceWorkerRuntime(
         override val isSupported: Boolean,
         private val target: BackendTarget
     ) : ServiceWorkerPlatformRuntime, ServiceWorkerRuntimeHost {
@@ -411,7 +431,7 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
 
         override fun disconnectClient(clientId: String) {}
 
-        override fun resetForTests() {
+        override fun resetRuntimeState() {
             worker?.performStop()
             worker = null
             connected = false
@@ -421,35 +441,51 @@ object ServiceWorkerExtension : ApplicationLifecycleExtensionHook {
         }
     }
 
-    internal fun installRuntimeOverrideForTests(override: ServiceWorkerPlatformRuntime?) {
-        runtimeOverride = override
-        defaultRuntime = null
+    internal fun installRuntime(override: ServiceWorkerPlatformRuntime?) {
+        lock.withLock {
+            runtimeOverride = override
+            defaultRuntime = null
+        }
     }
 
-    fun installLoopbackRuntimeForTests(
+    fun installLoopbackRuntime(
         isSupported: Boolean = true,
         backendTarget: BackendTarget = BackendTarget.Swing
     ) {
-        installRuntimeOverrideForTests(LoopbackTestRuntime(isSupported = isSupported, target = backendTarget))
+        installRuntime(LoopbackServiceWorkerRuntime(isSupported = isSupported, target = backendTarget))
     }
 
     fun resetForTests() {
-        lifecycleHookRegistered = false
-        registeredWorkerFactory = null
-        options = ServiceWorkerOptions()
-        openMainWindowListeners.clear()
+        val activeRt = lock.withLock {
+            lifecycleHookRegistered = false
+            registeredWorkerFactory = null
+            options = ServiceWorkerOptions()
+            openMainWindowListeners.clear()
+            runtimeOverride ?: defaultRuntime
+        }
+        GenericUiExtensionRegistry.unregisterLifecycleHook(this)
         ServiceWorkerModuleRegistry.clearForTesting()
-        ServiceWorkerUiWindowCoordinator.resetForTests()
-        ServiceWorkerFragmentBinding.clearAllForTests()
+        ServiceWorkerUiWindowCoordinator.reset()
+        ServiceWorkerFragmentBinding.disposeAllBindings()
         channel.reset()
-        currentRuntime.resetForTests()
-        runtimeOverride = null
-        defaultRuntime = null
+        activeRt?.resetRuntimeState()
+        lock.withLock {
+            runtimeOverride = null
+            defaultRuntime = null
+        }
     }
 
     private fun ensureLifecycleHookRegistered() {
-        if (lifecycleHookRegistered && this in GenericUiExtensionRegistry.registeredLifecycleHooks()) return
-        lifecycleHookRegistered = true
-        GenericUiExtensionRegistry.registerLifecycleHook(this)
+        val shouldRegister = lock.withLock {
+            if (lifecycleHookRegistered && this in GenericUiExtensionRegistry.registeredLifecycleHooks()) {
+                false
+            } else {
+                lifecycleHookRegistered = true
+                true
+            }
+        }
+        if (shouldRegister) {
+            GenericUiExtensionRegistry.registerLifecycleHook(this)
+        }
     }
 }

@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 Markdown view (`MarkdownViewAlienImpl`) implementing [MarkdownViewNativeImpl].
  */
-class MarkdownViewAlienImpl(
+internal class MarkdownViewAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "markdown-body",

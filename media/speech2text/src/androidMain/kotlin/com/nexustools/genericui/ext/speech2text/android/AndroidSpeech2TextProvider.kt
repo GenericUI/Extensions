@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.speech2text.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -25,6 +28,8 @@ import com.nexustools.genericui.ext.speech2text.SpeechRecognitionEventKind
 import com.nexustools.genericui.ext.speech2text.SpeechRecognitionResultItem
 import com.nexustools.genericui.threading.GenericUiThreading
 import java.util.Locale
+
+private val catchLogger = NullLogger("genericui:speech2text")
 
 /**
  * Android [Speech2TextProvider] backed by `android.speech.SpeechRecognizer` on the main looper.
@@ -53,7 +58,10 @@ internal class AndroidSpeech2TextProvider(
     private val activeSessions = LinkedHashMap<String, ActiveSession>()
     private val mainHandler: Handler? = try {
         Looper.getMainLooper()?.let { Handler(it) }
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         null
     }
     private var disposed: Boolean = false
@@ -66,7 +74,10 @@ internal class AndroidSpeech2TextProvider(
             val ctx = safeContext() ?: return false
             return try {
                 AndroidOsSpeechRecognizer.isRecognitionAvailable(ctx)
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
                 false
             }
         }
@@ -82,6 +93,8 @@ internal class AndroidSpeech2TextProvider(
                     "Android SpeechRecognizer service is unavailable on this device."
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
                 t.message ?: "Failed to probe Android SpeechRecognizer availability."
             }
         }
@@ -105,7 +118,10 @@ internal class AndroidSpeech2TextProvider(
         }
         val available = try {
             AndroidOsSpeechRecognizer.isRecognitionAvailable(ctx)
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             false
         }
         if (!available) {
@@ -118,7 +134,10 @@ internal class AndroidSpeech2TextProvider(
         }
         val hasMicPerm = try {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) {
+        } catch (caughtEx4: Throwable) {
+            if (caughtEx4 is CancellationException) throw caughtEx4
+            if (caughtEx4 is Error) throw caughtEx4
+            catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
             false
         }
         if (!hasMicPerm) {
@@ -146,6 +165,8 @@ internal class AndroidSpeech2TextProvider(
                 osRecognizer.setRecognitionListener(createRecognitionListener(ctx, session))
                 osRecognizer.startListening(buildRecognizerIntent(config))
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
                 emitOnLogic {
                     listener.onSpeechRecognitionEvent(
                         SpeechRecognitionEvent(
@@ -167,7 +188,10 @@ internal class AndroidSpeech2TextProvider(
         runOnMain {
             try {
                 session.recognizer?.stopListening()
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
         }
     }
@@ -179,7 +203,10 @@ internal class AndroidSpeech2TextProvider(
         runOnMain {
             try {
                 session.recognizer?.cancel()
-            } catch (_: Throwable) {
+            } catch (caughtEx6: Throwable) {
+                if (caughtEx6 is CancellationException) throw caughtEx6
+                if (caughtEx6 is Error) throw caughtEx6
+                catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
             }
             finishSession(session, emitAbortedError = true)
         }
@@ -235,7 +262,10 @@ internal class AndroidSpeech2TextProvider(
                     try {
                         session.recognizer?.startListening(buildRecognizerIntent(session.config))
                         return
-                    } catch (_: Throwable) {
+                    } catch (caughtEx7: Throwable) {
+                        if (caughtEx7 is CancellationException) throw caughtEx7
+                        if (caughtEx7 is Error) throw caughtEx7
+                        catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
                     }
                 }
                 finishSession(session, emitAbortedError = false)
@@ -277,7 +307,10 @@ internal class AndroidSpeech2TextProvider(
                 try {
                     session.recognizer?.startListening(buildRecognizerIntent(session.config))
                     return
-                } catch (_: Throwable) {
+                } catch (caughtEx8: Throwable) {
+                    if (caughtEx8 is CancellationException) throw caughtEx8
+                    if (caughtEx8 is Error) throw caughtEx8
+                    catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
                 }
             }
             finishSession(session, emitAbortedError = false)
@@ -354,7 +387,10 @@ internal class AndroidSpeech2TextProvider(
         if (!shouldFinish) return
         try {
             session.recognizer?.destroy()
-        } catch (_: Throwable) {
+        } catch (caughtEx9: Throwable) {
+            if (caughtEx9 is CancellationException) throw caughtEx9
+            if (caughtEx9 is Error) throw caughtEx9
+            catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
         }
         session.recognizer = null
         emitOnLogic {
@@ -383,7 +419,10 @@ internal class AndroidSpeech2TextProvider(
 
     private fun safeContext(): Context? = try {
         contextProvider()?.let { it.applicationContext ?: it }
-    } catch (_: Throwable) {
+    } catch (caughtEx10: Throwable) {
+        if (caughtEx10 is CancellationException) throw caughtEx10
+        if (caughtEx10 is Error) throw caughtEx10
+        catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
         null
     }
 

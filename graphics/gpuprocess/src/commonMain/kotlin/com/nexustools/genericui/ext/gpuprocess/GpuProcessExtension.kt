@@ -57,6 +57,11 @@ object GpuProcessExtension : ApplicationLifecycleExtensionHook {
 
     fun shutdown() {
         GpuProcessManager.shared.shutdown()
+        isEnabled = false
+        config = GpuProcessConfig()
+        hookRegistered = false
+        GpuProcessManager.shared.configure(config)
+        GenericUiExtensionRegistry.unregisterLifecycleHook(this)
         syncTelemetryToRegistry()
     }
 
@@ -72,12 +77,5 @@ object GpuProcessExtension : ApplicationLifecycleExtensionHook {
 
     override fun onAppShutdown(app: IApplication?) {
         shutdown()
-    }
-
-    fun resetForTests() {
-        isEnabled = false
-        config = GpuProcessConfig()
-        hookRegistered = false
-        GpuProcessManager.shared.resetForTests()
     }
 }

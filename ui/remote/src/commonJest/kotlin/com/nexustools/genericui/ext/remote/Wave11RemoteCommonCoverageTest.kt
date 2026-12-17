@@ -157,7 +157,6 @@ private class W11RecordingNativeImpl(
 val wave11RemoteCommonCoverageSuite: JestSuiteNode = jestSuite("Wave11RemoteCommonCoverageTest") {
 
     afterEach {
-        InMemoryRemoteTransportRegistry.clearForTests()
     }
 
     it("covers RemoteClientComponentFactory applyProps, applyTreeMutation, and TreeView/Dialog callbacks across all widget types") {

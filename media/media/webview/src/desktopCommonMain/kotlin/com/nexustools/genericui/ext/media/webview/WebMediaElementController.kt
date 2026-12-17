@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.media.webview
 
 import com.nexustools.genericui.component.media.SubtitleCue
@@ -20,7 +18,8 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 
 /**
  * Coordinates `<video>`, `<audio>`, and `<track>` backing [VideoPlayerAlienImpl] lifecycles,
@@ -30,25 +29,19 @@ import kotlin.concurrent.atomics.AtomicInt
 object WebMediaElementController {
     private const val KEY_VIDEO_PLAYER_IMPL = "genericui.media.videoPlayerImpl"
     private const val KEY_LOADED_MEDIA_SRC = "genericui.media.loadedSrcKey"
+    private const val KEY_LOADED_MEDIA_URL = "genericui.media.loadedResolvedUrl"
+    private const val KEY_LOADED_DECODED_AUDIO = "genericui.media.loadedDecodedAudio"
     private const val KEY_TEXT_TRACKS = "genericui.media.textTracks"
     private const val KEY_POSTER_URL = "genericui.media.posterUrl"
     private const val KEY_POSTER_IMAGE = "genericui.media.posterImage"
     internal const val KEY_PLAY_REQUESTED = "genericui.media.playRequested"
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val audioEnginesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<WebAudioEngine>>()
     private val mediaSourceBridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<NjsMediaSourceBridge>>()
+    private val mediaAudioBridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<NjsMediaAndAudioBridge>>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin guarding per-engine WebAudioEngine registry across worker lifecycles.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     fun getOrCreateAudioEngines(engine: WebAlienDocumentEngine): MutableList<WebAudioEngine> =
         withLock {
@@ -86,6 +79,56 @@ object WebMediaElementController {
         }
     }
 
+    fun registerMediaAudioBridge(engine: WebAlienDocumentEngine, bridge: NjsMediaAndAudioBridge) {
+        withLock {
+            val list = mediaAudioBridgesByEngine.getOrPut(engine) { ArrayList() }
+            if (bridge !in list) list.add(bridge)
+        }
+    }
+
+    fun pumpMediaAudioBridges(engine: WebAlienDocumentEngine) {
+        val snapshot = withLock {
+            mediaAudioBridgesByEngine[engine]?.toList().orEmpty()
+        }
+        for (bridge in snapshot) {
+            bridge.pumpAsyncMediaReadiness()
+        }
+    }
+
+    fun disposeMediaAudioBridges(engine: WebAlienDocumentEngine) {
+        val snapshot = withLock {
+            mediaAudioBridgesByEngine[engine]?.toList().orEmpty()
+        }
+        for (bridge in snapshot) {
+            bridge.clearDocumentState()
+        }
+    }
+
+    fun unregisterWorkerBridges(engine: WebAlienDocumentEngine) {
+        val (sourceBridges, audioBridges, audioEngines) = withLock {
+            Triple(
+                mediaSourceBridgesByEngine.remove(engine)?.toList().orEmpty(),
+                mediaAudioBridgesByEngine.remove(engine)?.toList().orEmpty(),
+                audioEnginesByEngine.remove(engine)?.toList().orEmpty()
+            )
+        }
+        for (bridge in sourceBridges) {
+            bridge.disposeAll()
+        }
+        for (bridge in audioBridges) {
+            bridge.clearDocumentState()
+        }
+        for (audioEngine in audioEngines) {
+            audioEngine.state = "closed"
+            audioEngine.disposeAll()
+        }
+    }
+
+    fun hasPendingMediaAudioReadiness(engine: WebAlienDocumentEngine): Boolean {
+        val snapshot = withLock { mediaAudioBridgesByEngine[engine]?.toList().orEmpty() }
+        return snapshot.any { it.hasPendingAsyncReadiness() }
+    }
+
     fun disposeAudioEngines(engine: WebAlienDocumentEngine) {
         val snapshot = withLock {
             audioEnginesByEngine.remove(engine)?.toList().orEmpty()
@@ -97,11 +140,11 @@ object WebMediaElementController {
     }
 
     fun getAttachedVideoPlayerImpl(mediaEl: WebDomElement): VideoPlayerAlienImpl? =
-        mediaEl.getPluginAttachment(KEY_VIDEO_PLAYER_IMPL) as? VideoPlayerAlienImpl
+        withLock { mediaEl.getPluginAttachment(KEY_VIDEO_PLAYER_IMPL) as? VideoPlayerAlienImpl }
 
     @Suppress("UNCHECKED_CAST")
     fun getParsedTextTracks(mediaEl: WebDomElement): List<Pair<String, List<SubtitleCue>>> =
-        (mediaEl.getPluginAttachment(KEY_TEXT_TRACKS) as? List<Pair<String, List<SubtitleCue>>>).orEmpty()
+        withLock { (mediaEl.getPluginAttachment(KEY_TEXT_TRACKS) as? List<Pair<String, List<SubtitleCue>>>).orEmpty() }
 
     fun computeMediaSourceKey(mediaEl: WebDomElement): String {
         val childSources = mediaEl.children
@@ -252,6 +295,7 @@ object WebMediaElementController {
             mediaEl.setPluginAttachment(KEY_POSTER_IMAGE, decoded)
             impl.posterImage = decoded
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             mediaEl.removePluginAttachment(KEY_POSTER_IMAGE)
             impl.posterImage = null
             engine.emitDiagnostic(
@@ -266,11 +310,20 @@ object WebMediaElementController {
 
     fun loadMediaElementSource(
         mediaEl: WebDomElement,
-        engine: WebAlienDocumentEngine
+        engine: WebAlienDocumentEngine,
+        forceReload: Boolean = true
     ): Pair<String?, WebWavDecoder.DecodedAudio?> {
         if (!engine.capabilities.isEnabled(WebViewCapabilities.FEATURE_MEDIA, false)) return null to null
+        val key = computeMediaSourceKey(mediaEl)
+        if (!forceReload) {
+            val prevKey = mediaEl.getPluginAttachment(KEY_LOADED_MEDIA_SRC) as? String
+            val prevUrl = mediaEl.getPluginAttachment(KEY_LOADED_MEDIA_URL) as? String
+            if (prevKey == key && !prevUrl.isNullOrEmpty()) {
+                return prevUrl to (mediaEl.getPluginAttachment(KEY_LOADED_DECODED_AUDIO) as? WebWavDecoder.DecodedAudio)
+            }
+        }
         val vImpl = ensureVideoPlayerImpl(mediaEl, engine)
-        mediaEl.setPluginAttachment(KEY_LOADED_MEDIA_SRC, computeMediaSourceKey(mediaEl))
+        mediaEl.setPluginAttachment(KEY_LOADED_MEDIA_SRC, key)
 
         val explicitSrc = mediaEl.getAttribute("src")?.trim()?.takeIf { it.isNotEmpty() }
         val candidates = ArrayList<String>()
@@ -348,6 +401,16 @@ object WebMediaElementController {
             }
         }
         mediaEl.setPluginAttachment(KEY_TEXT_TRACKS, trackList)
+        if (chosenResolvedUrl != null) {
+            mediaEl.setPluginAttachment(KEY_LOADED_MEDIA_URL, chosenResolvedUrl)
+        } else {
+            mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_URL)
+        }
+        if (decodedAudio != null) {
+            mediaEl.setPluginAttachment(KEY_LOADED_DECODED_AUDIO, decodedAudio)
+        } else {
+            mediaEl.removePluginAttachment(KEY_LOADED_DECODED_AUDIO)
+        }
         return chosenResolvedUrl to decodedAudio
     }
 
@@ -356,11 +419,15 @@ object WebMediaElementController {
 
     fun disposeMediaElement(mediaEl: WebDomElement, impl: VideoPlayerAlienImpl) {
         impl.dispose()
-        mediaEl.removePluginAttachment(KEY_VIDEO_PLAYER_IMPL)
-        mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_SRC)
-        mediaEl.removePluginAttachment(KEY_TEXT_TRACKS)
-        mediaEl.removePluginAttachment(KEY_POSTER_URL)
-        mediaEl.removePluginAttachment(KEY_POSTER_IMAGE)
-        mediaEl.removePluginAttachment(KEY_PLAY_REQUESTED)
+        withLock {
+            mediaEl.removePluginAttachment(KEY_VIDEO_PLAYER_IMPL)
+            mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_SRC)
+            mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_URL)
+            mediaEl.removePluginAttachment(KEY_LOADED_DECODED_AUDIO)
+            mediaEl.removePluginAttachment(KEY_TEXT_TRACKS)
+            mediaEl.removePluginAttachment(KEY_POSTER_URL)
+            mediaEl.removePluginAttachment(KEY_POSTER_IMAGE)
+            mediaEl.removePluginAttachment(KEY_PLAY_REQUESTED)
+        }
     }
 }

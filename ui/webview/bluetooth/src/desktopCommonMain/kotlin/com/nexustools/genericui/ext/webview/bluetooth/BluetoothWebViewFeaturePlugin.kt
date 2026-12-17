@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webview.bluetooth
 
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
@@ -17,8 +15,11 @@ import com.nexustools.knode.bluetooth.BluetoothManager
 import com.nexustools.knode.bluetooth.BluetoothRequestOptions
 import com.nexustools.knode.bluetooth.BluetoothScanFilter
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.bluetooth`) bridging W3C Web Bluetooth (`navigator.bluetooth`,
@@ -33,7 +34,7 @@ class BluetoothWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_BLUETOOTH
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val permittedDeviceIdsByWebView = LinkedHashMap<String, LinkedHashSet<String>>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsBluetoothBridge>()
@@ -48,16 +49,8 @@ class BluetoothWebViewFeaturePlugin(
         emitDisconnected(deviceId)
     }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -79,6 +72,15 @@ class BluetoothWebViewFeaturePlugin(
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
         val bridge = withLock {
             bridgesByEngine[engine]
+        } ?: return
+        bridge.resetForNewDocument()
+    }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val bridge = withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
         } ?: return
         bridge.resetForNewDocument()
     }
@@ -113,6 +115,14 @@ class BluetoothWebViewFeaturePlugin(
         requestId: String,
         payload: BinaryValue?,
         context: WebViewHostPluginContext
+    ): BinaryValue? = runBlocking(Dispatchers.IO) {
+        handleHostPluginRequestSuspend(requestId, payload, context)
+    }
+
+    override suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
     ): BinaryValue? = when (requestId) {
         CMD_GET_AVAILABILITY -> handleGetAvailability()
         CMD_GET_DEVICES -> handleGetDevices(context)
@@ -131,24 +141,24 @@ class BluetoothWebViewFeaturePlugin(
         else -> null
     }
 
-    private fun handleGetAvailability(): BinaryValue = runSafe {
-        val available = runBlocking { bluetoothManager.getAvailability() }
+    private suspend fun handleGetAvailability(): BinaryValue = runSafe {
+        val available = bluetoothManager.getAvailability()
         okResult(BinaryValue.ofBoolean(available))
     }
 
-    private fun handleGetDevices(context: WebViewHostPluginContext): BinaryValue = runSafe {
+    private suspend fun handleGetDevices(context: WebViewHostPluginContext): BinaryValue = runSafe {
         val permitted = withLock {
             permittedDeviceIdsByWebView[context.webViewId]?.toSet().orEmpty()
         }
         if (permitted.isEmpty()) {
             return@runSafe okResult(BinaryValue.ofArray(emptyList()))
         }
-        val allDevices = runBlocking { bluetoothManager.getDevices() }
+        val allDevices = bluetoothManager.getDevices()
         val filtered = allDevices.filter { it.id in permitted }.map(::encodeDevice)
         okResult(BinaryValue.ofArray(filtered))
     }
 
-    private fun handleRequestDevice(
+    private suspend fun handleRequestDevice(
         payload: BinaryValue?,
         context: WebViewHostPluginContext
     ): BinaryValue = runSafe {
@@ -180,7 +190,7 @@ class BluetoothWebViewFeaturePlugin(
             optionalServices = optionalServices,
             acceptAllDevices = acceptAll
         )
-        val chosen = runBlocking { bluetoothManager.requestDevice(options) }
+        val chosen = bluetoothManager.requestDevice(options)
         withLock {
             permittedDeviceIdsByWebView.getOrPut(context.webViewId) { LinkedHashSet() }.add(chosen.id)
         }
@@ -190,59 +200,59 @@ class BluetoothWebViewFeaturePlugin(
     private fun handleForgetDevice(
         payload: BinaryValue?,
         context: WebViewHostPluginContext
-    ): BinaryValue = runSafe {
+    ): BinaryValue = runSafeSync {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
-            ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
+            ?: return@runSafeSync errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         withLock {
             permittedDeviceIdsByWebView[context.webViewId]?.remove(deviceId)
         }
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleConnect(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleConnect(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
-        val info = runBlocking { bluetoothManager.connect(deviceId) }
+        val info = bluetoothManager.connect(deviceId)
         okResult(encodeDevice(info))
     }
 
-    private fun handleDisconnect(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleDisconnect(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
-        runBlocking { bluetoothManager.disconnect(deviceId) }
+        bluetoothManager.disconnect(deviceId)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleGetPrimaryServices(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleGetPrimaryServices(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.takeIf { !it.isNull }?.asString()?.takeIf { it.isNotBlank() }
-        val services = runBlocking { bluetoothManager.getPrimaryServices(deviceId, svcUuid) }
+        val services = bluetoothManager.getPrimaryServices(deviceId, svcUuid)
         okResult(BinaryValue.ofArray(services.map(::encodeService)))
     }
 
-    private fun handleGetCharacteristics(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleGetCharacteristics(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "serviceUuid is required")
         val charUuid = payload["characteristicUuid"]?.takeIf { !it.isNull }?.asString()?.takeIf { it.isNotBlank() }
-        val chars = runBlocking { bluetoothManager.getCharacteristics(deviceId, svcUuid, charUuid) }
+        val chars = bluetoothManager.getCharacteristics(deviceId, svcUuid, charUuid)
         okResult(BinaryValue.ofArray(chars.map(::encodeCharacteristic)))
     }
 
-    private fun handleReadCharacteristic(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleReadCharacteristic(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "serviceUuid is required")
         val charUuid = payload["characteristicUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "characteristicUuid is required")
-        val bytes = runBlocking { bluetoothManager.readCharacteristic(deviceId, svcUuid, charUuid) }
+        val bytes = bluetoothManager.readCharacteristic(deviceId, svcUuid, charUuid)
         okResult(BinaryValue.ofBytes(bytes))
     }
 
-    private fun handleWriteCharacteristic(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleWriteCharacteristic(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
@@ -251,11 +261,11 @@ class BluetoothWebViewFeaturePlugin(
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "characteristicUuid is required")
         val value = payload["value"]?.bytesOrNull() ?: ByteArray(0)
         val withResponse = payload["withResponse"]?.asBoolean(true) ?: true
-        runBlocking { bluetoothManager.writeCharacteristic(deviceId, svcUuid, charUuid, value, withResponse) }
+        bluetoothManager.writeCharacteristic(deviceId, svcUuid, charUuid, value, withResponse)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleReadDescriptor(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleReadDescriptor(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
@@ -264,11 +274,11 @@ class BluetoothWebViewFeaturePlugin(
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "characteristicUuid is required")
         val descUuid = payload["descriptorUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "descriptorUuid is required")
-        val bytes = runBlocking { bluetoothManager.readDescriptor(deviceId, svcUuid, charUuid, descUuid) }
+        val bytes = bluetoothManager.readDescriptor(deviceId, svcUuid, charUuid, descUuid)
         okResult(BinaryValue.ofBytes(bytes))
     }
 
-    private fun handleWriteDescriptor(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleWriteDescriptor(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
@@ -278,29 +288,29 @@ class BluetoothWebViewFeaturePlugin(
         val descUuid = payload["descriptorUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "descriptorUuid is required")
         val value = payload["value"]?.bytesOrNull() ?: ByteArray(0)
-        runBlocking { bluetoothManager.writeDescriptor(deviceId, svcUuid, charUuid, descUuid, value) }
+        bluetoothManager.writeDescriptor(deviceId, svcUuid, charUuid, descUuid, value)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleStartNotifications(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleStartNotifications(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "serviceUuid is required")
         val charUuid = payload["characteristicUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "characteristicUuid is required")
-        runBlocking { bluetoothManager.startNotifications(deviceId, svcUuid, charUuid) }
+        bluetoothManager.startNotifications(deviceId, svcUuid, charUuid)
         okResult(BinaryValue.ofBoolean(true))
     }
 
-    private fun handleStopNotifications(payload: BinaryValue?): BinaryValue = runSafe {
+    private suspend fun handleStopNotifications(payload: BinaryValue?): BinaryValue = runSafe {
         val deviceId = payload?.get("deviceId")?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "deviceId is required")
         val svcUuid = payload["serviceUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "serviceUuid is required")
         val charUuid = payload["characteristicUuid"]?.asString()?.takeIf { it.isNotBlank() }
             ?: return@runSafe errResult(BluetoothException.TYPE_ERROR, "characteristicUuid is required")
-        runBlocking { bluetoothManager.stopNotifications(deviceId, svcUuid, charUuid) }
+        bluetoothManager.stopNotifications(deviceId, svcUuid, charUuid)
         okResult(BinaryValue.ofBoolean(true))
     }
 
@@ -336,11 +346,21 @@ class BluetoothWebViewFeaturePlugin(
         }
     }
 
-    private inline fun runSafe(block: () -> BinaryValue): BinaryValue = try {
+    private inline fun runSafeSync(block: () -> BinaryValue): BinaryValue = try {
         block()
     } catch (bt: BluetoothException) {
         errResult(bt.errorName, bt.message ?: bt.errorName)
     } catch (t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
+        errResult("NetworkError", t.message ?: (t::class.simpleName ?: "Bluetooth error"))
+    }
+
+    private suspend inline fun runSafe(crossinline block: suspend () -> BinaryValue): BinaryValue = try {
+        block()
+    } catch (bt: BluetoothException) {
+        errResult(bt.errorName, bt.message ?: bt.errorName)
+    } catch (t: Throwable) {
+        if (t is CancellationException || t is Error) throw t
         errResult("NetworkError", t.message ?: (t::class.simpleName ?: "Bluetooth error"))
     }
 

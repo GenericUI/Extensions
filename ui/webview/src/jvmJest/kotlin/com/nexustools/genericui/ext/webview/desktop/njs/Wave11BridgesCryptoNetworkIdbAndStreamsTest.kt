@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
@@ -73,6 +74,7 @@ private class Wave11DirectBridgeRig {
     val writableStreams: NjsWritableStreamBridge
     val resourceHints: NjsResourceHintsAndPerfBridge
     val fullscreenAndPointerLock: NjsFullscreenAndPointerLockBridge
+    private var headlessClipText: String? = null
 
     init {
         SystemKNodeBootstrap.ensureDefaultModulesRegistered()
@@ -137,7 +139,20 @@ private class Wave11DirectBridgeRig {
             editingBridge = editing,
             onHostPluginRequest = { pluginId, command, payload ->
                 if (pluginId == WebViewHostClipboard.PLUGIN_ID) {
-                    WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                    try {
+                        WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                    } catch (_: UnsupportedBackendCapabilityException) {
+                        when (command) {
+                            WebViewHostClipboard.CMD_WRITE_TEXT -> {
+                                headlessClipText = payload?.get("text")?.takeIf { !it.isNull }?.asString() ?: ""
+                                BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(true)))
+                            }
+                            WebViewHostClipboard.CMD_READ_TEXT -> {
+                                BinaryValue.ofObject(linkedMapOf("text" to (headlessClipText?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)))
+                            }
+                            else -> null
+                        }
+                    }
                 } else {
                     null
                 }

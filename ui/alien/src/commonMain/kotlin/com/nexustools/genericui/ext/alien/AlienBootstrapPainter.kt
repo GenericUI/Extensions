@@ -17,6 +17,8 @@ import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
 import com.nexustools.genericui.style.gradient.Gradient.RadialGradient
 import com.nexustools.genericui.style.gradient.Gradient.RadialGradientShape
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -40,12 +42,15 @@ import kotlin.math.sqrt
  */
 object AlienBootstrapPainter {
 
+    private val imageCacheLock = KNodePlatformLock()
     private val backgroundImages = mutableMapOf<String, ImageBuffer?>()
     private val loadingUrls = mutableSetOf<String>()
 
     fun clearBackgroundImageCache() {
-        backgroundImages.clear()
-        loadingUrls.clear()
+        imageCacheLock.withLock {
+            backgroundImages.clear()
+            loadingUrls.clear()
+        }
     }
 
     /**
@@ -63,17 +68,61 @@ object AlienBootstrapPainter {
         val y = bounds.y.toFloat()
         val w = bounds.width.toFloat()
         val h = bounds.height.toFloat()
-
-        // Clear the rectangular hole directly on the context and backing ImageBuffer
-        ctx.clearRect(x, y, w, h)
+        val r = borderRadiusPx.coerceAtLeast(0f).coerceAtMost(min(w, h) * 0.5f)
         val buf = ctx.imageBuffer
         val startX = bounds.x.coerceIn(0, buf.width)
         val endX = bounds.right.coerceIn(0, buf.width)
         val startY = bounds.y.coerceIn(0, buf.height)
         val endY = bounds.bottom.coerceIn(0, buf.height)
+
+        if (r <= 0.5f) {
+            // Clear the rectangular hole directly on the context and backing ImageBuffer
+            ctx.clearRect(x, y, w, h)
+            for (py in startY until endY) {
+                for (px in startX until endX) {
+                    buf.setPixel(px, py, RgbaColor.TRANSPARENT)
+                }
+            }
+            return
+        }
+
+        val rSq = r * r
+        ctx.save()
+        beginCornerRoundedPath(ctx, x, y, w, h, floatArrayOf(r, r, r, r))
+        ctx.clip()
+        ctx.clearRect(x, y, w, h)
+        ctx.restore()
+
         for (py in startY until endY) {
+            val cy = py + 0.5f
             for (px in startX until endX) {
-                buf.setPixel(px, py, RgbaColor.TRANSPARENT)
+                val cx = px + 0.5f
+                val inside = when {
+                    cx < x + r && cy < y + r -> {
+                        val dx = (x + r) - cx
+                        val dy = (y + r) - cy
+                        dx * dx + dy * dy <= rSq
+                    }
+                    cx > x + w - r && cy < y + r -> {
+                        val dx = cx - (x + w - r)
+                        val dy = (y + r) - cy
+                        dx * dx + dy * dy <= rSq
+                    }
+                    cx < x + r && cy > y + h - r -> {
+                        val dx = (x + r) - cx
+                        val dy = cy - (y + h - r)
+                        dx * dx + dy * dy <= rSq
+                    }
+                    cx > x + w - r && cy > y + h - r -> {
+                        val dx = cx - (x + w - r)
+                        val dy = cy - (y + h - r)
+                        dx * dx + dy * dy <= rSq
+                    }
+                    else -> true
+                }
+                if (inside) {
+                    buf.setPixel(px, py, RgbaColor.TRANSPARENT)
+                }
             }
         }
     }
@@ -867,28 +916,35 @@ object AlienBootstrapPainter {
     private fun resolveBackgroundImage(url: String): ImageBuffer? {
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty()) return null
-        backgroundImages[cleanUrl]?.let { return it }
-        if (cleanUrl in loadingUrls) return null
+        imageCacheLock.withLock {
+            backgroundImages[cleanUrl]?.let { return it }
+            if (cleanUrl in loadingUrls) return null
+            loadingUrls.add(cleanUrl)
+        }
 
-        loadingUrls.add(cleanUrl)
         return try {
             val loaded = try {
                 ImageCacheManager.loadCachedOrFetch(cleanUrl)
                     ?: cleanUrl.substringBefore('?').substringBefore('#').takeIf { it != cleanUrl }?.let { stripped ->
                         ImageCacheManager.loadCachedOrFetch(stripped)
                     }
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
                 null
             }
             if (loaded != null && loaded.width > 0 && loaded.height > 0) {
                 val rgba = loaded.asRgba8888()
-                backgroundImages[cleanUrl] = rgba
+                imageCacheLock.withLock {
+                    backgroundImages[cleanUrl] = rgba
+                }
                 rgba
             } else {
                 null
             }
         } finally {
-            loadingUrls.remove(cleanUrl)
+            imageCacheLock.withLock {
+                loadingUrls.remove(cleanUrl)
+            }
         }
     }
 

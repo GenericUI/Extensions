@@ -21,6 +21,7 @@ import com.nexustools.genericui.component.media.VKTextureUsage
 import com.nexustools.genericui.desktop.canvas.DesktopVKContextImpl
 import com.nexustools.genericui.enums.media.ShaderType
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
+import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.ext.gpu.GpuBuffer
 import com.nexustools.genericui.ext.gpu.GpuBufferUsage
@@ -46,10 +47,12 @@ class DesktopVulkanGpuContext(
     override val glContext: GLContext? = null
 
     private val computeVk: VKContext by lazy {
-        if (vkContext.contextInfo.computeCapabilities.computeSupported) {
+        val forceSoftware = vkContext.contextInfo.acceleration == GpuAcceleration.SOFTWARE ||
+            !vkContext.contextInfo.isHardwareGraphics
+        if (!forceSoftware && vkContext.contextInfo.computeCapabilities.computeSupported) {
             vkContext
         } else {
-            GpuComputeFactory.createComputeContext(forceSoftware = false)
+            GpuComputeFactory.createComputeContext(forceSoftware = forceSoftware)
         }
     }
 

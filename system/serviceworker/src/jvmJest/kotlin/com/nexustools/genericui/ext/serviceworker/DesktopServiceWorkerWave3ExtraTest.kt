@@ -117,12 +117,15 @@ val desktopServiceWorkerWave3ExtraSuite: JestSuiteNode = jestSuite("DesktopServi
             workerThread.join(5_000L)
             expect(workerThread.isAlive).toBe(false)
         } finally {
-            runCatching {
+            try {
                 DesktopOsHelpers.setAutostartEnabled(uniqueId, appName, "w3.exe", emptyList(), enabled = false)
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                println("Cleanup warning (setAutostartEnabled): ${t.message}")
             }
-            secondaryCallerRuntime.resetForTests()
-            callerRuntime.resetForTests()
-            workerRuntime.resetForTests()
+            secondaryCallerRuntime.resetRuntimeState()
+            callerRuntime.resetRuntimeState()
+            workerRuntime.resetRuntimeState()
             runtimeDataDir.deleteRecursively()
         }
     }

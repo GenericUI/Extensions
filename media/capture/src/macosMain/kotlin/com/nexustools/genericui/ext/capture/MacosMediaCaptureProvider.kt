@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.capture
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.system.PermissionStatus
 import com.nexustools.knode.runtime.KNodePlatformLock
@@ -22,7 +25,7 @@ import platform.AVFoundation.AVCaptureDevicePositionFront
 import platform.AVFoundation.AVMediaTypeAudio
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.authorizationStatusForMediaType
-import platform.AVFoundation.devicesWithMediaType
+import platform.AVFoundation.position
 import platform.AppKit.NSScreen
 import platform.CoreGraphics.CGDisplayPixelsHigh
 import platform.CoreGraphics.CGDisplayPixelsWide
@@ -31,6 +34,8 @@ import platform.posix.RTLD_LAZY
 import platform.posix.dlopen
 import platform.posix.dlsym
 import kotlin.time.TimeSource
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * macOS (`macosMain`) [MediaCaptureProvider] querying `AVCaptureDevice` for microphone/camera
@@ -77,13 +82,16 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
                     )
                 )
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
         try {
             val videoDevices = AVCaptureDevice.devicesWithMediaType(AVMediaTypeVideo)
             for ((idx, item) in videoDevices.withIndex()) {
                 val dev = item as? AVCaptureDevice ?: continue
-                val facing = when (dev.position) {
+                val facing = when (dev.position()) {
                     AVCaptureDevicePositionFront -> "user"
                     AVCaptureDevicePositionBack -> "environment"
                     else -> null
@@ -99,7 +107,10 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
                     )
                 )
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
         return out
     }
@@ -108,7 +119,10 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
         mapAvStatus(
             try {
                 AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeAudio)
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                 AVAuthorizationStatusNotDetermined
             }
         )
@@ -117,7 +131,10 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
         mapAvStatus(
             try {
                 AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo)
-            } catch (_: Throwable) {
+            } catch (caughtEx4: Throwable) {
+                if (caughtEx4 is CancellationException) throw caughtEx4
+                if (caughtEx4 is Error) throw caughtEx4
+                catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                 AVAuthorizationStatusNotDetermined
             }
         )

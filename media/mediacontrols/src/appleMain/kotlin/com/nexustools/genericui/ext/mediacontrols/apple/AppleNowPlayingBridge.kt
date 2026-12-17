@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.mediacontrols.apple
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.mediacontrols.MediaControlAction
 import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
@@ -28,6 +31,8 @@ import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.math.roundToLong
+
+private val catchLogger = NullLogger("genericui:mediacontrols")
 
 /**
  * Shared Apple (`macosMain` & `iosMain` covering iOS and iPadOS) bridge for
@@ -94,9 +99,12 @@ internal class AppleNowPlayingBridge(
 
                     commandTargets.addAll(installed)
                     remoteCommandsInstalled = true
-                } catch (_: Throwable) {
+                } catch (caughtEx1: Throwable) {
+                    if (caughtEx1 is CancellationException) throw caughtEx1
+                    if (caughtEx1 is Error) throw caughtEx1
+                    catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
                     for ((command, token) in installed) {
-                        try { command.removeTarget(token) } catch (_: Throwable) {}
+                        try { command.removeTarget(token) } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
                     }
                     return@runOnAppleMain
                 }

@@ -414,9 +414,8 @@ val gpuProcessServiceEngineAndIpcSuite: JestSuiteNode = jestSuite("GpuProcessSer
 
             bridge.detachClient("tab-bridge")
         } finally {
-            manager.resetForTests()
-            expect(manager.epochId).toEqual(1L)
-            expect(manager.crashCount).toEqual(0)
+            manager.shutdown()
+            expect(manager.isRunning).toBe(false)
         }
     }
 }

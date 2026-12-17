@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.gpuprocess
 
+import java.io.IOException
 import java.nio.ByteOrder
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
@@ -7,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -36,11 +38,14 @@ actual object GpuPlatformSurfaceBridge {
             val mapped = channel.map(FileChannel.MapMode.READ_WRITE, 0L, safeBytes.toLong())
             mapped.order(ByteOrder.LITTLE_ENDIAN)
             JvmMappedSurfaceBacking(name, safeBytes, path, channel, mapped)
-        } catch (t: Throwable) {
-            try {
-                channel.close()
-            } catch (_: Throwable) {
-            }
+        } catch (e: CancellationException) {
+            closeQuietly(channel)
+            throw e
+        } catch (err: Error) {
+            closeQuietly(channel)
+            throw err
+        } catch (t: Exception) {
+            closeQuietly(channel)
             throw t
         }
     }
@@ -58,12 +63,25 @@ actual object GpuPlatformSurfaceBridge {
             val mapped = channel.map(FileChannel.MapMode.READ_WRITE, 0L, safeBytes.toLong())
             mapped.order(ByteOrder.LITTLE_ENDIAN)
             JvmMappedSurfaceBacking(name, safeBytes, path, channel, mapped)
-        } catch (_: Throwable) {
-            try {
-                channel.close()
-            } catch (_: Throwable) {
-            }
+        } catch (e: CancellationException) {
+            closeQuietly(channel)
+            throw e
+        } catch (err: Error) {
+            closeQuietly(channel)
+            throw err
+        } catch (_: IOException) {
+            closeQuietly(channel)
             null
+        } catch (_: RuntimeException) {
+            closeQuietly(channel)
+            null
+        }
+    }
+
+    private fun closeQuietly(channel: FileChannel) {
+        try {
+            channel.close()
+        } catch (_: IOException) {
         }
     }
 
@@ -158,12 +176,13 @@ actual object GpuPlatformSurfaceBridge {
             if (!closedFlag.compareAndSet(false, true)) return
             try {
                 channel.close()
-            } catch (_: Throwable) {
+            } catch (_: IOException) {
             }
             if (unlinkOnClose) {
                 try {
                     Files.deleteIfExists(path)
-                } catch (_: Throwable) {
+                } catch (_: IOException) {
+                } catch (_: SecurityException) {
                 }
             }
         }

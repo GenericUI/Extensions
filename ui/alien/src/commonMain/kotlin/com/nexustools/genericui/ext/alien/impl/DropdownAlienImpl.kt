@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 dropdown (`DropdownAlienImpl`) implementing [DropdownNativeImpl].
  */
-class DropdownAlienImpl(
+internal class DropdownAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "btn",

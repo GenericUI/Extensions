@@ -9,6 +9,7 @@ import com.nexustools.genericui.ext.payments.PaymentOptions
 import com.nexustools.genericui.ext.payments.PaymentProvider
 import com.nexustools.genericui.ext.payments.PaymentResponse
 import com.nexustools.genericui.ext.payments.PaymentsUnsupportedException
+import com.nexustools.knode.codecs.BinaryObjectCodec
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -33,7 +34,11 @@ internal class WebPaymentsProvider : PaymentProvider {
                 detailsJson = dJson,
                 optionsJson = oJson,
                 onResult = { if (cont.isActive) cont.resume(it) },
-                onError = { _, _ -> if (cont.isActive) cont.resume(false) }
+                onError = { errName, msg ->
+                    if (cont.isActive) {
+                        cont.resumeWithException(PaymentsUnsupportedException(errName, backendId, msg))
+                    }
+                }
             )
         }
     }
@@ -49,7 +54,11 @@ internal class WebPaymentsProvider : PaymentProvider {
                 detailsJson = dJson,
                 optionsJson = oJson,
                 onResult = { if (cont.isActive) cont.resume(it) },
-                onError = { _, _ -> if (cont.isActive) cont.resume(false) }
+                onError = { errName, msg ->
+                    if (cont.isActive) {
+                        cont.resumeWithException(PaymentsUnsupportedException(errName, backendId, msg))
+                    }
+                }
             )
         }
     }
@@ -164,27 +173,29 @@ internal class WebPaymentsProvider : PaymentProvider {
         "{\"requestPayerName\":${options.requestPayerName},\"requestPayerEmail\":${options.requestPayerEmail},\"requestPayerPhone\":${options.requestPayerPhone},\"requestShipping\":${options.requestShipping},\"shippingType\":\"${escapeJson(options.shippingType)}\"}"
 
     private fun decodePaymentResponse(defaultRequestId: String, encoded: String): PaymentResponse {
-        val parts = encoded.split('\u001F')
-        val reqId = parts.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: defaultRequestId
-        val methodName = parts.getOrNull(1).orEmpty()
-        val shippingOption = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
-        val payerName = parts.getOrNull(3)?.takeIf { it.isNotEmpty() }
-        val payerEmail = parts.getOrNull(4)?.takeIf { it.isNotEmpty() }
-        val payerPhone = parts.getOrNull(5)?.takeIf { it.isNotEmpty() }
-        val addrStr = parts.getOrNull(6)?.takeIf { it.isNotEmpty() }
-        val address = addrStr?.let { raw ->
-            val a = raw.split('\u001E')
+        val root = BinaryObjectCodec.jsonToValue(encoded)
+        val reqId = root["requestId"]?.asString()?.takeIf { it.isNotEmpty() } ?: defaultRequestId
+        val methodName = root["methodName"]?.asString().orEmpty()
+        val shippingOption = root["shippingOption"]?.asString()?.takeIf { it.isNotEmpty() }
+        val payerName = root["payerName"]?.asString()?.takeIf { it.isNotEmpty() }
+        val payerEmail = root["payerEmail"]?.asString()?.takeIf { it.isNotEmpty() }
+        val payerPhone = root["payerPhone"]?.asString()?.takeIf { it.isNotEmpty() }
+        val addrNode = root["shippingAddress"]?.takeIf { !it.isNull }
+        val address = addrNode?.let { a ->
+            val lines = a["addressLine"]?.arrayElements
+                ?.mapNotNull { it.asString()?.takeIf { line -> line.isNotEmpty() } }
+                .orEmpty()
             PaymentAddress(
-                country = a.getOrElse(0) { "" },
-                addressLine = a.getOrNull(1)?.split('\u001D')?.filter { it.isNotEmpty() }.orEmpty(),
-                region = a.getOrElse(2) { "" },
-                city = a.getOrElse(3) { "" },
-                postalCode = a.getOrElse(4) { "" },
-                recipient = a.getOrElse(5) { "" },
-                phone = a.getOrElse(6) { "" }
+                country = a["country"]?.asString().orEmpty(),
+                addressLine = lines,
+                region = a["region"]?.asString().orEmpty(),
+                city = a["city"]?.asString().orEmpty(),
+                postalCode = a["postalCode"]?.asString().orEmpty(),
+                recipient = a["recipient"]?.asString().orEmpty(),
+                phone = a["phone"]?.asString().orEmpty()
             )
         }
-        val rawDetailsStr = parts.getOrNull(7)?.takeIf { it.isNotEmpty() }
+        val rawDetailsStr = root["detailsJson"]?.asString()?.takeIf { it.isNotEmpty() }
         val detailsMap = if (rawDetailsStr != null) mapOf("rawJson" to rawDetailsStr) else emptyMap()
         return PaymentResponse(
             requestId = reqId,

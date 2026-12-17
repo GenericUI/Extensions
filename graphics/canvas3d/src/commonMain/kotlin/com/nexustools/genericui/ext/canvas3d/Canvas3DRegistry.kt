@@ -17,6 +17,7 @@ import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Registry managing platform support detection, acceleration policy validation, and native
@@ -24,6 +25,7 @@ import com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl
  */
 object Canvas3DRegistry {
 
+    private val lock = KNodePlatformLock()
     private var supportDetector: ((GpuBackendType) -> GpuBackendSupport)? = null
     private var canvas3DFactory: ((Canvas3D, GpuAcceleration) -> Canvas3DNativeImpl<*>)? = null
     private var renderContextFactory: ((GpuBackendType, GpuAcceleration, Canvas3DConfig, Int, Int) -> GpuRenderContext)? = null
@@ -36,56 +38,70 @@ object Canvas3DRegistry {
         canvas3DFactory: (Canvas3D, GpuAcceleration) -> Canvas3DNativeImpl<*>,
         renderContextFactory: ((GpuBackendType, GpuAcceleration, Canvas3DConfig, Int, Int) -> GpuRenderContext)? = null
     ) {
-        this.supportDetector = supportDetector
-        this.canvas3DFactory = canvas3DFactory
-        this.renderContextFactory = renderContextFactory
-        this.supportCache.clear()
+        lock.withLock {
+            this.supportDetector = supportDetector
+            this.canvas3DFactory = canvas3DFactory
+            this.renderContextFactory = renderContextFactory
+            this.supportCache.clear()
+        }
     }
 
     fun registerCanvas3DFactory(factory: (Canvas3D) -> Canvas3DNativeImpl<*>) {
-        this.canvas3DFactory = { canvas, _ -> factory(canvas) }
+        lock.withLock {
+            this.canvas3DFactory = { canvas, _ -> factory(canvas) }
+        }
     }
 
-    fun hasProvider(): Boolean =
+    fun hasProvider(): Boolean = lock.withLock {
         (supportDetector != null && canvas3DFactory != null) || supportOverridesForTesting.isNotEmpty()
+    }
 
     fun overrideSupportForTesting(backend: GpuBackendType, support: GpuBackendSupport) {
-        supportOverridesForTesting[backend] = support
-        supportCache[backend] = support
+        lock.withLock {
+            supportOverridesForTesting[backend] = support
+            supportCache[backend] = support
+        }
     }
 
     fun overrideAllSupportForTesting(
         hardwareAvailable: Boolean = true,
         softwareAvailable: Boolean = true
     ) {
-        for (backend in GpuBackendType.entries) {
-            overrideSupportForTesting(
-                backend,
-                GpuBackendSupport(
+        lock.withLock {
+            for (backend in GpuBackendType.entries) {
+                val support = GpuBackendSupport(
                     backend = backend,
                     hardwareAvailable = hardwareAvailable,
                     softwareAvailable = softwareAvailable
                 )
-            )
+                supportOverridesForTesting[backend] = support
+                supportCache[backend] = support
+            }
         }
     }
 
     fun clearSupportOverridesForTesting() {
-        supportOverridesForTesting.clear()
-        supportCache.clear()
+        lock.withLock {
+            supportOverridesForTesting.clear()
+            supportCache.clear()
+        }
     }
 
     fun resetForTesting() {
-        supportDetector = null
-        canvas3DFactory = null
-        renderContextFactory = null
-        supportCache.clear()
-        supportOverridesForTesting.clear()
+        lock.withLock {
+            supportDetector = null
+            canvas3DFactory = null
+            renderContextFactory = null
+            supportCache.clear()
+            supportOverridesForTesting.clear()
+        }
     }
 
     fun clearSupportCache() {
-        supportCache.clear()
-        supportCache.putAll(supportOverridesForTesting)
+        lock.withLock {
+            supportCache.clear()
+            supportCache.putAll(supportOverridesForTesting)
+        }
     }
 
     /**
@@ -94,14 +110,20 @@ object Canvas3DRegistry {
      * @throws IllegalStateException if no Canvas3D platform provider has been registered.
      */
     fun detectSupport(backend: GpuBackendType): GpuBackendSupport {
-        supportOverridesForTesting[backend]?.let { return it }
-        supportCache[backend]?.let { return it }
-        val detector = supportDetector
-            ?: throw IllegalStateException(
-                "No Canvas3D provider is registered in Canvas3DRegistry. Register the platform Canvas3D provider before querying support or creating Canvas3D."
-            )
+        val detector = lock.withLock {
+            supportOverridesForTesting[backend]?.let { return it }
+            supportCache[backend]?.let { return it }
+            supportDetector
+                ?: throw IllegalStateException(
+                    "No Canvas3D provider is registered in Canvas3DRegistry. Register the platform Canvas3D provider before querying support or creating Canvas3D."
+                )
+        }
         val detected = detector(backend)
-        supportCache[backend] = detected
+        lock.withLock {
+            if (backend !in supportOverridesForTesting) {
+                supportCache[backend] = detected
+            }
+        }
         return detected
     }
 
@@ -146,7 +168,7 @@ object Canvas3DRegistry {
         height: Int = 600
     ): GpuRenderContext {
         val resolvedAccel = resolveAcceleration(backend, accelerationPolicy)
-        val customFactory = renderContextFactory
+        val customFactory = lock.withLock { renderContextFactory }
         if (customFactory != null) {
             return customFactory(backend, resolvedAccel, config, width, height)
         }
@@ -155,7 +177,7 @@ object Canvas3DRegistry {
 
     fun createCanvas3DNative(canvas: Canvas3D): Canvas3DNativeImpl<*> {
         val resolvedAccel = resolveAcceleration(canvas.backend, canvas.acceleration)
-        val factory = canvas3DFactory
+        val factory = lock.withLock { canvas3DFactory }
             ?: throw IllegalStateException(
                 "No Canvas3D native factory is registered in Canvas3DRegistry. Register the platform Canvas3D provider (DesktopCanvas3DProvider, SwingCanvas3DProvider, MobileCanvas3DProvider, or WebCanvas3DProvider) before realizing Canvas3D."
             )

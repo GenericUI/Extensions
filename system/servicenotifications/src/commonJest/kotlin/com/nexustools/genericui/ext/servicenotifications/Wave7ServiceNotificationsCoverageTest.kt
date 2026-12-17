@@ -130,8 +130,8 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
 
     it("covers ServiceNotificationsExtension channel IPC routes, lazy poller factory, default stateStore, and unsupported checks", timeoutMs = 15_000L) {
         val provider = W7NotificationProvider(isSupported = true, backendTarget = BackendTarget.Swing)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        NotificationsExtension.installProvider(provider)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
 
         // Default install() and install(poller) + registerPollerFactory + lazy resolvePoller()
         ServiceNotificationsExtension.install()
@@ -188,7 +188,7 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
         // Disconnected channel with no worker -> ensureChannelConnected throws ServiceWorkerIpcException
         ServiceWorkerExtension.resetForTests()
         ServiceNotificationsExtension.resetForTesting()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
         var ipcError: ServiceWorkerIpcException? = null
         try {
             ServiceNotificationsExtension.getStatus()
@@ -198,7 +198,7 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
         expect(ipcError).toBeNotNull()
 
         // Unsupported branches: !ServiceWorkerExtension.isSupported and !NotificationsExtension.isSupported
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = false, backendTarget = BackendTarget.IOS)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = false, backendTarget = BackendTarget.IOS)
         ServiceNotificationsExtension.install()
         ServiceNotificationsExtension.install(W7Poller())
         ServiceNotificationsExtension.registerPollerFactory { W7Poller() }
@@ -212,7 +212,7 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
         }
         expect(unsupSwErr).toBeNotNull()
 
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
         provider.isSupported = false
         var unsupNotifErr: ServiceNotificationsUnsupportedException? = null
         try {
@@ -251,9 +251,9 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
         store.flush()
 
         val provider = W7NotificationProvider(isSupported = true, backendTarget = BackendTarget.Swing)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
-        ServiceNotificationsExtension.installStateStoreForTests(store)
+        NotificationsExtension.installProvider(provider)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceNotificationsExtension.installStateStore(store)
 
         var mode = "deliver"
         val poller = W7Poller { _ ->
@@ -275,7 +275,7 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
             policyProvider = {
                 NotificationPollingPolicy(
                     intervalMs = 60_000L,
-                    initialDelayMs = 0L,
+                    initialDelayMs = 60_000L,
                     maxRetainedIds = 2,
                     autoStart = true
                 )
@@ -334,7 +334,7 @@ val wave7ServiceNotificationsCoverageSuite: JestSuiteNode = jestSuite("Wave7Serv
         expect(threwCancel).toBe(true)
 
         // Unsupported ServiceWorkerExtension inside ensureSupportedOrThrow
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = false, backendTarget = BackendTarget.IOS)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = false, backendTarget = BackendTarget.IOS)
         var swUnsup = false
         try {
             mod.resume()

@@ -3,6 +3,7 @@ package com.nexustools.genericui.ext.gpu
 import com.nexustools.genericui.component.media.VKContext
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.gpu.swing.LwjglVulkanComputeContext
+import kotlinx.coroutines.CancellationException
 import org.lwjgl.util.shaderc.Shaderc
 
 actual object GpuComputeFactory {
@@ -15,7 +16,11 @@ actual object GpuComputeFactory {
             } else {
                 false
             }
-        } catch (_: Throwable) {
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: NoClassDefFoundError) {
+            false
+        } catch (_: ExceptionInInitializerError) {
             false
         }
     }
@@ -32,7 +37,13 @@ actual object GpuComputeFactory {
                 hw.close()
                 SoftwareVulkanComputeContext()
             }
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: UnsatisfiedLinkError) {
+            SoftwareVulkanComputeContext()
+        } catch (_: NoClassDefFoundError) {
+            SoftwareVulkanComputeContext()
+        } catch (_: Exception) {
             SoftwareVulkanComputeContext()
         }
     }
@@ -47,7 +58,11 @@ actual object GpuComputeFactory {
         }
         return try {
             LwjglVulkanComputeContext.compileGlslToSpirv(glslSource, entryPoint)
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             null
         }
     }

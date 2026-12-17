@@ -13,7 +13,7 @@ import kotlin.math.min
  * Self-rendered Bootstrap 5.3 `.spinner-border` and `.spinner-grow` indicator (`SpinnerAlienImpl`)
  * implementing [SpinnerNativeImpl].
  */
-class SpinnerAlienImpl(
+internal class SpinnerAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "spinner-border",

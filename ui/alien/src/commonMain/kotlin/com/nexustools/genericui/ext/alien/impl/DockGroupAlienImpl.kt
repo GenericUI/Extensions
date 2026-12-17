@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.dock.DockGroupNativeImpl
 /**
  * Self-rendered dock group (`DockGroupAlienImpl`) implementing [DockGroupNativeImpl].
  */
-class DockGroupAlienImpl(
+internal class DockGroupAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "dock-group",

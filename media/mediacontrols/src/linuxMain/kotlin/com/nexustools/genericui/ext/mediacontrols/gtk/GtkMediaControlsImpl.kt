@@ -21,7 +21,7 @@ import com.nexustools.genericui.window.IWindow
  * Linux GTK / X11 / Wayland (`MPRIS D-Bus` via `libgio` + `GDK_KEY_Audio*` / `XF86Audio*`)
  * implementation of [MediaControlsNativeImpl].
  */
-class GtkMediaControlsImpl : MediaControlsNativeImpl {
+internal class GtkMediaControlsImpl : MediaControlsNativeImpl {
 
     companion object {
         const val GDK_KEY_AUDIO_LOWER_VOLUME: Int = 0x1008FF11

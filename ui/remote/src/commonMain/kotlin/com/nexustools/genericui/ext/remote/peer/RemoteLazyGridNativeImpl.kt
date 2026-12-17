@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyGridNativeImpl
 /**
  * Server-side [LazyGridNativeImpl].
  */
-class RemoteLazyGridNativeImpl(
+internal class RemoteLazyGridNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

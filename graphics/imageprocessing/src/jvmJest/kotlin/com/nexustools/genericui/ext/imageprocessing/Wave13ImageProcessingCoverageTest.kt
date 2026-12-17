@@ -472,7 +472,6 @@ val wave13ImageProcessingCoverageSuite: JestSuiteNode = jestSuite("Wave13ImagePr
         expect(RC.getColor(resId)).toEqual(RgbaColor.BLACK)
         expect(RC.getDimen(resId)).toBe(0f)
         expect(RC.getDrawable(resId)).toBeNull()
-        expect(RC.icon(resId).startsWith("res://")).toBe(true)
 
         expect(Resource.getString(resId, "fmt")).toEqual("imgproc_w13_res")
         expect(Resource.getColor(resId)).toEqual(RgbaColor.BLACK)
@@ -741,7 +740,7 @@ val wave13ImageProcessingCoverageSuite: JestSuiteNode = jestSuite("Wave13ImagePr
             0x21, 0xFE.toByte(), 2, 'h'.code.toByte(), 'i'.code.toByte(), 0x01, 0x00,
             0x3B
         )
-        expect(runCatching { GifImageCodec.decode(emptyGif) }.isFailure).toBe(true)
+        expect { GifImageCodec.decode(emptyGif) }.toThrow()
 
         // WebpLosslessEncoder BitWriter buffer growth (> 256 bytes output)
         val bigImg = CoreImageBuffer(64, 64, PixelFormat.RGBA_8888)
@@ -760,7 +759,7 @@ val wave13ImageProcessingCoverageSuite: JestSuiteNode = jestSuite("Wave13ImagePr
             4, 0, 0, 0,
             'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte()
         )
-        expect(runCatching { WebpLossyCodec.decode(emptyWebp) }.isFailure).toBe(true)
+        expect { WebpLossyCodec.decode(emptyWebp) }.toThrow()
 
         val vp8Frame = buildWave13Vp8Frame16x48WithBPredAndCats()
         val decoded = WebpLossyCodec.decode(vp8Frame)

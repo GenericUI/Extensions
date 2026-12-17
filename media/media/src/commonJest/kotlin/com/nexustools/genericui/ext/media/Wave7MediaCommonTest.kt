@@ -11,6 +11,9 @@ import com.nexustools.genericui.component.media.SubtitleCue
 import com.nexustools.genericui.component.media.SubtitleTrackInfo
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.component.shell.Application
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceType
+import com.nexustools.knode.modules.stream.KNodeStream
 import com.nexustools.genericui.component.system.MediaNotification
 import com.nexustools.genericui.component.system.MediaNotificationAction
 import com.nexustools.genericui.component.system.MediaSessionManager
@@ -199,15 +202,17 @@ private class W7CallbackVideoNativeImpl : VideoPlayerNativeImpl<Any?> {
     var onMediaReadyCb: (() -> Unit)? = null
     var onErrorCb: ((String) -> Unit)? = null
     var onBeforeFramePresentCb: ((Long, Double) -> Unit)? = null
+    var authoritativeBufferingFlag = false
 
     override fun setSource(url: String, options: MediaSourceOptions) {}
     override fun play() { playingFlag = true }
     override fun pause() { playingFlag = false }
-    override fun stop() { playingFlag = false; timeSec = 0.0 }
+    override fun stop() { playingFlag = false; timeSec = 0.0; authoritativeBufferingFlag = false }
     override fun seekTo(seconds: Double) { timeSec = seconds }
     override fun getCurrentTimeSeconds(): Double = timeSec
     override fun getDurationSeconds(): Double = durSec
     override fun isPlaying(): Boolean = playingFlag
+    override fun isBuffering(): Boolean = authoritativeBufferingFlag
     override fun setPlaybackSpeed(speed: Float) { speedVal = speed }
     override fun getPlaybackSpeed(): Float = speedVal
     override fun setVolume(volume: Float) { volVal = volume }
@@ -544,13 +549,110 @@ val wave7MediaCommonSuite: JestSuiteNode = jestSuite("Wave7MediaCommonTest") {
             expect(MediaExtension.getPlayerSettingsValues()).toEqual(emptyMap<String, Any?>())
             MediaExtension.applyPlayerSettingsValues(emptyMap())
 
-            val fallbackVideo = MediaExtension.createVideoPlayerNativeOrFallback()
-            fallbackVideo.dispose()
+            var missingVideoThrew = false
+            try {
+                MediaExtension.createVideoPlayerNativeOrFallback()
+            } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+                missingVideoThrew = true
+            }
+            expect(missingVideoThrew).toBe(true)
             val fallbackAnalyzer = MediaExtension.createAudioAnalyzerNative()
             fallbackAnalyzer.dispose()
         } finally {
             MediaExtension.resetProvidersForTest()
             if (prevFactory != null) GenericUI.initialize(prevFactory) else GenericUI.resetForTests()
+        }
+    }
+
+    it("testVideoPlayerAuthoritativeIsBufferingAndZeroDriftAcrossSetSourceStopDispose", timeoutMs = 10_000L) {
+        val prevFactory = GenericUI.activeFactory
+        MediaExtension.resetProvidersForTest()
+        try {
+            val nativeVideo = W7CallbackVideoNativeImpl()
+            val factory = W7StubFactory(BackendTarget.Curses, nativeVideo)
+            GenericUI.initialize(factory)
+
+            val vp = W7MountableVideo(factory)
+            vp.ensureNativeImpl()
+
+            val bufEvents = mutableListOf<Boolean>()
+            val bufStateEvents = mutableListOf<Boolean>()
+            vp.onBufferingChanged = { bufEvents.add(it) }
+            vp.onBufferingStateChanged = { bufStateEvents.add(it) }
+
+            // Native isBuffering() is authoritative with zero drift
+            nativeVideo.authoritativeBufferingFlag = true
+            expect(vp.isBuffering).toBe(true)
+            nativeVideo.authoritativeBufferingFlag = false
+            expect(vp.isBuffering).toBe(false)
+
+            // stop() resets lastNativeBufferingState and notifies false if buffering was active
+            nativeVideo.onBufferingChangedCb?.invoke(true)
+            expect(bufEvents).toEqual(listOf(true))
+            expect(bufStateEvents).toEqual(listOf(true))
+            vp.stop()
+            expect(bufEvents).toEqual(listOf(true, false))
+            expect(bufStateEvents).toEqual(listOf(true, false))
+
+            // New buffering=true after stop() is NOT suppressed by stale lastNativeBufferingState
+            nativeVideo.onBufferingChangedCb?.invoke(true)
+            expect(bufEvents).toEqual(listOf(true, false, true))
+
+            // setSource(url) resets buffering and emits false when transitioning sources
+            vp.setSource("https://example.com/a.mp4")
+            expect(bufEvents).toEqual(listOf(true, false, true, false))
+            nativeVideo.onBufferingChangedCb?.invoke(true)
+            expect(bufEvents.last()).toBe(true)
+
+            // setSource(ResourceID) resets buffering and emits false
+            vp.setSource(
+                ResourceID(
+                    id = 0x7F070199,
+                    type = ResourceType.RAW,
+                    name = "sample_w7",
+                    relativePath = "app/raw/sample_w7.mp4"
+                )
+            )
+            expect(bufEvents.last()).toBe(false)
+            nativeVideo.onBufferingChangedCb?.invoke(true)
+            expect(bufEvents.last()).toBe(true)
+
+            // setSource(KNodeReadable) resets buffering and emits false
+            val stream = KNodeStream.readableFromBytes(byteArrayOf(1, 2, 3, 4))
+            vp.setSource(stream, mimeType = "video/mp4", contentLength = 4L)
+            expect(bufEvents.last()).toBe(false)
+
+            // dispose() resets cleanly without firing callbacks after disposal
+            nativeVideo.onBufferingChangedCb?.invoke(true)
+            val countBeforeDispose = bufEvents.size
+            vp.dispose()
+            expect(vp.isDisposed).toBe(true)
+            expect(bufEvents.size).toEqual(countBeforeDispose)
+        } finally {
+            MediaExtension.resetProvidersForTest()
+            if (prevFactory != null) GenericUI.initialize(prevFactory) else GenericUI.resetForTests()
+        }
+    }
+
+    it("testMediaExtensionNetworkConnectivityListenerLifecycle", timeoutMs = 10_000L) {
+        val receivedA = mutableListOf<Boolean>()
+        val receivedB = mutableListOf<Boolean>()
+        val subA = MediaExtension.addNetworkConnectivityListener { receivedA.add(it) }
+        val subB = MediaExtension.addNetworkConnectivityListener { receivedB.add(it) }
+        try {
+            MediaExtension.notifyNetworkConnectivityChanged(false)
+            MediaExtension.notifyNetworkConnectivityChanged(true)
+            expect(receivedA).toEqual(listOf(false, true))
+            expect(receivedB).toEqual(listOf(false, true))
+
+            subA.dispose()
+            expect(subA.isDisposed).toBe(true)
+            MediaExtension.notifyNetworkConnectivityChanged(false)
+            expect(receivedA).toEqual(listOf(false, true))
+            expect(receivedB).toEqual(listOf(false, true, false))
+        } finally {
+            subA.dispose()
+            subB.dispose()
         }
     }
 }

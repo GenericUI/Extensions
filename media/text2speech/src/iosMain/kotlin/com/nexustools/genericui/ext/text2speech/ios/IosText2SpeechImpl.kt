@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.text2speech.ios
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.text2speech.SpeechDefaultSettings
 import com.nexustools.genericui.ext.text2speech.SpeechOptions
 import com.nexustools.genericui.ext.text2speech.SpeechStatus
@@ -15,6 +18,8 @@ import platform.AVFAudio.AVAudioSessionCategoryOptionDuckOthers
 import platform.AVFAudio.AVAudioSessionCategoryOptionMixWithOthers
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
+
+private val catchLogger = NullLogger("genericui:text2speech")
 
 /**
  * iOS & iPadOS implementation of [Text2SpeechNativeImpl] backed by `AVSpeechSynthesizer` and
@@ -70,7 +75,10 @@ internal class IosText2SpeechImpl : Text2SpeechNativeImpl {
             } else {
                 session.setActive(false, error = null)
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 }

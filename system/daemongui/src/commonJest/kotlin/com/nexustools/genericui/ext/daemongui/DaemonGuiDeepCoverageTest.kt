@@ -101,12 +101,12 @@ val daemonGuiDeepCoverageSuite: JestSuiteNode = jestSuite("DaemonGuiDeepCoverage
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     afterEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     it("covers DaemonDashboardFragment, DaemonLogViewerFragment, DaemonSettingsFragment, and DaemonTrayManager UI interactions", timeoutMs = 15_000L) {
@@ -339,7 +339,7 @@ val daemonGuiDeepCoverageSuite: JestSuiteNode = jestSuite("DaemonGuiDeepCoverage
             val _supported = DaemonGuiExtension.isSupported
             expect(_supported == true || _supported == false).toBe(true)
 
-            ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+            ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
             ServiceWorkerExtension.registerWorkerFactory { DaemonGuiServiceWorker() }
             expect(ServiceWorkerExtension.ensureStarted()).toBe(true)
             val worker = ServiceWorkerExtension.activeWorker() as DaemonGuiServiceWorker

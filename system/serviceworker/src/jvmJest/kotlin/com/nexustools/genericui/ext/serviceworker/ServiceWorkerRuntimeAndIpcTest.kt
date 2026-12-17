@@ -4,12 +4,15 @@ import com.nexustools.genericui.component.shell.ContextMenu
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.knode.ipc.IpcChannelAddress
+import com.nexustools.knode.ipc.IpcClient
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import kotlin.time.TimeSource
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -583,7 +586,7 @@ val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRun
             expect(withTimeout(5_000) { receivedOpenRoute.await() }).toEqual("settings")
         } finally {
             activeUiClient.disconnect()
-            runtime.resetForTests()
+            runtime.resetRuntimeState()
             worker.performStop()
             host.shutdown()
             runtimeDataDir.deleteRecursively()
@@ -743,12 +746,12 @@ val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRun
                 stopEventLoop = {},
                 lockRelease = {}
             ).apply {
-                traySupportedForTests = true
+                supportsSystemTrayOverride = true
             }
             host.initializeDefaultTrayIfSupported()
             menuWorker.attachAndStart(host, optionsWithMacIcon)
             try {
-                val tray = host.currentTrayForTests
+                val tray = host.activeTrayIcon
                 expect(tray).toBeNotNull(); if (tray == null) throw AssertionError("Expected tray to be non-null")
                 expect(tray.macosIconPathOrUrl).toEqual("icons/macos-tray.svg")
                 expect(tray.iconPathOrUrl).toEqual("icons/tray.svg")
@@ -907,7 +910,7 @@ val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRun
             withTimeout(5_000) { activated.await() }
         } finally {
             activeUiClient.disconnect()
-            runtime.resetForTests()
+            runtime.resetRuntimeState()
             worker.performStop()
             host.shutdown()
             runtimeDataDir.deleteRecursively()
@@ -961,7 +964,7 @@ val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRun
         }
         try {
             withTimeout(5_000) {
-                ServiceWorkerExtension.installRuntimeOverrideForTests(recordingRuntime)
+                ServiceWorkerExtension.installRuntime(recordingRuntime)
                 ServiceWorkerExtension.configure(
                     ServiceWorkerOptions(
                         appId = "com.example.episodecaster",
@@ -976,5 +979,81 @@ val serviceWorkerRuntimeAndIpcSuite: JestSuiteNode = jestSuite("ServiceWorkerRun
             ServiceWorkerExtension.resetForTests()
         }
 
+    }
+
+    it("blockingIpcDeliversMessagesAndShutsDownInUnder300MsWithInfiniteReceiveTimeout") {
+        val tempDir = Files.createTempDirectory("genericui-sw-blocking-shutdown").toFile()
+        try {
+            val endpointFile = File(tempDir, "serviceworker-endpoint.json")
+            val worker = SampleWorker()
+            val options = ServiceWorkerOptions(
+                appId = "com.nexustools.test.sw.blocking.${System.nanoTime()}",
+                appName = "BlockingShutdownTestApp",
+                hasWorker = true
+            )
+            val host = DesktopServiceWorkerHost(
+                options = options,
+                worker = worker,
+                endpointFilePath = endpointFile.absolutePath,
+                mainBinaryBaseName = "app",
+                swingMainClassFqn = "",
+                stopEventLoop = {},
+                lockRelease = {}
+            )
+            expect(host.start()).toBe(true)
+            worker.attachAndStart(host, options)
+            val client = DesktopServiceWorkerChannelClient()
+            val disconnectSignal = CompletableDeferred<Unit>()
+            var unauthedConn: com.nexustools.knode.ipc.IpcConnection? = null
+            try {
+                withTimeout(5_000) { worker.started.await() }
+                val descriptor = DesktopEndpointDescriptor.parse(endpointFile.readText(Charsets.UTF_8))
+                expect(descriptor).toBeNotNull(); if (descriptor == null) throw AssertionError("Expected descriptor to be non-null")
+
+                expect(
+                    client.connectToEndpoint(
+                        descriptor = descriptor,
+                        onIncomingEnvelope = {},
+                        onConnectionStateChanged = { isConn ->
+                            if (!isConn && !disconnectSignal.isCompleted) {
+                                disconnectSignal.complete(Unit)
+                            }
+                        }
+                    )
+                ).toBe(true)
+                withTimeout(5_000) { worker.connectedClient.await() }
+
+                val msgEnv = ServiceWorkerEnvelope(
+                    kind = ServiceWorkerEnvelope.KIND_MESSAGE,
+                    typeId = "jvmtest.JobMsg",
+                    payload = BinaryValue.ofObject(mapOf("name" to BinaryValue.ofString("blocking-idle-job")))
+                )
+                expect(client.sendEnvelope(msgEnv)).toBe(true)
+                val received = withTimeout(5_000) { worker.jobArrived.await() }
+                expect(received.name).toEqual("blocking-idle-job")
+
+                // Open an idle unauthenticated connection to ensure shutdown wakes allConnections too.
+                unauthedConn = IpcClient.connect(descriptor.toChannelAddress(), timeoutMs = 1_500)
+                expect(unauthedConn).toBeNotNull()
+
+                // Allow both host and client receive loops to block on receivePacket(timeoutMs = -1).
+                delay(50L)
+
+                val shutdownMark = TimeSource.Monotonic.markNow()
+                host.shutdown()
+                val shutdownElapsedMs = shutdownMark.elapsedNow().inWholeMilliseconds
+                expect(shutdownElapsedMs < 300L).toBe(true)
+
+                withTimeout(300L) { disconnectSignal.await() }
+                expect(client.isConnected).toBe(false)
+            } finally {
+                unauthedConn?.close()
+                client.disconnect()
+                worker.performStop()
+                host.shutdown()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

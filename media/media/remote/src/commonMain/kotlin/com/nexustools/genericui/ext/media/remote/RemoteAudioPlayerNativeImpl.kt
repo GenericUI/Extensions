@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.media.AudioPlayerNativeImpl
  * Server-side [AudioPlayerNativeImpl] streaming non-visual audio playback commands over binary
  * extension frames to the remote client without streaming decoded PCM samples.
  */
-class RemoteAudioPlayerNativeImpl(
+internal class RemoteAudioPlayerNativeImpl(
     val componentId: String,
     private val session: RemoteServerSessionBridge
 ) : AudioPlayerNativeImpl {

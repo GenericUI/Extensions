@@ -56,27 +56,27 @@ private external fun wasmPayHasEnrolled(
                 delete window.__genericUiPayReqs[reqId];
                 window.__genericUiPayResps[reqId] = resp;
                 const addr = resp.shippingAddress;
-                const addrStr = addr ? [
-                    String(addr.country || ''),
-                    (addr.addressLine || []).join('\u001D'),
-                    String(addr.region || ''),
-                    String(addr.city || ''),
-                    String(addr.postalCode || ''),
-                    String(addr.recipient || ''),
-                    String(addr.phone || '')
-                ].join('\u001E') : '';
+                const addrObj = addr ? {
+                    country: String(addr.country || ''),
+                    addressLine: Array.isArray(addr.addressLine) ? addr.addressLine.map((s) => String(s || '')) : [],
+                    region: String(addr.region || ''),
+                    city: String(addr.city || ''),
+                    postalCode: String(addr.postalCode || ''),
+                    recipient: String(addr.recipient || ''),
+                    phone: String(addr.phone || '')
+                } : null;
                 let detJson = '{}';
                 try { detJson = JSON.stringify(resp.details || {}); } catch (_) {}
-                onOk([
-                    String(resp.requestId || ''),
-                    String(resp.methodName || ''),
-                    String(resp.shippingOption || ''),
-                    String(resp.payerName || ''),
-                    String(resp.payerEmail || ''),
-                    String(resp.payerPhone || ''),
-                    addrStr,
-                    detJson
-                ].join('\u001F'));
+                onOk(JSON.stringify({
+                    requestId: String(resp.requestId || ''),
+                    methodName: String(resp.methodName || ''),
+                    shippingOption: String(resp.shippingOption || ''),
+                    payerName: String(resp.payerName || ''),
+                    payerEmail: String(resp.payerEmail || ''),
+                    payerPhone: String(resp.payerPhone || ''),
+                    shippingAddress: addrObj,
+                    detailsJson: detJson
+                }));
             },
             (e) => {
                 delete window.__genericUiPayReqs[reqId];

@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * Android `android.view.SurfaceView` / `android.opengl.GLSurfaceView` + `EGL14` / `VK_KHR_android_surface`
  * implementation of [Canvas3DNativeImpl].
  */
-class AndroidCanvas3DImpl(
+internal class AndroidCanvas3DImpl(
     override val config: Canvas3DConfig = Canvas3DConfig(),
     override val activeBackend: GpuBackendType = GpuBackendType.VULKAN,
     override val activeAcceleration: GpuAcceleration = GpuAcceleration.HARDWARE,
@@ -68,7 +68,8 @@ class AndroidCanvas3DImpl(
                     nativeWidget.androidView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.FIT_XY
                     }
-                } catch (_: Throwable) {
+                } catch (_: RuntimeException) {
+                    // Unmocked ImageView in host test environment
                 }
             }
         }
@@ -168,7 +169,8 @@ class AndroidCanvas3DImpl(
                     view.background = BitmapDrawable(view.resources, bmp)
                 }
                 view.invalidate()
-            } catch (_: Throwable) {
+            } catch (_: RuntimeException) {
+                // Unmocked Bitmap/ImageView in host test environment
             }
         }
     }

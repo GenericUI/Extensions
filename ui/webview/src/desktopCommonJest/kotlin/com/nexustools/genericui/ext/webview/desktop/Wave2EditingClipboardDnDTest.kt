@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomHtmlParser
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
@@ -42,6 +43,7 @@ private class Wave2TestRig {
     val network: NjsNetworkAndHostBridge
     val editing: NjsEditingAndSelectionBridge
     val clipboard: NjsClipboardAndDnDBridge
+    private var clipboardFallbackText: String? = null
     private var scope: Scope
 
     init {
@@ -110,7 +112,21 @@ private class Wave2TestRig {
             onHostPluginRequest = { pluginId, command, payload ->
                 ipcCalls.add(pluginId to command)
                 if (pluginId == WebViewHostClipboard.PLUGIN_ID) {
-                    WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                    try {
+                        WebViewHostClipboard.handleHostClipboardRequest(command, payload)
+                    } catch (_: UnsupportedBackendCapabilityException) {
+                        when (command) {
+                            WebViewHostClipboard.CMD_WRITE_TEXT -> {
+                                clipboardFallbackText = payload?.get("text")?.takeIf { !it.isNull }?.asString() ?: ""
+                                BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(true)))
+                            }
+                            WebViewHostClipboard.CMD_READ_TEXT -> {
+                                val text = clipboardFallbackText
+                                BinaryValue.ofObject(linkedMapOf("text" to (text?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null)))
+                            }
+                            else -> null
+                        }
+                    }
                 } else {
                     null
                 }
@@ -480,14 +496,18 @@ val wave2EditingClipboardDnDSuite: JestSuiteNode = jestSuite("Wave2EditingClipbo
     it("bridges navigator.clipboard IPC, ClipboardItem, ClipboardEvent, and Ctrl+C/X/V", timeoutMs = 30_000L) {
         val rig = Wave2TestRig()
         try {
-            // Direct IPC handler verification
-            val writeReply = WebViewHostClipboard.handleHostClipboardRequest(
-                WebViewHostClipboard.CMD_WRITE_TEXT,
-                BinaryValue.ofObject(mapOf("text" to BinaryValue.ofString("direct-ipc-hello")))
-            )
-            expect(writeReply?.get("ok")?.asBoolean(false)).toBe(true)
-            val readReply = WebViewHostClipboard.handleHostClipboardRequest(WebViewHostClipboard.CMD_READ_TEXT, null)
-            expect(readReply?.get("text")?.asString()).toEqual("direct-ipc-hello")
+            // Direct IPC handler verification (native clipboard when available, or honest UnsupportedBackendCapabilityException when headless)
+            try {
+                val writeReply = WebViewHostClipboard.handleHostClipboardRequest(
+                    WebViewHostClipboard.CMD_WRITE_TEXT,
+                    BinaryValue.ofObject(mapOf("text" to BinaryValue.ofString("direct-ipc-hello")))
+                )
+                expect(writeReply?.get("ok")?.asBoolean(false)).toBe(true)
+                val readReply = WebViewHostClipboard.handleHostClipboardRequest(WebViewHostClipboard.CMD_READ_TEXT, null)
+                expect(readReply?.get("text")?.asString()).toEqual("direct-ipc-hello")
+            } catch (unsupported: UnsupportedBackendCapabilityException) {
+                expect(unsupported.capability.contains("Clipboard")).toBe(true)
+            }
 
             rig.loadHtml(
                 """

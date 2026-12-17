@@ -15,7 +15,7 @@ import kotlin.math.max
  * Self-rendered Bootstrap 5.3 typography component (`TextAlienImpl`) for `Text`, `Heading`, `Badge`,
  * and `Label`, implementing [TextNativeImpl].
  */
-class TextAlienImpl(
+internal class TextAlienImpl(
     tagName: String = "span",
     componentClassPrefix: String = "",
     session: AlienRenderSession? = null

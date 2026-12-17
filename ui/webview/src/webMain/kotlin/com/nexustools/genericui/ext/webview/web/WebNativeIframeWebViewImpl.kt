@@ -15,7 +15,7 @@ import com.nexustools.genericui.web.WebDomElement
  * **Note**: Per architecture rules, `:web` uses the browser's native `<iframe>` element
  * and **NEVER** uses `NJS`.
  */
-class WebNativeIframeWebViewImpl(
+internal class WebNativeIframeWebViewImpl(
     val config: WebViewConfig = WebViewConfig()
 ) : WebBaseNativeImpl("iframe", "webview-iframe"), WebViewNativeImpl<WebDomElement> {
 
@@ -70,7 +70,9 @@ class WebNativeIframeWebViewImpl(
         nativeWidget.removeAttribute("srcdoc")
         nativeWidget.setAttribute("src", url)
         WebIframeDomBridge.navigateIframeSrc(nativeWidget, url)
-        pageFinishedListener?.invoke(url)
+        if (nativeWidget.nativeBrowserPeer == null) {
+            pageFinishedListener?.invoke(url)
+        }
         updateFaviconUrl(resolveFallbackFaviconUrl(url))
     }
 
@@ -85,14 +87,16 @@ class WebNativeIframeWebViewImpl(
         nativeWidget.setAttribute("srcdoc", html)
         nativeWidget.setAttribute("data-base-url", effectiveUrl)
         WebIframeDomBridge.setIframeSrcdoc(nativeWidget, html, effectiveUrl)
-        pageFinishedListener?.invoke(effectiveUrl)
+        if (nativeWidget.nativeBrowserPeer == null) {
+            pageFinishedListener?.invoke(effectiveUrl)
+        }
         updateFaviconUrl(resolveFallbackFaviconUrl(effectiveUrl))
     }
 
     override fun reload() {
         val targetUrl = currentUrl
         WebIframeDomBridge.reloadIframe(nativeWidget, targetUrl, lastLoadedHtml)
-        if (targetUrl != null) {
+        if (targetUrl != null && nativeWidget.nativeBrowserPeer == null) {
             pageFinishedListener?.invoke(targetUrl)
         }
     }
@@ -106,7 +110,9 @@ class WebNativeIframeWebViewImpl(
             nativeWidget.removeAttribute("srcdoc")
             nativeWidget.setAttribute("src", url)
             WebIframeDomBridge.navigateIframeSrc(nativeWidget, url)
-            pageFinishedListener?.invoke(url)
+            if (nativeWidget.nativeBrowserPeer == null) {
+                pageFinishedListener?.invoke(url)
+            }
         }
     }
 
@@ -119,7 +125,9 @@ class WebNativeIframeWebViewImpl(
             nativeWidget.removeAttribute("srcdoc")
             nativeWidget.setAttribute("src", url)
             WebIframeDomBridge.navigateIframeSrc(nativeWidget, url)
-            pageFinishedListener?.invoke(url)
+            if (nativeWidget.nativeBrowserPeer == null) {
+                pageFinishedListener?.invoke(url)
+            }
         }
     }
 
@@ -203,12 +211,7 @@ class WebNativeIframeWebViewImpl(
             return
         }
         val guestRes = WebIframeDomBridge.callGuestFunctionInIframe(nativeWidget, name, payloadJson)
-        if (guestRes != null) {
-            callback?.invoke(guestRes)
-            return
-        }
-        val hostRes = communicationHandlers[name]?.invoke(payloadJson)
-        callback?.invoke(hostRes)
+        callback?.invoke(guestRes)
     }
 
     override fun setOnConsoleMessage(listener: ((WebViewConsoleMessage) -> Unit)?) {
@@ -225,5 +228,17 @@ class WebNativeIframeWebViewImpl(
             backendName = "Web",
             message = "Browser-managed <iframe> HTTP cache cannot be cleared programmatically."
         )
+    }
+
+    override fun dispose() {
+        if (isDisposed) return
+        WebIframeDomBridge.disposeIframeElement(nativeWidget)
+        communicationHandlers.clear()
+        messageListener = null
+        pageFinishedListener = null
+        faviconChangedListener = null
+        consoleMessageListener = null
+        jsErrorListener = null
+        super.dispose()
     }
 }

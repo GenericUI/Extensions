@@ -70,6 +70,7 @@ kotlin {
                 api(project(":extensions:graphics:gpu"))
                 api("com.nexustools.knode:common:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:binarycodecs:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:crypto:0.1.0-SNAPSHOT")
                 api(libs.kotlinx.coroutines.core)
             }
         }
@@ -79,10 +80,6 @@ kotlin {
             dependencies {
                 api(project(":system"))
                 api("com.nexustools.knode:system:0.1.0-SNAPSHOT")
-                implementation("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
-                implementation("com.nexustools.knode.modules:os:0.1.0-SNAPSHOT")
-                implementation("com.nexustools.knode.modules:path:0.1.0-SNAPSHOT")
-                implementation("com.nexustools.knode.modules:child-process:0.1.0-SNAPSHOT")
             }
         }
 
@@ -90,6 +87,11 @@ kotlin {
             dependsOn(systemMain)
             dependencies {
                 api(project(":desktop"))
+                implementation("com.nexustools.knode.extensions:ipc:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:fs:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:os:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:path:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.modules:child-process:0.1.0-SNAPSHOT")
             }
         }
 

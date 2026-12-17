@@ -10,6 +10,7 @@ import com.nexustools.njs.runtime.JSError
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Installs W3C `Geolocation`, `GeolocationPosition`, `GeolocationCoordinates`,
@@ -107,7 +108,9 @@ internal class NjsGeolocationBridge(
                     LocationWebViewFeaturePlugin.CMD_GEO_CLEAR_WATCH,
                     BinaryValue.ofObject(linkedMapOf("watchId" to BinaryValue.ofInt(watchId)))
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                println("[GenericUI WebView] Ignoring clearWatch($watchId) during reset: ${t.message}")
             }
         }
         activeWatches.clear()
@@ -231,7 +234,9 @@ internal class NjsGeolocationBridge(
                 LocationWebViewFeaturePlugin.CMD_GEO_CLEAR_WATCH,
                 BinaryValue.ofObject(linkedMapOf("watchId" to BinaryValue.ofInt(watchId)))
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI WebView] Ignoring clearWatch($watchId) IPC error: ${t.message}")
         }
         return Undefined
     }

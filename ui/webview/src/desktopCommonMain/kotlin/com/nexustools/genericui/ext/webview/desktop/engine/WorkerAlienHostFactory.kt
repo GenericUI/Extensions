@@ -4,6 +4,7 @@ import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.alien.AlienExtension
 import com.nexustools.genericui.ext.alien.AlienFactory
 import com.nexustools.genericui.ext.alien.system.SystemAlienBootstrap
@@ -99,11 +100,18 @@ class WorkerAlienHostFactory : NativeFactory {
         WorkerPlatformServices.configureKNodeRuntime(eventLoop)
     }
 
+    private fun unsupportedHostCapability(capability: String): Nothing =
+        throw UnsupportedBackendCapabilityException(
+            capability = capability,
+            backendName = backendName,
+            message = "Headless WebView worker does not instantiate $capability"
+        )
+
     override fun createApplication(): ApplicationNativeImpl<*> =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate Application")
+        unsupportedHostCapability("Application")
 
     override fun createWindow(): WindowNativeImpl<*> =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate OS Windows")
+        unsupportedHostCapability("Window")
 
     override fun createMenuBar(): MenuBarNativeImpl<*> = alienDelegate.createMenuBar()
     override fun createMenu(): MenuNativeImpl<*> = alienDelegate.createMenu()
@@ -151,18 +159,18 @@ class WorkerAlienHostFactory : NativeFactory {
     override fun createPopover(): PopoverNativeImpl<*> = alienDelegate.createPopover()
     override fun createDialogWindow(): DialogWindowNativeImpl<*> = alienDelegate.createDialogWindow()
     override fun createFileBrowserDialog(): FileBrowserDialogNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate FileBrowserDialog")
+        unsupportedHostCapability("FileBrowserDialog")
     override fun createStandardDialogs(): StandardDialogsNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate StandardDialogs")
+        unsupportedHostCapability("StandardDialogs")
     override fun createLazyList(): LazyListNativeImpl<*> = alienDelegate.createLazyList()
     override fun createLazyGrid(): LazyGridNativeImpl<*> = alienDelegate.createLazyGrid()
     override fun createTreeView(): TreeViewNativeImpl<*> = alienDelegate.createTreeView()
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate PermissionManager")
+        unsupportedHostCapability("PermissionManager")
     override fun createSystemTray(): SystemTrayNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate SystemTray")
+        unsupportedHostCapability("SystemTray")
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl =
-        throw UnsupportedOperationException("Headless WebView worker does not instantiate NetworkMonitor")
+        unsupportedHostCapability("NetworkMonitor")
 
     override fun createUiThreadDispatcher(): UiThreadDispatcherNativeImpl = WorkerPlatformServices.createUiThreadDispatcher()
     override fun createUiTimerScheduler(): UiTimerNativeImpl = WorkerPlatformServices.createUiTimerScheduler()

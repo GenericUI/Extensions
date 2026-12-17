@@ -16,6 +16,7 @@ import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
 import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.CancellationException
 import com.nexustools.genericui.window.IWindow
 
 /**
@@ -123,7 +124,8 @@ class AndroidPipBackend : PipBackend {
         val context = resolveAndroidContext() ?: return false
         return try {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             false
         }
     }
@@ -135,8 +137,18 @@ class AndroidPipBackend : PipBackend {
             ?: AndroidPreferenceStoreImpl.applicationContext
 
     private fun runOnUiBlocking(block: () -> Boolean): Boolean {
-        val mainLooper = try { Looper.getMainLooper() } catch (_: Throwable) { null }
-        val mainThread = try { mainLooper?.thread } catch (_: Throwable) { null }
+        val mainLooper = try {
+            Looper.getMainLooper()
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            null
+        }
+        val mainThread = try {
+            mainLooper?.thread
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            null
+        }
         if (mainLooper == null || mainThread == null || mainThread === Thread.currentThread()) {
             return block()
         }

@@ -23,6 +23,7 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginCont
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.webrtc`) bridging W3C WebRTC 1.0 JS globals in the isolated
@@ -64,8 +65,14 @@ class WebRtcWebViewFeaturePlugin(
         val bridge = lock.withLock {
             bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
         } ?: return false
-        bridge.ensurePumpTimerForCurrentDocument()
         return bridge.hasPendingAsyncWork()
+    }
+
+    override fun pumpAsyncWork(runtime: WebViewWorkerRuntime) {
+        val bridge = lock.withLock {
+            bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
+        } ?: return
+        bridge.pumpHostEvents()
     }
 
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
@@ -73,6 +80,15 @@ class WebRtcWebViewFeaturePlugin(
         // WebAlienDocumentEngine.replaceDocument calls onDocumentDisposed on every loadHtml().
         val bridge = lock.withLock {
             bridgesByEngine[engine]
+        } ?: return
+        bridge.resetForNewDocument()
+    }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val bridge = lock.withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
         } ?: return
         bridge.resetForNewDocument()
     }
@@ -170,6 +186,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("InvalidStateError", t.message ?: "createOffer failed")
         }
     }
@@ -186,6 +203,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("InvalidStateError", t.message ?: "createAnswer failed")
         }
     }
@@ -209,6 +227,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("InvalidModificationError", t.message ?: "setLocalDescription failed")
         }
     }
@@ -229,6 +248,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("InvalidModificationError", t.message ?: "setRemoteDescription failed")
         }
     }
@@ -255,6 +275,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("OperationError", t.message ?: "addIceCandidate failed")
         }
     }
@@ -296,6 +317,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("OperationError", t.message ?: "createDataChannel failed")
         }
     }
@@ -322,6 +344,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("InvalidStateError", t.message ?: "DataChannel.send failed")
         }
     }
@@ -427,6 +450,7 @@ class WebRtcWebViewFeaturePlugin(
                 )
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             errResult("NotSupportedError", t.message ?: "generateCertificate failed")
         }
     }

@@ -129,7 +129,7 @@ val mingwMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("MingwMediaAl
 
     beforeEach {
 
-        AlienExtension.clearAlienExtensionImplsForTests()
+        MediaAlienExtension.unregister()
         hostFactory = MingwTestHostNativeFactory()
         GenericUI.initialize(hostFactory, "MingwMediaAlienTestApp")
 
@@ -138,7 +138,6 @@ val mingwMediaAlienTestMp4PlaybackSuite: JestSuiteNode = jestSuite("MingwMediaAl
     afterEach {
 
         MediaAlienExtension.unregister()
-        AlienExtension.clearAlienExtensionImplsForTests()
 
     }
 

@@ -37,6 +37,8 @@ import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -139,7 +141,7 @@ class AiChatContainer private constructor(
         promptPlaceholder = promptPlaceholder
     )
 
-    private val asyncScope = CoroutineScope(Dispatchers.Default)
+    private val asyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val headerToolbar: HStack = HStack(gap = SpacingScale.S1)
     val connectionStatusBar: HStack = HStack(gap = SpacingScale.S1)
@@ -950,6 +952,12 @@ class AiChatContainer private constructor(
     private fun nextEntryId(prefix: String): String {
         entrySeq++
         return "${prefix}_$entrySeq"
+    }
+
+    override fun dispose() {
+        if (isDisposed) return
+        asyncScope.cancel()
+        super.dispose()
     }
 
     companion object {

@@ -32,6 +32,7 @@ import com.nexustools.genericui.ext.pip.FragmentPipHelper
 import com.nexustools.genericui.ext.pip.FragmentPipRegistry
 import com.nexustools.genericui.ext.pip.PipAction
 import com.nexustools.genericui.window.IWindow
+import kotlinx.coroutines.CancellationException
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
@@ -53,7 +54,8 @@ class AndroidPipActivityDelegate(
     private val actionIntentAction: String = "$ACTION_PREFIX.$instanceId"
     private val mainHandler: Handler? = try {
         Looper.getMainLooper()?.let { Handler(it) }
-    } catch (_: Throwable) {
+    } catch (err: Exception) {
+        if (err is CancellationException) throw err
         null
     }
 
@@ -121,7 +123,8 @@ class AndroidPipActivityDelegate(
     val isPipSupportedOnDevice: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && try {
             activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             false
         }
 
@@ -219,7 +222,8 @@ class AndroidPipActivityDelegate(
         markHierarchyEnteringPip(helper, true)
         val entered = try {
             activity.enterPictureInPictureMode(params)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             false
         }
         if (entered) {
@@ -254,15 +258,25 @@ class AndroidPipActivityDelegate(
         if (isPipSupportedOnDevice && !activity.isFinishing) {
             try {
                 activity.setPictureInPictureParams(params)
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
             }
+        }
+    }
+
+    private fun readSystemInPictureInPictureMode(): Boolean {
+        if (stalePlatformInPipFlag || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        return try {
+            activity.isInPictureInPictureMode
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            false
         }
     }
 
     fun onActivityPaused() {
         if (destroyed) return
-        val systemInPip = !stalePlatformInPipFlag &&
-            try { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode } catch (_: Throwable) { false }
+        val systemInPip = readSystemInPictureInPictureMode()
         val helper = resolveActiveHelper()
         val autoEnterArmed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             isPipSupportedOnDevice &&
@@ -279,8 +293,7 @@ class AndroidPipActivityDelegate(
 
     fun onActivityStopped() {
         if (destroyed) return
-        val systemInPip = !stalePlatformInPipFlag &&
-            try { Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode } catch (_: Throwable) { false }
+        val systemInPip = readSystemInPictureInPictureMode()
         if (!isCurrentlyInPipMode && !systemInPip) {
             markHierarchyEnteringPip(resolveRootHelper() ?: resolveActiveHelper(), false)
         }
@@ -290,11 +303,7 @@ class AndroidPipActivityDelegate(
         if (destroyed || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPipSupportedOnDevice) {
             return
         }
-        val systemInPip = if (stalePlatformInPipFlag) {
-            false
-        } else {
-            try { activity.isInPictureInPictureMode } catch (_: Throwable) { false }
-        }
+        val systemInPip = readSystemInPictureInPictureMode()
         if (isCurrentlyInPipMode || systemInPip) {
             return
         }
@@ -363,7 +372,12 @@ class AndroidPipActivityDelegate(
                 (dispatchHelper?.isInPipMode == true)
             isCurrentlyInPipMode = false
             closeDispatchedForCurrentExit = false
-            stalePlatformInPipFlag = try { activity.isInPictureInPictureMode } catch (_: Throwable) { false }
+            stalePlatformInPipFlag = try {
+                activity.isInPictureInPictureMode
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
+                false
+            }
             isolator.restore(activity)
             AndroidDialogWindowImpl.restoreDialogsAfterPip(activity)
             AndroidStandardDialogsImpl.restoreDialogsAfterPip(activity)
@@ -432,7 +446,8 @@ class AndroidPipActivityDelegate(
             }
             activity.startActivity(restoreIntent)
             true
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             false
         }
     }
@@ -441,7 +456,12 @@ class AndroidPipActivityDelegate(
         val registryHelper = resolveHelperFromFragmentHierarchy(activity.hostedFragment)
             ?: FragmentPipRegistry.findForWindow(activity.activityWindow)
         val raw = registryHelper ?: attachedBackendHelper ?: return null
-        return try { raw.effectiveHelper() } catch (_: Throwable) { raw }
+        return try {
+            raw.effectiveHelper()
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            raw
+        }
     }
 
     private fun resolveRootHelper(): FragmentPipHelper? =
@@ -500,7 +520,8 @@ class AndroidPipActivityDelegate(
         if (component == null) return null
         val impl = try {
             component.ensureNativeImpl()
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             null
         } as? AndroidBaseNativeImpl
         return impl?.nativeWidget?.androidView
@@ -513,7 +534,8 @@ class AndroidPipActivityDelegate(
                 hosted.presentationMode =
                     if (inPip) com.nexustools.genericui.window.WindowPresentationMode.COMPACT_FLOATING
                     else com.nexustools.genericui.window.WindowPresentationMode.NORMAL
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
             }
         }
     }
@@ -538,7 +560,8 @@ class AndroidPipActivityDelegate(
         if (activity.isFinishing || activity.isDestroyed) return true
         val state = try {
             activity.lifecycle.currentState
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             null
         } ?: return false
         return !state.isAtLeast(Lifecycle.State.STARTED)
@@ -576,7 +599,8 @@ class AndroidPipActivityDelegate(
             builder.setSeamlessResizeEnabled(true)
         }
         builder.build()
-    } catch (_: Throwable) {
+    } catch (err: Exception) {
+        if (err is CancellationException) throw err
         null
     }
 
@@ -585,7 +609,8 @@ class AndroidPipActivityDelegate(
         if (actions.isEmpty()) return emptyList()
         val maxActions = try {
             activity.maxNumPictureInPictureActions
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             0
         }
         val bounded = if (maxActions > 0) actions.take(maxActions) else actions
@@ -621,7 +646,8 @@ class AndroidPipActivityDelegate(
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
         }
     }
 
@@ -630,7 +656,8 @@ class AndroidPipActivityDelegate(
         receiverRegistered = false
         try {
             activity.unregisterReceiver(actionReceiver)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
         }
     }
 

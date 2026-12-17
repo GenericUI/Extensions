@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.media.webview
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.ext.media.alien.VideoPlayerAlienImpl
 import com.nexustools.genericui.ext.webview.WebViewCapabilities
@@ -26,6 +29,8 @@ import com.nexustools.njs.runtime.Uint8ClampedArray
 import com.nexustools.njs.runtime.Undefined
 import kotlin.concurrent.Volatile
 import kotlin.time.TimeSource
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * NJS bindings for W3C Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`,
@@ -635,8 +640,10 @@ class NjsMediaSourceBridge(
 
             if (ms.readyState == "ended") {
                 ms.readyState = "open"
-                context.scheduler.queueMicrotask {
-                    context.events.dispatchSimpleEvent(ms.jsObj, "sourceopen", bubbles = false, cancelable = false)
+                context.scheduler.setTimeout(0.0) {
+                    if (ms.readyState == "open") {
+                        context.events.dispatchSimpleEvent(ms.jsObj, "sourceopen", bubbles = false, cancelable = false)
+                    }
                 }
             }
 
@@ -669,6 +676,8 @@ class NjsMediaSourceBridge(
                     context.events.dispatchSimpleEvent(sbJs, "update", bubbles = false, cancelable = false)
                     context.events.dispatchSimpleEvent(sbJs, "updateend", bubbles = false, cancelable = false)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    if (t is Error) throw t
                     sb.updating = false
                     context.events.dispatchSimpleEvent(sbJs, "error", bubbles = false, cancelable = false)
                     context.events.dispatchSimpleEvent(sbJs, "updateend", bubbles = false, cancelable = false)
@@ -692,8 +701,10 @@ class NjsMediaSourceBridge(
             }
             if (ms.readyState == "ended") {
                 ms.readyState = "open"
-                context.scheduler.queueMicrotask {
-                    context.events.dispatchSimpleEvent(ms.jsObj, "sourceopen", bubbles = false, cancelable = false)
+                context.scheduler.setTimeout(0.0) {
+                    if (ms.readyState == "open") {
+                        context.events.dispatchSimpleEvent(ms.jsObj, "sourceopen", bubbles = false, cancelable = false)
+                    }
                 }
             }
             sb.updating = true
@@ -1947,7 +1958,10 @@ class NjsMediaSourceBridge(
             KNode.fs.writeFileSync(path, KNodeBuffer.wrap(bytes))
             ms.tempFilePath = path
             path
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             null
         }
     }
@@ -1957,7 +1971,10 @@ class NjsMediaSourceBridge(
             if (KNode.fs.existsSync(path)) {
                 KNode.fs.unlinkSync(path)
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
     }
 
@@ -2319,6 +2336,8 @@ class NjsMediaSourceBridge(
                 }
                 prom.resolve(Undefined)
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
                 prom.reject(createTypeError(t.message ?: "Invalid ClearKey JWK Set response"))
             }
             prom
@@ -2446,7 +2465,10 @@ class NjsMediaSourceBridge(
                         }
                         if (kids.isNotEmpty()) return kids
                     }
-                } catch (_: Throwable) {
+                } catch (caughtEx3: Throwable) {
+                    if (caughtEx3 is CancellationException) throw caughtEx3
+                    if (caughtEx3 is Error) throw caughtEx3
+                    catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
                 }
             }
             "cenc" -> {

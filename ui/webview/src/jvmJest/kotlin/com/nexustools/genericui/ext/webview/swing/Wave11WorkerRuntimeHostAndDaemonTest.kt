@@ -419,15 +419,24 @@ val wave11WorkerRuntimeHostAndDaemonSuite: JestSuiteNode = jestSuite("Wave11Work
             shutdownSent = true
         } finally {
             if (!shutdownSent && !conn.isClosed) {
-                runCatching {
+                runCleanup("CMD_SHUTDOWN") {
                     conn.sendPacket(IpcPacket(id = nextId.getAndIncrement(), type = WebViewIpcPacketTypes.CMD_SHUTDOWN))
                 }
             }
             stopReader.set(true)
-            runCatching { conn.close() }
-            runCatching { server.close() }
+            runCleanup("conn.close") { conn.close() }
+            runCleanup("server.close") { server.close() }
             workerThread.join(3_000L)
             readerThread.join(1_000L)
         }
+    }
+}
+
+private inline fun runCleanup(label: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (t: Exception) {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        println("Cleanup warning ($label): ${t.message}")
     }
 }

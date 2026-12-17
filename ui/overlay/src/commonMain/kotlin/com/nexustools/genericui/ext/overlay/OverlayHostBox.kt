@@ -200,14 +200,6 @@ open class OverlayHostBox(
     private var viewportDisposable: Disposable? = null
     private var targetFullscreenDisposable: Disposable? = null
     private var explicitFullscreenDisposable: Disposable? = null
-    private var forwardedTargetComponent: AbstractComponent? = null
-    private var savedTargetPointerDown: ((PointerEvent) -> Unit)? = null
-    private var savedTargetPointerMove: ((PointerEvent) -> Unit)? = null
-    private var savedTargetPointerUp: ((PointerEvent) -> Unit)? = null
-    private var savedTargetClick: (() -> Unit)? = null
-    private var savedTargetDoubleClick: (() -> Unit)? = null
-    private var savedTargetPointerEnter: ((PointerEvent) -> Unit)? = null
-    private var savedTargetPointerLeave: ((PointerEvent) -> Unit)? = null
     private var presentationModeSavedForcedVisibility: Boolean? = null
     private var presentationModeSuppressed: Boolean = false
     private var lastSyncedTargetW: Int = -1
@@ -234,6 +226,27 @@ open class OverlayHostBox(
         }
     }
 
+    private fun wakeActiveOverlay() {
+        val target = activeTargetOverlay()
+        if (target != null &&
+            target.autoHideController.forcedVisibility != false &&
+            !target.inputRouter.isTouchPrimaryMode &&
+            !target.autoHideController.isOverlayVisible
+        ) {
+            target.autoHideController.notifyUserActivity()
+        }
+    }
+
+    private inline fun forwardOverlayInputIfActive(action: (OverlayInputRouter, AbstractOverlay) -> Unit) {
+        val target = activeTargetOverlay()
+        if (target != null &&
+            target.autoHideController.forcedVisibility != false &&
+            !target.inputRouter.isInteractiveDragActiveProvider()
+        ) {
+            action(target.inputRouter, target)
+        }
+    }
+
     init {
         val initW = content?.style?.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
         val initH = content?.style?.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 } ?: 0
@@ -247,26 +260,93 @@ open class OverlayHostBox(
         addLayer(targetComponent, LayerConstraint.fill(zIndex = 0))
         addLayer(persistentOverlayRoot, LayerConstraint.fill(zIndex = 5, passThroughPointerEvents = true))
         addLayer(overlayRoot, LayerConstraint.fill(zIndex = 10, passThroughPointerEvents = true))
-        val wakeActiveOverlay: (PointerEvent) -> Unit = { _ ->
-            val target = overlayBacking ?: defaultTitleBarOverlay
-            if (target != null &&
-                forcedVisibilityBacking != false &&
-                target.autoHideController.forcedVisibility != false &&
-                !target.inputRouter.isTouchPrimaryMode &&
-                !target.autoHideController.isOverlayVisible
-            ) {
-                target.autoHideController.notifyUserActivity()
-            }
-        }
+        val prevEnter = this.onPointerEnter
         val prevMove = this.onPointerMove
         val prevDown = this.onPointerDown
+        val prevUp = this.onPointerUp
+        val prevClick = this.onClick
+        val prevDoubleClick = this.onDoubleClick
+        this.onPointerEnter = { event ->
+            if (!event.isLayoutReconciled) {
+                wakeActiveOverlay()
+            }
+            prevEnter?.invoke(event)
+        }
         this.onPointerMove = { event ->
-            wakeActiveOverlay(event)
+            if (!event.isPropagationStopped) {
+                wakeActiveOverlay()
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerMove(event) }
+            }
             prevMove?.invoke(event)
         }
         this.onPointerDown = { event ->
-            wakeActiveOverlay(event)
+            if (!event.isPropagationStopped) {
+                wakeActiveOverlay()
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerDown(event) }
+            }
             prevDown?.invoke(event)
+        }
+        this.onPointerUp = { event ->
+            if (!event.isPropagationStopped) {
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerUp(event) }
+            }
+            prevUp?.invoke(event)
+        }
+        this.onClick = {
+            forwardOverlayInputIfActive { router, target ->
+                router.handlePointerClick({ target.state }, { target.actions })
+            }
+            prevClick?.invoke()
+        }
+        this.onDoubleClick = {
+            forwardOverlayInputIfActive { router, target ->
+                router.handlePointerDoubleClick({ target.state }, { target.actions })
+            }
+            prevDoubleClick?.invoke()
+        }
+        val prevRootEnter = overlayRoot.onPointerEnter
+        val prevRootMove = overlayRoot.onPointerMove
+        val prevRootDown = overlayRoot.onPointerDown
+        val prevRootUp = overlayRoot.onPointerUp
+        val prevRootClick = overlayRoot.onClick
+        val prevRootDoubleClick = overlayRoot.onDoubleClick
+        overlayRoot.onPointerEnter = { event ->
+            if (!event.isLayoutReconciled) {
+                wakeActiveOverlay()
+            }
+            prevRootEnter?.invoke(event)
+        }
+        overlayRoot.onPointerDown = { event ->
+            if (!event.isPropagationStopped) {
+                wakeActiveOverlay()
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerDown(event) }
+            }
+            prevRootDown?.invoke(event)
+        }
+        overlayRoot.onPointerMove = { event ->
+            if (!event.isPropagationStopped) {
+                wakeActiveOverlay()
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerMove(event) }
+            }
+            prevRootMove?.invoke(event)
+        }
+        overlayRoot.onPointerUp = { event ->
+            if (!event.isPropagationStopped) {
+                forwardOverlayInputIfActive { router, _ -> router.handlePointerUp(event) }
+            }
+            prevRootUp?.invoke(event)
+        }
+        overlayRoot.onClick = {
+            forwardOverlayInputIfActive { router, target ->
+                router.handlePointerClick({ target.state }, { target.actions })
+            }
+            prevRootClick?.invoke()
+        }
+        overlayRoot.onDoubleClick = {
+            forwardOverlayInputIfActive { router, target ->
+                router.handlePointerDoubleClick({ target.state }, { target.actions })
+            }
+            prevRootDoubleClick?.invoke()
         }
         if (initW > 0 && initH > 0) {
             overlayRoot.style.width = CssLength.px(initW)
@@ -670,7 +750,6 @@ open class OverlayHostBox(
                 propagateFullscreenChange(fs)
             }
         }
-        bindTargetStageForwarding(target)
     }
 
     private fun unbindTargetCapabilities() {
@@ -683,8 +762,6 @@ open class OverlayHostBox(
 
         boundPresentTarget?.removeBeforeFramePresentListener(beforePresentListener)
         boundPresentTarget = null
-
-        detachTargetStageForwarding()
     }
 
     private fun syncViewportSurfaceBounds(
@@ -729,86 +806,6 @@ open class OverlayHostBox(
             presentationModeSuppressed = false
             forcedVisibility = restored
         }
-    }
-
-    private fun bindTargetStageForwarding(target: AbstractComponent) {
-        if (forwardedTargetComponent === target) return
-        detachTargetStageForwarding()
-        forwardedTargetComponent = target
-
-        val prevDown = target.onPointerDown
-        val prevMove = target.onPointerMove
-        val prevUp = target.onPointerUp
-        val prevClick = target.onClick
-        val prevDoubleClick = target.onDoubleClick
-        val prevEnter = target.onPointerEnter
-        val prevLeave = target.onPointerLeave
-
-        savedTargetPointerDown = prevDown
-        savedTargetPointerMove = prevMove
-        savedTargetPointerUp = prevUp
-        savedTargetClick = prevClick
-        savedTargetDoubleClick = prevDoubleClick
-        savedTargetPointerEnter = prevEnter
-        savedTargetPointerLeave = prevLeave
-
-        target.onPointerDown = { event ->
-            prevDown?.invoke(event)
-            activeTargetOverlay()?.inputRouter?.handlePointerDown(event)
-        }
-        target.onPointerMove = { event ->
-            prevMove?.invoke(event)
-            activeTargetOverlay()?.inputRouter?.handlePointerMove(event)
-        }
-        target.onPointerUp = { event ->
-            prevUp?.invoke(event)
-            activeTargetOverlay()?.inputRouter?.handlePointerUp(event)
-        }
-        target.onClick = {
-            prevClick?.invoke()
-            activeTargetOverlay()?.let { ov ->
-                ov.inputRouter.handlePointerClick(
-                    stateProvider = { ov.state },
-                    actionsProvider = { ov.actions }
-                )
-            }
-        }
-        target.onDoubleClick = {
-            prevDoubleClick?.invoke()
-            activeTargetOverlay()?.let { ov ->
-                ov.inputRouter.handlePointerDoubleClick(
-                    stateProvider = { ov.state },
-                    actionsProvider = { ov.actions }
-                )
-            }
-        }
-        target.onPointerEnter = { event ->
-            prevEnter?.invoke(event)
-            activeTargetOverlay()?.inputRouter?.handlePointerEnter(event)
-        }
-        target.onPointerLeave = { event ->
-            prevLeave?.invoke(event)
-            activeTargetOverlay()?.inputRouter?.handlePointerLeave(event)
-        }
-    }
-
-    private fun detachTargetStageForwarding() {
-        val target = forwardedTargetComponent ?: return
-        target.onPointerDown = savedTargetPointerDown
-        target.onPointerMove = savedTargetPointerMove
-        target.onPointerUp = savedTargetPointerUp
-        target.onClick = savedTargetClick
-        target.onDoubleClick = savedTargetDoubleClick
-        target.onPointerEnter = savedTargetPointerEnter
-        target.onPointerLeave = savedTargetPointerLeave
-        forwardedTargetComponent = null
-        savedTargetPointerDown = null
-        savedTargetPointerMove = null
-        savedTargetPointerUp = null
-        savedTargetClick = null
-        savedTargetDoubleClick = null
-        savedTargetPointerEnter = null
-        savedTargetPointerLeave = null
     }
 
     private fun activeTargetOverlay(): AbstractOverlay? =

@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 `.form-select` control (`SelectAlienImpl`) implementing [SelectNativeImpl].
  */
-class SelectAlienImpl(
+internal class SelectAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "form-select",

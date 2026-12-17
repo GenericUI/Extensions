@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.gamepad.webview
 
 import com.nexustools.knode.gamepad.GamepadButton
@@ -13,7 +11,7 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * [WebViewFeaturePlugin] (`genericui.gamepad`) bridging W3C Gamepad API (`navigator.getGamepads()`,
@@ -28,27 +26,16 @@ class GamepadWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_GAMEPAD
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsGamepadBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsGamepadBridge>()
     private var connectionListenerInstalled = false
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
-
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
         val bridge = NjsGamepadBridge(context)
-        withLock {
+        lock.withLock {
             bridgesByRuntime[context.runtime] = bridge
             bridgesByEngine[context.engine] = bridge
         }
@@ -56,22 +43,21 @@ class GamepadWebViewFeaturePlugin(
     }
 
     override fun hasPendingAsyncWork(runtime: WebViewWorkerRuntime): Boolean {
-        val bridge = withLock {
+        val bridge = lock.withLock {
             bridgesByRuntime[runtime] ?: bridgesByEngine[runtime.engine]
         } ?: return false
-        bridge.ensurePollingTimerForCurrentDocument()
         return bridge.hasPendingAsyncWork()
     }
 
     override fun onDocumentDisposed(engine: WebAlienDocumentEngine) {
-        val bridge = withLock {
+        val bridge = lock.withLock {
             bridgesByEngine[engine]
         } ?: return
         bridge.resetForNewDocument()
     }
 
     override fun onHostSessionAttached(context: WebViewHostPluginContext) {
-        val needListener = withLock {
+        val needListener = lock.withLock {
             activeContextsByWebView[context.webViewId] = context
             if (!connectionListenerInstalled) {
                 connectionListenerInstalled = true
@@ -89,7 +75,7 @@ class GamepadWebViewFeaturePlugin(
     }
 
     override fun onHostSessionDetached(context: WebViewHostPluginContext) {
-        withLock {
+        lock.withLock {
             if (activeContextsByWebView[context.webViewId] === context) {
                 activeContextsByWebView.remove(context.webViewId)
             }
@@ -112,7 +98,7 @@ class GamepadWebViewFeaturePlugin(
      */
     fun pollHostAndEmit(): BinaryValue {
         val encoded = handlePoll()
-        val contexts = withLock { activeContextsByWebView.values.toList() }
+        val contexts = lock.withLock { activeContextsByWebView.values.toList() }
         for (ctx in contexts) {
             ctx.emitWorkerPluginEvent(PLUGIN_ID, EVT_SNAPSHOTS, encoded)
         }
@@ -120,7 +106,7 @@ class GamepadWebViewFeaturePlugin(
     }
 
     private fun broadcastSnapshotsToAttachedSessions() {
-        val contexts = withLock { activeContextsByWebView.values.toList() }
+        val contexts = lock.withLock { activeContextsByWebView.values.toList() }
         if (contexts.isEmpty()) return
         val encoded = encodeSnapshots(
             (0 until GamepadManager.MAX_PLAYERS).map { gamepadManager.snapshot(it) }

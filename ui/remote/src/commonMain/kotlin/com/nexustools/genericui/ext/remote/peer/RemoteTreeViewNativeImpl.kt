@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 /**
  * Server-side [TreeViewNativeImpl].
  */
-class RemoteTreeViewNativeImpl(
+internal class RemoteTreeViewNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseNativeImpl(

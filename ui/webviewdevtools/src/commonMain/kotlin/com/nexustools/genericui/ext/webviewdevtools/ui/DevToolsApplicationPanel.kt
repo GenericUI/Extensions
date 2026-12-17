@@ -117,53 +117,55 @@ class DevToolsApplicationPanel(
     }
 
     fun render() {
-        when (activeSection) {
-            "cookies" -> {
-                sectionHeader.text = "Document Cookies (${controller.cookies.size})"
-                storageTable.setColumns(
-                    listOf(
-                        TableColumn(id = "name", headerText = "Name"),
-                        TableColumn(id = "value", headerText = "Value"),
-                        TableColumn(id = "domain", headerText = "Domain"),
-                        TableColumn(id = "path", headerText = "Path")
-                    )
-                )
-                storageTable.setRows(
-                    controller.cookies.mapIndexed { i, c ->
-                        TableRow(
-                            id = "ck-$i",
-                            cells = listOf(TableCell(c.name), TableCell(c.value), TableCell(c.domain), TableCell(c.path))
+        controller.withUiRenderLock {
+            when (activeSection) {
+                "cookies" -> {
+                    sectionHeader.text = "Document Cookies (${controller.cookies.size})"
+                    storageTable.setColumns(
+                        listOf(
+                            TableColumn(id = "name", headerText = "Name"),
+                            TableColumn(id = "value", headerText = "Value"),
+                            TableColumn(id = "domain", headerText = "Domain"),
+                            TableColumn(id = "path", headerText = "Path")
                         )
-                    }
-                )
-            }
-            "session" -> {
-                sectionHeader.text = "Session Storage (${controller.sessionStorageEntries.size})"
-                storageTable.setColumns(
-                    listOf(
-                        TableColumn(id = "key", headerText = "Key"),
-                        TableColumn(id = "value", headerText = "Value")
                     )
-                )
-                storageTable.setRows(
-                    controller.sessionStorageEntries.mapIndexed { i, e ->
-                        TableRow(id = "ss-$i", cells = listOf(TableCell(e.key), TableCell(e.value)))
-                    }
-                )
-            }
-            else -> {
-                sectionHeader.text = "Local Storage (${controller.localStorageEntries.size})"
-                storageTable.setColumns(
-                    listOf(
-                        TableColumn(id = "key", headerText = "Key"),
-                        TableColumn(id = "value", headerText = "Value")
+                    storageTable.setRows(
+                        controller.cookies.mapIndexed { i, c ->
+                            TableRow(
+                                id = "ck-$i",
+                                cells = listOf(TableCell(c.name), TableCell(c.value), TableCell(c.domain), TableCell(c.path))
+                            )
+                        }
                     )
-                )
-                storageTable.setRows(
-                    controller.localStorageEntries.mapIndexed { i, e ->
-                        TableRow(id = "ls-$i", cells = listOf(TableCell(e.key), TableCell(e.value)))
-                    }
-                )
+                }
+                "session" -> {
+                    sectionHeader.text = "Session Storage (${controller.sessionStorageEntries.size})"
+                    storageTable.setColumns(
+                        listOf(
+                            TableColumn(id = "key", headerText = "Key"),
+                            TableColumn(id = "value", headerText = "Value")
+                        )
+                    )
+                    storageTable.setRows(
+                        controller.sessionStorageEntries.mapIndexed { i, e ->
+                            TableRow(id = "ss-$i", cells = listOf(TableCell(e.key), TableCell(e.value)))
+                        }
+                    )
+                }
+                else -> {
+                    sectionHeader.text = "Local Storage (${controller.localStorageEntries.size})"
+                    storageTable.setColumns(
+                        listOf(
+                            TableColumn(id = "key", headerText = "Key"),
+                            TableColumn(id = "value", headerText = "Value")
+                        )
+                    )
+                    storageTable.setRows(
+                        controller.localStorageEntries.mapIndexed { i, e ->
+                            TableRow(id = "ls-$i", cells = listOf(TableCell(e.key), TableCell(e.value)))
+                        }
+                    )
+                }
             }
         }
     }

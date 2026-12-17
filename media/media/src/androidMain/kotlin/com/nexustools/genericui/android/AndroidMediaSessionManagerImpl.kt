@@ -1,5 +1,8 @@
 package com.nexustools.genericui.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -7,10 +10,12 @@ import android.media.session.PlaybackState
 import com.nexustools.genericui.component.system.MediaSessionMetadata
 import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
 
+private val catchLogger = NullLogger("genericui:media")
+
 /**
  * Android `android.media.session.MediaSession` implementation of [MediaSessionManagerNativeImpl].
  */
-class AndroidMediaSessionManagerImpl(
+internal class AndroidMediaSessionManagerImpl(
     contextProvider: () -> Context? = { AndroidViewHandle.activeContext },
     private val sessionTag: String = "GenericUIMediaSession"
 ) : MediaSessionManagerNativeImpl {
@@ -66,7 +71,7 @@ class AndroidMediaSessionManagerImpl(
         this.positionSec = positionSeconds.coerceAtLeast(0.0)
         this.durationSec = durationSeconds.coerceAtLeast(0.0)
         ensurePlatformSession()
-        try { platformSession?.isActive = true } catch (_: Throwable) {}
+        try { platformSession?.isActive = true } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}") }
         syncMetadata()
         syncPlaybackState()
     }
@@ -127,7 +132,10 @@ class AndroidMediaSessionManagerImpl(
                 val created = MediaSession(ctx, sessionTag)
                 created.setCallback(sessionCallback)
                 platformSession = created
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
         }
     }
@@ -150,7 +158,10 @@ class AndroidMediaSessionManagerImpl(
                     builder.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs)
                 }
                 session.setMetadata(builder.build())
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             }
         }
     }
@@ -173,7 +184,10 @@ class AndroidMediaSessionManagerImpl(
                     .setState(stateCode, posMs, rate)
                     .build()
                 session.setPlaybackState(pbState)
-            } catch (_: Throwable) {
+            } catch (caughtEx4: Throwable) {
+                if (caughtEx4 is CancellationException) throw caughtEx4
+                if (caughtEx4 is Error) throw caughtEx4
+                catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
             }
         }
     }
@@ -189,7 +203,10 @@ class AndroidMediaSessionManagerImpl(
                     session.isActive = false
                     session.setCallback(null)
                     session.release()
-                } catch (_: Throwable) {
+                } catch (caughtEx5: Throwable) {
+                    if (caughtEx5 is CancellationException) throw caughtEx5
+                    if (caughtEx5 is Error) throw caughtEx5
+                    catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
                 }
             }
         }

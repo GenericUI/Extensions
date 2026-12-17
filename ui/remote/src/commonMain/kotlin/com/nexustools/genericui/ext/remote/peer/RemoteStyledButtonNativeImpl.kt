@@ -8,59 +8,26 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
 /**
  * Server-side [StyledButtonNativeImpl] syncing interactive visual states and button label.
  */
-class RemoteStyledButtonNativeImpl(
+internal class RemoteStyledButtonNativeImpl(
     componentId: String,
     classPrefix: String,
     session: RemoteServerSessionBridge
-) : RemoteButtonNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
-    classPrefix = classPrefix,
-    session = session,
-    kind = RemoteComponentKind.STYLED_BUTTON
+    kind = RemoteComponentKind.STYLED_BUTTON,
+    componentClassPrefix = classPrefix,
+    htmlTag = "button",
+    session = session
 ), StyledButtonNativeImpl<String> {
 
-    private var baseVisuals: StyledVisualSpec = StyledVisualSpec()
-    private var hoverVisuals: StyledVisualSpec? = null
-    private var focusVisuals: StyledVisualSpec? = null
-    private var activeVisuals: StyledVisualSpec? = null
-    private var disabledVisuals: StyledVisualSpec? = null
-
-    private fun pushVisuals() {
-        syncVisualStates(baseVisuals, hoverVisuals, focusVisuals, activeVisuals, disabledVisuals)
-    }
-
-    override fun setBaseVisuals(visuals: StyledVisualSpec) {
-        baseVisuals = visuals
-        pushVisuals()
-    }
-
-    override fun getBaseVisuals(): StyledVisualSpec = baseVisuals
-
-    override fun setHoverVisuals(visuals: StyledVisualSpec?) {
-        hoverVisuals = visuals
-        pushVisuals()
-    }
-
-    override fun getHoverVisuals(): StyledVisualSpec? = hoverVisuals
-
-    override fun setFocusVisuals(visuals: StyledVisualSpec?) {
-        focusVisuals = visuals
-        pushVisuals()
-    }
-
-    override fun getFocusVisuals(): StyledVisualSpec? = focusVisuals
-
-    override fun setActiveVisuals(visuals: StyledVisualSpec?) {
-        activeVisuals = visuals
-        pushVisuals()
-    }
-
-    override fun getActiveVisuals(): StyledVisualSpec? = activeVisuals
-
-    override fun setDisabledVisuals(visuals: StyledVisualSpec?) {
-        disabledVisuals = visuals
-        pushVisuals()
-    }
-
-    override fun getDisabledVisuals(): StyledVisualSpec? = disabledVisuals
+    override fun setBaseVisuals(visuals: StyledVisualSpec) = visualState.updateBase(visuals)
+    override fun getBaseVisuals(): StyledVisualSpec = visualState.baseVisuals
+    override fun setHoverVisuals(visuals: StyledVisualSpec?) = visualState.updateHover(visuals)
+    override fun getHoverVisuals(): StyledVisualSpec? = visualState.hoverVisuals
+    override fun setFocusVisuals(visuals: StyledVisualSpec?) = visualState.updateFocus(visuals)
+    override fun getFocusVisuals(): StyledVisualSpec? = visualState.focusVisuals
+    override fun setActiveVisuals(visuals: StyledVisualSpec?) = visualState.updateActive(visuals)
+    override fun getActiveVisuals(): StyledVisualSpec? = visualState.activeVisuals
+    override fun setDisabledVisuals(visuals: StyledVisualSpec?) = visualState.updateDisabled(visuals)
+    override fun getDisabledVisuals(): StyledVisualSpec? = visualState.disabledVisuals
 }

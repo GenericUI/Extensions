@@ -247,7 +247,7 @@ val desktopVKAndGLContextExpandedSuite: JestSuiteNode = jestSuite("DesktopVKAndG
         vk.draw(6)
         vk.draw(3) // non-quad triangle fallback -> rasterizeWarpTriangleFast
 
-        // Comp quad fast path: Milkdrop 12-float uniforms with echoOrient 0..3, brighten, darken, solarize, invert, gamma, prevTex blend
+        // Comp quad fast path: positional shader uniforms with echoOrient 0..3, brighten, darken, solarize, invert, gamma, prevTex blend
         val compPipe = vk.createRenderPipeline(VKRenderPipelineDescriptor(vs, fsComp, layout, blend = VKBlendState(enabled = true)))
         vk.bindPipeline(compPipe)
         vk.setBindGroup(0, bgCompBlend)
@@ -255,22 +255,22 @@ val desktopVKAndGLContextExpandedSuite: JestSuiteNode = jestSuite("DesktopVKAndG
             vk.pushConstants(
                 compPipe,
                 floatArrayOf(
-                    0.5f, // blendProgress < 1 -> prevPixels blend
                     1.4f, // gamma
-                    1.2f, // echoZoom
                     0.3f, // echoAlpha
+                    1.2f, // echoZoom
+                    0f, 0f, 0f,
                     orient.toFloat(),
                     1f, // brighten
                     1f, // darken
                     1f, // solarize
                     1f, // invert
-                    0f, 0f, 0f // uniforms[11] == 0 -> isMilkdrop12FloatCompUniforms = true
+                    0.5f // blendProgress
                 )
             )
             vk.draw(6)
         }
         // Comp quad with echoAlpha=0 and same-size fast path
-        vk.pushConstants(compPipe, floatArrayOf(0.5f, 1.2f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 0f))
+        vk.pushConstants(compPipe, floatArrayOf(1.2f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0.5f))
         vk.draw(6)
         vk.endRenderPass()
 

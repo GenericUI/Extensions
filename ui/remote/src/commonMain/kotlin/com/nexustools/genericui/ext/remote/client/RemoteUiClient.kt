@@ -38,6 +38,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
 import com.nexustools.genericui.window.TitleBar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.atomics.AtomicLong
@@ -127,7 +128,13 @@ class RemoteUiClient(
         disconnected = false
 
         conn.onFrame { frame ->
-            val msg = runCatching { RemoteMessageCodec.decodeFromFrame(frame) }.getOrNull() ?: return@onFrame
+            val msg = try {
+                RemoteMessageCodec.decodeFromFrame(frame)
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+                onError?.invoke(err)
+                return@onFrame
+            }
             handleIncomingMessage(msg)
         }
         conn.onClose {
@@ -376,11 +383,19 @@ class RemoteUiClient(
     fun close(sendGoodbye: Boolean = true, reason: String = "client_disconnect") {
         val conn = connection
         if (sendGoodbye && conn != null && conn.isOpen && !disconnected) {
-            runCatching { send(RemoteGoodbyeMessage(reason = reason, clean = true)) }
+            try {
+                send(RemoteGoodbyeMessage(reason = reason, clean = true))
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+            }
         }
         disconnected = true
         RemoteComponentRegistry.notifyClientDisconnected(this)
-        runCatching { conn?.close() }
+        try {
+            conn?.close()
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
+        }
         connection = null
         lock.withLock {
             componentMap.clear()

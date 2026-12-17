@@ -13,6 +13,7 @@ import com.nexustools.njs.runtime.JSPromise
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlinx.coroutines.CancellationException
 
 /**
  * Installs W3C `DeviceOrientationEvent`, `DeviceMotionEvent`, `window.ondeviceorientation*` /
@@ -53,8 +54,6 @@ internal class NjsSensorsAndOrientationBridge(
 
     private val stateBySensorObj = LinkedHashMap<BaseObject, SensorInstanceState>()
     private val activeSensors = LinkedHashSet<SensorInstanceState>()
-    private var sensorPollTimerId: Int? = null
-    private var lastObservedDocument: Any? = null
 
     fun install() {
         val eventCtor = jsGlobal.get("Event", Scopable.OR_NULL) as? BaseFunction
@@ -70,28 +69,15 @@ internal class NjsSensorsAndOrientationBridge(
             when (eventName) {
                 LocationWebViewFeaturePlugin.EVT_DEVICE_ORIENTATION -> dispatchHostOrientation(payload)
                 LocationWebViewFeaturePlugin.EVT_DEVICE_MOTION -> dispatchHostMotion(payload)
+                LocationWebViewFeaturePlugin.EVT_SENSOR_READING -> handleHostSensorReadingEvent(payload)
+                LocationWebViewFeaturePlugin.EVT_SENSOR_ERROR -> handleHostSensorErrorEvent(payload)
             }
         }
     }
 
-    fun ensurePollingTimerForCurrentDocument() {
-        if (activeSensors.isEmpty()) return
-        val doc = context.engine.document
-        if (doc !== lastObservedDocument || sensorPollTimerId == null) {
-            lastObservedDocument = doc
-            sensorPollTimerId?.let { context.scheduler.clearTimer(it) }
-            sensorPollTimerId = context.scheduler.setInterval(SENSOR_POLL_INTERVAL_MS) {
-                pollActiveSensors()
-            }
-        }
-    }
-
-    fun hasPendingAsyncWork(): Boolean = activeSensors.isNotEmpty() && sensorPollTimerId != null
+    fun hasPendingAsyncWork(): Boolean = activeSensors.isNotEmpty()
 
     fun resetForNewDocument() {
-        sensorPollTimerId?.let { context.scheduler.clearTimer(it) }
-        sensorPollTimerId = null
-        lastObservedDocument = null
         val snapshot = activeSensors.toList()
         activeSensors.clear()
         for (state in snapshot) {
@@ -105,7 +91,9 @@ internal class NjsSensorsAndOrientationBridge(
                     LocationWebViewFeaturePlugin.CMD_SENSOR_STOP,
                     BinaryValue.ofObject(linkedMapOf("kind" to BinaryValue.ofString(state.kind.name)))
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                context.consoleLogger("warn", "Failed to stop sensor ${state.kind} on document reset: ${t.message}")
             }
         }
     }
@@ -383,7 +371,6 @@ internal class NjsSensorsAndOrientationBridge(
 
         state.activated = true
         activeSensors.add(state)
-        ensurePollingTimerForCurrentDocument()
 
         val initialSample = res["sample"]
         context.scheduler.queueMicrotask {
@@ -404,27 +391,21 @@ internal class NjsSensorsAndOrientationBridge(
         state.timestamp = null
         state.values = DoubleArray(0)
         activeSensors.remove(state)
-        if (activeSensors.isEmpty()) {
-            sensorPollTimerId?.let { context.scheduler.clearTimer(it) }
-            sensorPollTimerId = null
-        }
         try {
             context.sendHostPluginRequest(
                 LocationWebViewFeaturePlugin.PLUGIN_ID,
                 LocationWebViewFeaturePlugin.CMD_SENSOR_STOP,
                 BinaryValue.ofObject(linkedMapOf("kind" to BinaryValue.ofString(state.kind.name)))
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            context.consoleLogger("warn", "Failed to stop sensor ${state.kind}: ${t.message}")
         }
     }
 
-    private fun pollActiveSensors() {
+    internal fun pumpActiveSensors() {
         val current = activeSensors.toList()
-        if (current.isEmpty()) {
-            sensorPollTimerId?.let { context.scheduler.clearTimer(it) }
-            sensorPollTimerId = null
-            return
-        }
+        if (current.isEmpty()) return
         for (state in current) {
             if (!state.activated) continue
             val res = try {
@@ -434,6 +415,7 @@ internal class NjsSensorsAndOrientationBridge(
                     BinaryValue.ofObject(linkedMapOf("kind" to BinaryValue.ofString(state.kind.name)))
                 )
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 dispatchSensorError(state, "NotReadableError", t.message ?: "Sensor read failed.")
                 continue
             } ?: continue
@@ -447,6 +429,32 @@ internal class NjsSensorsAndOrientationBridge(
             }
             val sample = res["sample"] ?: continue
             applySampleAndDispatchReading(state, sample)
+        }
+    }
+
+    private fun handleHostSensorReadingEvent(payload: BinaryValue) {
+        val kindName = payload["kind"]?.asString() ?: return
+        val sample = payload["sample"] ?: payload
+        context.scheduler.queueMicrotask {
+            for (state in activeSensors.toList()) {
+                if (state.activated && state.kind.name == kindName) {
+                    applySampleAndDispatchReading(state, sample)
+                }
+            }
+        }
+    }
+
+    private fun handleHostSensorErrorEvent(payload: BinaryValue) {
+        val kindName = payload["kind"]?.asString() ?: return
+        val errName = payload["errorName"]?.asString() ?: "NotReadableError"
+        val msg = payload["message"]?.asString() ?: "Sensor $kindName became unreadable."
+        context.scheduler.queueMicrotask {
+            for (state in activeSensors.toList()) {
+                if (state.activated && state.kind.name == kindName) {
+                    stopSensorInstance(state)
+                    dispatchSensorError(state, errName, msg)
+                }
+            }
         }
     }
 
@@ -650,10 +658,12 @@ internal class NjsSensorsAndOrientationBridge(
                 LocationWebViewFeaturePlugin.CMD_GEO_PERMISSION,
                 BinaryValue.ofObject(linkedMapOf("request" to BinaryValue.ofBoolean(true)))
             )?.asString()
-        } catch (_: Throwable) {
-            null
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            promise.reject(createDomException("NotAllowedError", t.message ?: "Permission request failed."))
+            return promise
         }
-        val state = if (raw == "denied") "denied" else "granted"
+        val state = if (raw == "granted") "granted" else "denied"
         promise.resolve(jsGlobal.wrap(state))
         return promise
     }
@@ -703,8 +713,4 @@ internal class NjsSensorsAndOrientationBridge(
             override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject = body(_this, params)
             override fun name(): String = name
         }
-
-    private companion object {
-        const val SENSOR_POLL_INTERVAL_MS: Double = 16.0
-    }
 }

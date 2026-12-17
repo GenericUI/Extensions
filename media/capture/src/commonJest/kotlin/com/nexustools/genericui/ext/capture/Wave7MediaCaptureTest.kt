@@ -57,54 +57,9 @@ val wave7MediaCaptureSuite: JestSuiteNode = jestSuite("Wave7MediaCaptureTest") {
         expect(ex.errorName).toEqual(MediaCaptureException.NOT_READABLE_ERROR)
     }
 
-    it("testMediaRecordingSessionVideoFallbackEmptyClusterAndWavFallback", timeoutMs = 10_000L) {
-        // Video-only track with no pushed frames uses createFallbackFrameForTrack(VIDEO)
-        val videoTrack = CapturedMediaTrack(
-            id = "v-fallback",
-            kind = CapturedTrackKind.VIDEO,
-            label = "Virtual Cam",
-            deviceId = "d-v",
-            width = 32,
-            height = 24
-        )
-        val videoSession = MediaRecordingSession(
-            tracks = listOf(videoTrack),
-            options = MediaRecordingOptions(mimeType = "video/webm;codecs=vp8")
-        )
-        var capturedErr: MediaCaptureException? = null
-        videoSession.onError = { capturedErr = it }
-        expect(videoSession.onError).toBeNotNull()
-        capturedErr?.let {}
-
-        videoSession.start()
-        // First requestData emits EBML header + fallback video frame
-        val firstChunk = videoSession.requestData()
-        expect(firstChunk).toBeNotNull()
-        expect(firstChunk!!.sequenceIndex).toEqual(0)
-
-        // Second requestData with a video frame whose rgbaBytes is null hits cluster fallback ByteArray(4)
-        videoSession.recordFrame(
-            CapturedMediaFrame(
-                trackId = videoTrack.id,
-                kind = CapturedTrackKind.VIDEO,
-                timestampUs = 50_000L,
-                width = 32,
-                height = 24,
-                rgbaBytes = null
-            )
-        )
-        val clusterChunk = videoSession.requestData()
-        expect(clusterChunk).toBeNotNull()
-        expect(clusterChunk!!.sequenceIndex).toEqual(1)
-
-        val finalChunk = videoSession.stop()
-        expect(finalChunk).toBeNotNull()
-        expect(finalChunk!!.isFinal).toBe(true)
-        videoTrack.stop()
-
-        // WAV recording session with only a video frame pushed -> hits audioTrack?.sampleRate ?: 44100 fallback
+    it("testMediaRecordingSessionEmptyReturnsNullAndUnsupportedWebm", timeoutMs = 10_000L) {
         val wavTrack = CapturedMediaTrack(
-            id = "a-wav-fallback",
+            id = "a-wav",
             kind = CapturedTrackKind.AUDIO,
             label = "Mic",
             deviceId = "d-mic",
@@ -115,25 +70,53 @@ val wave7MediaCaptureSuite: JestSuiteNode = jestSuite("Wave7MediaCaptureTest") {
             tracks = listOf(wavTrack),
             options = MediaRecordingOptions(mimeType = "audio/wav")
         )
+        var capturedErr: MediaCaptureException? = null
+        wavSession.onError = { capturedErr = it }
+        expect(wavSession.onError).toBeNotNull()
+        capturedErr?.let {}
+
         wavSession.start()
+        // Empty track with no real frames returns null rather than synthesizing silence
+        expect(wavSession.requestData()).toBeNull()
+        // Real pushed PCM16 frame produces valid WAV chunk
         wavSession.recordFrame(
             CapturedMediaFrame(
-                trackId = "v-ignore",
-                kind = CapturedTrackKind.VIDEO,
+                trackId = wavTrack.id,
+                kind = CapturedTrackKind.AUDIO,
                 timestampUs = 1_000L,
-                width = 4,
-                height = 4,
-                rgbaBytes = ByteArray(64)
+                pcm16Samples = shortArrayOf(120, -120),
+                sampleRate = 22050,
+                channelCount = 2
             )
         )
         val wavChunk = wavSession.stop()
         expect(wavChunk).toBeNotNull()
-        expect(wavChunk!!.data.size >= 44).toBe(true)
+        expect(wavChunk!!.isFinal).toBe(true)
+        expect(wavChunk.data.size).toEqual(48)
         wavTrack.stop()
+
+        val videoTrack = CapturedMediaTrack(
+            id = "v-unsupported",
+            kind = CapturedTrackKind.VIDEO,
+            label = "Cam",
+            deviceId = "d-v",
+            width = 32,
+            height = 24
+        )
+        var threwUnsupported = false
+        try {
+            MediaRecordingSession(
+                tracks = listOf(videoTrack),
+                options = MediaRecordingOptions(mimeType = "video/webm;codecs=vp8")
+            )
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            threwUnsupported = true
+        }
+        expect(threwUnsupported).toBe(true)
+        videoTrack.stop()
     }
 
-    it("testMediaStreamRecorderEncoderLargeTimestampsAndDefaults", timeoutMs = 10_000L) {
-        // Large timestamp spans > 0xFFFFFFFFL ms to exercise 4-byte & 8-byte ebmlUIntElement branches
+    it("testMediaStreamRecorderEncoderRejectsWebmWithoutCodec", timeoutMs = 10_000L) {
         val frames = listOf(
             CapturedMediaFrame(
                 trackId = "v1",
@@ -142,20 +125,22 @@ val wave7MediaCaptureSuite: JestSuiteNode = jestSuite("Wave7MediaCaptureTest") {
                 width = 16,
                 height = 16,
                 rgbaBytes = ByteArray(16)
-            ),
-            CapturedMediaFrame(
-                trackId = "v1",
-                kind = CapturedTrackKind.VIDEO,
-                timestampUs = 5_000_000_000_000L,
-                width = 16,
-                height = 16,
-                rgbaBytes = ByteArray(16)
             )
         )
-        val webmDefault = MediaStreamRecorderEncoder.encodeWebm(frames)
-        expect(webmDefault.size > 40).toBe(true)
+        var webmThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebm(frames)
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            webmThrew = true
+        }
+        expect(webmThrew).toBe(true)
 
-        val docDefault = MediaStreamRecorderEncoder.encodeWebmDocument(hasVideo = true, hasAudio = true)
-        expect(docDefault.size > 20).toBe(true)
+        var docThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebmDocument(hasVideo = true, hasAudio = true)
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            docThrew = true
+        }
+        expect(docThrew).toBe(true)
     }
 }

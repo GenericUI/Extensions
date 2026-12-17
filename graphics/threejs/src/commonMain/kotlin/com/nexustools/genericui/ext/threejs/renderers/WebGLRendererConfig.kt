@@ -1,5 +1,7 @@
 package com.nexustools.genericui.ext.threejs.renderers
 
+import com.nexustools.genericui.ext.gpu.GpuAccelerationPolicy
+
 /**
  * Configuration parameters for [WebGLRenderer].
  */
@@ -10,5 +12,6 @@ data class WebGLRendererConfig(
     val stencil: Boolean = false,
     val powerPreference: String = "high-performance",
     val preserveDrawingBuffer: Boolean = false,
-    val preferVulkanWhenAvailable: Boolean = false
+    val preferVulkanWhenAvailable: Boolean = false,
+    val acceleration: GpuAccelerationPolicy = GpuAccelerationPolicy.HARDWARE_PREFERRED
 )

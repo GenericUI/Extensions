@@ -15,6 +15,7 @@ import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.TitleBar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -69,9 +70,12 @@ open class RemoteFragment(
             val created = RemoteUiClient(cfg, caps)
             activeClient = created
             GenericUiThreading.logicScope.launch {
-                runCatching {
+                try {
                     created.connect()
                     created.attachToFragment(this@RemoteFragment)
+                } catch (err: Throwable) {
+                    if (err is CancellationException || err is Error) throw err
+                    created.onError?.invoke(err)
                 }
             }
         }

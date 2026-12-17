@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  * iOS & iPadOS `UIImageView` + `CADisplayLink` implementation of [Canvas2DNativeImpl] backed by a
  * double-buffered [SystemGpuImageBuffer] (`doubleBuffer = true`).
  */
-class IosCanvas2DImpl(
+internal class IosCanvas2DImpl(
     initialWidth: Int = 800,
     initialHeight: Int = 600
 ) : IosAbstractCanvasImpl<ImageBuffer2DContext>(
@@ -44,7 +44,7 @@ class IosCanvas2DImpl(
     private var presentedFrameCounter: Long = 0L
 
     override fun applyComponentStyle(style: ComponentStyle) {
-        super.applyComponentStyle(style)
+        super<IosAbstractCanvasImpl>.applyComponentStyle(style)
         val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         if (explicitW != null || explicitH != null) {

@@ -134,7 +134,7 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
             swingMainClassFqn = "com.example.W7App",
             stopEventLoop = { stopLoopCalls++ },
             lockRelease = { lockReleased = true },
-            endpointOverrideForTests = { descriptor = it },
+            onEndpointPublished = { descriptor = it },
             spawnLauncher = { exe, args, _ ->
                 spawnCommands.add(exe to args)
                 allowSpawn
@@ -160,8 +160,8 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
             }
             expect(notifThrew).toBe(true)
 
-            // traySupportedForTests = false throws SystemTrayUnsupportedException
-            host.traySupportedForTests = false
+            // supportsSystemTrayOverride = false throws SystemTrayUnsupportedException
+            host.supportsSystemTrayOverride = false
             var trayThrew = false
             try {
                 host.updateTray(null, null, "tip", null, null, null, null)
@@ -170,8 +170,8 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
             }
             expect(trayThrew).toBe(true)
 
-            // traySupportedForTests = true updates iconResource, badgeText, menu, and fallback onClick
-            host.traySupportedForTests = true
+            // supportsSystemTrayOverride = true updates iconResource, badgeText, menu, and fallback onClick
+            host.supportsSystemTrayOverride = true
             val resId = ResourceID(0x7F010001, ResourceType.DRAWABLE, "tray.png")
             host.updateTray(
                 iconPathOrUrl = null,
@@ -182,9 +182,9 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
                 onClick = null,
                 macosIconPathOrUrl = null
             )
-            expect(host.currentTrayForTests).toBeNotNull()
-            expect(host.currentTrayForTests?.tooltip).toEqual("W7 Tip")
-            expect(host.currentTrayForTests?.badgeText).toEqual("3")
+            expect(host.activeTrayIcon).toBeNotNull()
+            expect(host.activeTrayIcon?.tooltip).toEqual("W7 Tip")
+            expect(host.activeTrayIcon?.badgeText).toEqual("3")
             host.updateTray(
                 iconPathOrUrl = "custom.png",
                 iconResource = null,
@@ -194,7 +194,7 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
                 onClick = null,
                 macosIconPathOrUrl = "custom-mac.png"
             )
-            expect(host.currentTrayForTests?.onClick).toBeNull()
+            expect(host.activeTrayIcon?.onClick).toBeNull()
 
             // openMainWindow / requestLaunchFragment when resolver returns null & spawn fails -> resets grace period cleanly
             host.openMainWindow("/r0")
@@ -341,7 +341,7 @@ val wave7DesktopServiceWorkerHostAndOsHelpersSuite: JestSuiteNode = jestSuite("W
                 DesktopOsHelpers.releaseSingleInstanceLock()
                 File(rtDir).deleteRecursively()
             }
-            rt.resetForTests()
+            rt.resetRuntimeState()
         } finally {
             worker.performStop()
             host.shutdown()

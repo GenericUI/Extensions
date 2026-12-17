@@ -5,6 +5,7 @@ package com.nexustools.genericui.ext.text2speech.linux
 import com.nexustools.genericui.ext.text2speech.SpeechVoice
 import com.nexustools.genericui.ext.text2speech.SpeechVoiceGender
 import com.nexustools.genericui.ext.text2speech.SpeechVoiceQuality
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -40,6 +41,8 @@ internal object LinuxEspeakNativeBindings {
     const val ESPEAK_VOLUME: Int = 2
     const val ESPEAK_PITCH: Int = 3
 
+    private val lock = KNodePlatformLock()
+
     private var probed: Boolean = false
     private var loaded: Boolean = false
     private var initializedSampleRate: Int = -1
@@ -57,7 +60,11 @@ internal object LinuxEspeakNativeBindings {
     private var fnListVoices: CPointer<CFunction<(COpaquePointer?) -> CPointer<COpaquePointerVar>?>>? = null
     private var fnTerminate: CPointer<CFunction<() -> Int>>? = null
 
-    fun isAvailable(): Boolean {
+    fun isAvailable(): Boolean = lock.withLock {
+        isAvailableLocked()
+    }
+
+    private fun isAvailableLocked(): Boolean {
         if (probed) return loaded
         probed = true
         val candidates = arrayOf(
@@ -88,8 +95,12 @@ internal object LinuxEspeakNativeBindings {
         return loaded
     }
 
-    fun ensureInitialized(): Boolean {
-        if (!isAvailable()) return false
+    fun ensureInitialized(): Boolean = lock.withLock {
+        ensureInitializedLocked()
+    }
+
+    private fun ensureInitializedLocked(): Boolean {
+        if (!isAvailableLocked()) return false
         if (initializedSampleRate > 0) return true
         val sr = fnInitialize?.invoke(AUDIO_OUTPUT_PLAYBACK, 0, null, 0) ?: -1
         if (sr > 0) {
@@ -99,50 +110,57 @@ internal object LinuxEspeakNativeBindings {
         return false
     }
 
-    fun getDefaultParameter(parameter: Int): Int? {
-        if (!ensureInitialized()) return null
-        return fnGetParameter?.invoke(parameter, 0)
+    fun getDefaultParameter(parameter: Int): Int? = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock null
+        fnGetParameter?.invoke(parameter, 0)
     }
 
-    fun setParameter(parameter: Int, value: Int): Boolean {
-        if (!ensureInitialized()) return false
-        return (fnSetParameter?.invoke(parameter, value, 0) ?: -1) == 0
+    fun setParameter(parameter: Int, value: Int): Boolean = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock false
+        (fnSetParameter?.invoke(parameter, value, 0) ?: -1) == 0
     }
 
-    fun setVoiceByName(name: String): Boolean = memScoped {
-        if (!ensureInitialized()) return@memScoped false
-        (fnSetVoiceByName?.invoke(name.cstr.ptr) ?: -1) == 0
+    fun setVoiceByName(name: String): Boolean = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock false
+        memScoped {
+            (fnSetVoiceByName?.invoke(name.cstr.ptr) ?: -1) == 0
+        }
     }
 
-    fun synthUtf8(text: String): Boolean = memScoped {
-        if (!ensureInitialized()) return@memScoped false
-        val bytes = text.encodeToByteArray()
-        val buf = text.cstr.ptr
-        val flags = ESPEAK_CHARS_UTF8 or ESPEAK_ENDPAUSE
-        val uid = alloc<UIntVar>()
-        uid.value = 0u
-        val rc = fnSynth?.invoke(buf, (bytes.size + 1).toULong(), 0u, 1, 0u, flags, uid.ptr, null) ?: -1
-        rc == 0
+    fun synthUtf8(text: String): Boolean = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock false
+        memScoped {
+            val bytes = text.encodeToByteArray()
+            val buf = text.cstr.ptr
+            val flags = ESPEAK_CHARS_UTF8 or ESPEAK_ENDPAUSE
+            val uid = alloc<UIntVar>()
+            uid.value = 0u
+            val rc = fnSynth?.invoke(buf, (bytes.size + 1).toULong(), 0u, 1, 0u, flags, uid.ptr, null) ?: -1
+            rc == 0
+        }
     }
 
     fun synchronize(): Boolean {
-        if (!ensureInitialized()) return false
-        return (fnSynchronize?.invoke() ?: -1) == 0
+        // Snapshot function pointer under lock, then invoke outside lock so cancel() never blocks on playback.
+        val syncFn = lock.withLock {
+            if (!ensureInitializedLocked()) null else fnSynchronize
+        } ?: return false
+        return syncFn.invoke() == 0
     }
 
-    fun cancel(): Boolean {
-        if (!ensureInitialized()) return false
-        return (fnCancel?.invoke() ?: -1) == 0
+    fun cancel(): Boolean = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock false
+        (fnCancel?.invoke() ?: -1) == 0
     }
 
-    fun isPlaying(): Boolean {
-        if (!ensureInitialized()) return false
-        return (fnIsPlaying?.invoke() ?: 0) != 0
+    fun isPlaying(): Boolean = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock false
+        (fnIsPlaying?.invoke() ?: 0) != 0
     }
 
-    fun listVoices(): List<SpeechVoice> {
-        if (!ensureInitialized()) return emptyList()
-        val listPtr = fnListVoices?.invoke(null) ?: return emptyList()
+    fun listVoices(): List<SpeechVoice> = lock.withLock {
+        if (!ensureInitializedLocked()) return@withLock emptyList()
+        val listPtr = fnListVoices?.invoke(null) ?: return@withLock emptyList()
         val result = mutableListOf<SpeechVoice>()
         var idx = 0
         while (true) {
@@ -177,10 +195,10 @@ internal object LinuxEspeakNativeBindings {
                 )
             )
         }
-        return result
+        result
     }
 
-    fun terminate() {
+    fun terminate(): Unit = lock.withLock {
         if (initializedSampleRate > 0) {
             initializedSampleRate = -1
             fnTerminate?.invoke()

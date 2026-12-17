@@ -24,6 +24,8 @@ internal actual object WebPaymentsInterop {
                 { v: dynamic -> onResult(v == true); null },
                 { err: dynamic -> onError(errName(err), errMsg(err)); null }
             )
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             onError("TypeError", t.message ?: "PaymentRequest construction failed")
         }
@@ -53,6 +55,8 @@ internal actual object WebPaymentsInterop {
                 { v: dynamic -> onResult(v == true); null },
                 { err: dynamic -> onError(errName(err), errMsg(err)); null }
             )
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             onError("TypeError", t.message ?: "PaymentRequest construction failed")
         }
@@ -86,6 +90,8 @@ internal actual object WebPaymentsInterop {
                     null
                 }
             )
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             activeRequests.remove(requestId)
             onError("TypeError", t.message ?: "PaymentRequest.show failed")
@@ -134,40 +140,44 @@ internal actual object WebPaymentsInterop {
 
     private fun encodeResponse(resp: dynamic): String {
         val addr: dynamic = resp.shippingAddress
-        val addrStr = if (addr != null) {
+        val addrJson: dynamic = if (addr != null) {
             val lines = addr.addressLine
             val lineCount = (lines?.length as? Number)?.toInt() ?: 0
-            val lineList = ArrayList<String>(lineCount)
+            val lineArray = js("[]")
             for (i in 0 until lineCount) {
-                lineList.add((lines[i] as? String).orEmpty())
+                val item = lines[i] as? String
+                if (item != null) {
+                    lineArray.push(item)
+                }
             }
-            listOf(
-                (addr.country as? String).orEmpty(),
-                lineList.joinToString("\u001D"),
-                (addr.region as? String).orEmpty(),
-                (addr.city as? String).orEmpty(),
-                (addr.postalCode as? String).orEmpty(),
-                (addr.recipient as? String).orEmpty(),
-                (addr.phone as? String).orEmpty()
-            ).joinToString("\u001E")
+            kotlin.js.json(
+                "country" to ((addr.country as? String).orEmpty()),
+                "addressLine" to lineArray,
+                "region" to ((addr.region as? String).orEmpty()),
+                "city" to ((addr.city as? String).orEmpty()),
+                "postalCode" to ((addr.postalCode as? String).orEmpty()),
+                "recipient" to ((addr.recipient as? String).orEmpty()),
+                "phone" to ((addr.phone as? String).orEmpty())
+            )
         } else {
-            ""
+            null
         }
         val detailsJson = try {
             js("JSON.stringify(resp.details || {})") as? String ?: "{}"
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             "{}"
         }
-        return listOf(
-            (resp.requestId as? String).orEmpty(),
-            (resp.methodName as? String).orEmpty(),
-            (resp.shippingOption as? String).orEmpty(),
-            (resp.payerName as? String).orEmpty(),
-            (resp.payerEmail as? String).orEmpty(),
-            (resp.payerPhone as? String).orEmpty(),
-            addrStr,
-            detailsJson
-        ).joinToString("\u001F")
+        val payload = kotlin.js.json(
+            "requestId" to ((resp.requestId as? String).orEmpty()),
+            "methodName" to ((resp.methodName as? String).orEmpty()),
+            "shippingOption" to ((resp.shippingOption as? String).orEmpty()),
+            "payerName" to ((resp.payerName as? String).orEmpty()),
+            "payerEmail" to ((resp.payerEmail as? String).orEmpty()),
+            "payerPhone" to ((resp.payerPhone as? String).orEmpty()),
+            "shippingAddress" to addrJson,
+            "detailsJson" to detailsJson
+        )
+        return JSON.stringify(payload)
     }
 
     private fun errName(err: dynamic): String = (err?.name as? String) ?: "UnknownError"

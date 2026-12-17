@@ -2,10 +2,13 @@ package com.nexustools.genericui.ext.codeeditor
 
 import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.composite.Composite
-import com.nexustools.genericui.component.layout.HStack
+import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
+import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.ext.wysiwyg.WysiwygBlock
 import com.nexustools.genericui.ext.wysiwyg.WysiwygDocPosition
@@ -134,8 +137,15 @@ open class IdeCodeEditor(
     val diagnosticHoverPopover: CodeDiagnosticHoverPopover = CodeDiagnosticHoverPopover(theme = theme)
     val completionPopover: CodeCompletionPopover = CodeCompletionPopover(theme = theme)
 
-    private val viewportRow: HStack = HStack(gapPx = 0).apply {
-        addClass("ide-code-viewport-row")
+    private val viewportRow: StyledContainer = StyledContainer(
+        classPrefix = "ide-code-viewport-row",
+        tagName = "genericui:ide-code-viewport-row"
+    ).apply {
+        addClass("ide-code-viewport-row", "d-flex", "flex-row")
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.ROW
+        style.display = CssDisplay.FLEX
+        style.flexDirection = FlexDirection.ROW
         style.width = CssLength.PERCENT_100
         style.height = CssLength.PERCENT_100
         style.backgroundColor = theme.background
@@ -261,7 +271,9 @@ open class IdeCodeEditor(
         wireWysiwygListeners()
 
         viewportRow.addChild(gutterColumn)
-        viewportRow.addChild(wysiwygEditor, weight = 1f)
+        wysiwygEditor.style.setFlex(1f, 1f, CssLength.percent(0))
+        wysiwygEditor.addClass("flex-grow-1")
+        viewportRow.addChild(wysiwygEditor)
         viewportRow.addChild(minimap)
         addCompositeChild(viewportRow)
 

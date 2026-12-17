@@ -1,5 +1,8 @@
 package com.nexustools.genericui.nativeimpl.media
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.MediaTrackInfo
@@ -13,6 +16,8 @@ import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.io.KNodeReadable
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Native implementation contract for [com.nexustools.genericui.component.media.VideoPlayer].
@@ -47,8 +52,11 @@ interface VideoPlayerNativeImpl<out W> : NativeImpl<W> {
                 val resolvedMime = mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: "application/octet-stream"
                 val dataUrl = DataUrlCodec.encodeBytes(bytes, resolvedMime)
                 setSource(dataUrl, options)
-            } catch (_: Throwable) {
-                try { readable.close() } catch (_: Throwable) {}
+            } catch (caughtEx1: Throwable) {
+                if (caughtEx1 is CancellationException) throw caughtEx1
+                if (caughtEx1 is Error) throw caughtEx1
+                catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
+                try { readable.close() } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
             }
         }
     }
@@ -62,6 +70,7 @@ interface VideoPlayerNativeImpl<out W> : NativeImpl<W> {
     fun getCurrentTimeSeconds(): Double
     fun getDurationSeconds(): Double
     fun isPlaying(): Boolean
+    fun isBuffering(): Boolean? = null
 
     fun setPlaybackSpeed(speed: Float)
     fun getPlaybackSpeed(): Float

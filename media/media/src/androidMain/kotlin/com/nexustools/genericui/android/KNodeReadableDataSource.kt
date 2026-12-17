@@ -1,5 +1,8 @@
 package com.nexustools.genericui.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -15,6 +18,8 @@ import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Media3 [BaseDataSource] streaming a non-seekable [KNodeReadable] directly into ExoPlayer
@@ -109,7 +114,7 @@ class KNodeReadableDataSource(
                     lock.notifyAll()
                 }
                 if (shouldPause) {
-                    try { readable.pause() } catch (_: Throwable) {}
+                    try { readable.pause() } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}") }
                 }
             }
         )
@@ -120,7 +125,7 @@ class KNodeReadableDataSource(
             }
         }
         if (shouldResume) {
-            try { readable.resume() } catch (_: Throwable) {}
+            try { readable.resume() } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
         }
     }
 
@@ -231,7 +236,7 @@ class KNodeReadableDataSource(
         }
 
         if (shouldResume) {
-            try { readable.resume() } catch (_: Throwable) {}
+            try { readable.resume() } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
         }
         if (copied > 0) {
             bytesTransferred(copied)
@@ -283,9 +288,9 @@ class KNodeReadableDataSource(
             lock.notifyAll()
         }
         for (d in toDispose) {
-            try { d.dispose() } catch (_: Throwable) {}
+            try { d.dispose() } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}") }
         }
-        try { readable.close() } catch (_: Throwable) {}
+        try { readable.close() } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
     }
 
     companion object {

@@ -37,12 +37,15 @@ import com.nexustools.genericui.ext.gpu.GpuBackendType
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.CancellationException
 
 private inline fun expectThrows(block: () -> Unit): Boolean {
     return try {
         block()
         false
-    } catch (_: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
         true
     }
 }

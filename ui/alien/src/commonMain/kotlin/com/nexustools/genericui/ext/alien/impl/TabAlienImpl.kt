@@ -18,12 +18,13 @@ import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 
 /**
  * Self-rendered Bootstrap 5.3 `.nav-link` tab header (`TabAlienImpl`) implementing [TabNativeImpl].
  */
-class TabAlienImpl(
+internal class TabAlienImpl(
     initialClosable: Boolean = false,
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
@@ -260,7 +261,8 @@ class TabAlienImpl(
         if (!raw.startsWith("http://", ignoreCase = true) && !raw.startsWith("https://", ignoreCase = true)) {
             val cachedSync = try {
                 ImageCacheManager.loadCachedOrFetch(raw)
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
                 null
             }
             if (cachedSync != null && hasVisiblePixels(cachedSync)) {

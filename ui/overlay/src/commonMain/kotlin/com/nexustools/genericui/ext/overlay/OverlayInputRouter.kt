@@ -1,11 +1,14 @@
 package com.nexustools.genericui.ext.overlay
 
 import com.nexustools.genericui.component.composite.Composite
+import com.nexustools.genericui.component.form.styled.StyledSlider
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.UiTimerScheduler
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.event.KeyEvent
+import com.nexustools.genericui.event.KeyShortcutBinding
 import com.nexustools.genericui.event.PointerDragManager
 import com.nexustools.genericui.event.PointerEvent
 import kotlin.math.hypot
@@ -27,7 +30,7 @@ class OverlayInputRouter(
     var autoHideController: AutoHideController? = null,
     val clickDebounceMs: Int = DEFAULT_CLICK_DEBOUNCE_MS,
     var isTouchPrimaryMode: Boolean = GenericUI.activeFactory?.backendTarget?.isTouchPrimary == true,
-    var isTextInputFocusedProvider: () -> Boolean = { false },
+    var isTextInputFocusedProvider: () -> Boolean = { InputFocusManager.isTypingInTextInput },
     initialShortcuts: List<OverlayShortcutBinding> = emptyList(),
     var onSurfaceClick: (() -> Unit)? = null,
     var onSurfaceDoubleClick: (() -> Unit)? = null,
@@ -47,6 +50,10 @@ class OverlayInputRouter(
     var onEdgeTapChainEnded: ((edge: HorizontalEdge, tapCount: Int) -> Unit)? = null
 
     private val shortcuts = mutableListOf<OverlayShortcutBinding>()
+    private val registryDisposables = linkedMapOf<String, Disposable>()
+    private var boundComponent: AbstractComponent? = null
+    private var boundStateProvider: (() -> OverlayState)? = null
+    private var boundActionsProvider: (() -> OverlayActions)? = null
     private var pendingClickTimerId: Int = -1
     private var pendingTouchSingleTapTimerId: Int = -1
     private var pendingFirstTapEdge: HorizontalEdge? = null
@@ -55,7 +62,6 @@ class OverlayInputRouter(
     private var edgeChainTapCount: Int = 0
     private var lastStagePointerX: Float? = null
     private var suppressNextDoubleClickOnce: Boolean = false
-    private var suppressDoubleClickResetTimerId: Int = -1
 
     private var stagePressActive: Boolean = false
     private var stageDragTriggered: Boolean = false
@@ -73,12 +79,10 @@ class OverlayInputRouter(
     private var isolatedClickResetTimerId: Int = -1
     private var isolatedDoubleClickSuppressed: Boolean = false
 
-    private var clickHandledInCurrentTurn: Boolean = false
+    private var clickHandledInCurrentGesture: Boolean = false
     private var lastClickSource: AbstractComponent? = null
-    private var clickTurnResetTimerId: Int = -1
-    private var doubleClickHandledInCurrentTurn: Boolean = false
+    private var doubleClickHandledInCurrentGesture: Boolean = false
     private var lastDoubleClickSource: AbstractComponent? = null
-    private var doubleClickTurnResetTimerId: Int = -1
 
     override var isDisposed: Boolean = false
         private set
@@ -95,12 +99,17 @@ class OverlayInputRouter(
     fun registerShortcut(binding: OverlayShortcutBinding) {
         shortcuts.removeAll { it.id == binding.id }
         shortcuts.add(binding)
+        registerBindingToBoundComponent(binding)
     }
 
-    fun unregisterShortcut(id: String): Boolean =
-        shortcuts.removeAll { it.id == id }
+    fun unregisterShortcut(id: String): Boolean {
+        registryDisposables.remove(id)?.dispose()
+        boundComponent?.peekShortcuts()?.unregister(id)
+        return shortcuts.removeAll { it.id == id }
+    }
 
     fun clearShortcuts() {
+        disposeRegistryDisposables()
         shortcuts.clear()
     }
 
@@ -112,7 +121,7 @@ class OverlayInputRouter(
      * Never initiates window drag directly on pointer down; movement must exceed [dragSlopPx].
      */
     fun handlePointerDown(event: PointerEvent = PointerEvent()) {
-        if (isDisposed) return
+        if (isDisposed || event.isPropagationStopped) return
         if (isInputBlockedByForcedHidden()) {
             stagePressActive = false
             return
@@ -124,6 +133,14 @@ class OverlayInputRouter(
             stagePressActive = false
             return
         }
+        clearIsolatedClickResetTimer()
+        isolatedClickSuppressed = false
+        isolatedDoubleClickSuppressed = false
+        suppressNextDoubleClickOnce = false
+        clickHandledInCurrentGesture = false
+        lastClickSource = null
+        doubleClickHandledInCurrentGesture = false
+        lastDoubleClickSource = null
         if (event.x >= 0f) {
             lastStagePointerX = event.x
         }
@@ -149,7 +166,7 @@ class OverlayInputRouter(
      * Wakes the HUD and initiates a window drag once primary press movement exceeds [dragSlopPx].
      */
     fun handlePointerMove(event: PointerEvent = PointerEvent()) {
-        if (isDisposed) return
+        if (isDisposed || event.isPropagationStopped) return
         if (!isInputBlockedByForcedHidden() && (!isTouchPrimaryMode || autoHideController?.isOverlayVisible == true)) {
             autoHideController?.notifyUserActivity()
         }
@@ -179,7 +196,7 @@ class OverlayInputRouter(
      * Ends the active stage press tracking and ensures a post-drag release click is suppressed.
      */
     fun handlePointerUp(event: PointerEvent = PointerEvent()) {
-        if (isDisposed) return
+        if (isDisposed || event.isPropagationStopped) return
         if (event.x >= 0f) {
             lastStagePointerX = event.x
         }
@@ -220,8 +237,6 @@ class OverlayInputRouter(
             handlePointerClickInternal(source = null, stateProvider = stateProvider, actionsProvider = actionsProvider)
             return
         }
-        if (clickHandledInCurrentTurn) return
-        markClickHandledInCurrentTurn(null)
         if (stageDragTriggered || suppressClickAfterStageDrag) {
             if (!stageDragTriggered) {
                 suppressClickAfterStageDrag = false
@@ -230,6 +245,9 @@ class OverlayInputRouter(
             return
         }
         if (isolatedClickSuppressed) {
+            return
+        }
+        if (clickHandledInCurrentGesture) {
             return
         }
         handleTouchStageTapInternal(
@@ -246,8 +264,6 @@ class OverlayInputRouter(
         actionsProvider: () -> OverlayActions
     ) {
         if (isDisposed || isInputBlockedByForcedHidden()) return
-        if (clickHandledInCurrentTurn && (source == null || lastClickSource !== source)) return
-        markClickHandledInCurrentTurn(source)
         if (stageDragTriggered || suppressClickAfterStageDrag) {
             if (!stageDragTriggered) {
                 suppressClickAfterStageDrag = false
@@ -257,6 +273,10 @@ class OverlayInputRouter(
         }
         if (isolatedClickSuppressed) {
             return
+        }
+        if (isTouchPrimaryMode || clickDebounceMs <= 0) {
+            if (clickHandledInCurrentGesture && (source == null || lastClickSource !== source)) return
+            markClickHandledInCurrentGesture(source)
         }
         if (isTouchPrimaryMode) {
             val resolvedWidth = stageWidthProvider().takeIf { it > 0f }
@@ -439,8 +459,6 @@ class OverlayInputRouter(
         if (isTouchPrimaryMode) {
             return
         }
-        if (doubleClickHandledInCurrentTurn && (source == null || lastDoubleClickSource !== source)) return
-        markDoubleClickHandledInCurrentTurn(source)
         val activelyDragging = stageDragTriggered
         val suppressedByStageDrag = activelyDragging || suppressClickAfterStageDrag
         stagePressActive = false
@@ -456,9 +474,10 @@ class OverlayInputRouter(
         if (suppressNextDoubleClickOnce || isolatedDoubleClickSuppressed) {
             suppressNextDoubleClickOnce = false
             isolatedDoubleClickSuppressed = false
-            clearDoubleClickSuppressResetTimer()
             return
         }
+        if (doubleClickHandledInCurrentGesture && (source == null || lastDoubleClickSource !== source)) return
+        markDoubleClickHandledInCurrentGesture(source)
         autoHideController?.notifyUserActivity()
         val customDoubleClick = onSurfaceDoubleClick
         if (customDoubleClick != null) {
@@ -479,23 +498,18 @@ class OverlayInputRouter(
         stagePressActive = false
         stageDragTriggered = false
         suppressClickAfterStageDrag = false
-        clearDragClickSuppressResetTimer()
         cancelPendingClickTimer()
         cancelTouchEdgeSequence()
         if (wakeHud && !isInputBlockedByForcedHidden()) {
             autoHideController?.notifyUserActivity()
         }
-        scheduleIsolatedClickSuppressForCurrentTurn()
         scheduleIsolatedInteractionSafetyResetTimer()
         if (isDoubleClick) {
             suppressNextDoubleClickOnce = true
             isolatedDoubleClickSuppressed = true
-            clearDoubleClickSuppressResetTimer()
-            suppressDoubleClickResetTimerId = UiTimerScheduler.setTimeout(0) {
-                suppressDoubleClickResetTimerId = -1
-                suppressNextDoubleClickOnce = false
-                isolatedDoubleClickSuppressed = false
-            }
+        } else {
+            suppressNextDoubleClickOnce = false
+            isolatedDoubleClickSuppressed = false
         }
     }
 
@@ -506,7 +520,7 @@ class OverlayInputRouter(
     }
 
     fun handlePointerEnter(event: PointerEvent = PointerEvent()) {
-        if (isDisposed || isInputBlockedByForcedHidden()) return
+        if (isDisposed || isInputBlockedByForcedHidden() || event.isLayoutReconciled) return
         autoHideController?.notifyUserActivity()
     }
 
@@ -525,10 +539,20 @@ class OverlayInputRouter(
         actions: OverlayActions,
         isTextInputFocused: Boolean = isTextInputFocusedProvider()
     ): Boolean {
-        if (isDisposed || isTextInputFocused || isInputBlockedByForcedHidden()) {
+        if (isDisposed || event.isPropagationStopped || isInputBlockedByForcedHidden()) {
             return false
         }
-        val matched = shortcuts.firstOrNull { it.matches(event) } ?: return false
+        val effectiveTextInputFocused = isTextInputFocused || event.isTargetTextInput
+        if (!effectiveTextInputFocused && StyledSlider.resolveFocusedSliderForNavigationKey(event) != null) {
+            return false
+        }
+        val matched = shortcuts.lastOrNull { binding ->
+            !(effectiveTextInputFocused && !binding.allowInTextInput) &&
+                binding.enabled() &&
+                binding.matches(event)
+        } ?: return false
+        event.stopPropagation()
+        event.preventDefault()
         autoHideController?.notifyUserActivity()
         matched.action(state, actions)
         return true
@@ -547,13 +571,19 @@ class OverlayInputRouter(
         component.setAttribute(STAGE_SURFACE_ATTR, "true")
 
         component.onPointerDown = { event ->
-            handlePointerDown(event)
+            if (!event.isPropagationStopped) {
+                handlePointerDown(event)
+            }
         }
         component.onPointerMove = { event ->
-            handlePointerMove(event)
+            if (!event.isPropagationStopped) {
+                handlePointerMove(event)
+            }
         }
         component.onPointerUp = { event ->
-            handlePointerUp(event)
+            if (!event.isPropagationStopped) {
+                handlePointerUp(event)
+            }
         }
         component.onClick = {
             handlePointerClickInternal(component, stateProvider, actionsProvider)
@@ -585,28 +615,42 @@ class OverlayInputRouter(
         val prevDoubleClick = component.onDoubleClick
 
         component.onPointerDown = { event ->
+            clearIsolatedClickResetTimer()
+            isolatedClickSuppressed = true
             notifyIsolatedInteraction(isDoubleClick = false, wakeHud = true)
-            prevDown?.invoke(event)
+            try {
+                prevDown?.invoke(event)
+            } finally {
+                event.stopPropagation()
+            }
         }
         component.onPointerMove = { event ->
             if (!isInputBlockedByForcedHidden()) {
                 autoHideController?.notifyUserActivity()
             }
-            prevMove?.invoke(event)
+            try {
+                prevMove?.invoke(event)
+            } finally {
+                event.stopPropagation()
+            }
         }
         component.onPointerUp = { event ->
+            isolatedClickSuppressed = true
             try {
                 prevUp?.invoke(event)
             } finally {
-                scheduleIsolatedClickSuppressForCurrentTurn()
+                event.stopPropagation()
+                scheduleIsolatedClickSuppressReset()
                 endIsolatedInteraction()
             }
         }
         component.onClick = {
+            isolatedClickSuppressed = true
             notifyIsolatedInteraction(isDoubleClick = false, wakeHud = true)
             try {
                 prevClick?.invoke()
             } finally {
+                scheduleIsolatedClickSuppressReset()
                 endIsolatedInteraction()
             }
         }
@@ -634,9 +678,68 @@ class OverlayInputRouter(
         actionsProvider: () -> OverlayActions
     ) {
         bindStageSurface(component, stateProvider, actionsProvider)
+        if (boundComponent !== component) {
+            disposeRegistryDisposables()
+            boundComponent = component
+        }
+        boundStateProvider = stateProvider
+        boundActionsProvider = actionsProvider
+        syncAllShortcutsToBoundComponent()
         component.onKeyDown = { event ->
             handleKeyDown(event, stateProvider(), actionsProvider())
         }
+    }
+
+    private fun syncAllShortcutsToBoundComponent() {
+        disposeRegistryDisposables()
+        for (binding in shortcuts) {
+            registerBindingToBoundComponent(binding)
+        }
+    }
+
+    private fun registerBindingToBoundComponent(binding: OverlayShortcutBinding) {
+        val component = boundComponent ?: return
+        if (isDisposed || component.isDisposed) return
+        registryDisposables.remove(binding.id)?.dispose()
+        val disposable = component.shortcuts.register(
+            KeyShortcutBinding(
+                id = binding.id,
+                shortcut = binding.toKeyShortcut(),
+                allowInTextInput = binding.allowInTextInput,
+                enabled = {
+                    !isDisposed &&
+                        !isInputBlockedByForcedHidden() &&
+                        (binding.allowInTextInput || !isTextInputFocusedProvider()) &&
+                        binding.enabled()
+                },
+                action = { event ->
+                    val state = boundStateProvider?.invoke()
+                    val actions = boundActionsProvider?.invoke()
+                    if (isDisposed || state == null || actions == null || isInputBlockedByForcedHidden()) {
+                        false
+                    } else if (!binding.allowInTextInput && (event.isTargetTextInput || isTextInputFocusedProvider())) {
+                        false
+                    } else if (!binding.enabled()) {
+                        false
+                    } else {
+                        event.stopPropagation()
+                        event.preventDefault()
+                        autoHideController?.notifyUserActivity()
+                        binding.action(state, actions)
+                        true
+                    }
+                }
+            )
+        )
+        registryDisposables[binding.id] = disposable
+    }
+
+    private fun disposeRegistryDisposables() {
+        if (registryDisposables.isEmpty()) return
+        for (disposable in registryDisposables.values.toList()) {
+            disposable.dispose()
+        }
+        registryDisposables.clear()
     }
 
     fun cancelPendingClickTimer() {
@@ -644,15 +747,6 @@ class OverlayInputRouter(
         pendingClickTimerId = -1
         if (id > 0) {
             UiTimerScheduler.clearTimer(id)
-        }
-    }
-
-    private fun scheduleIsolatedClickSuppressForCurrentTurn() {
-        isolatedClickSuppressed = true
-        clearIsolatedClickResetTimer()
-        isolatedClickResetTimerId = UiTimerScheduler.setTimeout(0) {
-            isolatedClickResetTimerId = -1
-            isolatedClickSuppressed = false
         }
     }
 
@@ -666,6 +760,32 @@ class OverlayInputRouter(
         }
     }
 
+    private fun markClickHandledInCurrentGesture(source: AbstractComponent?) {
+        clickHandledInCurrentGesture = true
+        lastClickSource = source
+    }
+
+    private fun markDoubleClickHandledInCurrentGesture(source: AbstractComponent?) {
+        doubleClickHandledInCurrentGesture = true
+        lastDoubleClickSource = source
+    }
+
+    private fun scheduleIsolatedClickSuppressReset() {
+        clearIsolatedClickResetTimer()
+        isolatedClickResetTimerId = UiTimerScheduler.setTimeout(0) {
+            isolatedClickResetTimerId = -1
+            isolatedClickSuppressed = false
+        }
+    }
+
+    private fun clearIsolatedClickResetTimer() {
+        val id = isolatedClickResetTimerId
+        isolatedClickResetTimerId = -1
+        if (id > 0) {
+            UiTimerScheduler.clearTimer(id)
+        }
+    }
+
     private fun scheduleDragClickSuppressResetTimer(delayMs: Int) {
         clearDragClickSuppressResetTimer()
         dragClickSuppressResetTimerId = UiTimerScheduler.setTimeout(delayMs) {
@@ -675,55 +795,9 @@ class OverlayInputRouter(
         }
     }
 
-    private fun markClickHandledInCurrentTurn(source: AbstractComponent?) {
-        clickHandledInCurrentTurn = true
-        lastClickSource = source
-        val existingId = clickTurnResetTimerId
-        clickTurnResetTimerId = -1
-        if (existingId > 0) {
-            UiTimerScheduler.clearTimer(existingId)
-        }
-        clickTurnResetTimerId = UiTimerScheduler.setTimeout(0) {
-            clickTurnResetTimerId = -1
-            clickHandledInCurrentTurn = false
-            lastClickSource = null
-        }
-    }
-
-    private fun markDoubleClickHandledInCurrentTurn(source: AbstractComponent?) {
-        doubleClickHandledInCurrentTurn = true
-        lastDoubleClickSource = source
-        val existingId = doubleClickTurnResetTimerId
-        doubleClickTurnResetTimerId = -1
-        if (existingId > 0) {
-            UiTimerScheduler.clearTimer(existingId)
-        }
-        doubleClickTurnResetTimerId = UiTimerScheduler.setTimeout(0) {
-            doubleClickTurnResetTimerId = -1
-            doubleClickHandledInCurrentTurn = false
-            lastDoubleClickSource = null
-        }
-    }
-
-    private fun clearDoubleClickSuppressResetTimer() {
-        val id = suppressDoubleClickResetTimerId
-        suppressDoubleClickResetTimerId = -1
-        if (id > 0) {
-            UiTimerScheduler.clearTimer(id)
-        }
-    }
-
     private fun clearDragClickSuppressResetTimer() {
         val id = dragClickSuppressResetTimerId
         dragClickSuppressResetTimerId = -1
-        if (id > 0) {
-            UiTimerScheduler.clearTimer(id)
-        }
-    }
-
-    private fun clearIsolatedClickResetTimer() {
-        val id = isolatedClickResetTimerId
-        isolatedClickResetTimerId = -1
         if (id > 0) {
             UiTimerScheduler.clearTimer(id)
         }
@@ -737,34 +811,28 @@ class OverlayInputRouter(
         }
     }
 
-    private fun clearTurnResetTimers() {
-        val cId = clickTurnResetTimerId
-        clickTurnResetTimerId = -1
-        if (cId > 0) UiTimerScheduler.clearTimer(cId)
-        val dId = doubleClickTurnResetTimerId
-        doubleClickTurnResetTimerId = -1
-        if (dId > 0) UiTimerScheduler.clearTimer(dId)
-    }
-
     override fun dispose() {
         if (isDisposed) return
         isDisposed = true
+        disposeRegistryDisposables()
+        boundComponent = null
+        boundStateProvider = null
+        boundActionsProvider = null
         stagePressActive = false
         stageDragTriggered = false
         suppressClickAfterStageDrag = false
         isolatedInteractionActive = false
+        clearIsolatedClickResetTimer()
         isolatedClickSuppressed = false
         isolatedDoubleClickSuppressed = false
         suppressNextDoubleClickOnce = false
-        clickHandledInCurrentTurn = false
+        clickHandledInCurrentGesture = false
         lastClickSource = null
-        doubleClickHandledInCurrentTurn = false
+        doubleClickHandledInCurrentGesture = false
         lastDoubleClickSource = null
-        clearDoubleClickSuppressResetTimer()
         clearDragClickSuppressResetTimer()
         clearIsolatedClickResetTimer()
         clearIsolatedInteractionResetTimer()
-        clearTurnResetTimers()
         cancelPendingClickTimer()
         cancelTouchEdgeSequence()
         lastStagePointerX = null

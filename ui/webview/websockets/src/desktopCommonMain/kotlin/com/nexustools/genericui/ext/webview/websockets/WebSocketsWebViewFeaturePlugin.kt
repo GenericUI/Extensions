@@ -54,4 +54,13 @@ object WebSocketsWebViewFeaturePlugin : WebViewFeaturePlugin {
         } ?: return
         bridge.closeAllSockets()
     }
+
+    override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {
+        val bridge = lock.withLock {
+            val fromRt = bridgesByRuntime.remove(runtime)
+            val fromEng = bridgesByEngine.remove(runtime.engine)
+            fromRt ?: fromEng
+        } ?: return
+        bridge.dispose()
+    }
 }

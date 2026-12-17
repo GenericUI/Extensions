@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.capture.webview
 
+import kotlin.coroutines.cancellation.CancellationException
+
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.capture.MediaStreamRecorderEncoder
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
@@ -180,11 +183,17 @@ internal class NjsMediaRecorderBridge(
     ): GenericObject {
         val inst = GenericObject(ctor, jsGlobal)
         val tracks = captureBridge.resolveTrackStatesFromStream(streamObj).orEmpty()
-        val resolvedMime = MediaStreamRecorderEncoder.resolveMimeType(
-            hasAudio = tracks.any { it.kind == "audio" },
-            hasVideo = tracks.any { it.kind == "video" },
-            requestedMimeType = requestedMime
-        )
+        val resolvedMime = try {
+            MediaStreamRecorderEncoder.resolveMimeType(
+                hasAudio = tracks.any { it.kind == "audio" },
+                hasVideo = tracks.any { it.kind == "video" },
+                requestedMimeType = requestedMime
+            )
+        } catch (e: UnsupportedBackendCapabilityException) {
+            throw JSError.Thrown(
+                domException("NotSupportedError", e.message ?: "Unsupported MediaRecorder mimeType '$requestedMime'.")
+            )
+        }
         val state = RecorderState(
             streamObj = streamObj,
             jsObj = inst,
@@ -372,6 +381,8 @@ internal class NjsMediaRecorderBridge(
                 payload = BinaryValue.ofObject(linkedMapOf("recorderId" to BinaryValue.ofString(rid)))
             )
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             dispatchRecorderError(state.jsObj, t.message ?: "MediaRecorder requestData failed")
             return
         }

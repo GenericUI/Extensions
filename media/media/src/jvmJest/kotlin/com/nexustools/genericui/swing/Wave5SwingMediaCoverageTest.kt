@@ -10,6 +10,21 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
+import java.io.File
+
+private fun resolveW5TestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4"
+    )
+    val file = candidates.map { File(it) }.firstOrNull { it.isFile }
+        ?: error("Could not locate test.mp4 from ${File(".").canonicalPath}")
+    return file.canonicalPath
+}
 
 private fun buildW5SwingWav(): ByteArray {
     val samples = 400
@@ -48,7 +63,8 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
         MediaExtension.resetProvidersForTest()
     }
 
-    it("covers SwingVideoPlayerImpl & SwingAudioPlayerImpl data-URL headless fallback controls, listeners, and track/analyzer APIs", timeoutMs = 15_000L) {
+    it("covers SwingVideoPlayerImpl & SwingAudioPlayerImpl real libvlcj controls, listeners, and track/analyzer APIs", timeoutMs = 15_000L) {
+        val mp4Path = resolveW5TestMp4Path()
         val wavUrl = DataUrlCodec.encodeBytes(buildW5SwingWav(), "audio/wav")
         val vttUrl = DataUrlCodec.encodeUtf8Text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nLine\n", "text/vtt")
         val video = SwingVideoPlayerImpl()
@@ -58,6 +74,7 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
             var videoReady = false
             var audioReady = false
             var audioEnded = false
+            var lastError: String? = null
             video.setOnMediaReady { videoReady = true }
             video.setOnPlayingStateChanged {}
             video.setOnBufferingStateChanged {}
@@ -65,7 +82,7 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
             video.setOnTracksChanged {}
             video.setOnBeforeFramePresent { _, _ -> }
             video.setOnEnded {}
-            video.setOnError {}
+            video.setOnError { lastError = it }
             video.setPreloadMode(MediaPreloadMode.METADATA)
             video.setAdaptivePreloadBufferingEnabled(false)
             video.setKeepScreenOn(false)
@@ -77,16 +94,23 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
             video.setLoop(false)
             video.attachAudioAnalyzer(analyzer)
 
-            video.setSource(wavUrl, MediaSourceOptions())
-            expect(videoReady).toBe(true)
-            expect(video.isMediaReady()).toBe(true)
-            expect(video.getBufferedRanges().isNotEmpty()).toBe(true)
+            video.setSource(mp4Path, MediaSourceOptions())
+            video.play()
+            if (SwingMediaExtensionProvider.isLibVlcRuntimeAvailable()) {
+                var tries = 0
+                while (tries < 200 && (!videoReady || !video.isMediaReady() || video.getAudioTracks().isEmpty()) && lastError == null) {
+                    delay(25L)
+                    tries++
+                }
+                expect(lastError).toBeNull()
+                expect(videoReady).toBe(true)
+                expect(video.isMediaReady()).toBe(true)
+                expect(video.getAudioTracks().isNotEmpty()).toBe(true)
+                video.selectAudioTrack(video.getAudioTracks().first().id)
+            }
             video.addExternalSubtitleTrack("EN", "en", vttUrl)
             expect(video.getSubtitleTracks().isNotEmpty()).toBe(true)
-            video.selectSubtitleTrack("sub-0")
-            video.selectAudioTrack("audio-0")
-            expect(video.getAudioTracks().isNotEmpty()).toBe(true)
-            video.play()
+            video.selectSubtitleTrack(video.getSubtitleTracks().first().id)
             video.pause()
             video.stop()
 
@@ -102,7 +126,7 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
             audio.setKeepScreenOn(true)
             audio.setVolume(0.8f)
             audio.attachAudioAnalyzer(analyzer)
-            audio.setSource(wavUrl, MediaSourceOptions(durationOverrideSeconds = 1.5))
+            audio.setSource(mp4Path, MediaSourceOptions(durationOverrideSeconds = 1.5))
             expect(audioReady).toBe(true)
             expect(audio.isMediaReady()).toBe(true)
             audio.play()
@@ -111,6 +135,10 @@ val wave5SwingMediaCoverageSuite: JestSuiteNode = jestSuite("Wave5SwingMediaCove
             audio.pause()
             audio.stop()
             expect(audioEnded).toBe(false)
+
+            // Verify data URL audio source is accepted cleanly via KNodeReadable stream
+            audio.setSource(wavUrl, MediaSourceOptions(durationOverrideSeconds = 0.25))
+            expect(audio.getDurationSeconds()).toEqual(0.25)
         } finally {
             video.dispose()
             audio.dispose()

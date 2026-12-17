@@ -254,11 +254,9 @@ val remoteDeepCoverageSuite: JestSuiteNode = jestSuite("RemoteDeepCoverageTest")
 
     beforeEach {
         savedFactory = GenericUI.activeFactory
-        InMemoryRemoteTransportRegistry.clearForTests()
     }
 
     afterEach {
-        InMemoryRemoteTransportRegistry.clearForTests()
         RemoteComponentRegistry.unregisterByKey("rdc-ext")
         val prev = savedFactory
         if (prev != null) {

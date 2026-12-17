@@ -52,20 +52,20 @@ val canvas3DSuite: JestSuiteNode = jestSuite("Canvas3DTest") {
     it("testFailFastWhenNoProviderRegistered", timeoutMs = 15_000L) {
 
         Canvas3DRegistry.resetForTesting()
-        var caughtFailure1: Throwable? = null
+        var caughtFailure1: IllegalStateException? = null
         try {
             Canvas3D.detectSupport(GpuBackendType.VULKAN)
-        } catch (t: Throwable) {
+        } catch (t: IllegalStateException) {
             caughtFailure1 = t
         }
-        expect(caughtFailure1 is IllegalStateException).toBe(true)
-        var caughtFailure2: Throwable? = null
+        expect(caughtFailure1).toBeNotNull()
+        var caughtFailure2: IllegalStateException? = null
         try {
             Canvas3D(backend = GpuBackendType.VULKAN)
-        } catch (t: Throwable) {
+        } catch (t: IllegalStateException) {
             caughtFailure2 = t
         }
-        expect(caughtFailure2 is IllegalStateException).toBe(true)
+        expect(caughtFailure2).toBeNotNull()
 
     }
 
@@ -95,16 +95,16 @@ val canvas3DSuite: JestSuiteNode = jestSuite("Canvas3DTest") {
         expect(vkSupport.softwareAvailable).toEqual(true)
 
         // HARDWARE_ONLY must fail when only software is available
-        var caughtFailure3: Throwable? = null
+        var caughtFailure3: UnsupportedOperationException? = null
         try {
             Canvas3D(
                 backend = GpuBackendType.VULKAN,
                 acceleration = GpuAccelerationPolicy.HARDWARE_ONLY
             )
-        } catch (t: Throwable) {
+        } catch (t: UnsupportedOperationException) {
             caughtFailure3 = t
         }
-        expect(caughtFailure3 is UnsupportedOperationException).toBe(true)
+        expect(caughtFailure3).toBeNotNull()
 
         // HARDWARE_PREFERRED falls back to SOFTWARE when hardwareAvailable == false and softwareAvailable == true
         val softVkCanvas = Canvas3D(
@@ -117,16 +117,16 @@ val canvas3DSuite: JestSuiteNode = jestSuite("Canvas3DTest") {
         expect(vkCtx.acceleration).toEqual(GpuAcceleration.SOFTWARE)
 
         // SOFTWARE_ONLY must fail when softwareAvailable == false
-        var caughtFailure4: Throwable? = null
+        var caughtFailure4: UnsupportedOperationException? = null
         try {
             Canvas3D(
                 backend = GpuBackendType.OPENGL_ES,
                 acceleration = GpuAccelerationPolicy.SOFTWARE_ONLY
             )
-        } catch (t: Throwable) {
+        } catch (t: UnsupportedOperationException) {
             caughtFailure4 = t
         }
-        expect(caughtFailure4 is UnsupportedOperationException).toBe(true)
+        expect(caughtFailure4).toBeNotNull()
 
         // HARDWARE_ONLY succeeds when hardwareAvailable == true
         val hwGlCanvas = Canvas3D(

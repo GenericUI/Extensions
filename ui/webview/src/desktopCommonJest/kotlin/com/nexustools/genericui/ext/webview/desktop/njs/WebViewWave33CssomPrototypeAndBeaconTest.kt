@@ -49,7 +49,7 @@ val webViewWave33CssomPrototypeAndBeaconSuite: JestSuiteNode =
                     """
                     <!DOCTYPE html>
                     <html><body>
-                      <div id="box" style="width: 120px; height: 60px; overflow: auto;">Hello</div>
+                      <div id="box" style="width: 120px; height: 60px; overflow: auto;"><div style="height: 200px;">Hello</div></div>
                       <script>
                         var freshDiv = document.createElement('div');
                         var box = document.getElementById('box');

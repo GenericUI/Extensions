@@ -13,7 +13,7 @@ import kotlin.math.ceil
 /**
  * Self-rendered Bootstrap 5.3 button (`ButtonAlienImpl`) implementing [ButtonNativeImpl].
  */
-open class ButtonAlienImpl(
+internal open class ButtonAlienImpl(
     componentClassPrefix: String = "btn",
     session: AlienRenderSession? = null
 ) : AlienImpl(

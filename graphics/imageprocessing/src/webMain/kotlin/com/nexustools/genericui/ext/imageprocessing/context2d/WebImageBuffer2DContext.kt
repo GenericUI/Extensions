@@ -64,16 +64,16 @@ class WebImageBuffer2DContext(
     override var fontVariantCaps: ImageBufferFontVariantCaps = ImageBufferFontVariantCaps.NORMAL
     override var textRendering: ImageBufferTextRendering = ImageBufferTextRendering.AUTO
 
-    internal var clipRect: IntArray? = null
-        private set
+    private var clipMask: Context2DClipMask = Context2DClipMask.unrestricted()
+    private var clipActive: Boolean = false
 
     private val currentPath = ImageBufferPath2D()
     private val stateStack = ArrayDeque<Array<Any?>>()
 
-    private fun clipMinX(): Int = clipRect?.get(0)?.coerceIn(0, width) ?: 0
-    private fun clipMinY(): Int = clipRect?.get(1)?.coerceIn(0, height) ?: 0
-    private fun clipMaxX(): Int = clipRect?.get(2)?.coerceIn(0, width) ?: width
-    private fun clipMaxY(): Int = clipRect?.get(3)?.coerceIn(0, height) ?: height
+    private fun clipMinX(): Int = clipMask.minX.coerceIn(0, width)
+    private fun clipMinY(): Int = clipMask.minY.coerceIn(0, height)
+    private fun clipMaxX(): Int = clipMask.maxX.coerceIn(0, width)
+    private fun clipMaxY(): Int = clipMask.maxY.coerceIn(0, height)
 
     private fun currentTransformArray(): FloatArray =
         floatArrayOf(
@@ -182,7 +182,8 @@ class WebImageBuffer2DContext(
         fontStretch = ImageBufferFontStretch.NORMAL
         fontVariantCaps = ImageBufferFontVariantCaps.NORMAL
         textRendering = ImageBufferTextRendering.AUTO
-        clipRect = null
+        clipMask = Context2DClipMask.unrestricted()
+        clipActive = false
         currentPath.reset()
         stateStack.clear()
         clearRect(0f, 0f, width.toFloat(), height.toFloat())
@@ -222,7 +223,8 @@ class WebImageBuffer2DContext(
                 fontStretch,
                 fontVariantCaps,
                 textRendering,
-                clipRect?.copyOf()
+                clipMask.copy(),
+                clipActive
             )
         )
     }
@@ -260,7 +262,8 @@ class WebImageBuffer2DContext(
         fontStretch = s[28] as ImageBufferFontStretch
         fontVariantCaps = s[29] as ImageBufferFontVariantCaps
         textRendering = s[30] as ImageBufferTextRendering
-        clipRect = s[31] as? IntArray
+        clipMask = s[31] as Context2DClipMask
+        clipActive = s[32] as Boolean
     }
 
     override fun scale(sx: Float, sy: Float) {
@@ -298,7 +301,7 @@ class WebImageBuffer2DContext(
 
     override fun clearRect(x: Float, y: Float, width: Float, height: Float) {
         val transform = currentTransformArray()
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.clearRect(
                 surfaceElement = imageBuffer.surfaceElement,
@@ -312,14 +315,16 @@ class WebImageBuffer2DContext(
             return
         }
 
-        WebImageBuffer2DBridge.clearRect(
-            surfaceElement = imageBuffer.surfaceElement,
-            x = x,
-            y = y,
-            width = width,
-            height = height,
-            transform = transform
-        )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            WebImageBuffer2DBridge.clearRect(
+                surfaceElement = imageBuffer.surfaceElement,
+                x = x,
+                y = y,
+                width = width,
+                height = height,
+                transform = transform
+            )
+        }
         val (tx0, ty0) = currentMatrix.transformPoint(x, y)
         val (tx1, ty1) = currentMatrix.transformPoint(x + width, y + height)
         val sx = floor(min(tx0, tx1)).toInt().coerceIn(clipMinX(), clipMaxX())
@@ -328,7 +333,24 @@ class WebImageBuffer2DContext(
         val ey = ceil(max(ty0, ty1)).toInt().coerceIn(clipMinY(), clipMaxY())
         for (py in sy until ey) {
             for (px in sx until ex) {
-                imageBuffer.setPixel(px, py, RgbaColor.TRANSPARENT)
+                val cov = if (clipMask.hasNonRectMask) clipMask.sampleCoverage(px, py) else 1f
+                if (cov <= 0.001f) continue
+                if (cov >= 0.999f) {
+                    imageBuffer.setPixel(px, py, RgbaColor.TRANSPARENT)
+                } else {
+                    val dst = imageBuffer.getPixel(px, py)
+                    val keep = 1f - cov
+                    imageBuffer.setPixel(
+                        px,
+                        py,
+                        RgbaColor(
+                            (dst.r * keep).roundToInt().coerceIn(0, 255),
+                            (dst.g * keep).roundToInt().coerceIn(0, 255),
+                            (dst.b * keep).roundToInt().coerceIn(0, 255),
+                            (dst.a * keep).roundToInt().coerceIn(0, 255)
+                        )
+                    )
+                }
             }
         }
     }
@@ -337,7 +359,7 @@ class WebImageBuffer2DContext(
         val fillCss = colorToCss(fillStyle.color)
         val compositeCss = mapCompositeOperationCss(globalCompositeOperation)
         val transform = currentTransformArray()
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.fillRect(
                 surfaceElement = imageBuffer.surfaceElement,
@@ -354,17 +376,19 @@ class WebImageBuffer2DContext(
             return
         }
 
-        WebImageBuffer2DBridge.fillRect(
-            surfaceElement = imageBuffer.surfaceElement,
-            x = x,
-            y = y,
-            width = width,
-            height = height,
-            fillCss = fillCss,
-            globalAlpha = globalAlpha,
-            compositeOp = compositeCss,
-            transform = transform
-        )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            WebImageBuffer2DBridge.fillRect(
+                surfaceElement = imageBuffer.surfaceElement,
+                x = x,
+                y = y,
+                width = width,
+                height = height,
+                fillCss = fillCss,
+                globalAlpha = globalAlpha,
+                compositeOp = compositeCss,
+                transform = transform
+            )
+        }
         val p = ImageBufferPath2D().apply { rect(x, y, width, height) }
         fill(p, ImageBufferFillRule.NONZERO)
     }
@@ -375,7 +399,7 @@ class WebImageBuffer2DContext(
         val joinCss = mapLineJoinCss(lineJoin)
         val compositeCss = mapCompositeOperationCss(globalCompositeOperation)
         val transform = currentTransformArray()
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.strokeRect(
                 surfaceElement = imageBuffer.surfaceElement,
@@ -396,21 +420,23 @@ class WebImageBuffer2DContext(
             return
         }
 
-        WebImageBuffer2DBridge.strokeRect(
-            surfaceElement = imageBuffer.surfaceElement,
-            x = x,
-            y = y,
-            width = width,
-            height = height,
-            strokeCss = strokeCss,
-            lineWidth = lineWidth,
-            lineCap = capCss,
-            lineJoin = joinCss,
-            miterLimit = miterLimit,
-            globalAlpha = globalAlpha,
-            compositeOp = compositeCss,
-            transform = transform
-        )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            WebImageBuffer2DBridge.strokeRect(
+                surfaceElement = imageBuffer.surfaceElement,
+                x = x,
+                y = y,
+                width = width,
+                height = height,
+                strokeCss = strokeCss,
+                lineWidth = lineWidth,
+                lineCap = capCss,
+                lineJoin = joinCss,
+                miterLimit = miterLimit,
+                globalAlpha = globalAlpha,
+                compositeOp = compositeCss,
+                transform = transform
+            )
+        }
         val p = ImageBufferPath2D().apply { rect(x, y, width, height) }
         stroke(p)
     }
@@ -493,7 +519,7 @@ class WebImageBuffer2DContext(
     override fun fill(path: ImageBufferPath2D, fillRule: ImageBufferFillRule) {
         if (path.isEmpty()) return
         if (WebImageBuffer2DBridge.isBrowserCanvasSupported &&
-            clipRect == null &&
+            !clipActive &&
             fillStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
         ) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
@@ -537,7 +563,7 @@ class WebImageBuffer2DContext(
                 val (lx, ly) = inv.transformPoint(px + 0.5f, py + 0.5f)
                 if (path.containsPoint(lx, ly, fillRule)) {
                     val src = fillStyle.sampleAt(lx, ly, imageSmoothingEnabled)
-                    imageBuffer.setPixel(px, py, globalCompositeOperation.blend(src, imageBuffer.getPixel(px, py), globalAlpha))
+                    blendClippedPixel(px, py, src)
                 }
             }
         }
@@ -548,7 +574,7 @@ class WebImageBuffer2DContext(
     override fun stroke(path: ImageBufferPath2D) {
         if (path.isEmpty()) return
         if (WebImageBuffer2DBridge.isBrowserCanvasSupported &&
-            clipRect == null &&
+            !clipActive &&
             strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR &&
             lineDashSegments.isEmpty()
         ) {
@@ -592,7 +618,7 @@ class WebImageBuffer2DContext(
                             if (px in clipMinX() until clipMaxX() && py in clipMinY() until clipMaxY()) {
                                 val (lx, ly) = inv.transformPoint(px + 0.5f, py + 0.5f)
                                 val src = strokeStyle.sampleAt(lx, ly, imageSmoothingEnabled)
-                                imageBuffer.setPixel(px, py, globalCompositeOperation.blend(src, imageBuffer.getPixel(px, py), globalAlpha))
+                                blendClippedPixel(px, py, src)
                             }
                         }
                     }
@@ -605,29 +631,19 @@ class WebImageBuffer2DContext(
     override fun clip(fillRule: ImageBufferFillRule) = clip(currentPath, fillRule)
 
     override fun clip(path: ImageBufferPath2D, fillRule: ImageBufferFillRule) {
-        val subpaths = transformPolylines(path, currentMatrix)
-        if (subpaths.isEmpty()) return
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-        for (poly in subpaths) {
-            var i = 0
-            while (i + 1 < poly.size) {
-                val px = poly[i]
-                val py = poly[i + 1]
-                if (px < minX) minX = px
-                if (py < minY) minY = py
-                if (px > maxX) maxX = px
-                if (py > maxY) maxY = py
-                i += 2
-            }
-        }
-        val nextMinX = max(clipMinX(), floor(minX).toInt())
-        val nextMinY = max(clipMinY(), floor(minY).toInt())
-        val nextMaxX = min(clipMaxX(), ceil(maxX).toInt())
-        val nextMaxY = min(clipMaxY(), ceil(maxY).toInt())
-        clipRect = intArrayOf(nextMinX, nextMinY, nextMaxX, nextMaxY)
+        clipMask = clipMask.intersectWithPath(path, currentMatrix, fillRule, width, height)
+        clipActive = true
+    }
+
+    private fun blendClippedPixel(px: Int, py: Int, src: RgbaColor, coverage: Float = 1f) {
+        val clipCov = if (clipMask.hasNonRectMask) clipMask.sampleCoverage(px, py) else 1f
+        val effectiveCov = coverage * clipCov
+        if (effectiveCov <= 0.001f) return
+        imageBuffer.setPixel(
+            px,
+            py,
+            globalCompositeOperation.blend(src, imageBuffer.getPixel(px, py), globalAlpha, effectiveCov)
+        )
     }
 
     override fun isPointInPath(x: Float, y: Float, fillRule: ImageBufferFillRule): Boolean =
@@ -660,7 +676,7 @@ class WebImageBuffer2DContext(
         val baselineCss = mapTextBaselineCss(textBaseline)
         val compositeCss = mapCompositeOperationCss(globalCompositeOperation)
         val transform = currentTransformArray()
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.fillText(
                 surfaceElement = imageBuffer.surfaceElement,
@@ -680,20 +696,22 @@ class WebImageBuffer2DContext(
             return
         }
 
-        WebImageBuffer2DBridge.fillText(
-            surfaceElement = imageBuffer.surfaceElement,
-            text = text,
-            x = x,
-            y = y,
-            maxWidth = maxWidth,
-            fontCss = fontCss,
-            fillCss = fillCss,
-            textAlignCss = alignCss,
-            textBaselineCss = baselineCss,
-            globalAlpha = globalAlpha,
-            compositeOp = compositeCss,
-            transform = transform
-        )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            WebImageBuffer2DBridge.fillText(
+                surfaceElement = imageBuffer.surfaceElement,
+                text = text,
+                x = x,
+                y = y,
+                maxWidth = maxWidth,
+                fontCss = fontCss,
+                fillCss = fillCss,
+                textAlignCss = alignCss,
+                textBaselineCss = baselineCss,
+                globalAlpha = globalAlpha,
+                compositeOp = compositeCss,
+                transform = transform
+            )
+        }
         PlatformFontEngine.renderText(
             text = text,
             x = x,
@@ -723,7 +741,7 @@ class WebImageBuffer2DContext(
         ) { px, py, cov, isShadow, localX, localY ->
             if (px in clipMinX() until clipMaxX() && py in clipMinY() until clipMaxY()) {
                 val src = if (isShadow) shadowColor else fillStyle.sampleAt(localX, localY, imageSmoothingEnabled)
-                imageBuffer.setPixel(px, py, globalCompositeOperation.blend(src, imageBuffer.getPixel(px, py), globalAlpha, cov))
+                blendClippedPixel(px, py, src, cov)
             }
         }
     }
@@ -737,7 +755,7 @@ class WebImageBuffer2DContext(
         val joinCss = mapLineJoinCss(lineJoin)
         val compositeCss = mapCompositeOperationCss(globalCompositeOperation)
         val transform = currentTransformArray()
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.strokeText(
                 surfaceElement = imageBuffer.surfaceElement,
@@ -761,24 +779,26 @@ class WebImageBuffer2DContext(
             return
         }
 
-        WebImageBuffer2DBridge.strokeText(
-            surfaceElement = imageBuffer.surfaceElement,
-            text = text,
-            x = x,
-            y = y,
-            maxWidth = maxWidth,
-            fontCss = fontCss,
-            strokeCss = strokeCss,
-            lineWidth = lineWidth,
-            lineCap = capCss,
-            lineJoin = joinCss,
-            miterLimit = miterLimit,
-            textAlignCss = alignCss,
-            textBaselineCss = baselineCss,
-            globalAlpha = globalAlpha,
-            compositeOp = compositeCss,
-            transform = transform
-        )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            WebImageBuffer2DBridge.strokeText(
+                surfaceElement = imageBuffer.surfaceElement,
+                text = text,
+                x = x,
+                y = y,
+                maxWidth = maxWidth,
+                fontCss = fontCss,
+                strokeCss = strokeCss,
+                lineWidth = lineWidth,
+                lineCap = capCss,
+                lineJoin = joinCss,
+                miterLimit = miterLimit,
+                textAlignCss = alignCss,
+                textBaselineCss = baselineCss,
+                globalAlpha = globalAlpha,
+                compositeOp = compositeCss,
+                transform = transform
+            )
+        }
         PlatformFontEngine.renderText(
             text = text,
             x = x,
@@ -808,7 +828,7 @@ class WebImageBuffer2DContext(
         ) { px, py, cov, isShadow, localX, localY ->
             if (px in clipMinX() until clipMaxX() && py in clipMinY() until clipMaxY()) {
                 val src = if (isShadow) shadowColor else strokeStyle.sampleAt(localX, localY, imageSmoothingEnabled)
-                imageBuffer.setPixel(px, py, globalCompositeOperation.blend(src, imageBuffer.getPixel(px, py), globalAlpha, cov))
+                blendClippedPixel(px, py, src, cov)
             }
         }
     }
@@ -890,7 +910,7 @@ class WebImageBuffer2DContext(
         val transform = currentTransformArray()
         val peer = image.nativeSurfacePeer
 
-        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && clipRect == null) {
+        if (WebImageBuffer2DBridge.isBrowserCanvasSupported && !clipActive) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             val drawnPeer = if (peer != null) {
                 WebImageBuffer2DBridge.drawSurfacePeer(
@@ -941,43 +961,45 @@ class WebImageBuffer2DContext(
             }
         }
 
-        if (peer != null) {
-            WebImageBuffer2DBridge.drawSurfacePeer(
-                surfaceElement = imageBuffer.surfaceElement,
-                sourcePeer = peer,
-                sx = sx,
-                sy = sy,
-                sw = sWidth,
-                sh = sHeight,
-                dx = dx,
-                dy = dy,
-                dw = dWidth,
-                dh = dHeight,
-                globalAlpha = globalAlpha,
-                compositeOp = compositeCss,
-                imageSmoothingEnabled = imageSmoothingEnabled,
-                transform = transform
-            )
-        } else {
-            val rgba = image.asRgba8888()
-            WebImageBuffer2DBridge.drawRgbaBytes(
-                surfaceElement = imageBuffer.surfaceElement,
-                rgbaBytes = rgba.bytes,
-                srcWidth = rgba.width,
-                srcHeight = rgba.height,
-                sx = sx,
-                sy = sy,
-                sw = sWidth,
-                sh = sHeight,
-                dx = dx,
-                dy = dy,
-                dw = dWidth,
-                dh = dHeight,
-                globalAlpha = globalAlpha,
-                compositeOp = compositeCss,
-                imageSmoothingEnabled = imageSmoothingEnabled,
-                transform = transform
-            )
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported) {
+            if (peer != null) {
+                WebImageBuffer2DBridge.drawSurfacePeer(
+                    surfaceElement = imageBuffer.surfaceElement,
+                    sourcePeer = peer,
+                    sx = sx,
+                    sy = sy,
+                    sw = sWidth,
+                    sh = sHeight,
+                    dx = dx,
+                    dy = dy,
+                    dw = dWidth,
+                    dh = dHeight,
+                    globalAlpha = globalAlpha,
+                    compositeOp = compositeCss,
+                    imageSmoothingEnabled = imageSmoothingEnabled,
+                    transform = transform
+                )
+            } else {
+                val rgba = image.asRgba8888()
+                WebImageBuffer2DBridge.drawRgbaBytes(
+                    surfaceElement = imageBuffer.surfaceElement,
+                    rgbaBytes = rgba.bytes,
+                    srcWidth = rgba.width,
+                    srcHeight = rgba.height,
+                    sx = sx,
+                    sy = sy,
+                    sw = sWidth,
+                    sh = sHeight,
+                    dx = dx,
+                    dy = dy,
+                    dw = dWidth,
+                    dh = dHeight,
+                    globalAlpha = globalAlpha,
+                    compositeOp = compositeCss,
+                    imageSmoothingEnabled = imageSmoothingEnabled,
+                    transform = transform
+                )
+            }
         }
 
         val rgba = image.asRgba8888()
@@ -1003,11 +1025,7 @@ class WebImageBuffer2DContext(
                     val srcX = (sx + u * sWidth).toInt().coerceIn(0, rgba.width - 1)
                     val srcY = (sy + v * sHeight).toInt().coerceIn(0, rgba.height - 1)
                     val srcColor = rgba.getPixel(srcX, srcY)
-                    imageBuffer.setPixel(
-                        px,
-                        py,
-                        globalCompositeOperation.blend(srcColor, imageBuffer.getPixel(px, py), globalAlpha)
-                    )
+                    blendClippedPixel(px, py, srcColor)
                 }
             }
         }

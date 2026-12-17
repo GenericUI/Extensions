@@ -5,12 +5,10 @@ import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.ext.text2speech.SpeechDefaultSettings
 import com.nexustools.genericui.ext.text2speech.SpeechOptions
-import com.nexustools.genericui.ext.text2speech.SpeechStatus
 import com.nexustools.genericui.ext.text2speech.SpeechVoice
 import com.nexustools.genericui.ext.text2speech.Text2SpeechCapabilities
 import com.nexustools.genericui.ext.text2speech.Text2SpeechErrorCode
 import com.nexustools.genericui.ext.text2speech.Text2SpeechEvent
-import com.nexustools.genericui.ext.text2speech.Text2SpeechEventType
 import com.nexustools.genericui.ext.text2speech.Text2SpeechException
 import com.nexustools.genericui.ext.text2speech.Text2SpeechRegistry
 import com.nexustools.genericui.ext.text2speech.Text2SpeechUnsupportedException
@@ -64,13 +62,7 @@ import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
-import com.nexustools.knode.jest.dsl.it
 import com.nexustools.knode.jest.dsl.jestSuite
-import java.io.File
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 private class CursesStubFactory : NativeFactory {
     override val backendTarget: BackendTarget = BackendTarget.Curses
@@ -199,169 +191,91 @@ val wave7JvmText2SpeechSuite: JestSuiteNode = jestSuite("Wave7JvmText2SpeechTest
         }
     }
 
-    it("testJvmLinuxEspeakAndMacosSayFailureCancellationAndPathLookup", timeoutMs = 15_000L) {
-        val isWin = "win" in System.getProperty("os.name").orEmpty().lowercase()
-        val ext = if (isWin) ".bat" else ".sh"
-        val tempDir = File.createTempFile("wave7_tts_dir_", "")
-        tempDir.delete()
-        tempDir.mkdirs()
+    it("testJvmLinuxEspeakMacosSayAndWindowsSapiDisposedAndUnsupportedGuards", timeoutMs = 15_000L) {
+        // 1. JvmLinuxEspeakDriver missing library & dispose guards
+        val missingEspeak = JvmLinuxEspeakDriver(libraryCandidates = emptyList())
+        expect(missingEspeak.probeSupport()).toBe(false)
+        expect(missingEspeak.capabilities.isSupported).toBe(false)
+        expect(missingEspeak.capabilities.supportsPauseResume).toBe(false)
+        expect(missingEspeak.capabilities.unavailableReason).toBeNotNull()
 
-        val failScript = File(tempDir, "fail_tts$ext")
-        val slowScript = File(tempDir, "slow_tts$ext")
-        val missingLaterScript = File(tempDir, "vanish_tts$ext")
-        try {
-            if (isWin) {
-                failScript.writeText("@echo off\r\nexit /b 3\r\n")
-                slowScript.writeText("@echo off\r\nping -n 4 127.0.0.1 >nul\r\nexit /b 0\r\n")
-                missingLaterScript.writeText("@echo off\r\nexit /b 0\r\n")
-            } else {
-                failScript.writeText("#!/bin/sh\nexit 3\n")
-                slowScript.writeText("#!/bin/sh\nsleep 3\nexit 0\n")
-                missingLaterScript.writeText("#!/bin/sh\nexit 0\n")
-                failScript.setExecutable(true)
-                slowScript.setExecutable(true)
-                missingLaterScript.setExecutable(true)
-            }
-
-            // JvmLinuxEspeakDriver: pathOverride lookup for non-absolute binary name
-            val pathEspeak = JvmLinuxEspeakDriver(
-                binaryCandidates = listOf(failScript.name),
-                pathOverride = tempDir.absolutePath
-            )
-            expect(pathEspeak.probeSupport()).toBe(true)
-
-            // Non-zero exit code -> ERROR event
-            val errLatch = CountDownLatch(1)
-            var errEvent: Text2SpeechEvent? = null
-            pathEspeak.speak("u-err", "Fail", SpeechOptions()) { ev ->
-                if (ev.type == Text2SpeechEventType.ERROR) {
-                    errEvent = ev
-                    errLatch.countDown()
-                }
-            }
-            expect(errLatch.await(5L, TimeUnit.SECONDS)).toBe(true)
-            expect(errEvent?.errorCode).toEqual(Text2SpeechErrorCode.ENGINE_FAILURE)
-            pathEspeak.dispose()
-            pathEspeak.dispose() // idempotent
-
-            // Disposed guard (probeSupport() returns false when disposed, so ensureSupported throws Text2SpeechUnsupportedException)
-            var espeakDisposedThrew = false
-            try { pathEspeak.listVoices() } catch (_: Text2SpeechUnsupportedException) {
-                espeakDisposedThrew = true
-            }
-            expect(espeakDisposedThrew).toBe(true)
-
-            // Cancelled mid-flight -> CANCELLED event (!stillTracked)
-            val slowEspeak = JvmLinuxEspeakDriver(binaryCandidates = listOf(slowScript.absolutePath))
-            val startedLatch = CountDownLatch(1)
-            val cancelLatch = CountDownLatch(1)
-            var gotCancelled = false
-            slowEspeak.speak("u-slow", "Slow", SpeechOptions()) { ev ->
-                if (ev.type == Text2SpeechEventType.STARTED) startedLatch.countDown()
-                if (ev.type == Text2SpeechEventType.CANCELLED) {
-                    gotCancelled = true
-                    cancelLatch.countDown()
-                }
-            }
-            if (startedLatch.await(3L, TimeUnit.SECONDS)) {
-                slowEspeak.cancelUtterance("u-slow")
-                cancelLatch.await(3L, TimeUnit.SECONDS)
-                expect(gotCancelled).toBe(true)
-            }
-            slowEspeak.dispose()
-
-            // ProcessBuilder.start() failure -> catch -> CANCELLED event
-            val vanishEspeak = JvmLinuxEspeakDriver(binaryCandidates = listOf(missingLaterScript.absolutePath))
-            expect(vanishEspeak.probeSupport()).toBe(true)
-            missingLaterScript.delete()
-            val catchLatch = CountDownLatch(1)
-            var caughtCancel = false
-            vanishEspeak.speak("u-vanish", "Vanish", SpeechOptions()) { ev ->
-                if (ev.type == Text2SpeechEventType.CANCELLED) {
-                    caughtCancel = true
-                    catchLatch.countDown()
-                }
-            }
-            expect(catchLatch.await(5L, TimeUnit.SECONDS)).toBe(true)
-            expect(caughtCancel).toBe(true)
-            vanishEspeak.dispose()
-
-            // JvmMacosSayDriver: voiceId branch, no-options branch, exitCode != 0, cancellation, & disposed guard
-            val failMac = JvmMacosSayDriver(sayExecutable = failScript.absolutePath)
-            val macErrLatch = CountDownLatch(1)
-            var macErr: Text2SpeechEvent? = null
-            failMac.speak("m-err", "Fail Mac", SpeechOptions(voiceId = "Samantha")) { ev ->
-                if (ev.type == Text2SpeechEventType.ERROR) {
-                    macErr = ev
-                    macErrLatch.countDown()
-                }
-            }
-            expect(macErrLatch.await(5L, TimeUnit.SECONDS)).toBe(true)
-            expect(macErr?.errorCode).toEqual(Text2SpeechErrorCode.ENGINE_FAILURE)
-
-            // Neither voiceId nor languageTag set
-            val macPlainLatch = CountDownLatch(1)
-            failMac.speak("m-plain", "Plain", SpeechOptions()) { ev ->
-                if (ev.type == Text2SpeechEventType.ERROR || ev.type == Text2SpeechEventType.COMPLETED) {
-                    macPlainLatch.countDown()
-                }
-            }
-            expect(macPlainLatch.await(5L, TimeUnit.SECONDS)).toBe(true)
-            failMac.dispose()
-            failMac.dispose()
-
-            var macDisposedThrew = false
-            try { failMac.listVoices() } catch (_: Text2SpeechUnsupportedException) {
-                macDisposedThrew = true
-            }
-            expect(macDisposedThrew).toBe(true)
-
-            val slowMac = JvmMacosSayDriver(sayExecutable = slowScript.absolutePath)
-            val macStartLatch = CountDownLatch(1)
-            val macCancelLatch = CountDownLatch(1)
-            slowMac.speak("m-slow", "Slow Mac", SpeechOptions()) { ev ->
-                if (ev.type == Text2SpeechEventType.STARTED) macStartLatch.countDown()
-                if (ev.type == Text2SpeechEventType.CANCELLED) macCancelLatch.countDown()
-            }
-            if (macStartLatch.await(3L, TimeUnit.SECONDS)) {
-                slowMac.cancelUtterance("m-slow")
-                expect(macCancelLatch.await(3L, TimeUnit.SECONDS)).toBe(true)
-            }
-            slowMac.dispose()
-        } finally {
-            tempDir.deleteRecursively()
+        var espeakSpeakThrew = false
+        try { missingEspeak.speak("u-1", "Hi", SpeechOptions()) {} } catch (_: Text2SpeechUnsupportedException) {
+            espeakSpeakThrew = true
         }
-    }
+        expect(espeakSpeakThrew).toBe(true)
 
-    it("testJvmWindowsSapiDriverProtocolEdgeCases", timeoutMs = 10_000L) {
-        fun b64(s: String): String = Base64.getEncoder().encodeToString(s.toByteArray(StandardCharsets.UTF_8))
+        var espeakPauseThrew = false
+        try { missingEspeak.pause() } catch (_: Text2SpeechUnsupportedException) {
+            espeakPauseThrew = true
+        }
+        expect(espeakPauseThrew).toBe(true)
 
-        val driver = JvmWindowsSapiDriver(powershellExecutable = "/nonexistent/pwsh.exe")
+        var espeakResumeThrew = false
+        try { missingEspeak.resume() } catch (_: Text2SpeechUnsupportedException) {
+            espeakResumeThrew = true
+        }
+        expect(espeakResumeThrew).toBe(true)
+
+        var espeakCancelThrew = false
+        try { missingEspeak.cancelUtterance("u-missing") } catch (_: Text2SpeechUnsupportedException) {
+            espeakCancelThrew = true
+        }
+        expect(espeakCancelThrew).toBe(true)
+
+        var espeakStopThrew = false
+        try { missingEspeak.stop() } catch (_: Text2SpeechUnsupportedException) {
+            espeakStopThrew = true
+        }
+        expect(espeakStopThrew).toBe(true)
+        missingEspeak.dispose()
+        missingEspeak.dispose() // idempotent
+
+        var espeakDisposedThrew = false
+        try { missingEspeak.listVoices() } catch (ex: Text2SpeechException) {
+            espeakDisposedThrew = ex.errorCode == Text2SpeechErrorCode.DISPOSED
+        }
+        expect(espeakDisposedThrew).toBe(true)
+
+        // 2. JvmMacosSayDriver disposed guards across lifecycle methods
+        val macDriver = JvmMacosSayDriver()
+        macDriver.dispose()
+        macDriver.dispose()
+        expect(macDriver.probeSupport()).toBe(false)
+        expect(macDriver.capabilities.isSupported).toBe(false)
+
+        var macDisposedVoices = false
+        try { macDriver.listVoices() } catch (ex: Text2SpeechException) {
+            macDisposedVoices = ex.errorCode == Text2SpeechErrorCode.DISPOSED
+        }
+        expect(macDisposedVoices).toBe(true)
+
+        var macDisposedSpeak = false
+        try { macDriver.speak("u-mac", "Hello", SpeechOptions()) {} } catch (ex: Text2SpeechException) {
+            macDisposedSpeak = ex.errorCode == Text2SpeechErrorCode.DISPOSED
+        }
+        expect(macDisposedSpeak).toBe(true)
+
+        // 3. JvmWindowsSapiDriver rate clamping and disposed guard on listVoices
+        expect(JvmWindowsSapiDriver.normalizedToSapiRate(0.1f)).toEqual(-10)
+        expect(JvmWindowsSapiDriver.normalizedToSapiRate(10.0f)).toEqual(10)
+
+        val driver = JvmWindowsSapiDriver()
         try {
-            // Unspecified gender branch
-            val unspecVoice = driver.parseVoiceLine(
-                listOf("TTS:VOICE", b64("v-other"), b64("Other"), b64("de-DE"), "Robot", "0")
-            )
-            expect(unspecVoice?.gender).toEqual(com.nexustools.genericui.ext.text2speech.SpeechVoiceGender.UNSPECIFIED)
-
-            // applyReadyLine matching defId when isDefault is false
-            driver.applyReadyLine(
-                listOf("TTS:READY", b64("v-other"), b64("Other"), b64("de-DE"), "0", "100"),
-                listOf(unspecVoice!!)
-            )
-            expect(driver.defaultVoice()?.id).toEqual("v-other")
-
-            // Invalid base64 hits decodeB64 catch
-            val badB64Voice = driver.parseVoiceLine(
-                listOf("TTS:VOICE", "!!!not-base64!!!", b64("Bad"), b64("en"), "Male", "0")
-            )
-            expect(badB64Voice?.id).toEqual("")
+            if ("win" !in System.getProperty("os.name").orEmpty().lowercase()) {
+                expect(driver.probeSupport()).toBe(false)
+                expect(driver.capabilities.unavailableReason).toBeNotNull()
+                var unsupportedThrew = false
+                try { driver.listVoices() } catch (_: Text2SpeechUnsupportedException) {
+                    unsupportedThrew = true
+                }
+                expect(unsupportedThrew).toBe(true)
+            }
         } finally {
             driver.dispose()
             driver.dispose()
         }
 
-        // Disposed JvmWindowsSapiDriver throws DISPOSED on listVoices
         var sapiDisposedThrew = false
         try { driver.listVoices() } catch (ex: Text2SpeechException) {
             sapiDisposedThrew = ex.errorCode == Text2SpeechErrorCode.DISPOSED

@@ -14,8 +14,9 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginCont
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryObjectCodec
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] (`genericui.pushNotifications`) bridging the W3C Push API (`PushManager`,
@@ -28,20 +29,12 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
     override val capabilityKey: String = WebViewCapabilities.FEATURE_PUSH_NOTIFICATIONS
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private var messageListenerDisposable: Disposable? = null
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and push message listener state across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T =
+        lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -57,7 +50,12 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         }
         try {
             prevDisp?.dispose()
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Best-effort disposal of previous message listener handle.
         }
         val newDisp = PushNotifications.addMessageListener { message ->
             dispatchHostPushMessage(message)
@@ -86,7 +84,12 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         }
         try {
             toDispose?.dispose()
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
+            // Best-effort disposal on session detach.
         }
     }
 
@@ -142,7 +145,11 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         }
         val reg = try {
             runBlocking { PushNotifications.getCurrentRegistration() }
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             null
         } ?: return BinaryValue.Null
         return encodeRegistration(reg)
@@ -165,6 +172,10 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
             )
         } catch (u: UnsupportedBackendCapabilityException) {
             subscribeError("NotSupportedError", u.message ?: "Push notifications unsupported")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             subscribeError("NotAllowedError", t.message ?: "Push subscription failed")
         }
@@ -177,7 +188,11 @@ class PushNotificationsWebViewFeaturePlugin : WebViewFeaturePlugin {
         return try {
             runBlocking { PushNotifications.unregister() }
             BinaryValue.ofBoolean(true)
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             BinaryValue.ofBoolean(false)
         }
     }

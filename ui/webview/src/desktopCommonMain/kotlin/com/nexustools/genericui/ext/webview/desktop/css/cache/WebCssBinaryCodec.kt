@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.webview.desktop.css.cache
 
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.AlignSelf
+import kotlin.coroutines.cancellation.CancellationException
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.FontWeight
@@ -337,7 +338,8 @@ object WebCssBinaryCodec {
                 fontFaces = fontFaces,
                 registeredProperties = registeredProperties
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             null
         }
     }

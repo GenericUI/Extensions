@@ -346,13 +346,13 @@ val scrollCanvas3DSuite: JestSuiteNode = jestSuite("ScrollCanvas3DTest") {
         expect(vblankCalls).toEqual(1)
         nativeGl.dispose() // idempotent
 
-        var postDisposeError: Throwable? = null
+        var postDisposeError: IllegalStateException? = null
         try {
             nativeGl.getRenderingContext()
-        } catch (t: Throwable) {
+        } catch (t: IllegalStateException) {
             postDisposeError = t
         }
-        expect(postDisposeError is IllegalStateException).toBe(true)
+        expect(postDisposeError).toBeNotNull()
 
         // Also test Vulkan SystemScrollCanvas3DNativeImpl dispose without lazy-creating GL context
         val nativeVk = SystemScrollCanvas3DNativeImpl(

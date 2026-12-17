@@ -364,6 +364,7 @@ val wave13NetworkCryptoFileListBomAndIdbSuite: JestSuiteNode = jestSuite("Wave13
         val tempFile = Files.createTempFile("w13-fl-", ".txt")
         Files.writeString(tempFile, "file-list-13")
         val jsErrors = ArrayList<String>()
+        NjsOriginStoragePersistence(storageEnabled = true).clearOriginStorage("https://w13-bomidb.test")
         val runtime = createWave13NetRuntime(jsErrors, storageEnabled = true, workersEnabled = true)
         try {
             runtime.engine.resourceLoader.customFetcher = { reqUrl, _ ->
@@ -591,6 +592,7 @@ val wave13NetworkCryptoFileListBomAndIdbSuite: JestSuiteNode = jestSuite("Wave13
             expect(jsErrors).toEqual(emptyList<String>())
         } finally {
             WebViewHostUiBridgeTestHooks.reset()
+            NjsOriginStoragePersistence(storageEnabled = true).clearOriginStorage("https://w13-bomidb.test")
             try { Files.deleteIfExists(tempFile) } catch (_: Throwable) {}
             runtime.dispose()
         }

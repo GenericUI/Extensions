@@ -26,8 +26,11 @@ import com.nexustools.knode.aitooling.providers.AiStreamClientHostContext
 import com.nexustools.knode.aitooling.providers.AiStreamEvent
 import com.nexustools.knode.aitooling.providers.LmStudioAiClient
 import com.nexustools.knode.aitooling.providers.MultiProviderClientConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -46,7 +49,7 @@ class AiProviderSetupPanel(
     private val oauthManagerFactory: ((GoogleOAuthClientCredentials) -> GoogleOAuthManager)? = null
 ) : Composite(classPrefix = "ai-provider-setup-panel") {
 
-    private val asyncScope = CoroutineScope(Dispatchers.Default)
+    private val asyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val rootStack = VStack(SpacingScale.S3)
 
     val storageStatusRow: HStack = HStack(SpacingScale.S2).apply {
@@ -113,6 +116,7 @@ class AiProviderSetupPanel(
                 try {
                     saveAsync()
                 } catch (err: Throwable) {
+                    if (err is CancellationException || err is Error) throw err
                     GenericUI.runOnUiThread {
                         setStatusMessage(
                             "Failed to save AI configuration: ${err.message ?: err}",
@@ -132,6 +136,7 @@ class AiProviderSetupPanel(
                 try {
                     testConnectionAsync()
                 } catch (err: Throwable) {
+                    if (err is CancellationException || err is Error) throw err
                     GenericUI.runOnUiThread {
                         setStatusMessage(
                             "Connection test failed: ${err.message ?: err}",
@@ -151,6 +156,7 @@ class AiProviderSetupPanel(
                     try {
                         signInWithGoogleAsync()
                     } catch (err: Throwable) {
+                        if (err is CancellationException || err is Error) throw err
                         GenericUI.runOnUiThread {
                             setStatusMessage(
                                 "Google sign-in failed: ${err.message ?: err}",
@@ -415,6 +421,12 @@ class AiProviderSetupPanel(
                 modelCtrl.setValueAndSaved(savedModel)
             }
         }
+    }
+
+    override fun dispose() {
+        if (isDisposed) return
+        asyncScope.cancel()
+        super.dispose()
     }
 
     companion object {

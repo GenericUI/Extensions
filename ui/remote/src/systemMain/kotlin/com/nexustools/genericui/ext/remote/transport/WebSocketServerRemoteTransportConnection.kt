@@ -6,6 +6,7 @@ import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.websockets.server.WebSocketConnection
+import kotlinx.coroutines.CancellationException
 
 /**
  * Server-side [RemoteTransportConnection] wrapping `knode:extensions:websockets:server` [WebSocketConnection].
@@ -32,6 +33,7 @@ class WebSocketServerRemoteTransportConnection(
                 val frame = RemoteFrameCodec.decodeFrameBody(bytes)
                 deliverFrame(frame)
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 dispatchError(t)
             }
         }

@@ -19,6 +19,13 @@ kotlin {
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
 
+        withHostTestBuilder {
+            sourceSetTreeName = "jest"
+        }.configure {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+        }
+
         compilerOptions {
             jvmTarget = JvmTarget.JVM_11
         }
@@ -46,51 +53,74 @@ kotlin {
     }
 
     sourceSets {
-        commonMain.dependencies {
-            api(project(":common"))
+        val commonMain by getting {
+            dependencies {
+                api(project(":common"))
+            }
         }
+        val systemMain = maybeCreate("systemMain").apply {
+            dependsOn(commonMain)
+            dependencies {
+                api(project(":system"))
+            }
+        }
+        jvmMain.get().dependsOn(systemMain)
+        androidMain.get().dependsOn(systemMain)
+        iosArm64Main.get().dependsOn(systemMain)
+        iosSimulatorArm64Main.get().dependsOn(systemMain)
+        macosArm64Main.get().dependsOn(systemMain)
+        mingwX64Main.get().dependsOn(systemMain)
+        linuxX64Main.get().dependsOn(systemMain)
+        linuxArm64Main.get().dependsOn(systemMain)
+
+        val webMain = maybeCreate("webMain").apply {
+            dependsOn(commonMain)
+        }
+        jsMain.get().dependsOn(webMain)
+        wasmJsMain.get().dependsOn(webMain)
+
         val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
 
             }
         }
-    }
-}
+        val systemJest = maybeCreate("systemJest").apply {
+            dependsOn(commonJest)
+        }
+        val jvmJest = maybeCreate("jvmJest").apply {
+            dependsOn(systemJest)
+        }
+        val androidJest = maybeCreate("androidJest").apply {
+            dependsOn(systemJest)
+        }
+        val iosArm64Jest = maybeCreate("iosArm64Jest").apply {
+            dependsOn(systemJest)
+        }
+        val iosSimulatorArm64Jest = maybeCreate("iosSimulatorArm64Jest").apply {
+            dependsOn(systemJest)
+        }
+        val macosArm64Jest = maybeCreate("macosArm64Jest").apply {
+            dependsOn(systemJest)
+        }
+        val mingwX64Jest = maybeCreate("mingwX64Jest").apply {
+            dependsOn(systemJest)
+        }
+        val linuxX64Jest = maybeCreate("linuxX64Jest").apply {
+            dependsOn(systemJest)
+        }
+        val linuxArm64Jest = maybeCreate("linuxArm64Jest").apply {
+            dependsOn(systemJest)
+        }
 
-val syncPrecompileOverlayStyleScss by tasks.registering {
-    val scssFile = layout.projectDirectory.file("src/commonMain/resources/styles/style.scss")
-    val targetKtFile = layout.projectDirectory.file(
-        "src/commonMain/kotlin/com/nexustools/genericui/ext/overlay/OverlayPrecompiledStyleSheet.kt"
-    )
-    inputs.file(scssFile)
-    outputs.file(targetKtFile)
-    doLast {
-        val scssSource = scssFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
-        val escapedScss = scssSource.replace("$", "\${'$'}")
-        val currentKt = targetKtFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n")
-        val beginMarker = "// BEGIN_PRECOMPILED_OVERLAY_SCSS"
-        val endMarker = "// END_PRECOMPILED_OVERLAY_SCSS"
-        val beginIdx = currentKt.indexOf(beginMarker)
-        val endIdx = currentKt.indexOf(endMarker)
-        if (beginIdx >= 0 && endIdx > beginIdx) {
-            val replacementBlock = buildString {
-                append(beginMarker).append("\n")
-                append("    const val STYLE_SCSS_SOURCE: String = \"\"\"\n")
-                append(escapedScss).append("\n")
-                append("\"\"\"\n")
-                append("    ").append(endMarker)
-            }
-            val updatedKt = currentKt.substring(0, beginIdx) +
-                replacementBlock +
-                currentKt.substring(endIdx + endMarker.length)
-            if (updatedKt != currentKt) {
-                targetKtFile.asFile.writeText(updatedKt, Charsets.UTF_8)
-            }
+        val webJest = maybeCreate("webJest").apply {
+            dependsOn(commonJest)
+        }
+        val jsJest = maybeCreate("jsJest").apply {
+            dependsOn(webJest)
+        }
+        val wasmJsJest = maybeCreate("wasmJsJest").apply {
+            dependsOn(webJest)
         }
     }
-}
-
-tasks.matching { it.name.startsWith("compile") || it.name.contains("SourcesJar") }.configureEach {
-    dependsOn(syncPrecompileOverlayStyleScss)
 }

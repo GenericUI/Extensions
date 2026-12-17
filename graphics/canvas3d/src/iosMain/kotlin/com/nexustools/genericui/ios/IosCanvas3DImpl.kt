@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  * iOS & iPadOS `MTKView` (`MoltenVK` / `MetalANGLE`) + `CADisplayLink` implementation of [Canvas3DNativeImpl],
  * presenting swapped 3D color attachments onto a UIKit [UIImageView] layer via [UikitViewHandle].
  */
-class IosCanvas3DImpl(
+internal class IosCanvas3DImpl(
     override val config: Canvas3DConfig = Canvas3DConfig(),
     override val activeBackend: GpuBackendType = GpuBackendType.VULKAN,
     override val activeAcceleration: GpuAcceleration = GpuAcceleration.HARDWARE,
@@ -69,7 +69,7 @@ class IosCanvas3DImpl(
     private var presentedFrameCounter: Long = 0L
 
     override fun applyComponentStyle(style: ComponentStyle) {
-        super.applyComponentStyle(style)
+        super<IosAbstractCanvasImpl>.applyComponentStyle(style)
         val explicitW = style.width?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         val explicitH = style.height?.resolvePx()?.roundToInt()?.takeIf { it > 0 }
         if (explicitW != null || explicitH != null) {

@@ -5,6 +5,19 @@ package com.nexustools.genericui.component.media
  */
 object WebVttSrtParser {
     private val INLINE_TAG_REGEX = Regex("<[^>]+>")
+    private val ZERO_WIDTH_REGEX = Regex("[\u200B-\u200D\uFEFF]")
+    private val UNICODE_SPACE_REGEX = Regex("[\\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]")
+    private val MULTI_SPACE_REGEX = Regex(" {2,}")
+
+    /**
+     * Normalizes Unicode non-breaking/ideographic/tab spaces and strips zero-width characters on a
+     * single subtitle cue line so trailing/leading column padding does not inflate measured bubble bounds.
+     */
+    internal fun normalizeSubtitleLine(line: String): String =
+        line.replace(ZERO_WIDTH_REGEX, "")
+            .replace(UNICODE_SPACE_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
 
     fun parse(content: String): List<SubtitleCue> {
         val normalized = content.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').trim()
@@ -39,7 +52,7 @@ object WebVttSrtParser {
             val endSec = parseTimestampSeconds(endTokens[0].trim()) ?: continue
 
             val textLines = lines.subList(arrowLineIdx + 1, lines.size)
-                .map { stripTagsAndDecodeEntities(it) }
+                .map { normalizeSubtitleLine(stripTagsAndDecodeEntities(it)) }
                 .filter { it.isNotEmpty() }
             if (textLines.isEmpty()) continue
 
@@ -56,15 +69,16 @@ object WebVttSrtParser {
     }
 
     fun stripTagsAndDecodeEntities(raw: String): String =
-        raw.replace(INLINE_TAG_REGEX, "")
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&")
-            .trim()
+        normalizeSubtitleLine(
+            raw.replace(INLINE_TAG_REGEX, "")
+                .replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        )
 
     fun parseTimestampSeconds(raw: String): Double? {
         val cleaned = raw.replace(',', '.').trim()

@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 /**
  * Web `AudioContext` `AnalyserNode` + [AudioPcmFftAnalyzer] implementation of [AudioAnalyzerNativeImpl].
  */
-class WebAudioAnalyzerImpl(
+internal class WebAudioAnalyzerImpl(
     initialFftSize: Int = 2048
 ) : AudioAnalyzerNativeImpl {
 

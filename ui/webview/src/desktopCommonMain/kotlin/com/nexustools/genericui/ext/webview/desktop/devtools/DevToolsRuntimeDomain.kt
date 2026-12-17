@@ -14,6 +14,7 @@ import com.nexustools.njs.runtime.JSString
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
 import kotlin.time.TimeSource
 
@@ -177,8 +178,9 @@ internal class DevToolsRuntimeDomain(
         """.trimIndent()
         try {
             preprocessAndCompileEval(helperScript)
-        } catch (_: Throwable) {
-            // Best-effort helper installation when document/selector APIs are present.
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI DevTools] Runtime helper install skipped: ${t.message}")
         }
     }
 
@@ -241,7 +243,8 @@ internal class DevToolsRuntimeDomain(
         val stringify = jsonObj?.get("stringify", Scopable.OR_NULL) as? BaseFunction
         val serialized = try {
             stringify?.call(jsonObj, value)?.takeIf { it !== Undefined }?.toString()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             null
         }
         return serialized ?: value.toString()

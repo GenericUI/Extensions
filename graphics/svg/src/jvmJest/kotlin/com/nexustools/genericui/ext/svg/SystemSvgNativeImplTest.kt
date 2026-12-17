@@ -113,7 +113,7 @@ private fun createProxyFactory(
 val systemSvgNativeImplSuite: JestSuiteNode = jestSuite("SystemSvgNativeImplTest") {
     afterEach {
 
-        SvgExtension.resetProviderForTests()
+        SvgExtension.clearProvider()
 
     }
 

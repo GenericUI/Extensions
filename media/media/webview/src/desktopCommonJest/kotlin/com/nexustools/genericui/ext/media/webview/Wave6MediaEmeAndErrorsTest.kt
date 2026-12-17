@@ -311,7 +311,7 @@ val wave6MediaEmeAndErrorsSuite: JestSuiteNode = jestSuite("Wave6MediaEmeAndErro
                         syncErr(function() { sb.remove(0, 1); }),
                         syncErr(function() { sb.abort(); })
                       ].join('|');
-                    });
+                    }, { once: true });
                   </script>
                 </body></html>
                 """.trimIndent(),

@@ -48,12 +48,12 @@ val wave7DaemonGuiCoverageSuite: JestSuiteNode = jestSuite("Wave7DaemonGuiCovera
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     afterEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     it("covers DaemonTrayManager defaults, start/stop/restart actions, checked/disabled menu items, and DaemonCursesSession defaults", timeoutMs = 10_000L) {
@@ -206,7 +206,7 @@ val wave7DaemonGuiCoverageSuite: JestSuiteNode = jestSuite("Wave7DaemonGuiCovera
         DaemonGuiExtension.onBeforeAppPrepare(GenericUiAppDescriptor(appName = "IgnoredName"))
         expect(DaemonGuiExtension.options.daemonDisplayName).toEqual("CustomName")
 
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(
+        ServiceWorkerExtension.installLoopbackRuntime(
             isSupported = true,
             backendTarget = BackendTarget.Swing
         )
@@ -218,7 +218,7 @@ val wave7DaemonGuiCoverageSuite: JestSuiteNode = jestSuite("Wave7DaemonGuiCovera
 
         // Unattached worker with supportsFragmentLaunch = false hits openMainWindow("/dashboard" | "/settings" | "/logs")
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(
+        ServiceWorkerExtension.installLoopbackRuntime(
             isSupported = false,
             backendTarget = BackendTarget.IOS
         )

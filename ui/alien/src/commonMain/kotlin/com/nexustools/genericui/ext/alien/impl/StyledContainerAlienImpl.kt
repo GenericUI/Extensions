@@ -7,7 +7,7 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
 /**
  * Self-rendered [StyledContainerNativeImpl] implementation (`StyledContainerAlienImpl`) in `:extensions:alien`.
  */
-class StyledContainerAlienImpl(
+internal class StyledContainerAlienImpl(
     componentClassPrefix: String = "styled-container",
     tagName: String = "genericui:styled-container",
     session: AlienRenderSession? = null

@@ -39,4 +39,6 @@ internal expect object WebIframeDomBridge {
     fun postMessageToIframe(element: WebDomElement, message: String, onMessage: (String) -> Unit)
 
     fun callGuestFunctionInIframe(element: WebDomElement, name: String, payloadJson: String): String?
+
+    fun disposeIframeElement(element: WebDomElement)
 }

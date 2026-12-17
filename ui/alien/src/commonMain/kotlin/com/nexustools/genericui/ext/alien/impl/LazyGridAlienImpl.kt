@@ -3,12 +3,13 @@ package com.nexustools.genericui.ext.alien.impl
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.ext.alien.AlienRenderSession
 import com.nexustools.genericui.ext.alien.AlienWidgetNode
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.nativeimpl.lazy.LazyGridNativeImpl
 
 /**
  * Self-rendered virtualized grid (`LazyGridAlienImpl`) implementing [LazyGridNativeImpl].
  */
-class LazyGridAlienImpl(
+internal class LazyGridAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "lazy-grid",
@@ -41,6 +42,12 @@ class LazyGridAlienImpl(
         val target = index.coerceIn(0, (totalItemCount - 1).coerceAtLeast(0))
         rebuildVisibleWindow(target)
     }
+
+    override fun setScrollContentInsets(insets: EdgeInsets) {
+        node.setScrollContentInsets(insets)
+    }
+
+    override fun getScrollContentInsets(): EdgeInsets = node.scrollContentInsets
 
     private fun rebuildVisibleWindow(firstIndex: Int) {
         clearChildrenNative()

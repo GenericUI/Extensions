@@ -1,9 +1,12 @@
 package com.nexustools.genericui.ext.gpu.swing
 
+import com.nexustools.genericui.ext.gpu.GpuAcceleration
 import com.nexustools.genericui.ext.gpu.GpuBackendSupport
 import com.nexustools.genericui.ext.gpu.GpuBackendType
+import com.nexustools.genericui.ext.gpu.GpuComputeFactory
 import com.nexustools.genericui.ext.gpu.GpuDevice
 import com.nexustools.genericui.ext.gpu.GpuOffscreenContext
+import com.nexustools.genericui.swing.SwingGLContextImpl
 
 /**
  * Runtime detector and provider for `:extensions:graphics:gpu` Swing/JVM, probing the JVM classpath for
@@ -29,7 +32,7 @@ object SwingGpuProvider {
         )
         GpuBackendType.OPENGL_ES -> GpuBackendSupport(
             backend = GpuBackendType.OPENGL_ES,
-            hardwareAvailable = isLwjglOpenGlEsOnClasspath,
+            hardwareAvailable = false,
             softwareAvailable = true
         )
     }
@@ -39,24 +42,23 @@ object SwingGpuProvider {
     }
 
     fun install() {
+        val vkHardware = detectSupport(GpuBackendType.VULKAN).hardwareAvailable
         GpuDevice.registerProvider(GpuBackendType.VULKAN) {
             SwingLwjglGpuContext(
                 backendType = GpuBackendType.VULKAN,
-                deviceName = if (isLwjglVulkanOnClasspath) {
+                deviceName = if (vkHardware) {
                     "LWJGL 3 Vulkan 1.3 Native Driver"
                 } else {
                     "Swing Software Vulkan 1.3 Context"
-                }
+                },
+                vkContext = GpuComputeFactory.createComputeContext(forceSoftware = !vkHardware)
             )
         }
         GpuDevice.registerProvider(GpuBackendType.OPENGL_ES) {
             SwingLwjglGpuContext(
                 backendType = GpuBackendType.OPENGL_ES,
-                deviceName = if (isLwjglOpenGlEsOnClasspath) {
-                    "LWJGL 3 OpenGL ES 3.0 (Google ANGLE)"
-                } else {
-                    "Swing Software OpenGL ES 3.0 Context"
-                }
+                deviceName = "Swing Software OpenGL ES 3.0 Context",
+                glContext = SwingGLContextImpl(acceleration = GpuAcceleration.SOFTWARE)
             )
         }
     }
@@ -70,7 +72,9 @@ object SwingGpuProvider {
         try {
             Class.forName(className, false, SwingGpuProvider::class.java.classLoader)
             true
-        } catch (_: Throwable) {
+        } catch (_: ClassNotFoundException) {
+            false
+        } catch (_: LinkageError) {
             false
         }
 }

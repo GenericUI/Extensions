@@ -13,31 +13,56 @@ import com.nexustools.genericui.ext.speech2text.SpeechRecognitionEventKind
 import com.nexustools.genericui.ext.speech2text.SpeechRecognitionResultItem
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.COpaquePointerVar
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.MemScope
 import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.UIntVar
+import kotlinx.cinterop.UShortVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.get
+import kotlinx.cinterop.invoke
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.plus
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.set
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
-import platform.posix.getenv
+import kotlinx.cinterop.value
 import platform.windows.CloseHandle
 import platform.windows.CreateThread
+import platform.windows.GetModuleHandleW
+import platform.windows.GetProcAddress
+import platform.windows.HANDLE
+import platform.windows.HRESULT
+import platform.windows.LoadLibraryW
+import platform.windows.ULONG
+import platform.windows.WaitForSingleObject
 
 /**
- * Windows native (`mingwMain`) [Speech2TextProvider] probing and driving Windows SAPI5
- * `System.Speech.Recognition.SpeechRecognitionEngine` via PowerShell piped processes.
+ * Windows native (`mingwMain`) [Speech2TextProvider] binding directly to Win32 SAPI 5 COM
+ * (`ole32.dll`, `SpObjectTokenCategory` `SPCAT_RECOGNIZERS`, `SpSharedRecognizer`,
+ * `ISpRecognizer`, `ISpRecoContext`, `ISpRecoGrammar`) with zero `powershell.exe` shell-outs.
  */
-internal class WindowsSpeech2TextProvider(
-    private val powershellExecutable: String = resolvePowershellPath()
-) : Speech2TextProvider {
+internal class WindowsSpeech2TextProvider : Speech2TextProvider {
 
-    private data class ActiveSession(
+    private class ActiveSession(
         val owner: WindowsSpeech2TextProvider,
         val sessionId: String,
         val config: SpeechRecognitionConfig,
         val listener: Speech2TextListener,
-        val process: WindowsPipedProcess,
+        var threadHandle: HANDLE? = null,
         val accumulatedResults: MutableList<SpeechRecognitionResultItem> = ArrayList(),
+        var stoppedByCaller: Boolean = false,
         var abortedByCaller: Boolean = false,
         var ended: Boolean = false
     )
@@ -51,10 +76,6 @@ internal class WindowsSpeech2TextProvider(
     private var unavailableReasonCached: String? = null
     private var languagesCached: List<String> = emptyList()
     private var disposed: Boolean = false
-
-    private val executableExists: Boolean =
-        WindowsPipedProcess.fileExists(powershellExecutable) ||
-            powershellExecutable.equals("powershell.exe", ignoreCase = true)
 
     override val isSupported: Boolean
         get() {
@@ -82,7 +103,7 @@ internal class WindowsSpeech2TextProvider(
         val (canRun, reason) = lock.withLock {
             when {
                 disposed -> false to "Windows Speech2TextProvider has been disposed."
-                !supportedCached -> false to (unavailableReasonCached ?: "Windows SpeechRecognitionEngine is unavailable.")
+                !supportedCached -> false to (unavailableReasonCached ?: "Windows SAPI 5 recognition is unavailable.")
                 else -> true to null
             }
         }
@@ -97,195 +118,317 @@ internal class WindowsSpeech2TextProvider(
             return
         }
 
-        val grammarArgs = config.grammars.joinToString("\n") { "${it.weight}\t${it.src}" }
-        val script = buildRecognitionScript(
-            lang = config.lang.trim(),
-            continuous = config.continuous,
-            interimResults = config.interimResults,
-            maxAlternatives = config.maxAlternatives,
-            grammarsPayloadB64 = encodeBase64(grammarArgs.encodeToByteArray())
-        )
-        val encodedCmd = encodePowershellUtf16LeBase64(script)
-        val proc = WindowsPipedProcess.spawn(
-            powershellExecutable,
-            listOf("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodedCmd)
-        )
-        if (proc == null) {
-            GenericUiThreading.runOnLogic {
-                Speech2TextEventSupport.emitErrorAndEnd(
-                    listener = listener,
-                    errorCode = SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED,
-                    errorMessage = "Failed to spawn Windows PowerShell SpeechRecognitionEngine process."
-                )
-            }
-            return
-        }
-
         val session = ActiveSession(
             owner = this,
             sessionId = sessionId,
             config = config,
-            listener = listener,
-            process = proc
+            listener = listener
         )
         lock.withLock {
             activeSessions[sessionId] = session
         }
 
         val ref = StableRef.create(session)
-        val threadProc = staticCFunction { param: COpaquePointer? ->
-            val stable = param?.asStableRef<ActiveSession>()
-            val s = stable?.get()
+        val threadProc = staticCFunction { arg: COpaquePointer? ->
+            val sRef = arg?.asStableRef<ActiveSession>()
+            val sess = sRef?.get()
             try {
-                s?.owner?.runSessionReaderLoop(s)
+                sess?.owner?.runSessionThread(sess)
             } finally {
-                stable?.dispose()
+                sRef?.dispose()
             }
             0u
         }
-        val hThread = CreateThread(null, 0.convert(), threadProc, ref.asCPointer(), 0u, null)
-        if (hThread == null) {
+        val handle = memScoped {
+            val tid = alloc<UIntVar>()
+            CreateThread(null, 0u, threadProc, ref.asCPointer(), 0u, tid.ptr)
+        }
+        if (handle == null) {
             ref.dispose()
             lock.withLock { activeSessions.remove(sessionId) }
-            proc.destroyForcibly()
             GenericUiThreading.runOnLogic {
                 Speech2TextEventSupport.emitErrorAndEnd(
                     listener = listener,
-                    errorCode = SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED,
-                    errorMessage = "Failed to create Windows SAPI5 reader thread."
+                    errorCode = SpeechRecognitionErrorCode.AUDIO_CAPTURE,
+                    errorMessage = "CreateThread failed starting Windows SAPI 5 recognition thread."
                 )
             }
-        } else {
-            CloseHandle(hThread)
+            return
+        }
+        lock.withLock {
+            session.threadHandle = handle
         }
     }
 
     override fun stop(sessionId: String) {
-        val session = lock.withLock { activeSessions[sessionId] } ?: return
-        session.process.writeLine("STOP")
+        lock.withLock {
+            activeSessions[sessionId]?.stoppedByCaller = true
+        }
     }
 
     override fun abort(sessionId: String) {
         val session = lock.withLock {
-            activeSessions[sessionId]?.also { it.abortedByCaller = true }
+            activeSessions[sessionId]?.also {
+                it.abortedByCaller = true
+            }
         } ?: return
-        session.process.writeLine("ABORT")
+        finishSession(
+            session = session,
+            emitEnd = true,
+            errorCode = SpeechRecognitionErrorCode.ABORTED,
+            errorMessage = "Speech recognition aborted."
+        )
     }
 
     override fun dispose() {
-        val sessions = lock.withLock {
-            if (disposed) return@withLock emptyList()
+        val toClose = lock.withLock {
+            if (disposed) return
             disposed = true
-            activeSessions.values.toList()
+            val list = activeSessions.values.toList()
+            activeSessions.clear()
+            list
         }
-        for (s in sessions) {
-            s.abortedByCaller = true
-            s.process.writeLine("ABORT")
-            s.process.destroyForcibly()
+        for (sess in toClose) {
+            sess.abortedByCaller = true
+            sess.threadHandle?.let { h ->
+                WaitForSingleObject(h, 500u)
+                CloseHandle(h)
+                sess.threadHandle = null
+            }
         }
     }
 
-    private fun runSessionReaderLoop(session: ActiveSession) {
-        try {
-            while (true) {
-                val line = session.process.readLine() ?: break
-                if (!line.startsWith("S2T:")) continue
-                val parts = line.split('|')
-                when (parts[0]) {
-                    "S2T:START" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.START))
-                    "S2T:AUDIOSTART" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.AUDIO_START))
-                    "S2T:SOUNDSTART" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.SOUND_START))
-                    "S2T:SPEECHSTART" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.SPEECH_START))
-                    "S2T:SPEECHEND" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.SPEECH_END))
-                    "S2T:SOUNDEND" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.SOUND_END))
-                    "S2T:AUDIOEND" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.AUDIO_END))
-                    "S2T:NOMATCH" -> emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.NOMATCH))
-                    "S2T:HYPOTHESIS" -> if (session.config.interimResults && parts.size >= 3) {
-                        val text = decodeBase64Utf8(parts[1])
-                        val conf = (parts[2].toFloatOrNull() ?: 0f).coerceIn(0f, 1f)
-                        val interimItem = SpeechRecognitionResultItem(
-                            isFinal = false,
-                            alternatives = listOf(SpeechRecognitionAlternative(text, conf))
-                        )
-                        val snapshot = lock.withLock { session.accumulatedResults + interimItem }
-                        emitEvent(
-                            session,
-                            SpeechRecognitionEvent(
-                                kind = SpeechRecognitionEventKind.RESULT,
-                                resultIndex = (snapshot.size - 1).coerceAtLeast(0),
-                                results = snapshot
-                            )
-                        )
-                    }
-                    "S2T:RESULT" -> if (parts.size >= 2) {
-                        val alts = parseAlternatives(parts[1], session.config.maxAlternatives)
-                        if (alts.isNotEmpty()) {
-                            val finalItem = SpeechRecognitionResultItem(isFinal = true, alternatives = alts)
-                            val (idx, snapshot) = lock.withLock {
-                                val rIdx = session.accumulatedResults.size
-                                session.accumulatedResults.add(finalItem)
-                                rIdx to session.accumulatedResults.toList()
-                            }
-                            emitEvent(
-                                session,
-                                SpeechRecognitionEvent(
-                                    kind = SpeechRecognitionEventKind.RESULT,
-                                    resultIndex = idx,
-                                    results = snapshot
-                                )
-                            )
-                        }
-                    }
-                    "S2T:ERROR" -> {
-                        val code = SpeechRecognitionErrorCode.fromW3cName(parts.getOrNull(1))
-                            ?: SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED
-                        val msg = parts.getOrNull(2)?.let(::decodeBase64Utf8).orEmpty()
-                        emitEvent(
-                            session,
-                            SpeechRecognitionEvent(
-                                kind = SpeechRecognitionEventKind.ERROR,
-                                errorCode = code,
-                                errorMessage = msg
-                            )
-                        )
-                    }
-                    "S2T:END" -> {
-                        finishSession(session)
-                        break
-                    }
+    private fun ensureProbed() {
+        lock.withLock {
+            if (probed) return
+        }
+        val result = probeSapi5Support()
+        lock.withLock {
+            if (!probed) {
+                probed = true
+                supportedCached = result.supported
+                languagesCached = result.languages
+                unavailableReasonCached = result.reason
+            }
+        }
+    }
+
+    private data class ProbeResult(
+        val supported: Boolean,
+        val languages: List<String>,
+        val reason: String?
+    )
+
+    private fun probeSapi5Support(): ProbeResult {
+        if (!Sapi5Com.ensureLoaded()) {
+            return ProbeResult(false, emptyList(), "Win32 ole32.dll COM runtime unavailable.")
+        }
+        if (!Sapi5Com.coInitializeSta()) {
+            return ProbeResult(false, emptyList(), "CoInitializeEx(COINIT_APARTMENTTHREADED) failed.")
+        }
+        return try {
+            val langs = Sapi5Com.enumerateRecognizerLanguages()
+            val reco = Sapi5Com.createSharedRecognizer()
+            if (reco == null) {
+                ProbeResult(
+                    supported = false,
+                    languages = langs,
+                    reason = "Windows SAPI 5 SharedRecognizer COM service is unavailable on this host."
+                )
+            } else {
+                Sapi5Com.release(reco)
+                if (langs.isEmpty()) {
+                    ProbeResult(
+                        supported = false,
+                        languages = emptyList(),
+                        reason = "No Windows SAPI 5 speech recognition profiles are installed."
+                    )
+                } else {
+                    ProbeResult(true, langs, null)
                 }
             }
-        } catch (t: Throwable) {
-            if (!session.ended) {
-                emitEvent(
-                    session,
-                    SpeechRecognitionEvent(
-                        kind = SpeechRecognitionEventKind.ERROR,
-                        errorCode = if (session.abortedByCaller) {
-                            SpeechRecognitionErrorCode.ABORTED
-                        } else {
-                            SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED
-                        },
-                        errorMessage = t.message ?: "Windows speech recognition bridge terminated unexpectedly."
-                    )
-                )
-            }
         } finally {
-            finishSession(session)
-            session.process.destroyForcibly()
+            Sapi5Com.coUninitialize()
         }
     }
 
-    private fun finishSession(session: ActiveSession) {
-        val shouldEmitEnd = lock.withLock {
-            activeSessions.remove(session.sessionId)
-            if (session.ended) false else {
-                session.ended = true
-                true
-            }
+    private fun runSessionThread(session: ActiveSession) {
+        if (!Sapi5Com.coInitializeSta()) {
+            finishSession(
+                session = session,
+                emitEnd = true,
+                errorCode = SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED,
+                errorMessage = "CoInitializeEx failed on Windows recognition thread."
+            )
+            return
         }
-        if (shouldEmitEnd) {
-            emitEvent(session, SpeechRecognitionEvent(SpeechRecognitionEventKind.END))
+
+        var reco: COpaquePointer? = null
+        var ctx: COpaquePointer? = null
+        var grammar: COpaquePointer? = null
+
+        try {
+            reco = Sapi5Com.createSharedRecognizer()
+            if (reco == null) {
+                finishSession(
+                    session = session,
+                    emitEnd = true,
+                    errorCode = SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED,
+                    errorMessage = "Failed to create SAPI 5 SpSharedRecognizer."
+                )
+                return
+            }
+
+            ctx = Sapi5Com.recognizerCreateContext(reco)
+            if (ctx == null) {
+                finishSession(
+                    session = session,
+                    emitEnd = true,
+                    errorCode = SpeechRecognitionErrorCode.SERVICE_NOT_ALLOWED,
+                    errorMessage = "ISpRecognizer::CreateRecoContext failed."
+                )
+                return
+            }
+
+            if (!Sapi5Com.contextSetInterest(ctx) || !Sapi5Com.contextSetNotifyWin32Event(ctx)) {
+                finishSession(
+                    session = session,
+                    emitEnd = true,
+                    errorCode = SpeechRecognitionErrorCode.AUDIO_CAPTURE,
+                    errorMessage = "Failed configuring SAPI 5 recognition notifications."
+                )
+                return
+            }
+
+            Sapi5Com.contextSetMaxAlternates(ctx, session.config.maxAlternatives.coerceIn(1, 10).toUInt())
+
+            grammar = Sapi5Com.contextCreateGrammar(ctx, 1UL)
+            if (grammar == null || !Sapi5Com.grammarLoadDictation(grammar) || !Sapi5Com.grammarSetDictationState(grammar, true)) {
+                finishSession(
+                    session = session,
+                    emitEnd = true,
+                    errorCode = SpeechRecognitionErrorCode.NO_SPEECH,
+                    errorMessage = "Failed loading SAPI 5 dictation grammar."
+                )
+                return
+            }
+
+            emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.START))
+
+            var audioStarted = false
+            var soundStarted = false
+
+            while (true) {
+                val (isAborted, isStopped, isEnded, isDisposed) = lock.withLock {
+                    Quad(session.abortedByCaller, session.stoppedByCaller, session.ended, disposed)
+                }
+                if (isAborted || isEnded || isDisposed) break
+                if (isStopped) {
+                    Sapi5Com.grammarSetDictationState(grammar, false)
+                    break
+                }
+
+                Sapi5Com.contextWaitForNotifyEvent(ctx, 100u)
+                val events = Sapi5Com.contextGetEvents(ctx)
+                var gotFinalAndShouldStop = false
+                for (evt in events) {
+                    when (evt.eventId) {
+                        Sapi5Com.SPEI_SOUND_START -> {
+                            if (!audioStarted) {
+                                audioStarted = true
+                                emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.AUDIO_START))
+                            }
+                            if (!soundStarted) {
+                                soundStarted = true
+                                emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.SOUND_START))
+                            }
+                        }
+                        Sapi5Com.SPEI_SOUND_END -> {
+                            if (soundStarted) {
+                                soundStarted = false
+                                emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.SOUND_END))
+                            }
+                        }
+                        Sapi5Com.SPEI_HYPOTHESIS -> {
+                            if (session.config.interimResults && !evt.transcript.isNullOrBlank()) {
+                                val item = SpeechRecognitionResultItem(
+                                    alternatives = listOf(SpeechRecognitionAlternative(evt.transcript, 0f)),
+                                    isFinal = false
+                                )
+                                emitEvent(
+                                    session,
+                                    SpeechRecognitionEvent(
+                                        kind = SpeechRecognitionEventKind.RESULT,
+                                        results = lock.withLock { session.accumulatedResults + item },
+                                        resultIndex = lock.withLock { session.accumulatedResults.size }
+                                    )
+                                )
+                            }
+                        }
+                        Sapi5Com.SPEI_RECOGNITION -> {
+                            val text = evt.transcript.orEmpty()
+                            if (text.isNotEmpty()) {
+                                val alts = if (evt.alternatives.isNotEmpty()) {
+                                    evt.alternatives.map { SpeechRecognitionAlternative(it, 0f) }
+                                } else {
+                                    listOf(SpeechRecognitionAlternative(text, 0f))
+                                }
+                                val item = SpeechRecognitionResultItem(
+                                    alternatives = alts.take(session.config.maxAlternatives.coerceAtLeast(1)),
+                                    isFinal = true
+                                )
+                                val (snapshot, idx) = lock.withLock {
+                                    val insertIdx = session.accumulatedResults.size
+                                    session.accumulatedResults.add(item)
+                                    session.accumulatedResults.toList() to insertIdx
+                                }
+                                emitEvent(
+                                    session,
+                                    SpeechRecognitionEvent(
+                                        kind = SpeechRecognitionEventKind.RESULT,
+                                        results = snapshot,
+                                        resultIndex = idx
+                                    )
+                                )
+                            }
+                            if (!session.config.continuous) {
+                                gotFinalAndShouldStop = true
+                            }
+                        }
+                    }
+                }
+                if (gotFinalAndShouldStop) {
+                    Sapi5Com.grammarSetDictationState(grammar, false)
+                    break
+                }
+            }
+
+            if (soundStarted) {
+                emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.SOUND_END))
+            }
+            if (audioStarted) {
+                emitEvent(session, SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.AUDIO_END))
+            }
+
+            val alreadyEnded = lock.withLock { session.ended || session.abortedByCaller }
+            if (!alreadyEnded) {
+                finishSession(session, emitEnd = true)
+            }
+        } finally {
+            grammar?.let { g ->
+                Sapi5Com.grammarSetDictationState(g, false)
+                Sapi5Com.release(g)
+            }
+            ctx?.let { Sapi5Com.release(it) }
+            reco?.let { Sapi5Com.release(it) }
+            lock.withLock {
+                session.threadHandle?.let { h ->
+                    CloseHandle(h)
+                    session.threadHandle = null
+                }
+                activeSessions.remove(session.sessionId)
+            }
+            Sapi5Com.coUninitialize()
         }
     }
 
@@ -295,287 +438,420 @@ internal class WindowsSpeech2TextProvider(
         }
     }
 
-    private fun parseAlternatives(rawList: String, maxAlternatives: Int): List<SpeechRecognitionAlternative> {
-        if (rawList.isBlank()) return emptyList()
-        return rawList.split(';').take(maxAlternatives).mapNotNull { entry ->
-            val sep = entry.indexOf(':')
-            if (sep <= 0) return@mapNotNull null
-            val conf = (entry.substring(0, sep).toFloatOrNull() ?: 0f).coerceIn(0f, 1f)
-            val text = decodeBase64Utf8(entry.substring(sep + 1))
-            if (text.isEmpty()) null else SpeechRecognitionAlternative(text, conf)
+    private fun finishSession(
+        session: ActiveSession,
+        emitEnd: Boolean,
+        errorCode: SpeechRecognitionErrorCode? = null,
+        errorMessage: String? = null
+    ) {
+        val shouldEmit = lock.withLock {
+            if (session.ended) return@withLock false
+            session.ended = true
+            activeSessions.remove(session.sessionId)
+            true
+        }
+        if (!shouldEmit) return
+
+        GenericUiThreading.runOnLogic {
+            if (errorCode != null) {
+                session.listener.onSpeechRecognitionEvent(
+                    SpeechRecognitionEvent(
+                        kind = SpeechRecognitionEventKind.ERROR,
+                        errorCode = errorCode,
+                        errorMessage = errorMessage
+                    )
+                )
+            }
+            if (emitEnd) {
+                session.listener.onSpeechRecognitionEvent(SpeechRecognitionEvent(kind = SpeechRecognitionEventKind.END))
+            }
         }
     }
 
-    private fun ensureProbed() {
-        val alreadyProbed = lock.withLock { probed }
-        if (alreadyProbed) return
-        if (!executableExists) {
-            lock.withLock {
-                probed = true
-                supportedCached = false
-                languagesCached = emptyList()
-                unavailableReasonCached = "Windows PowerShell executable ($powershellExecutable) not found."
+    private data class Quad(val a: Boolean, val b: Boolean, val c: Boolean, val d: Boolean)
+
+    private data class ParsedSapiEvent(
+        val eventId: Int,
+        val transcript: String?,
+        val alternatives: List<String>
+    )
+
+    private object Sapi5Com {
+        const val COINIT_APARTMENTTHREADED: UInt = 0x2u
+        const val CLSCTX_ALL: UInt = 0x5u
+        const val SPEI_END_SR_STREAM: Int = 34
+        const val SPEI_SOUND_START: Int = 35
+        const val SPEI_SOUND_END: Int = 36
+        const val SPEI_RECOGNITION: Int = 38
+        const val SPEI_HYPOTHESIS: Int = 39
+        private const val SPET_LPARAM_IS_OBJECT: Int = 2
+        private const val SPFEI_FLAGCHECK: ULong = (1uL shl 30) or (1uL shl 33)
+        private const val SPFEI_SR_INTEREST: ULong = (1uL shl 34) or (1uL shl 35) or (1uL shl 36) or (1uL shl 38) or (1uL shl 39) or SPFEI_FLAGCHECK
+        private const val SPCAT_RECOGNIZERS = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Recognizers"
+        private const val SPEVENT_SIZE_BYTES = 32
+
+        private val comLock = KNodePlatformLock()
+        private var loaded = false
+        private var fnCoInitializeEx: CPointer<CFunction<(COpaquePointer?, UInt) -> HRESULT>>? = null
+        private var fnCoCreateInstance: CPointer<
+            CFunction<(COpaquePointer?, COpaquePointer?, UInt, COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT>
+            >? = null
+        private var fnCoTaskMemFree: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
+        private var fnCoUninitialize: CPointer<CFunction<() -> Unit>>? = null
+        private var fnLcidToLocaleName: CPointer<CFunction<(UInt, CPointer<UShortVar>?, Int, UInt) -> Int>>? = null
+
+        fun ensureLoaded(): Boolean = comLock.withLock {
+            if (loaded) {
+                return@withLock fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
             }
-            return
+            loaded = true
+            val ole32 = LoadLibraryW("ole32.dll") ?: return@withLock false
+            fnCoInitializeEx = GetProcAddress(ole32, "CoInitializeEx")?.reinterpret()
+            fnCoCreateInstance = GetProcAddress(ole32, "CoCreateInstance")?.reinterpret()
+            fnCoTaskMemFree = GetProcAddress(ole32, "CoTaskMemFree")?.reinterpret()
+            fnCoUninitialize = GetProcAddress(ole32, "CoUninitialize")?.reinterpret()
+            val kernel32 = GetModuleHandleW("kernel32.dll") ?: LoadLibraryW("kernel32.dll")
+            if (kernel32 != null) {
+                fnLcidToLocaleName = GetProcAddress(kernel32, "LCIDToLocaleName")?.reinterpret()
+            }
+            fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
         }
 
-        val langs = ArrayList<String>()
-        var ok = false
-        var errMsg: String? = null
-        val encodedCmd = encodePowershellUtf16LeBase64(PROBE_SCRIPT)
-        val proc = WindowsPipedProcess.spawn(
-            powershellExecutable,
-            listOf("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodedCmd)
-        )
-        if (proc == null) {
-            errMsg = "Failed to spawn PowerShell to probe System.Speech.Recognition."
-        } else {
-            try {
-                while (true) {
-                    val line = proc.readLine() ?: break
-                    if (line.startsWith("S2T:LANG|")) {
-                        val tag = decodeBase64Utf8(line.removePrefix("S2T:LANG|")).trim()
-                        if (tag.isNotEmpty() && tag !in langs) langs.add(tag)
-                    } else if (line.startsWith("S2T:PROBE_OK")) {
-                        ok = langs.isNotEmpty()
-                    } else if (line.startsWith("S2T:PROBE_ERR|")) {
-                        errMsg = decodeBase64Utf8(line.removePrefix("S2T:PROBE_ERR|")).ifBlank { null }
+        fun coInitializeSta(): Boolean {
+            if (!ensureLoaded()) return false
+            val hr = fnCoInitializeEx?.invoke(null, COINIT_APARTMENTTHREADED) ?: -1
+            return hr >= 0 || hr == 0x80010106.toInt()
+        }
+
+        fun coUninitialize() {
+            fnCoUninitialize?.invoke()
+        }
+
+        fun release(comPtr: COpaquePointer?) {
+            if (comPtr == null) return
+            val fn = vtableSlot(comPtr, 2)?.reinterpret<CFunction<(COpaquePointer?) -> ULONG>>() ?: return
+            fn.invoke(comPtr)
+        }
+
+        fun createSharedRecognizer(): COpaquePointer? = memScoped {
+            val coCreate = fnCoCreateInstance ?: return@memScoped null
+            val clsid = allocGuid(0x3BEE4890u, 0x4FE9u, 0x4A37u, 0x8C, 0x1E, 0x5E, 0x7E, 0x12, 0x79, 0x1C, 0x1F)
+            val iid = allocGuid(0xC2B5F241u, 0xDAA0u, 0x4507u, 0x9E, 0x16, 0x5A, 0x1E, 0xAA, 0x2B, 0x7A, 0x5C)
+            val outPtr = alloc<COpaquePointerVar>()
+            outPtr.value = null
+            val hr = coCreate(clsid, null, CLSCTX_ALL, iid, outPtr.ptr)
+            if (hr >= 0) outPtr.value else null
+        }
+
+        fun recognizerCreateContext(reco: COpaquePointer): COpaquePointer? = memScoped {
+            val fn = vtableSlot(reco, 12)
+                ?.reinterpret<CFunction<(COpaquePointer?, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+                ?: return@memScoped null
+            val outCtx = alloc<COpaquePointerVar>()
+            outCtx.value = null
+            val hr = fn.invoke(reco, outCtx.ptr)
+            if (hr >= 0) outCtx.value else null
+        }
+
+        fun contextSetInterest(ctx: COpaquePointer): Boolean {
+            val fn = vtableSlot(ctx, 10)
+                ?.reinterpret<CFunction<(COpaquePointer?, ULong, ULong) -> HRESULT>>()
+                ?: return false
+            return fn.invoke(ctx, SPFEI_SR_INTEREST, SPFEI_SR_INTEREST) >= 0
+        }
+
+        fun contextSetNotifyWin32Event(ctx: COpaquePointer): Boolean {
+            val fn = vtableSlot(ctx, 7)
+                ?.reinterpret<CFunction<(COpaquePointer?) -> HRESULT>>()
+                ?: return false
+            return fn.invoke(ctx) >= 0
+        }
+
+        fun contextWaitForNotifyEvent(ctx: COpaquePointer, timeoutMs: UInt) {
+            val fn = vtableSlot(ctx, 8)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt) -> HRESULT>>()
+                ?: return
+            fn.invoke(ctx, timeoutMs)
+        }
+
+        fun contextSetMaxAlternates(ctx: COpaquePointer, maxAlt: UInt) {
+            val fn = vtableSlot(ctx, 17)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt) -> HRESULT>>()
+                ?: return
+            fn.invoke(ctx, maxAlt)
+        }
+
+        fun contextCreateGrammar(ctx: COpaquePointer, grammarId: ULong): COpaquePointer? = memScoped {
+            val fn = vtableSlot(ctx, 14)
+                ?.reinterpret<CFunction<(COpaquePointer?, ULong, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+                ?: return@memScoped null
+            val outGrammar = alloc<COpaquePointerVar>()
+            outGrammar.value = null
+            val hr = fn.invoke(ctx, grammarId, outGrammar.ptr)
+            if (hr >= 0) outGrammar.value else null
+        }
+
+        fun grammarLoadDictation(grammar: COpaquePointer): Boolean {
+            val fn = vtableSlot(grammar, 20)
+                ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, Int) -> HRESULT>>()
+                ?: return false
+            return fn.invoke(grammar, null, 1 /* SPLO_DYNAMIC */) >= 0
+        }
+
+        fun grammarSetDictationState(grammar: COpaquePointer, active: Boolean): Boolean {
+            val fn = vtableSlot(grammar, 22)
+                ?.reinterpret<CFunction<(COpaquePointer?, Int) -> HRESULT>>()
+                ?: return false
+            return fn.invoke(grammar, if (active) 1 else 0) >= 0
+        }
+
+        fun contextGetEvents(ctx: COpaquePointer): List<ParsedSapiEvent> = memScoped {
+            val fn = vtableSlot(ctx, 11)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt, COpaquePointer?, CPointer<UIntVar>?) -> HRESULT>>()
+                ?: return@memScoped emptyList()
+            val count = 16
+            val buf = allocArray<ByteVar>(SPEVENT_SIZE_BYTES * count)
+            for (i in 0 until SPEVENT_SIZE_BYTES * count) buf[i] = 0
+            val fetched = alloc<UIntVar>()
+            fetched.value = 0u
+            val hr = fn.invoke(ctx, count.toUInt(), buf, fetched.ptr)
+            if (hr < 0 || fetched.value == 0u) return@memScoped emptyList()
+
+            val parsed = ArrayList<ParsedSapiEvent>(fetched.value.toInt())
+            for (i in 0 until fetched.value.toInt()) {
+                val base = (buf + i * SPEVENT_SIZE_BYTES)!!
+                val eventId = base.reinterpret<UShortVar>().pointed.value.toInt()
+                val lParamType = (base + 2)!!.reinterpret<UShortVar>().pointed.value.toInt()
+                val lParamAddr = (base + 24)!!.reinterpret<COpaquePointerVar>().pointed.value
+                var transcript: String? = null
+                val alts = mutableListOf<String>()
+                if (lParamType == SPET_LPARAM_IS_OBJECT && lParamAddr != null) {
+                    try {
+                        if (eventId == SPEI_RECOGNITION || eventId == SPEI_HYPOTHESIS) {
+                            transcript = phraseGetText(lParamAddr)
+                            if (eventId == SPEI_RECOGNITION) {
+                                alts.addAll(recoResultGetAlternates(lParamAddr))
+                            }
+                        }
+                    } finally {
+                        release(lParamAddr)
                     }
                 }
-                proc.waitForExit(2_000u)
-                if (ok && langs.isEmpty()) {
-                    ok = false
-                    errMsg = "No Windows SAPI5 speech recognition languages installed."
+                parsed.add(ParsedSapiEvent(eventId, transcript, alts))
+            }
+            parsed
+        }
+
+        private fun phraseGetText(phrasePtr: COpaquePointer): String? = memScoped {
+            val fn = vtableSlot(phrasePtr, 5)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt, UInt, Int, CPointer<CPointerVar<UShortVar>>?, COpaquePointer?) -> HRESULT>>()
+                ?: return@memScoped null
+            val outText = alloc<CPointerVar<UShortVar>>()
+            outText.value = null
+            val hr = fn.invoke(phrasePtr, 0u, 0xFFFFFFFFu, 1, outText.ptr, null)
+            val raw = outText.value
+            if (hr < 0 || raw == null) {
+                raw?.let { fnCoTaskMemFree?.invoke(it) }
+                return@memScoped null
+            }
+            readWideStringAndFree(raw)
+        }
+
+        private fun recoResultGetAlternates(resultPtr: COpaquePointer): List<String> = memScoped {
+            val fn = vtableSlot(resultPtr, 8)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt, UInt, UInt, CPointer<COpaquePointerVar>?, CPointer<UIntVar>?) -> HRESULT>>()
+                ?: return@memScoped emptyList()
+            val maxAlt = 5
+            val altPtrs = allocArray<COpaquePointerVar>(maxAlt)
+            for (i in 0 until maxAlt) altPtrs[i] = null
+            val returned = alloc<UIntVar>()
+            returned.value = 0u
+            val hr = fn.invoke(resultPtr, 0u, 0xFFFFFFFFu, maxAlt.toUInt(), altPtrs, returned.ptr)
+            if (hr < 0) return@memScoped emptyList()
+            val list = mutableListOf<String>()
+            for (i in 0 until returned.value.toInt().coerceAtMost(maxAlt)) {
+                val alt = altPtrs[i] ?: continue
+                try {
+                    phraseGetText(alt)?.takeIf { it.isNotBlank() }?.let { list.add(it) }
+                } finally {
+                    release(alt)
                 }
-                if (!ok && errMsg == null) {
-                    errMsg = "No System.Speech.Recognition.SpeechRecognitionEngine recognizers installed on this host."
+            }
+            list
+        }
+
+        fun enumerateRecognizerLanguages(): List<String> {
+            val category = createSpObjectTokenCategory() ?: return emptyList()
+            try {
+                val setOk = memScoped {
+                    val fn = vtableSlot(category, 15)
+                        ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, Int) -> HRESULT>>()
+                        ?: return@memScoped false
+                    fn.invoke(category, allocWideString(SPCAT_RECOGNIZERS), 0) >= 0
+                }
+                if (!setOk) return emptyList()
+                val enumTokens = memScoped {
+                    val fn = vtableSlot(category, 18)
+                        ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, CPointer<UShortVar>?, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+                        ?: return@memScoped null
+                    val outEnum = alloc<COpaquePointerVar>()
+                    outEnum.value = null
+                    val hr = fn.invoke(category, null, null, outEnum.ptr)
+                    if (hr >= 0) outEnum.value else null
+                } ?: return emptyList()
+
+                try {
+                    val count = enumGetCount(enumTokens)
+                    val langs = LinkedHashSet<String>()
+                    for (i in 0 until count) {
+                        val tokenPtr = enumGetItem(enumTokens, i.toUInt()) ?: continue
+                        try {
+                            val attrKey = dataKeyOpenKey(tokenPtr, "Attributes")
+                            if (attrKey != null) {
+                                try {
+                                    val rawLang = dataKeyGetStringValue(attrKey, "Language")
+                                    rawLang?.split(';')?.forEach { part ->
+                                        val tag = resolveLanguageTag(part.trim())
+                                        if (tag != null) langs.add(tag)
+                                    }
+                                } finally {
+                                    release(attrKey)
+                                }
+                            }
+                        } finally {
+                            release(tokenPtr)
+                        }
+                    }
+                    return langs.toList()
+                } finally {
+                    release(enumTokens)
                 }
             } finally {
-                proc.destroyForcibly()
+                release(category)
             }
         }
 
-        lock.withLock {
-            probed = true
-            supportedCached = ok
-            languagesCached = langs
-            unavailableReasonCached = if (ok) null else errMsg
-        }
-    }
-
-    companion object {
-        private const val B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-        private fun resolvePowershellPath(): String {
-            val sysRoot = getenv("SystemRoot")?.toKString()
-                ?: getenv("WINDIR")?.toKString()
-                ?: "C:\\Windows"
-            val candidate = "$sysRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-            return if (WindowsPipedProcess.fileExists(candidate)) candidate else "powershell.exe"
+        private fun createSpObjectTokenCategory(): COpaquePointer? = memScoped {
+            val coCreate = fnCoCreateInstance ?: return@memScoped null
+            val clsid = allocGuid(0xA910187Fu, 0x0C7Au, 0x45ACu, 0x92, 0xCC, 0x59, 0xED, 0xAF, 0xB7, 0x7B, 0x53)
+            val iid = allocGuid(0x2D3D3845u, 0x39AFu, 0x4850u, 0xBB, 0xF9, 0x40, 0xB4, 0x97, 0x80, 0x01, 0x1D)
+            val outPtr = alloc<COpaquePointerVar>()
+            outPtr.value = null
+            val hr = coCreate(clsid, null, CLSCTX_ALL, iid, outPtr.ptr)
+            if (hr >= 0) outPtr.value else null
         }
 
-        private fun encodePowershellUtf16LeBase64(script: String): String {
-            val utf16 = ByteArray(script.length * 2)
-            for (i in script.indices) {
-                val code = script[i].code
-                utf16[i * 2] = (code and 0xFF).toByte()
-                utf16[i * 2 + 1] = ((code ushr 8) and 0xFF).toByte()
+        private fun enumGetCount(enumPtr: COpaquePointer): Int = memScoped {
+            val fn = vtableSlot(enumPtr, 8)
+                ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UIntVar>?) -> HRESULT>>()
+                ?: return@memScoped 0
+            val outCount = alloc<UIntVar>()
+            outCount.value = 0u
+            val hr = fn.invoke(enumPtr, outCount.ptr)
+            if (hr >= 0) outCount.value.toInt().coerceAtLeast(0) else 0
+        }
+
+        private fun enumGetItem(enumPtr: COpaquePointer, index: UInt): COpaquePointer? = memScoped {
+            val fn = vtableSlot(enumPtr, 7)
+                ?.reinterpret<CFunction<(COpaquePointer?, UInt, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+                ?: return@memScoped null
+            val outTok = alloc<COpaquePointerVar>()
+            outTok.value = null
+            val hr = fn.invoke(enumPtr, index, outTok.ptr)
+            if (hr >= 0) outTok.value else null
+        }
+
+        private fun dataKeyOpenKey(keyPtr: COpaquePointer, subKeyName: String): COpaquePointer? = memScoped {
+            val fn = vtableSlot(keyPtr, 9)
+                ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, CPointer<COpaquePointerVar>?) -> HRESULT>>()
+                ?: return@memScoped null
+            val outKey = alloc<COpaquePointerVar>()
+            outKey.value = null
+            val hr = fn.invoke(keyPtr, allocWideString(subKeyName), outKey.ptr)
+            if (hr >= 0) outKey.value else null
+        }
+
+        private fun dataKeyGetStringValue(keyPtr: COpaquePointer, valueName: String?): String? = memScoped {
+            val fn = vtableSlot(keyPtr, 6)
+                ?.reinterpret<CFunction<(COpaquePointer?, CPointer<UShortVar>?, CPointer<CPointerVar<UShortVar>>?) -> HRESULT>>()
+                ?: return@memScoped null
+            val namePtr = valueName?.let { allocWideString(it) }
+            val outStr = alloc<CPointerVar<UShortVar>>()
+            outStr.value = null
+            val hr = fn.invoke(keyPtr, namePtr, outStr.ptr)
+            val raw = outStr.value
+            if (hr < 0 || raw == null) {
+                raw?.let { fnCoTaskMemFree?.invoke(it) }
+                return@memScoped null
             }
-            return encodeBase64(utf16)
+            readWideStringAndFree(raw)
         }
 
-        private fun encodeBase64(bytes: ByteArray): String {
-            if (bytes.isEmpty()) return ""
-            val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
-            var i = 0
-            while (i < bytes.size) {
-                val b0 = bytes[i].toInt() and 0xFF
-                val has1 = i + 1 < bytes.size
-                val has2 = i + 2 < bytes.size
-                val b1 = if (has1) bytes[i + 1].toInt() and 0xFF else 0
-                val b2 = if (has2) bytes[i + 2].toInt() and 0xFF else 0
-                val triple = (b0 shl 16) or (b1 shl 8) or b2
-                sb.append(B64_ALPHABET[(triple ushr 18) and 0x3F])
-                sb.append(B64_ALPHABET[(triple ushr 12) and 0x3F])
-                sb.append(if (has1) B64_ALPHABET[(triple ushr 6) and 0x3F] else '=')
-                sb.append(if (has2) B64_ALPHABET[triple and 0x3F] else '=')
-                i += 3
-            }
-            return sb.toString()
-        }
-
-        private fun decodeBase64Utf8(b64: String): String {
-            if (b64.isEmpty()) return ""
-            val clean = b64.filter { it != '\r' && it != '\n' && it != ' ' }
-            val out = ArrayList<Byte>((clean.length * 3) / 4)
-            var buf = 0
-            var bits = 0
-            for (ch in clean) {
-                if (ch == '=') break
-                val v = B64_ALPHABET.indexOf(ch)
-                if (v < 0) continue
-                buf = (buf shl 6) or v
-                bits += 6
-                if (bits >= 8) {
-                    bits -= 8
-                    out.add(((buf ushr bits) and 0xFF).toByte())
+        private fun resolveLanguageTag(token: String): String? {
+            if (token.isEmpty()) return null
+            if ('-' in token || '_' in token) return token.replace('_', '-')
+            val lcid = token.toUIntOrNull(16) ?: return null
+            val converter = fnLcidToLocaleName ?: return null
+            memScoped {
+                val buf = allocArray<UShortVar>(86)
+                val len = converter.invoke(lcid, buf, 85, 0u)
+                if (len > 1) {
+                    val sb = StringBuilder()
+                    var idx = 0
+                    while (true) {
+                        val code = buf[idx++].toInt()
+                        if (code == 0) break
+                        sb.append(code.toChar())
+                    }
+                    if (sb.isNotEmpty()) return sb.toString()
                 }
             }
-            return out.toByteArray().decodeToString()
+            return null
         }
 
-        private const val PROBE_SCRIPT: String =
-            "try {\n" +
-                "  Add-Type -AssemblyName System.Speech -ErrorAction Stop\n" +
-                "  \$recs = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()\n" +
-                "  foreach (\$r in \$recs) {\n" +
-                "    \$name = if (\$r.Culture -ne \$null) { \$r.Culture.Name } else { '' }\n" +
-                "    if (\$name) {\n" +
-                "      \$b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(\$name))\n" +
-                "      Write-Output ('S2T:LANG|' + \$b64)\n" +
-                "    }\n" +
-                "  }\n" +
-                "  Write-Output 'S2T:PROBE_OK'\n" +
-                "} catch {\n" +
-                "  \$b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(\$_.Exception.Message))\n" +
-                "  Write-Output ('S2T:PROBE_ERR|' + \$b64)\n" +
-                "}\n"
+        private fun vtableSlot(comPtr: COpaquePointer, index: Int): COpaquePointer? {
+            val vtablePtr = comPtr.reinterpret<CPointerVar<COpaquePointerVar>>().pointed.value ?: return null
+            return vtablePtr[index]
+        }
 
-        private fun buildRecognitionScript(
-            lang: String,
-            continuous: Boolean,
-            interimResults: Boolean,
-            maxAlternatives: Int,
-            grammarsPayloadB64: String
-        ): String {
-            val langB64 = encodeBase64(lang.encodeToByteArray())
-            return """
-                [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-                [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-                function B64([string]${'$'}s) { return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(${'$'}s)) }
-                function UnB64([string]${'$'}b) { if ([string]::IsNullOrEmpty(${'$'}b)) { return '' }; return [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}b)) }
-                function Emit([string]${'$'}line) { [Console]::Out.WriteLine(${'$'}line); [Console]::Out.Flush() }
-                try {
-                  Add-Type -AssemblyName System.Speech -ErrorAction Stop
-                  ${'$'}reqLang = (UnB64 '$langB64').Replace('_', '-').Trim()
-                  ${'$'}recs = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
-                  if (${'$'}recs -eq ${'$'}null -or ${'$'}recs.Count -eq 0) {
-                    Emit ('S2T:ERROR|service-not-allowed|' + (B64 'No Windows SpeechRecognitionEngine recognizers are installed.'))
-                    Emit 'S2T:END'
-                    exit 0
-                  }
-                  ${'$'}chosen = ${'$'}null
-                  if (${'$'}reqLang) {
-                    foreach (${'$'}r in ${'$'}recs) {
-                      if (${'$'}r.Culture -ne ${'$'}null -and ${'$'}r.Culture.Name.Equals(${'$'}reqLang, [StringComparison]::OrdinalIgnoreCase)) { ${'$'}chosen = ${'$'}r; break }
-                    }
-                    if (${'$'}chosen -eq ${'$'}null) {
-                      ${'$'}prim = ${'$'}reqLang.Split('-')[0]
-                      foreach (${'$'}r in ${'$'}recs) {
-                        if (${'$'}r.Culture -ne ${'$'}null -and ${'$'}r.Culture.TwoLetterISOLanguageName.Equals(${'$'}prim, [StringComparison]::OrdinalIgnoreCase)) { ${'$'}chosen = ${'$'}r; break }
-                      }
-                    }
-                    if (${'$'}chosen -eq ${'$'}null) {
-                      Emit ('S2T:ERROR|language-not-supported|' + (B64 ('Speech recognition language not supported: ' + ${'$'}reqLang)))
-                      Emit 'S2T:END'
-                      exit 0
-                    }
-                  } else {
-                    ${'$'}chosen = ${'$'}recs[0]
-                  }
-                  ${'$'}engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine(${'$'}chosen.Culture)
-                  try {
-                    ${'$'}engine.SetInputToDefaultAudioDevice()
-                  } catch {
-                    Emit ('S2T:ERROR|audio-capture|' + (B64 ('Audio capture device unavailable: ' + ${'$'}_.Exception.Message)))
-                    Emit 'S2T:END'
-                    ${'$'}engine.Dispose()
-                    exit 0
-                  }
-                  ${'$'}rawGrammars = UnB64 '$grammarsPayloadB64'
-                  ${'$'}phraseList = New-Object System.Collections.Generic.List[string]
-                  foreach (${'$'}gline in ${'$'}rawGrammars.Split("`n")) {
-                    if ([string]::IsNullOrWhiteSpace(${'$'}gline)) { continue }
-                    ${'$'}tab = ${'$'}gline.IndexOf("`t")
-                    ${'$'}src = if (${'$'}tab -ge 0) { ${'$'}gline.Substring(${'$'}tab + 1).Trim() } else { ${'$'}gline.Trim() }
-                    if (${'$'}src) { ${'$'}phraseList.Add(${'$'}src) }
-                  }
-                  if (${'$'}phraseList.Count -gt 0) {
-                    ${'$'}choices = New-Object System.Speech.Recognition.Choices([string[]]${'$'}phraseList.ToArray())
-                    ${'$'}gb = New-Object System.Speech.Recognition.GrammarBuilder(${'$'}choices)
-                    ${'$'}gb.Culture = ${'$'}chosen.Culture
-                    ${'$'}engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar(${'$'}gb)))
-                  } else {
-                    ${'$'}engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar()))
-                  }
-                  ${'$'}doneFlag = ${'$'}false
-                  ${'$'}hadResult = ${'$'}false
-                  ${'$'}aborted = ${'$'}false
-                  Register-ObjectEvent -InputObject ${'$'}engine -EventName SpeechDetected -Action {
-                    Emit 'S2T:SOUNDSTART'
-                    Emit 'S2T:SPEECHSTART'
-                  } | Out-Null
-                  if (${if (interimResults) "\$true" else "\$false"}) {
-                    Register-ObjectEvent -InputObject ${'$'}engine -EventName SpeechHypothesized -Action {
-                      if (${'$'}EventArgs.Result -ne ${'$'}null -and ${'$'}EventArgs.Result.Text) {
-                        ${'$'}c = [Math]::Max(0.0, [Math]::Min(1.0, [double]${'$'}EventArgs.Result.Confidence))
-                        Emit ('S2T:HYPOTHESIS|' + (B64 ${'$'}EventArgs.Result.Text) + '|' + ${'$'}c.ToString([System.Globalization.CultureInfo]::InvariantCulture))
-                      }
-                    } | Out-Null
-                  }
-                  Register-ObjectEvent -InputObject ${'$'}engine -EventName SpeechRecognized -Action {
-                    ${'$'}script:hadResult = ${'$'}true
-                    ${'$'}items = New-Object System.Collections.Generic.List[string]
-                    if (${'$'}EventArgs.Result -ne ${'$'}null) {
-                      ${'$'}alts = ${'$'}EventArgs.Result.Alternates
-                      ${'$'}limit = [Math]::Min($maxAlternatives, ${'$'}alts.Count)
-                      for (${'$'}i = 0; ${'$'}i -lt ${'$'}limit; ${'$'}i++) {
-                        ${'$'}a = ${'$'}alts[${'$'}i]
-                        ${'$'}c = [Math]::Max(0.0, [Math]::Min(1.0, [double]${'$'}a.Confidence))
-                        ${'$'}items.Add(${'$'}c.ToString([System.Globalization.CultureInfo]::InvariantCulture) + ':' + (B64 ${'$'}a.Text))
-                      }
-                      if (${'$'}items.Count -eq 0 -and ${'$'}EventArgs.Result.Text) {
-                        ${'$'}c = [Math]::Max(0.0, [Math]::Min(1.0, [double]${'$'}EventArgs.Result.Confidence))
-                        ${'$'}items.Add(${'$'}c.ToString([System.Globalization.CultureInfo]::InvariantCulture) + ':' + (B64 ${'$'}EventArgs.Result.Text))
-                      }
-                    }
-                    Emit ('S2T:RESULT|' + [string]::Join(';', ${'$'}items.ToArray()))
-                  } | Out-Null
-                  Register-ObjectEvent -InputObject ${'$'}engine -EventName SpeechRecognitionRejected -Action {
-                    Emit 'S2T:NOMATCH'
-                  } | Out-Null
-                  Register-ObjectEvent -InputObject ${'$'}engine -EventName RecognizeCompleted -Action {
-                    if (${'$'}EventArgs.Error -ne ${'$'}null) {
-                      Emit ('S2T:ERROR|audio-capture|' + (B64 ${'$'}EventArgs.Error.Message))
-                    } elseif (${'$'}EventArgs.Cancelled -and ${'$'}script:aborted) {
-                      Emit ('S2T:ERROR|aborted|' + (B64 'Speech recognition aborted.'))
-                    } elseif (-not ${'$'}script:hadResult -and -not ${'$'}EventArgs.Cancelled) {
-                      Emit ('S2T:ERROR|no-speech|' + (B64 'No speech was detected.'))
-                    }
-                    Emit 'S2T:SPEECHEND'
-                    Emit 'S2T:SOUNDEND'
-                    Emit 'S2T:AUDIOEND'
-                    ${'$'}script:doneFlag = ${'$'}true
-                  } | Out-Null
-                  Emit 'S2T:START'
-                  Emit 'S2T:AUDIOSTART'
-                  ${'$'}mode = if (${if (continuous) "\$true" else "\$false"}) { [System.Speech.Recognition.RecognizeMode]::Multiple } else { [System.Speech.Recognition.RecognizeMode]::Single }
-                  ${'$'}engine.RecognizeAsync(${'$'}mode)
-                  while (-not ${'$'}doneFlag) {
-                    if ([Console]::In.Peek() -ge 0) {
-                      ${'$'}cmd = [Console]::In.ReadLine()
-                      if (${'$'}cmd -eq 'STOP') { ${'$'}engine.RecognizeAsyncStop() }
-                      elseif (${'$'}cmd -eq 'ABORT') { ${'$'}aborted = ${'$'}true; ${'$'}engine.RecognizeAsyncCancel() }
-                    }
-                    Start-Sleep -Milliseconds 30
-                  }
-                  Emit 'S2T:END'
-                  ${'$'}engine.Dispose()
-                } catch {
-                  Emit ('S2T:ERROR|service-not-allowed|' + (B64 ${'$'}_.Exception.Message))
-                  Emit 'S2T:END'
+        private fun MemScope.allocGuid(
+            d1: UInt,
+            d2: UShort,
+            d3: UShort,
+            vararg bytes: Int
+        ): COpaquePointer {
+            val buf = allocArray<ByteVar>(16)
+            (buf + 0)!!.reinterpret<UIntVar>().pointed.value = d1
+            (buf + 4)!!.reinterpret<UShortVar>().pointed.value = d2
+            (buf + 6)!!.reinterpret<UShortVar>().pointed.value = d3
+            for (i in 0 until 8) {
+                buf[8 + i] = bytes[i].toByte()
+            }
+            return buf
+        }
+
+        private fun MemScope.allocWideString(value: String): CPointer<UShortVar> {
+            val arr = allocArray<UShortVar>(value.length + 1)
+            for (i in value.indices) {
+                arr[i] = value[i].code.toUShort()
+            }
+            arr[value.length] = 0u
+            return arr
+        }
+
+        private fun readWideStringAndFree(ptr: CPointer<UShortVar>): String {
+            return try {
+                val sb = StringBuilder()
+                var idx = 0
+                while (true) {
+                    val code = ptr[idx++].toInt()
+                    if (code == 0) break
+                    sb.append(code.toChar())
                 }
-            """.trimIndent()
+                sb.toString()
+            } finally {
+                fnCoTaskMemFree?.invoke(ptr)
+            }
         }
     }
 }

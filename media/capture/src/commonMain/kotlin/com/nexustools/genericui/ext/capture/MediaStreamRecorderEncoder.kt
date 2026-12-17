@@ -1,8 +1,10 @@
 package com.nexustools.genericui.ext.capture
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
+
 /**
- * Genuine binary media container encoder producing spec-compliant RIFF WAV PCM files and
- * EBML / WebM Matroska (`Segment`, `Info`, `Tracks`, `Cluster`, `SimpleBlock`) containers.
+ * Binary media container encoder producing spec-compliant RIFF WAV PCM containers and failing
+ * fast with [UnsupportedBackendCapabilityException] for codecs/containers without a native encoder.
  */
 object MediaStreamRecorderEncoder {
 
@@ -35,23 +37,18 @@ object MediaStreamRecorderEncoder {
         "audio/wave",
         "audio/x-wav",
         "audio/pcm",
-        "audio/l16",
-        "audio/webm",
-        "video/webm"
+        "audio/l16"
     )
 
     private val SUPPORTED_CODECS: Set<String> = setOf(
         "pcm",
-        "lpcm",
-        "opus",
-        "vorbis",
-        "vp8",
-        "vp9"
+        "lpcm"
     )
 
     /**
-     * Returns `true` if [mimeType] (with optional `;codecs=...` parameter) is supported by this
-     * encoder (`audio/wav`, `audio/webm`, `video/webm`, and empty string for default selection).
+     * Returns `true` if [mimeType] (with optional `;codecs=...` parameter) is backed by a real
+     * encoder (`audio/wav`, `audio/wave`, `audio/x-wav`, `audio/pcm`, `audio/l16`, or empty string
+     * for default PCM WAV selection).
      */
     fun isMimeTypeSupported(mimeType: String): Boolean {
         val trimmed = mimeType.trim().lowercase()
@@ -68,21 +65,14 @@ object MediaStreamRecorderEncoder {
                 if (codecTokens.any { it.isEmpty() || it !in SUPPORTED_CODECS }) {
                     return false
                 }
-                if (base.startsWith("audio/") && codecTokens.any { it == "vp8" || it == "vp9" }) {
-                    return false
-                }
-                if ((base == "audio/wav" || base == "audio/wave" || base == "audio/x-wav") &&
-                    codecTokens.any { it != "pcm" && it != "lpcm" }
-                ) {
-                    return false
-                }
             }
         }
         return true
     }
 
     /**
-     * Resolves an explicit or empty MIME type to a concrete canonical MIME type for the track mix.
+     * Resolves an explicit or empty MIME type to a concrete canonical MIME type for the track mix,
+     * throwing [UnsupportedBackendCapabilityException] when no real codec encoder is available.
      */
     fun resolveMimeType(
         hasAudio: Boolean,
@@ -92,17 +82,29 @@ object MediaStreamRecorderEncoder {
         val trimmed = requestedMimeType.trim()
         if (trimmed.isNotEmpty()) {
             if (!isMimeTypeSupported(trimmed)) {
-                throw MediaCaptureException.notSupported(
-                    "Unsupported MediaRecorder mimeType '$requestedMimeType'."
+                throw UnsupportedBackendCapabilityException(
+                    capability = "media.recorder.codec",
+                    backendName = "MediaStreamRecorderEncoder",
+                    message = "Unsupported or unavailable MediaRecorder mimeType '$requestedMimeType': real Opus/Vorbis/VP8/VP9 encoders are unavailable."
+                )
+            }
+            if (hasVideo) {
+                throw UnsupportedBackendCapabilityException(
+                    capability = "media.recorder.videoCodec",
+                    backendName = "MediaStreamRecorderEncoder",
+                    message = "Cannot record video tracks into '$trimmed' without a real video codec encoder."
                 )
             }
             return trimmed
         }
-        return when {
-            hasVideo && hasAudio -> "video/webm;codecs=vp8,opus"
-            hasVideo -> "video/webm;codecs=vp8"
-            else -> "audio/webm;codecs=opus"
+        if (hasVideo) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "media.recorder.videoCodec",
+                backendName = "MediaStreamRecorderEncoder",
+                message = "Video track encoding requires a real VP8/VP9/H264 codec encoder (unavailable)."
+            )
         }
+        return "audio/wav;codecs=pcm"
     }
 
     fun isWavMimeType(mimeType: String): Boolean {
@@ -197,10 +199,6 @@ object MediaStreamRecorderEncoder {
         return header
     }
 
-    /**
-     * Encodes captured [frames] into a complete EBML/WebM Matroska container (`EBML` header +
-     * `Segment` containing `Info`, `Tracks`, and `Cluster` with `SimpleBlock` payloads).
-     */
     fun encodeWebm(
         frames: List<CapturedMediaFrame>,
         mimeType: String = "video/webm;codecs=vp8,opus",
@@ -211,88 +209,13 @@ object MediaStreamRecorderEncoder {
         fallbackWidth: Int = 640,
         fallbackHeight: Int = 480
     ): ByteArray {
-        val lowerMime = mimeType.lowercase()
-        val videoCodec = if ("vp9" in lowerMime) "V_VP9" else "V_VP8"
-        val audioCodec = if ("vorbis" in lowerMime) "A_VORBIS" else "A_OPUS"
-
-        val firstVideo = frames.firstOrNull { it.kind == CapturedTrackKind.VIDEO }
-        val firstAudio = frames.firstOrNull { it.kind == CapturedTrackKind.AUDIO }
-        val effectiveVideo = hasVideoTrack || firstVideo != null
-        val effectiveAudio = hasAudioTrack || firstAudio != null || !effectiveVideo
-
-        val videoWidth = (firstVideo?.width ?: fallbackWidth).coerceAtLeast(1)
-        val videoHeight = (firstVideo?.height ?: fallbackHeight).coerceAtLeast(1)
-        val sampleRate = (firstAudio?.sampleRate ?: fallbackSampleRate).coerceIn(8000, 192_000)
-        val channels = (firstAudio?.channelCount ?: fallbackChannels).coerceIn(1, 8)
-
-        val videoTrackNum = if (effectiveVideo) 1 else 0
-        val audioTrackNum = when {
-            effectiveVideo && effectiveAudio -> 2
-            effectiveAudio -> 1
-            else -> 0
-        }
-
-        val sortedFrames = frames.sortedBy { it.timestampUs }
-        val baseTimestampMs = sortedFrames.firstOrNull()?.timestampUs?.div(1000L) ?: 0L
-        val blocks = ArrayList<WebmBlock>(maxOf(1, sortedFrames.size))
-        for (frame in sortedFrames) {
-            val relMs = ((frame.timestampUs / 1000L) - baseTimestampMs).toInt().coerceIn(0, 32767)
-            when (frame.kind) {
-                CapturedTrackKind.VIDEO -> {
-                    val payload = frame.rgbaBytes?.takeIf { it.isNotEmpty() } ?: ByteArray(4)
-                    if (videoTrackNum > 0) {
-                        blocks.add(
-                            WebmBlock(
-                                trackNumber = videoTrackNum,
-                                relativeTimestampMs = relMs,
-                                payload = payload,
-                                keyframe = true
-                            )
-                        )
-                    }
-                }
-                CapturedTrackKind.AUDIO -> {
-                    val payload = frame.pcmLittleEndianBytes().takeIf { it.isNotEmpty() } ?: ByteArray(4)
-                    if (audioTrackNum > 0) {
-                        blocks.add(
-                            WebmBlock(
-                                trackNumber = audioTrackNum,
-                                relativeTimestampMs = relMs,
-                                payload = payload,
-                                keyframe = true
-                            )
-                        )
-                    }
-                }
-            }
-        }
-        if (blocks.isEmpty()) {
-            val trackNum = if (videoTrackNum > 0) videoTrackNum else audioTrackNum
-            blocks.add(WebmBlock(trackNumber = trackNum, relativeTimestampMs = 0, payload = ByteArray(4), keyframe = true))
-        }
-
-        val durationMs = ((sortedFrames.lastOrNull()?.timestampUs?.div(1000L) ?: 0L) - baseTimestampMs)
-            .coerceAtLeast(1L)
-            .toDouble()
-        val clusterBytes = encodeWebmCluster(clusterTimestampMs = 0L, blocks = blocks)
-        return encodeWebmDocument(
-            hasVideo = effectiveVideo,
-            hasAudio = effectiveAudio,
-            width = videoWidth,
-            height = videoHeight,
-            sampleRate = sampleRate,
-            channels = channels,
-            videoCodec = videoCodec,
-            audioCodec = audioCodec,
-            durationMs = durationMs,
-            clustersBytes = clusterBytes
+        throw UnsupportedBackendCapabilityException(
+            capability = "media.recorder.webm",
+            backendName = "MediaStreamRecorderEncoder",
+            message = "Real Opus/Vorbis/VP8/VP9 codec encoder for '$mimeType' is unavailable."
         )
     }
 
-    /**
-     * Encodes a complete EBML + Matroska Segment document containing `Info`, `Tracks`, and
-     * pre-framed [clustersBytes].
-     */
     fun encodeWebmDocument(
         hasVideo: Boolean,
         hasAudio: Boolean,
@@ -305,192 +228,23 @@ object MediaStreamRecorderEncoder {
         durationMs: Double = 0.0,
         clustersBytes: ByteArray = ByteArray(0)
     ): ByteArray {
-        val ebmlHeader = buildEbmlHeader()
-        val infoElement = buildSegmentInfo(durationMs)
-        val tracksElement = buildTracksElement(
-            hasVideo = hasVideo,
-            hasAudio = hasAudio,
-            width = width,
-            height = height,
-            sampleRate = sampleRate,
-            channels = channels,
-            videoCodec = videoCodec,
-            audioCodec = audioCodec
+        throw UnsupportedBackendCapabilityException(
+            capability = "media.recorder.webm",
+            backendName = "MediaStreamRecorderEncoder",
+            message = "Real Opus/Vorbis/VP8/VP9 codec encoder ($videoCodec/$audioCodec) is unavailable."
         )
-        val segmentPayload = concatBytes(infoElement, tracksElement, clustersBytes)
-        val segmentElement = ebmlElement(
-            byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67),
-            segmentPayload
-        )
-        return concatBytes(ebmlHeader, segmentElement)
     }
 
-    /**
-     * Encodes a Matroska `Cluster` (`0x1F43B675`) containing `Timestamp` (`0xE7`) and
-     * `SimpleBlock` (`0xA3`) entries for each block in [blocks].
-     */
     fun encodeWebmCluster(
         clusterTimestampMs: Long,
         blocks: List<WebmBlock>
     ): ByteArray {
-        val parts = ArrayList<ByteArray>(blocks.size + 1)
-        parts.add(ebmlUIntElement(byteArrayOf(0xE7.toByte()), clusterTimestampMs.coerceAtLeast(0L)))
-        for (block in blocks) {
-            parts.add(encodeSimpleBlockElement(block))
-        }
-        return ebmlElement(
-            byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75),
-            concatBytes(*parts.toTypedArray())
+        throw UnsupportedBackendCapabilityException(
+            capability = "media.recorder.webm",
+            backendName = "MediaStreamRecorderEncoder",
+            message = "Real WebM cluster encoding is unavailable without an active codec encoder."
         )
     }
-
-    private fun buildEbmlHeader(): ByteArray {
-        val body = concatBytes(
-            ebmlUIntElement(byteArrayOf(0x42, 0x86.toByte()), 1L), // EBMLVersion
-            ebmlUIntElement(byteArrayOf(0x42, 0xF7.toByte()), 1L), // EBMLReadVersion
-            ebmlUIntElement(byteArrayOf(0x42, 0xF2.toByte()), 4L), // EBMLMaxIDLength
-            ebmlUIntElement(byteArrayOf(0x42, 0xF3.toByte()), 8L), // EBMLMaxSizeLength
-            ebmlStringElement(byteArrayOf(0x42, 0x82.toByte()), "webm"), // DocType
-            ebmlUIntElement(byteArrayOf(0x42, 0x87.toByte()), 4L), // DocTypeVersion
-            ebmlUIntElement(byteArrayOf(0x42, 0x85.toByte()), 2L) // DocTypeReadVersion
-        )
-        return ebmlElement(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), body)
-    }
-
-    private fun buildSegmentInfo(durationMs: Double): ByteArray {
-        val fields = ArrayList<ByteArray>(4)
-        fields.add(ebmlUIntElement(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L)) // TimestampScale = 1ms
-        fields.add(ebmlStringElement(byteArrayOf(0x4D, 0x80.toByte()), "GenericUI-MediaCapture")) // MuxingApp
-        fields.add(ebmlStringElement(byteArrayOf(0x57, 0x41), "GenericUI-MediaStreamRecorderEncoder")) // WritingApp
-        if (durationMs > 0.0) {
-            fields.add(ebmlFloat64Element(byteArrayOf(0x44, 0x89.toByte()), durationMs))
-        }
-        return ebmlElement(byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66), concatBytes(*fields.toTypedArray()))
-    }
-
-    private fun buildTracksElement(
-        hasVideo: Boolean,
-        hasAudio: Boolean,
-        width: Int,
-        height: Int,
-        sampleRate: Int,
-        channels: Int,
-        videoCodec: String,
-        audioCodec: String
-    ): ByteArray {
-        val entries = ArrayList<ByteArray>(2)
-        var nextTrackNumber = 1L
-        if (hasVideo) {
-            val videoSettings = ebmlElement(
-                byteArrayOf(0xE0.toByte()),
-                concatBytes(
-                    ebmlUIntElement(byteArrayOf(0xB0.toByte()), width.toLong()), // PixelWidth
-                    ebmlUIntElement(byteArrayOf(0xBA.toByte()), height.toLong()) // PixelHeight
-                )
-            )
-            val entry = ebmlElement(
-                byteArrayOf(0xAE.toByte()),
-                concatBytes(
-                    ebmlUIntElement(byteArrayOf(0xD7.toByte()), nextTrackNumber), // TrackNumber
-                    ebmlUIntElement(byteArrayOf(0x73, 0xC5.toByte()), nextTrackNumber), // TrackUID
-                    ebmlUIntElement(byteArrayOf(0x83.toByte()), 1L), // TrackType = video (1)
-                    ebmlStringElement(byteArrayOf(0x86.toByte()), videoCodec), // CodecID
-                    videoSettings
-                )
-            )
-            entries.add(entry)
-            nextTrackNumber++
-        }
-        if (hasAudio || !hasVideo) {
-            val audioSettings = ebmlElement(
-                byteArrayOf(0xE1.toByte()),
-                concatBytes(
-                    ebmlFloat64Element(byteArrayOf(0xB5.toByte()), sampleRate.toDouble()), // SamplingFrequency
-                    ebmlUIntElement(byteArrayOf(0x9F.toByte()), channels.toLong()), // Channels
-                    ebmlUIntElement(byteArrayOf(0x62, 0x64), 16L) // BitDepth
-                )
-            )
-            val entry = ebmlElement(
-                byteArrayOf(0xAE.toByte()),
-                concatBytes(
-                    ebmlUIntElement(byteArrayOf(0xD7.toByte()), nextTrackNumber),
-                    ebmlUIntElement(byteArrayOf(0x73, 0xC5.toByte()), nextTrackNumber),
-                    ebmlUIntElement(byteArrayOf(0x83.toByte()), 2L), // TrackType = audio (2)
-                    ebmlStringElement(byteArrayOf(0x86.toByte()), audioCodec),
-                    audioSettings
-                )
-            )
-            entries.add(entry)
-        }
-        return ebmlElement(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concatBytes(*entries.toTypedArray()))
-    }
-
-    private fun encodeSimpleBlockElement(block: WebmBlock): ByteArray {
-        val trackVint = encodeVintNumber(block.trackNumber.coerceIn(1, 126).toLong())
-        val ts = block.relativeTimestampMs.coerceIn(-32768, 32767)
-        val flags = (if (block.keyframe) 0x80 else 0x00).toByte()
-        val header = ByteArray(trackVint.size + 3)
-        trackVint.copyInto(header, 0)
-        header[trackVint.size] = ((ts ushr 8) and 0xFF).toByte()
-        header[trackVint.size + 1] = (ts and 0xFF).toByte()
-        header[trackVint.size + 2] = flags
-        return ebmlElement(byteArrayOf(0xA3.toByte()), concatBytes(header, block.payload))
-    }
-
-    private fun ebmlElement(id: ByteArray, payload: ByteArray): ByteArray {
-        val sizeVint = encodeVintSize(payload.size.toLong())
-        val out = ByteArray(id.size + sizeVint.size + payload.size)
-        id.copyInto(out, 0)
-        sizeVint.copyInto(out, id.size)
-        payload.copyInto(out, id.size + sizeVint.size)
-        return out
-    }
-
-    private fun ebmlUIntElement(id: ByteArray, value: Long): ByteArray {
-        val v = value.coerceAtLeast(0L)
-        val raw = when {
-            v <= 0xFFL -> byteArrayOf(v.toByte())
-            v <= 0xFFFFL -> byteArrayOf((v ushr 8).toByte(), v.toByte())
-            v <= 0xFFFFFFL -> byteArrayOf((v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
-            v <= 0xFFFFFFFFL -> byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
-            else -> ByteArray(8) { idx -> (v ushr ((7 - idx) * 8)).toByte() }
-        }
-        return ebmlElement(id, raw)
-    }
-
-    private fun ebmlStringElement(id: ByteArray, text: String): ByteArray =
-        ebmlElement(id, text.encodeToByteArray())
-
-    private fun ebmlFloat64Element(id: ByteArray, value: Double): ByteArray {
-        val bits = value.toRawBits()
-        val raw = ByteArray(8) { idx -> (bits ushr ((7 - idx) * 8)).toByte() }
-        return ebmlElement(id, raw)
-    }
-
-    private fun encodeVintSize(size: Long): ByteArray {
-        val s = size.coerceAtLeast(0L)
-        return when {
-            s < 0x7FL -> byteArrayOf((0x80L or s).toByte())
-            s < 0x3FFFL -> byteArrayOf((0x40L or (s ushr 8)).toByte(), (s and 0xFFL).toByte())
-            s < 0x1FFFFFL -> byteArrayOf(
-                (0x20L or (s ushr 16)).toByte(),
-                ((s ushr 8) and 0xFFL).toByte(),
-                (s and 0xFFL).toByte()
-            )
-            s < 0x0FFFFFFFL -> byteArrayOf(
-                (0x10L or (s ushr 24)).toByte(),
-                ((s ushr 16) and 0xFFL).toByte(),
-                ((s ushr 8) and 0xFFL).toByte(),
-                (s and 0xFFL).toByte()
-            )
-            else -> ByteArray(8) { idx ->
-                val b = ((s ushr ((7 - idx) * 8)) and 0xFFL).toInt()
-                (if (idx == 0) (b or 0x01) else b).toByte()
-            }
-        }
-    }
-
-    private fun encodeVintNumber(number: Long): ByteArray = encodeVintSize(number)
 
     private fun writeInt32Le(target: ByteArray, offset: Int, value: Int) {
         target[offset] = (value and 0xFF).toByte()
@@ -502,17 +256,5 @@ object MediaStreamRecorderEncoder {
     private fun writeInt16Le(target: ByteArray, offset: Int, value: Int) {
         target[offset] = (value and 0xFF).toByte()
         target[offset + 1] = ((value ushr 8) and 0xFF).toByte()
-    }
-
-    private fun concatBytes(vararg arrays: ByteArray): ByteArray {
-        var total = 0
-        for (arr in arrays) total += arr.size
-        val out = ByteArray(total)
-        var pos = 0
-        for (arr in arrays) {
-            arr.copyInto(out, pos)
-            pos += arr.size
-        }
-        return out
     }
 }

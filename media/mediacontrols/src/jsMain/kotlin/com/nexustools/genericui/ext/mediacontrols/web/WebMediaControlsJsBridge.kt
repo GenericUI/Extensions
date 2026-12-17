@@ -1,5 +1,10 @@
 package com.nexustools.genericui.ext.mediacontrols.web
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
+private val catchLogger = NullLogger("genericui:mediacontrols")
+
 private var activeKeyListener: dynamic = null
 
 private fun hasNavigatorMediaSession(): Boolean =
@@ -27,7 +32,10 @@ internal actual fun webInstallMediaSessionAndKeyListeners(impl: WebMediaControls
                     val seekSec = (details?.seekTime as? Number)?.toDouble()
                     impl.handleMediaSessionAction(act, seekSec)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx1: Throwable) {
+                if (caughtEx1 is CancellationException) throw caughtEx1
+                if (caughtEx1 is Error) throw caughtEx1
+                catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             }
         }
     }
@@ -62,12 +70,18 @@ internal actual fun webUninstallMediaSessionAndKeyListeners(impl: WebMediaContro
         for (act in actions) {
             try {
                 ms.setActionHandler(act, null)
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
         }
         try {
             ms.playbackState = "none"
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
         }
     }
     if (hasWindowDocument() && activeKeyListener != null) {
@@ -99,7 +113,10 @@ internal actual fun webSyncMediaSessionMetadata(
             val ms: dynamic = js("navigator.mediaSession")
             ms.metadata = meta
         }
-    } catch (_: Throwable) {
+    } catch (caughtEx4: Throwable) {
+        if (caughtEx4 is CancellationException) throw caughtEx4
+        if (caughtEx4 is Error) throw caughtEx4
+        catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
     }
 }
 
@@ -120,6 +137,9 @@ internal actual fun webSyncMediaSessionPlaybackState(
             posState.position = positionSeconds.coerceIn(0.0, durationSeconds)
             ms.setPositionState(posState)
         }
-    } catch (_: Throwable) {
+    } catch (caughtEx5: Throwable) {
+        if (caughtEx5 is CancellationException) throw caughtEx5
+        if (caughtEx5 is Error) throw caughtEx5
+        catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
     }
 }

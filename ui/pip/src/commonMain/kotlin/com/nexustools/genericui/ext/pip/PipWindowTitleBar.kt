@@ -259,6 +259,8 @@ open class PipWindowTitleBar(
 
         setAttribute("data-titlebar-active", active.toString())
         setAttribute("data-height-px", effectiveHeight.toString())
+        setAttribute("data-native-titlebar-controls", caps.usesNativeClientTitleBarControls.toString())
+        setAttribute("data-controls-placement", placement.name)
 
         if (active) {
             isVisible = true

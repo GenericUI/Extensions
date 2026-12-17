@@ -71,11 +71,19 @@ interface WebViewFeaturePlugin {
 
     fun onDocumentDisposed(engine: WebAlienDocumentEngine) {}
 
+    fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {}
+
     fun handleHostPluginRequest(
         requestId: String,
         payload: BinaryValue?,
         context: WebViewHostPluginContext
     ): BinaryValue? = null
+
+    suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
+    ): BinaryValue? = handleHostPluginRequest(requestId, payload, context)
 
     fun onHostSessionAttached(context: WebViewHostPluginContext) {}
 

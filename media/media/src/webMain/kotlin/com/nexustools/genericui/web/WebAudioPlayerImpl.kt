@@ -13,7 +13,7 @@ import kotlin.math.min
 /**
  * Web HTML5 `<audio>` + Web Audio API implementation of [AudioPlayerNativeImpl].
  */
-class WebAudioPlayerImpl : AudioPlayerNativeImpl {
+internal class WebAudioPlayerImpl : AudioPlayerNativeImpl {
     internal val audioElement: WebDomElement = WebDomElement("audio")
 
     private var currentTimeSec: Double = 0.0

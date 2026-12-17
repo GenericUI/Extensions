@@ -28,7 +28,6 @@ abstract class AndroidAbstractCanvasImpl<C>(
     protected var pointerPassThrough: Boolean = false
     private var activeFrameRegistration: Disposable? = null
     private var frameLoopGeneration: Long = 0L
-    private var pendingDeferredRetry: Runnable? = null
 
     override fun getSurfaceWidth(): Int =
         if (nativeWidget.bounds.width > 0) nativeWidget.bounds.width else surfaceW
@@ -94,28 +93,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
             vblankCallback?.invoke(timestampMs)
             onAfterVBlankFrame()
             if (vblankLoopActive && generation == frameLoopGeneration) {
-                if (!AndroidFrameClockProvider.hasCustomClock() &&
-                    (AndroidFrameClockProvider.syntheticImmediateVsyncDetected || AndroidFrameClockProvider.isRobolectricRuntime) &&
-                    isMainLooperAvailable()
-                ) {
-                    val prevRetry = pendingDeferredRetry
-                    if (prevRetry != null) {
-                        try {
-                            Handler(Looper.getMainLooper()).removeCallbacks(prevRetry)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    val retry = Runnable {
-                        pendingDeferredRetry = null
-                        if (vblankLoopActive && generation == frameLoopGeneration) {
-                            requestNextFrame(generation)
-                        }
-                    }
-                    pendingDeferredRetry = retry
-                    Handler(Looper.getMainLooper()).postDelayed(retry, 17L)
-                } else {
-                    requestNextFrame(generation)
-                }
+                requestNextFrame(generation)
             }
         }
     }
@@ -124,14 +102,6 @@ abstract class AndroidAbstractCanvasImpl<C>(
         frameLoopGeneration++
         activeFrameRegistration?.dispose()
         activeFrameRegistration = null
-        val retry = pendingDeferredRetry
-        pendingDeferredRetry = null
-        if (retry != null && isMainLooperAvailable()) {
-            try {
-                Handler(Looper.getMainLooper()).removeCallbacks(retry)
-            } catch (_: Throwable) {
-            }
-        }
     }
 
     override fun setPointerEventsPassThrough(passThrough: Boolean) {
@@ -172,7 +142,7 @@ abstract class AndroidAbstractCanvasImpl<C>(
                 } finally {
                     bmp.recycle()
                 }
-            } catch (_: Throwable) {
+            } catch (_: RuntimeException) {
                 null
             }
             if (captured != null) return captured

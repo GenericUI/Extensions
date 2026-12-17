@@ -17,4 +17,10 @@ object WebViewFileChooserPlugin : WebViewFeaturePlugin {
         payload: BinaryValue?,
         context: WebViewHostPluginContext
     ): BinaryValue? = WebFileListBuilder.handleHostFileChooserRequest(requestId, payload)
+
+    override suspend fun handleHostPluginRequestSuspend(
+        requestId: String,
+        payload: BinaryValue?,
+        context: WebViewHostPluginContext
+    ): BinaryValue? = WebFileListBuilder.handleHostFileChooserRequestSuspend(requestId, payload)
 }

@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webviewdevtools.ui
 
 import com.nexustools.genericui.component.action.Button
@@ -13,7 +11,6 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.ext.webviewdevtools.WebViewDevToolsController
 import com.nexustools.genericui.style.css.CssLength
-import kotlin.concurrent.atomics.AtomicBoolean
 
 /**
  * Pure GenericUI DevTools Console panel providing level filters, search input, clear button,
@@ -25,7 +22,6 @@ class DevToolsConsolePanel(
 
     var activeLevelFilter: String = "all"
         private set
-    private val renderLock = AtomicBoolean(false)
     private var lastRenderedFilter: String = ""
     private var lastRenderedSearch: String = ""
     private var lastRenderedEntries: List<com.nexustools.genericui.ext.webviewdevtools.DevToolsConsoleEntry> = emptyList()
@@ -94,10 +90,7 @@ class DevToolsConsolePanel(
     }
 
     fun render() {
-        while (!renderLock.compareAndSet(false, true)) {
-            // serialize UI rebuilds across background CDP notifications and UI filter events
-        }
-        try {
+        controller.withUiRenderLock {
             val filter = activeLevelFilter
             val search = filterField.value.trim().lowercase()
             val snapshot = controller.snapshotConsoleEntries()
@@ -107,47 +100,45 @@ class DevToolsConsolePanel(
                 (0 until lastRenderedEntries.size).all { idx -> snapshot[idx] === lastRenderedEntries[idx] }
 
             if (canAppendOnly && snapshot.size == lastRenderedEntries.size) {
-                return
+                return@withUiRenderLock
             }
 
-            val entriesToAdd = if (canAppendOnly) {
-                snapshot.subList(lastRenderedEntries.size, snapshot.size)
-            } else {
-                entriesList.clearChildren()
-                snapshot
+        val entriesToAdd = if (canAppendOnly) {
+            snapshot.subList(lastRenderedEntries.size, snapshot.size)
+        } else {
+            entriesList.clearChildren()
+            snapshot
+        }
+        for (entry in entriesToAdd) {
+            val lvl = entry.level.lowercase()
+            if (filter != "all") {
+                val matchesLvl = when (filter) {
+                    "log" -> lvl == "log" || lvl == "info" || lvl == "debug" || lvl == "result" || lvl == "command"
+                    "warn" -> lvl == "warn" || lvl == "warning"
+                    "error" -> lvl == "error" || entry.isException
+                    else -> true
+                }
+                if (!matchesLvl) continue
             }
-            for (entry in entriesToAdd) {
-                val lvl = entry.level.lowercase()
-                if (filter != "all") {
-                    val matchesLvl = when (filter) {
-                        "log" -> lvl == "log" || lvl == "info" || lvl == "debug" || lvl == "result" || lvl == "command"
-                        "warn" -> lvl == "warn" || lvl == "warning"
-                        "error" -> lvl == "error" || entry.isException
-                        else -> true
-                    }
-                    if (!matchesLvl) continue
-                }
-                if (search.isNotEmpty() && !entry.message.lowercase().contains(search) && !entry.sourceId.lowercase().contains(search)) {
-                    continue
-                }
-                val badgeType = when {
-                    lvl == "error" || entry.isException -> BootstrapType.DANGER
-                    lvl == "warn" || lvl == "warning" -> BootstrapType.WARNING
-                    lvl == "command" -> BootstrapType.INFO
-                    else -> BootstrapType.SECONDARY
-                }
-                entriesList.addChild(
-                    HStack(gapPx = 6).apply {
-                        addChild(Badge(text = lvl, type = badgeType))
-                        addChild(Text(text = entry.message))
-                    }
-                )
+            if (search.isNotEmpty() && !entry.message.lowercase().contains(search) && !entry.sourceId.lowercase().contains(search)) {
+                continue
             }
-            lastRenderedFilter = filter
-            lastRenderedSearch = search
-            lastRenderedEntries = snapshot
-        } finally {
-            renderLock.store(false)
+            val badgeType = when {
+                lvl == "error" || entry.isException -> BootstrapType.DANGER
+                lvl == "warn" || lvl == "warning" -> BootstrapType.WARNING
+                lvl == "command" -> BootstrapType.INFO
+                else -> BootstrapType.SECONDARY
+            }
+            entriesList.addChild(
+                HStack(gapPx = 6).apply {
+                    addChild(Badge(text = lvl, type = badgeType))
+                    addChild(Text(text = entry.message))
+                }
+            )
+        }
+        lastRenderedFilter = filter
+        lastRenderedSearch = search
+        lastRenderedEntries = snapshot
         }
     }
 }

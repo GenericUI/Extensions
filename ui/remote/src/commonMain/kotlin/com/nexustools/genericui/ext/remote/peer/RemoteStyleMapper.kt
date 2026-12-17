@@ -41,7 +41,7 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
  * Bidirectional mapper converting GenericUI style models ([ComputedStyle], [ComponentStyle],
  * [ComponentBootstrap], [StyledVisualSpec]) to/from compact binary [RemoteStylePayload] values.
  */
-object RemoteStyleMapper {
+internal object RemoteStyleMapper {
 
     private val defaultCtx = CssResolveContext()
 

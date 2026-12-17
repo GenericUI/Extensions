@@ -1,5 +1,8 @@
 package com.nexustools.genericui.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -57,6 +60,8 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+private val catchLogger = NullLogger("genericui:media")
 
 /**
  * Android `android.view.TextureView` + AndroidX Media3 [ExoPlayer] + `Visualizer`
@@ -117,14 +122,14 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     private var renderedFrameGeneration: Long = -1L
 
     private val positionPollHandler: Handler? by lazy {
-        try { Looper.getMainLooper()?.let { Handler(it) } } catch (_: Throwable) { null }
+        try { Looper.getMainLooper()?.let { Handler(it) } } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}"); null }
     }
 
     private val positionPollRunnable = object : Runnable {
         override fun run() {
             if (nativePlayerDisposed || !playing) return
             val player = activeExoPlayer ?: return
-            val durMs = try { player.duration } catch (_: Throwable) { C.TIME_UNSET }
+            val durMs = try { player.duration } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}"); C.TIME_UNSET }
             if (durMs != C.TIME_UNSET && durMs > 0L && !hasDurationOverride) {
                 val newDur = durMs / 1000.0
                 if (durationSeconds <= 0.0 || abs(newDur - durationSeconds) >= 0.5) {
@@ -132,13 +137,13 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     dispatchPlayerCallback { onDurationChanged?.invoke(newDur) }
                 }
             }
-            val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+            val posMs = try { player.currentPosition } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}"); -1L }
             if (posMs >= 0L) {
                 val posSec = timelineBaseOffsetSec + (posMs / 1000.0)
                 currentPositionSeconds = posSec
                 dispatchPlayerCallback { onTimeUpdate?.invoke(posSec) }
             }
-            val bufMs = try { player.bufferedPosition } catch (_: Throwable) { C.TIME_UNSET }
+            val bufMs = try { player.bufferedPosition } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}"); C.TIME_UNSET }
             if (bufMs != C.TIME_UNSET && bufMs > 0L) {
                 val bufSec = timelineBaseOffsetSec + (bufMs / 1000.0)
                 val prevEnd = bufferedRangesState.firstOrNull()?.second ?: -1.0
@@ -153,7 +158,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 stallDetector.evaluate(
                     nowElapsedMs = SystemClock.elapsedRealtime(),
                     currentPositionSec = currentPositionSeconds,
-                    isPlaying = playing && (try { player.isPlaying } catch (_: Throwable) { false }),
+                    isPlaying = playing && (try { player.isPlaying } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}"); false }),
                     isBuffering = isBufferingFlag,
                     hasVideoTrack = videoWidthPx > 0 && videoHeightPx > 0
                 )
@@ -165,7 +170,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                         .coerceAtLeast(0L)
                     try {
                         player.seekTo(flushMs)
-                    } catch (_: Throwable) {
+                    } catch (caughtEx6: Throwable) {
+                        if (caughtEx6 is CancellationException) throw caughtEx6
+                        if (caughtEx6 is Error) throw caughtEx6
+                        catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
                     }
                 }
                 VideoFrameStallAction.STAGE_2_RECREATE -> {
@@ -177,7 +185,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 }
                 VideoFrameStallAction.EXHAUSTED -> {
                     playing = false
-                    try { player.playWhenReady = false } catch (_: Throwable) {}
+                    try { player.playWhenReady = false } catch (caughtEx7: Throwable) { if (caughtEx7 is CancellationException) throw caughtEx7; if (caughtEx7 is Error) throw caughtEx7; catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}") }
                     stopPositionPolling()
                     syncWakeLockState()
                     dispatchPlayerCallback {
@@ -254,11 +262,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     fun isActivePlayerAttachedToRealSurface(): Boolean = activePlayerAttachedToRealSurface
 
-    private fun isRobolectricRuntime(): Boolean =
-        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-
     private fun shouldDeferOpenUntilSurfaceAvailable(): Boolean =
-        deferOpenUntilSurfaceAvailableOverride ?: !isRobolectricRuntime()
+        deferOpenUntilSurfaceAvailableOverride ?: true
 
     private fun cancelSurfaceWaitFallback() {
         val pending = surfaceWaitFallbackRunnable ?: return
@@ -299,7 +304,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         retainedSurfaceTexture = st
         val created = try {
             Surface(st)
-        } catch (_: Throwable) {
+        } catch (caughtEx8: Throwable) {
+            if (caughtEx8 is CancellationException) throw caughtEx8
+            if (caughtEx8 is Error) throw caughtEx8
+            catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
             null
         }
         managedVideoSurface = created
@@ -310,7 +318,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         val old = managedVideoSurface
         managedVideoSurface = null
         if (old != null) {
-            try { old.release() } catch (_: Throwable) {}
+            try { old.release() } catch (caughtEx9: Throwable) { if (caughtEx9 is CancellationException) throw caughtEx9; if (caughtEx9 is Error) throw caughtEx9; catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}") }
         }
     }
 
@@ -367,7 +375,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 if (tv.surfaceTexture !== saved) {
                     tv.setSurfaceTexture(saved)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx10: Throwable) {
+                if (caughtEx10 is CancellationException) throw caughtEx10
+                if (caughtEx10 is Error) throw caughtEx10
+                catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}")
             }
         }
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -381,7 +392,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                         !nativePlayerDisposed &&
                         urlToOpen.isNotBlank()
                     ) {
-                        val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+                        val posMs = try { player.currentPosition } catch (caughtEx11: Throwable) { if (caughtEx11 is CancellationException) throw caughtEx11; if (caughtEx11 is Error) throw caughtEx11; catchLogger.debug("Recovered exception: ${caughtEx11.message ?: caughtEx11}"); -1L }
                         if (posMs >= 0L) {
                             currentPositionSeconds = timelineBaseOffsetSec + (posMs / 1000.0)
                         }
@@ -391,7 +402,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     try {
                         player.setVideoSurface(surface)
                         activePlayerAttachedToRealSurface = true
-                    } catch (_: Throwable) {
+                    } catch (caughtEx12: Throwable) {
+                        if (caughtEx12 is CancellationException) throw caughtEx12
+                        if (caughtEx12 is Error) throw caughtEx12
+                        catchLogger.debug("Recovered exception: ${caughtEx12.message ?: caughtEx12}")
                     }
                 }
                 if (!nativePlayerDisposed &&
@@ -526,7 +540,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             try {
                 nativeWidget.androidView?.keepScreenOn = active
                 textureView?.keepScreenOn = active
-            } catch (_: Throwable) {
+            } catch (caughtEx13: Throwable) {
+                if (caughtEx13 is CancellationException) throw caughtEx13
+                if (caughtEx13 is Error) throw caughtEx13
+                catchLogger.debug("Recovered exception: ${caughtEx13.message ?: caughtEx13}")
             }
         }
     }
@@ -534,8 +551,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     private fun applyVolumeAndSpeedToPlayer(player: ExoPlayer?) {
         val exo = player ?: return
         val effectiveVol = if (muted) 0f else volume
-        try { exo.volume = effectiveVol } catch (_: Throwable) {}
-        try { exo.playbackParameters = PlaybackParameters(playbackSpeed) } catch (_: Throwable) {}
+        try { exo.volume = effectiveVol } catch (caughtEx14: Throwable) { if (caughtEx14 is CancellationException) throw caughtEx14; if (caughtEx14 is Error) throw caughtEx14; catchLogger.debug("Recovered exception: ${caughtEx14.message ?: caughtEx14}") }
+        try { exo.playbackParameters = PlaybackParameters(playbackSpeed) } catch (caughtEx15: Throwable) { if (caughtEx15 is CancellationException) throw caughtEx15; if (caughtEx15 is Error) throw caughtEx15; catchLogger.debug("Recovered exception: ${caughtEx15.message ?: caughtEx15}") }
     }
 
     private fun applyTrackSelectionParametersToPlayer(player: ExoPlayer?) {
@@ -562,7 +579,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 }
             }
             exo.trackSelectionParameters = builder.build()
-        } catch (_: Throwable) {
+        } catch (caughtEx16: Throwable) {
+            if (caughtEx16 is CancellationException) throw caughtEx16
+            if (caughtEx16 is Error) throw caughtEx16
+            catchLogger.debug("Recovered exception: ${caughtEx16.message ?: caughtEx16}")
         }
     }
 
@@ -598,7 +618,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         val sessionId = if (explicitSessionId != C.AUDIO_SESSION_ID_UNSET && explicitSessionId > 0) {
             explicitSessionId
         } else {
-            try { activeExoPlayer?.audioSessionId ?: 0 } catch (_: Throwable) { 0 }
+            try { activeExoPlayer?.audioSessionId ?: 0 } catch (caughtEx17: Throwable) { if (caughtEx17 is CancellationException) throw caughtEx17; if (caughtEx17 is Error) throw caughtEx17; catchLogger.debug("Recovered exception: ${caughtEx17.message ?: caughtEx17}"); 0 }
         }
         if (sessionId <= 0) return
         try {
@@ -634,7 +654,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             )
             viz.enabled = true
             visualizer = viz
-        } catch (_: Throwable) {
+        } catch (caughtEx18: Throwable) {
+            if (caughtEx18 is CancellationException) throw caughtEx18
+            if (caughtEx18 is Error) throw caughtEx18
+            catchLogger.debug("Recovered exception: ${caughtEx18.message ?: caughtEx18}")
         }
     }
 
@@ -642,7 +665,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         try {
             visualizer?.enabled = false
             visualizer?.release()
-        } catch (_: Throwable) {
+        } catch (caughtEx19: Throwable) {
+            if (caughtEx19 is CancellationException) throw caughtEx19
+            if (caughtEx19 is Error) throw caughtEx19
+            catchLogger.debug("Recovered exception: ${caughtEx19.message ?: caughtEx19}")
         }
         visualizer = null
     }
@@ -663,11 +689,11 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         exoSubtitleTrackMappings.clear()
         if (old != null) {
             if (oldListener != null) {
-                try { old.removeListener(oldListener) } catch (_: Throwable) {}
+                try { old.removeListener(oldListener) } catch (caughtEx20: Throwable) { if (caughtEx20 is CancellationException) throw caughtEx20; if (caughtEx20 is Error) throw caughtEx20; catchLogger.debug("Recovered exception: ${caughtEx20.message ?: caughtEx20}") }
             }
-            try { old.clearVideoSurface() } catch (_: Throwable) {}
-            try { old.stop() } catch (_: Throwable) {}
-            try { old.release() } catch (_: Throwable) {}
+            try { old.clearVideoSurface() } catch (caughtEx21: Throwable) { if (caughtEx21 is CancellationException) throw caughtEx21; if (caughtEx21 is Error) throw caughtEx21; catchLogger.debug("Recovered exception: ${caughtEx21.message ?: caughtEx21}") }
+            try { old.stop() } catch (caughtEx22: Throwable) { if (caughtEx22 is CancellationException) throw caughtEx22; if (caughtEx22 is Error) throw caughtEx22; catchLogger.debug("Recovered exception: ${caughtEx22.message ?: caughtEx22}") }
+            try { old.release() } catch (caughtEx23: Throwable) { if (caughtEx23 is CancellationException) throw caughtEx23; if (caughtEx23 is Error) throw caughtEx23; catchLogger.debug("Recovered exception: ${caughtEx23.message ?: caughtEx23}") }
         }
     }
 
@@ -693,7 +719,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             try {
                 tv.visibility = View.VISIBLE
                 tv.invalidate()
-            } catch (_: Throwable) {
+            } catch (caughtEx24: Throwable) {
+                if (caughtEx24 is CancellationException) throw caughtEx24
+                if (caughtEx24 is Error) throw caughtEx24
+                catchLogger.debug("Recovered exception: ${caughtEx24.message ?: caughtEx24}")
             }
             cancelSurfaceWaitFallback()
             val fallback = Runnable {
@@ -764,7 +793,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     if (!nativePlayerDisposed &&
                         generation == sourceGeneration &&
                         activeExoPlayer === player &&
-                        (activePlayerAttachedToRealSurface || isRobolectricRuntime())
+                        activePlayerAttachedToRealSurface
                     ) {
                         onFirstFrameForGeneration(generation)
                         onNativeVideoFramePresented()
@@ -790,7 +819,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     if (!nativePlayerDisposed &&
                         generation == sourceGeneration &&
                         activeExoPlayer === player &&
-                        (activePlayerAttachedToRealSurface || isRobolectricRuntime())
+                        activePlayerAttachedToRealSurface
                     ) {
                         onFirstFrameForGeneration(generation)
                         onNativeVideoFramePresented()
@@ -816,7 +845,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                                 onBufferingChanged?.invoke(false)
                                 onBufferingStateChanged?.invoke(false)
                             }
-                            val durMs = try { player.duration } catch (_: Throwable) { C.TIME_UNSET }
+                            val durMs = try { player.duration } catch (caughtEx25: Throwable) { if (caughtEx25 is CancellationException) throw caughtEx25; if (caughtEx25 is Error) throw caughtEx25; catchLogger.debug("Recovered exception: ${caughtEx25.message ?: caughtEx25}"); C.TIME_UNSET }
                             if (durMs != C.TIME_UNSET && durMs > 0L && !hasDurationOverride) {
                                 durationSeconds = durMs / 1000.0
                                 val reportedDur = durationSeconds
@@ -913,6 +942,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 startPositionPolling()
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is Error) throw t
             isPreparingFlag = false
             isPreparedFlag = false
             isBufferingFlag = false
@@ -988,7 +1019,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             try {
                 tv.visibility = View.VISIBLE
                 nativeWidget.androidView?.requestLayout()
-            } catch (_: Throwable) {
+            } catch (caughtEx26: Throwable) {
+                if (caughtEx26 is CancellationException) throw caughtEx26
+                if (caughtEx26 is Error) throw caughtEx26
+                catchLogger.debug("Recovered exception: ${caughtEx26.message ?: caughtEx26}")
             }
             if (transportUrl.isNotBlank()) {
                 openExoPlayerOnMainThread(tv.context, transportUrl, gen)
@@ -1022,7 +1056,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             val readable = if (resId.type.isReadable) ResourceResolver.openReadable(resId) else null
             if (readable != null) {
                 if (nativePlayerDisposed || gen != sourceGeneration) {
-                    try { readable.close() } catch (_: Throwable) {}
+                    try { readable.close() } catch (caughtEx27: Throwable) { if (caughtEx27 is CancellationException) throw caughtEx27; if (caughtEx27 is Error) throw caughtEx27; catchLogger.debug("Recovered exception: ${caughtEx27.message ?: caughtEx27}") }
                     return@runOnLogicAsync
                 }
                 setSourceReadable(readable, mimeType = null, contentLength = null, options = options)
@@ -1123,7 +1157,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 } else if (transportSourceUrl.isNotBlank() && !isPreparingFlag && tv != null) {
                     openExoPlayerOnMainThread(tv.context, transportSourceUrl, sourceGeneration)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx28: Throwable) {
+                if (caughtEx28 is CancellationException) throw caughtEx28
+                if (caughtEx28 is Error) throw caughtEx28
+                catchLogger.debug("Recovered exception: ${caughtEx28.message ?: caughtEx28}")
             }
         }
         syncWakeLockState()
@@ -1141,14 +1178,17 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 stopPositionPolling()
                 val player = activeExoPlayer
                 if (player != null) {
-                    val posMs = try { player.currentPosition } catch (_: Throwable) { -1L }
+                    val posMs = try { player.currentPosition } catch (caughtEx29: Throwable) { if (caughtEx29 is CancellationException) throw caughtEx29; if (caughtEx29 is Error) throw caughtEx29; catchLogger.debug("Recovered exception: ${caughtEx29.message ?: caughtEx29}"); -1L }
                     if (posMs >= 0L) {
                         currentPositionSeconds = timelineBaseOffsetSec + (posMs / 1000.0)
                     }
                     player.playWhenReady = false
                     player.pause()
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx30: Throwable) {
+                if (caughtEx30 is CancellationException) throw caughtEx30
+                if (caughtEx30 is Error) throw caughtEx30
+                catchLogger.debug("Recovered exception: ${caughtEx30.message ?: caughtEx30}")
             }
         }
         syncWakeLockState()
@@ -1172,7 +1212,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                     player.pause()
                     player.seekTo(0L)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx31: Throwable) {
+                if (caughtEx31 is CancellationException) throw caughtEx31
+                if (caughtEx31 is Error) throw caughtEx31
+                catchLogger.debug("Recovered exception: ${caughtEx31.message ?: caughtEx31}")
             }
         }
         syncWakeLockState()
@@ -1197,7 +1240,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
                 if (player != null) {
                     player.seekTo(mediaTargetMs)
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx32: Throwable) {
+                if (caughtEx32 is CancellationException) throw caughtEx32
+                if (caughtEx32 is Error) throw caughtEx32
+                catchLogger.debug("Recovered exception: ${caughtEx32.message ?: caughtEx32}")
             }
         }
         onTimeUpdate?.invoke(currentPositionSeconds)
@@ -1206,7 +1252,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun getCurrentTimeSeconds(): Double {
         if (AndroidViewHandle.isOnMainThread()) {
-            val nativePosMs = try { activeExoPlayer?.currentPosition } catch (_: Throwable) { null }
+            val nativePosMs = try { activeExoPlayer?.currentPosition } catch (caughtEx33: Throwable) { if (caughtEx33 is CancellationException) throw caughtEx33; if (caughtEx33 is Error) throw caughtEx33; catchLogger.debug("Recovered exception: ${caughtEx33.message ?: caughtEx33}"); null }
             if (nativePosMs != null && nativePosMs >= 0L) {
                 currentPositionSeconds = timelineBaseOffsetSec + (nativePosMs / 1000.0)
             }
@@ -1216,7 +1262,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
 
     override fun getDurationSeconds(): Double {
         if (!hasDurationOverride && AndroidViewHandle.isOnMainThread()) {
-            val nativeDurMs = try { activeExoPlayer?.duration } catch (_: Throwable) { null }
+            val nativeDurMs = try { activeExoPlayer?.duration } catch (caughtEx34: Throwable) { if (caughtEx34 is CancellationException) throw caughtEx34; if (caughtEx34 is Error) throw caughtEx34; catchLogger.debug("Recovered exception: ${caughtEx34.message ?: caughtEx34}"); null }
             if (nativeDurMs != null && nativeDurMs != C.TIME_UNSET && nativeDurMs > 0L) {
                 durationSeconds = nativeDurMs / 1000.0
             }
@@ -1225,6 +1271,8 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
     }
 
     override fun isPlaying(): Boolean = playing
+
+    override fun isBuffering(): Boolean = !nativePlayerDisposed && isBufferingFlag
 
     override fun setPlaybackSpeed(speed: Float) {
         this.playbackSpeed = speed.coerceIn(0.25f, 4f)
@@ -1259,7 +1307,10 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         AndroidViewHandle.runOnMainThread {
             try {
                 nativeWidget.androidView?.requestLayout()
-            } catch (_: Throwable) {
+            } catch (caughtEx35: Throwable) {
+                if (caughtEx35 is CancellationException) throw caughtEx35
+                if (caughtEx35 is Error) throw caughtEx35
+                catchLogger.debug("Recovered exception: ${caughtEx35.message ?: caughtEx35}")
             }
         }
     }
@@ -1373,13 +1424,13 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             val tv = textureView
             val savedSt = retainedSurfaceTexture
             textureView = null
-            try { tv?.surfaceTextureListener = null } catch (_: Throwable) {}
+            try { tv?.surfaceTextureListener = null } catch (caughtEx36: Throwable) { if (caughtEx36 is CancellationException) throw caughtEx36; if (caughtEx36 is Error) throw caughtEx36; catchLogger.debug("Recovered exception: ${caughtEx36.message ?: caughtEx36}") }
             if (savedSt != null && tv?.surfaceTexture !== savedSt) {
-                try { savedSt.release() } catch (_: Throwable) {}
+                try { savedSt.release() } catch (caughtEx37: Throwable) { if (caughtEx37 is CancellationException) throw caughtEx37; if (caughtEx37 is Error) throw caughtEx37; catchLogger.debug("Recovered exception: ${caughtEx37.message ?: caughtEx37}") }
             }
             retainedSurfaceTexture = null
             captureBitmap?.let { bmp ->
-                try { bmp.recycle() } catch (_: Throwable) {}
+                try { bmp.recycle() } catch (caughtEx38: Throwable) { if (caughtEx38 is CancellationException) throw caughtEx38; if (caughtEx38 is Error) throw caughtEx38; catchLogger.debug("Recovered exception: ${caughtEx38.message ?: caughtEx38}") }
             }
             captureBitmap = null
         }
@@ -1391,7 +1442,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
         loopEnabled = loop
         AndroidViewHandle.runOnMainThread {
             activeExoPlayer?.let { exo ->
-                try { exo.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF } catch (_: Throwable) {}
+                try { exo.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF } catch (caughtEx39: Throwable) { if (caughtEx39 is CancellationException) throw caughtEx39; if (caughtEx39 is Error) throw caughtEx39; catchLogger.debug("Recovered exception: ${caughtEx39.message ?: caughtEx39}") }
             }
         }
     }
@@ -1442,7 +1493,7 @@ class AndroidVideoPlayerImpl : AndroidBaseNativeImpl("android.view.TextureView",
             val bmp = if (existingBmp != null && existingBmp.width == w && existingBmp.height == h && !existingBmp.isRecycled) {
                 existingBmp
             } else {
-                existingBmp?.let { try { it.recycle() } catch (_: Throwable) {} }
+                existingBmp?.let { try { it.recycle() } catch (caughtEx40: Throwable) { if (caughtEx40 is CancellationException) throw caughtEx40; if (caughtEx40 is Error) throw caughtEx40; catchLogger.debug("Recovered exception: ${caughtEx40.message ?: caughtEx40}") } }
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { captureBitmap = it }
             }
             val resultBmp = tv.getBitmap(bmp) ?: return

@@ -16,6 +16,7 @@ import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -99,7 +100,7 @@ open class ServiceWorker {
     internal val moduleWorkerScope: CoroutineScope
         get() = workerScope
 
-    private val stateLock = AtomicBoolean(false)
+    private val stateLock = KNodePlatformLock()
     private val nextFragmentCorrSeq = AtomicLong(2_000_000L)
 
     private var host: ServiceWorkerRuntimeHost? = null
@@ -1007,6 +1008,10 @@ open class ServiceWorker {
             handler = { handle, req, reply ->
                 try {
                     reply.send(handler(handle, req as Req))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
                 } catch (t: Throwable) {
                     if (!reply.isCompleted) {
                         reply.fail(t.message ?: t::class.simpleName ?: "Fragment request error")
@@ -1090,6 +1095,10 @@ open class ServiceWorker {
                         module.onStart(context)
                     }
                     ready.complete(Unit)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
                 } catch (t: Throwable) {
                     syncStartupError = t
                     ready.completeExceptionally(t)
@@ -1168,6 +1177,10 @@ open class ServiceWorker {
                         for (module in modulesSnapshot.asReversed()) {
                             try {
                                 module.onStop(stopContext)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Error) {
+                                throw err
                             } catch (t: Throwable) {
                                 if (firstError == null) firstError = t
                             }
@@ -1257,6 +1270,10 @@ open class ServiceWorker {
             workerScope.launch {
                 try {
                     readyDeferred.await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
                 } catch (t: Throwable) {
                     if (envelope.kind == ServiceWorkerEnvelope.KIND_REQUEST) {
                         currentHost.sendToClient(
@@ -1425,6 +1442,10 @@ open class ServiceWorker {
                             )
                             globalEntry.handler(client, decoded, reply)
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Error) {
+                        throw err
                     } catch (t: Throwable) {
                         if (!reply.isCompleted) {
                             reply.fail(t.message ?: t::class.simpleName ?: "ServiceWorker request error")
@@ -1764,16 +1785,8 @@ open class ServiceWorker {
         )
     }
 
-    private inline fun <T> withStateLock(block: () -> T): T {
-        while (!stateLock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around in-memory worker state maps.
-        }
-        return try {
-            block()
-        } finally {
-            stateLock.store(false)
-        }
-    }
+    private inline fun <T> withStateLock(block: () -> T): T =
+        stateLock.withLock(block)
 
     private data class Quad<A, B, C, D>(
         val first: A,

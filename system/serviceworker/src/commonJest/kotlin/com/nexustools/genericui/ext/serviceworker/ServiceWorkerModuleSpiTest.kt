@@ -245,7 +245,7 @@ private class FakeSpiPlatformRuntime(
 
     override fun disconnectClient(clientId: String) {}
 
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -313,7 +313,7 @@ val serviceWorkerModuleSpiSuite: JestSuiteNode = jestSuite("ServiceWorkerModuleS
         expect(ServiceWorkerModuleRegistry.registeredModuleIds()).toEqual(listOf("mod.alpha", "mod.beta"))
 
         val runtime = FakeSpiPlatformRuntime(isSupported = true, backend = BackendTarget.Gtk)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+        ServiceWorkerExtension.installRuntime(runtime)
         val customWorker = CustomConsumerWorker(events, lock)
         ServiceWorkerExtension.registerWorkerFactory { customWorker }
 
@@ -402,7 +402,7 @@ val serviceWorkerModuleSpiSuite: JestSuiteNode = jestSuite("ServiceWorkerModuleS
         ServiceWorkerModuleRegistry.register(mod)
 
         val runtime = FakeSpiPlatformRuntime(isSupported = true, backend = BackendTarget.Windows)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(runtime)
+        ServiceWorkerExtension.installRuntime(runtime)
 
         expect(ServiceWorkerExtension.hasRegisteredWorkerFactory()).toBe(true)
         expect(ServiceWorkerExtension.ensureStarted()).toBe(true)
@@ -433,7 +433,7 @@ val serviceWorkerModuleSpiSuite: JestSuiteNode = jestSuite("ServiceWorkerModuleS
         }
 
         val iosRuntime = FakeSpiPlatformRuntime(isSupported = false, backend = BackendTarget.IOS)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(iosRuntime)
+        ServiceWorkerExtension.installRuntime(iosRuntime)
 
         expect(ServiceWorkerExtension.isSupported).toBe(false)
         expect(ServiceWorkerExtension.hasRegisteredWorkerFactory()).toBe(false)

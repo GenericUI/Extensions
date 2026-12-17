@@ -111,7 +111,7 @@ val wave10ServiceWorkerJvmFetchSuite: JestSuiteNode = jestSuite("Wave10ServiceWo
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true)
         WebViewFeaturePluginRegistry.unregister(ServiceWorkerWebViewFeaturePlugin.PLUGIN_ID)
     }
 

@@ -492,10 +492,19 @@ val wave10WorkerRuntimeHostAndDaemonSuite: JestSuiteNode = jestSuite("Wave10Work
             expect(sendRpc(WebViewIpcPacketTypes.CMD_SHUTDOWN).type).toEqual(WebViewIpcPacketTypes.RES_OK)
         } finally {
             stopReader.set(true)
-            runCatching { conn.close() }
-            runCatching { server.close() }
+            runCleanup("conn.close") { conn.close() }
+            runCleanup("server.close") { server.close() }
             workerThread.join(3_000L)
             readerThread.join(1_000L)
         }
+    }
+}
+
+private inline fun runCleanup(label: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (t: Exception) {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        println("Cleanup warning ($label): ${t.message}")
     }
 }

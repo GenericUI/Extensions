@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -14,13 +12,13 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.reflect.KClass
 
 private class W5FragPrimary : Fragment()
@@ -88,7 +86,7 @@ private class W5InMemoryHostRuntime : ServiceWorkerPlatformRuntime, ServiceWorke
     var connectionChanged: ((Boolean) -> Unit)? = null
     val sentToClient = ArrayList<ServiceWorkerEnvelope>()
     val closeRequests = ArrayList<Pair<String, String?>>()
-    private val envLock = AtomicBoolean(false)
+    private val envLock = KNodePlatformLock()
 
     override fun configure(options: ServiceWorkerOptions) {}
     override fun isClientConnected(): Boolean = connected
@@ -167,11 +165,8 @@ private class W5InMemoryHostRuntime : ServiceWorkerPlatformRuntime, ServiceWorke
 
     override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
         if (!connected) return false
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try {
+        envLock.withLock {
             sentToClient.add(envelope)
-        } finally {
-            envLock.store(false)
         }
         if (forwardRequestsToClient || envelope.kind != ServiceWorkerEnvelope.KIND_REQUEST) {
             incomingToClient?.invoke(envelope)
@@ -182,17 +177,12 @@ private class W5InMemoryHostRuntime : ServiceWorkerPlatformRuntime, ServiceWorke
     override suspend fun broadcastEnvelope(envelope: ServiceWorkerEnvelope): Int =
         if (sendToClient("w5-cli-1", envelope)) 1 else 0
 
-    fun snapshotSent(): List<ServiceWorkerEnvelope> {
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            sentToClient.toList()
-        } finally {
-            envLock.store(false)
-        }
+    fun snapshotSent(): List<ServiceWorkerEnvelope> = envLock.withLock {
+        sentToClient.toList()
     }
 
     override fun disconnectClient(clientId: String) {}
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -200,11 +190,8 @@ private class W5InMemoryHostRuntime : ServiceWorkerPlatformRuntime, ServiceWorke
         forwardRequestsToClient = true
         connectionChanged = null
         closeRequests.clear()
-        while (!envLock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try {
+        envLock.withLock {
             sentToClient.clear()
-        } finally {
-            envLock.store(false)
         }
     }
 }
@@ -261,9 +248,9 @@ val wave5ServiceWorkerOverloadsAndDefaultsSuite: JestSuiteNode = jestSuite("Wave
         minRt.onMainAppShutdown()
         expect(minRt.currentBackendTarget()).toBeNull()
         expect(minRt.activeWorker()).toBeNull()
-        minRt.resetForTests()
+        minRt.resetRuntimeState()
 
-        ServiceWorkerExtension.installRuntimeOverrideForTests(minRt)
+        ServiceWorkerExtension.installRuntime(minRt)
         ServiceWorkerExtension.registerWorkerFactory { object : ServiceWorker() {} }
         expect(ServiceWorkerExtension.hasRegisteredWorkerFactory()).toBe(false)
 
@@ -287,7 +274,7 @@ val wave5ServiceWorkerOverloadsAndDefaultsSuite: JestSuiteNode = jestSuite("Wave
         expect(tryFail.isFailure).toBe(true)
 
         val hostRt = W5InMemoryHostRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(hostRt)
+        ServiceWorkerExtension.installRuntime(hostRt)
         var autostartFalseThrew = false
         try {
             ServiceWorkerExtension.setAutostartEnabled(true)
@@ -299,7 +286,7 @@ val wave5ServiceWorkerOverloadsAndDefaultsSuite: JestSuiteNode = jestSuite("Wave
 
     it("covers ServiceWorker, ServiceWorkerModuleContext, ServiceWorkerFragmentHandle, and ServiceWorkerChannel default-arg overloads", timeoutMs = 15_000L) {
         val rt = W5InMemoryHostRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val mod = W5OverloadModule()
         ServiceWorkerModuleRegistry.register(mod)
 

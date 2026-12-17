@@ -489,7 +489,9 @@ val wave6LocationBridgeSuite: JestSuiteNode = jestSuite("Wave6LocationBridgeTest
                   s.onerror = function(e) { window.__l6Err.sensor = e.error.name; };
                   s.start();
                   DeviceOrientationEvent.requestPermission().then(function(p) {
-                    window.__l6Err.permFallback = p;
+                    window.__l6Err.permFallback = 'resolved:' + p;
+                  }, function(err) {
+                    window.__l6Err.permFallback = 'rejected:' + (err && err.name ? err.name : String(err));
                   });
                 </script></body></html>
                 """.trimIndent(),
@@ -498,7 +500,30 @@ val wave6LocationBridgeSuite: JestSuiteNode = jestSuite("Wave6LocationBridgeTest
             repeat(3) { runtime.stepPeriodicTick(10f) }
             expect(runtime.evaluateJavaScript("window.__l6Err.geoGet").second).toEqual("2:Host IPC down")
             expect(runtime.evaluateJavaScript("window.__l6Err.sensor").second).toEqual("NotReadableError")
-            expect(runtime.evaluateJavaScript("window.__l6Err.permFallback").second).toEqual("granted")
+            expect(runtime.evaluateJavaScript("window.__l6Err.permFallback").second).toEqual("rejected:NotAllowedError")
+
+            // Non-granted responses (e.g. "prompt" or null) must fail closed to "denied"
+            val promptRuntime = createWave6LocationRuntime { _, cmd, _ ->
+                if (cmd == LocationWebViewFeaturePlugin.CMD_GEO_PERMISSION) BinaryValue.ofString("prompt") else null
+            }
+            try {
+                promptRuntime.loadHtml(
+                    """
+                    <!DOCTYPE html>
+                    <html><body><script>
+                      window.__l6PermDenied = '';
+                      DeviceOrientationEvent.requestPermission().then(function(p) {
+                        window.__l6PermDenied = p;
+                      });
+                    </script></body></html>
+                    """.trimIndent(),
+                    "https://loc-prompt.test/"
+                )
+                promptRuntime.stepPeriodicTick(5f)
+                expect(promptRuntime.evaluateJavaScript("window.__l6PermDenied").second).toEqual("denied")
+            } finally {
+                promptRuntime.dispose()
+            }
         } finally {
             runtime.dispose()
         }

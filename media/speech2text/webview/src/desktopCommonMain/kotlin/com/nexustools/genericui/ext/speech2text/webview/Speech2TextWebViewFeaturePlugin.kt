@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.speech2text.webview
 
 import com.nexustools.genericui.core.Disposable
@@ -18,7 +16,9 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.nulllogger.NullLogger
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 
 /**
  * [WebViewFeaturePlugin] (`genericui.speech2text`) bridging W3C `SpeechRecognition` /
@@ -38,22 +38,14 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
         var listenerDisposable: Disposable? = null
     )
 
-    private val lock = AtomicInt(0)
+    private val logger = NullLogger("genericui:speech2text:webview")
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val sessionsByRecognitionId = LinkedHashMap<String, HostRecognitionSession>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, NjsSpeechRecognitionBridge>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, NjsSpeechRecognitionBridge>()
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host session and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -152,6 +144,7 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
                 grammars = grammarsList
             )
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             val code = (t as? Speech2TextException)?.errorCode?.w3cName ?: "bad-grammar"
             return errorReply(code, t.message ?: "Invalid SpeechRecognition configuration.")
         }
@@ -173,6 +166,7 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
             recognizer.start(config)
             BinaryValue.ofObject(linkedMapOf("ok" to BinaryValue.ofBoolean(true)))
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             withLock {
                 sessionsByRecognitionId.remove(recognitionId)
             }
@@ -193,7 +187,9 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
         } ?: return BinaryValue.ofBoolean(false)
         try {
             session.recognizer.stop()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed stopping speech recognition '$recognitionId':", t.message ?: t)
         }
         return BinaryValue.ofBoolean(true)
     }
@@ -209,7 +205,9 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
         } ?: return BinaryValue.ofBoolean(false)
         try {
             session.recognizer.abort()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed aborting speech recognition '$recognitionId':", t.message ?: t)
         }
         return BinaryValue.ofBoolean(true)
     }
@@ -284,17 +282,23 @@ class Speech2TextWebViewFeaturePlugin : WebViewFeaturePlugin {
         if (abortActive) {
             try {
                 session.recognizer.abort()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed aborting recognizer during cleanup:", t.message ?: t)
             }
         }
         try {
             session.listenerDisposable?.dispose()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed disposing speech2text listener during cleanup:", t.message ?: t)
         }
         session.listenerDisposable = null
         try {
             session.recognizer.dispose()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed disposing SpeechRecognizer during cleanup:", t.message ?: t)
         }
     }
 

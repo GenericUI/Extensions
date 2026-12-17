@@ -5,6 +5,9 @@
 
 package com.nexustools.genericui.ios
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.apple.AppleUniformTypeHelper
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
@@ -39,6 +42,10 @@ import platform.posix.fread
 import platform.posix.fseek
 import platform.posix.fwrite
 import kotlin.concurrent.atomics.AtomicLong
+
+private val catchLogger = NullLogger("genericui:media")
+private const val READ_CHUNK_LIMIT: Long = 256L * 1024L
+private val nextStreamId = AtomicLong(0L)
 
 /**
  * Retained [AVAssetResourceLoaderDelegateProtocol] bridging an asynchronous [KNodeReadable]
@@ -151,7 +158,10 @@ class IosKNodeReadableResourceLoaderDelegate(
         }
         try {
             readable.resume()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 
@@ -163,8 +173,8 @@ class IosKNodeReadableResourceLoaderDelegate(
                 streamErrorMessage = errorMessage
             }
             writeFp?.let { fp ->
-                try { fflush(fp) } catch (_: Throwable) {}
-                try { fclose(fp) } catch (_: Throwable) {}
+                try { fflush(fp) } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
+                try { fclose(fp) } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
             }
             writeFp = null
         }
@@ -318,8 +328,8 @@ class IosKNodeReadableResourceLoaderDelegate(
     }
 
     fun dispose() {
-        val toFinish: List<AVAssetResourceLoadingRequest>
-        val toDispose: List<KNodeDisposable>
+        var toFinish: List<AVAssetResourceLoadingRequest> = emptyList()
+        var toDispose: List<KNodeDisposable> = emptyList()
         withLock {
             if (disposed) return
             disposed = true
@@ -328,11 +338,11 @@ class IosKNodeReadableResourceLoaderDelegate(
             toDispose = disposables.toList()
             disposables.clear()
             writeFp?.let { fp ->
-                try { fclose(fp) } catch (_: Throwable) {}
+                try { fclose(fp) } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}") }
             }
             writeFp = null
             readFp?.let { fp ->
-                try { fclose(fp) } catch (_: Throwable) {}
+                try { fclose(fp) } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
             }
             readFp = null
         }
@@ -342,18 +352,24 @@ class IosKNodeReadableResourceLoaderDelegate(
                 if (!req.cancelled && !req.finished) {
                     req.finishLoading()
                 }
-            } catch (_: Throwable) {
+            } catch (caughtEx6: Throwable) {
+                if (caughtEx6 is CancellationException) throw caughtEx6
+                if (caughtEx6 is Error) throw caughtEx6
+                catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
             }
         }
         for (d in toDispose) {
-            try { d.dispose() } catch (_: Throwable) {}
+            try { d.dispose() } catch (caughtEx7: Throwable) { if (caughtEx7 is CancellationException) throw caughtEx7; if (caughtEx7 is Error) throw caughtEx7; catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}") }
         }
-        try { readable.close() } catch (_: Throwable) {}
+        try { readable.close() } catch (caughtEx8: Throwable) { if (caughtEx8 is CancellationException) throw caughtEx8; if (caughtEx8 is Error) throw caughtEx8; catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}") }
         try {
             if (NSFileManager.defaultManager.fileExistsAtPath(tempFilePath)) {
                 NSFileManager.defaultManager.removeItemAtPath(tempFilePath, error = null)
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx9: Throwable) {
+            if (caughtEx9 is CancellationException) throw caughtEx9
+            if (caughtEx9 is Error) throw caughtEx9
+            catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
         }
     }
 
@@ -367,9 +383,6 @@ class IosKNodeReadableResourceLoaderDelegate(
     }
 
     companion object {
-        private const val READ_CHUNK_LIMIT: Long = 256L * 1024L
-        private val nextStreamId = AtomicLong(0L)
-
         internal fun resolveAppleUti(mimeType: String?): String {
             val clean = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (clean.isNotEmpty()) {

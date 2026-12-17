@@ -13,6 +13,7 @@ import com.nexustools.knode.daemon.DaemonMetricsSnapshot
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.knode.runtime.KNodeProcess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -49,6 +50,7 @@ class DaemonSupervisor(
     private var healthJob: Job? = null
     private var restartJob: Job? = null
     private var ipcConnectJob: Job? = null
+    private var stopJob: Job? = null
     private var stoppingRequested: Boolean = false
     private var ipcConnectedForCurrentRun: Boolean = false
     private var _lastStartupFailure: DaemonStartupFailure? = null
@@ -185,6 +187,10 @@ class DaemonSupervisor(
             val handle = processSpawner.spawn(spawnSpec)
             attachProcessHandle(handle, activeSpec, waitForWorkload)
             state
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             val summary = t.message?.takeIf { it.isNotBlank() }
                 ?: "Failed to spawn '${activeSpec.executablePath}' (${t::class.simpleName ?: "Throwable"})"
@@ -278,6 +284,8 @@ class DaemonSupervisor(
             stoppingRequested = true
             activeProcess
         }
+        stopJob?.cancel()
+        stopJob = null
         restartJob?.cancel()
         restartJob = null
         ipcConnectJob?.cancel()
@@ -292,14 +300,67 @@ class DaemonSupervisor(
         transitionTo(DaemonLifecycleState.STOPPING, reason)
 
         if (ipcBridge != null && ipcBridge.isClientConnected && !ipcBridge.isServerRunning) {
-            scope.launch {
+            stopJob = scope.launch {
                 try {
                     ipcBridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
-                } catch (_: Throwable) {
-                    // Fall back to OS process signal below.
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    throw err
+                } catch (ex: Exception) {
+                    appendLog(
+                        DaemonLogLevel.WARN,
+                        "supervisor",
+                        "Graceful IPC shutdown failed (${ex.message ?: ex}); falling back to SIGTERM"
+                    )
                 }
+                finalizeProcessStop(handle, reason)
+            }
+            return
+        }
+        finalizeProcessStop(handle, reason)
+    }
+
+    suspend fun stopAsync(reason: String? = "Stopped by user") {
+        val activeSpec = lock.withLock { spec }
+        val handle = lock.withLock {
+            stoppingRequested = true
+            activeProcess
+        }
+        stopJob?.cancel()
+        stopJob = null
+        restartJob?.cancel()
+        restartJob = null
+        ipcConnectJob?.cancel()
+        ipcConnectJob = null
+        healthJob?.cancel()
+        healthJob = null
+
+        val current = state
+        if (current == DaemonLifecycleState.UNCONFIGURED || current == DaemonLifecycleState.STOPPED) {
+            return
+        }
+        transitionTo(DaemonLifecycleState.STOPPING, reason)
+
+        if (ipcBridge != null && ipcBridge.isClientConnected && !ipcBridge.isServerRunning) {
+            try {
+                ipcBridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
+            } catch (ex: Exception) {
+                appendLog(
+                    DaemonLogLevel.WARN,
+                    "supervisor",
+                    "Graceful IPC shutdown failed (${ex.message ?: ex}); falling back to SIGTERM"
+                )
             }
         }
+        finalizeProcessStop(handle, reason)
+    }
+
+    private fun finalizeProcessStop(handle: DaemonProcessHandle?, reason: String?) {
         if (handle != null) {
             if (handle.isAlive) {
                 handle.kill("SIGTERM")
@@ -320,6 +381,8 @@ class DaemonSupervisor(
             transitionTo(DaemonLifecycleState.UNCONFIGURED, "Cannot restart without DaemonSpec")
             return
         }
+        stopJob?.cancel()
+        stopJob = null
         restartJob?.cancel()
         restartJob = null
         ipcConnectJob?.cancel()
@@ -553,7 +616,11 @@ class DaemonSupervisor(
                     ) {
                         val connected = try {
                             ipcBridge.connectClientAsync(endpoint, activeSpec.runtimeDir, timeoutMs = 500)
-                        } catch (_: Throwable) {
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Error) {
+                            throw err
+                        } catch (_: Exception) {
                             false
                         }
                         if (connected || ipcBridge.isClientConnected) {

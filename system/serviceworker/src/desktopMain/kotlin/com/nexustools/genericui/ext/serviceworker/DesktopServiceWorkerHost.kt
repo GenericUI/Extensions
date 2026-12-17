@@ -12,6 +12,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.ipc.IpcConnection
 import com.nexustools.knode.ipc.IpcServer
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -40,7 +41,7 @@ internal class DesktopServiceWorkerHost(
     private val swingMainClassFqn: String,
     private val stopEventLoop: () -> Unit,
     private val lockRelease: () -> Unit,
-    private val endpointOverrideForTests: ((DesktopEndpointDescriptor) -> Unit)? = null,
+    private val onEndpointPublished: ((DesktopEndpointDescriptor) -> Unit)? = null,
     private val spawnLauncher: (String, List<String>, String?) -> Boolean = { exe, args, dir ->
         DesktopOsHelpers.spawnDetachedProcess(exe, args, dir)
     },
@@ -52,7 +53,8 @@ internal class DesktopServiceWorkerHost(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val server = IpcServer()
     private val sessionsById = linkedMapOf<String, IpcConnection>()
-    private val mainWindowStateLock = AtomicBoolean(false)
+    private val allConnections = LinkedHashSet<IpcConnection>()
+    private val mainWindowStateLock = KNodePlatformLock()
     private var pendingSpawnDeadline: TimeMark? = null
     private var pendingOpenRoute: String? = null
     private var hasPendingOpenRoute: Boolean = false
@@ -65,7 +67,7 @@ internal class DesktopServiceWorkerHost(
 
     private var managedTray: SystemTrayIcon? = null
     private var trayInitialized: Boolean = false
-    internal var traySupportedForTests: Boolean? = null
+    internal var supportsSystemTrayOverride: Boolean? = null
 
     override val backendName: String
         get() = GenericUI.activeFactory?.backendTarget?.displayName ?: "Desktop"
@@ -74,11 +76,11 @@ internal class DesktopServiceWorkerHost(
     override val supportsFragmentLaunch: Boolean = true
     override val supportsDialogFragments: Boolean = true
     override val supportsSystemTray: Boolean
-        get() = traySupportedForTests ?: (GenericUI.activeFactory?.supportsSystemTray ?: true)
+        get() = supportsSystemTrayOverride ?: (GenericUI.activeFactory?.supportsSystemTray ?: true)
     override val supportsOngoingNotification: Boolean = false
     override val supportsAutostart: Boolean = true
 
-    internal val currentTrayForTests: SystemTrayIcon?
+    internal val activeTrayIcon: SystemTrayIcon?
         get() = managedTray
 
     val boundTransport: String
@@ -119,13 +121,13 @@ internal class DesktopServiceWorkerHost(
             content = descriptor.toJson(),
             ownerOnlyPermissions = true
         )
-        endpointOverrideForTests?.invoke(descriptor)
+        onEndpointPublished?.invoke(descriptor)
         return true
     }
 
     fun initializeDefaultTrayIfSupported() {
         if (trayInitialized) return
-        val supported = traySupportedForTests ?: (GenericUI.activeFactory?.supportsSystemTray == true)
+        val supported = supportsSystemTrayOverride ?: (GenericUI.activeFactory?.supportsSystemTray == true)
         if (!supported) return
         trayInitialized = true
         val initialIcon = options.trayIcon?.takeIf { it.isNotBlank() }
@@ -197,7 +199,7 @@ internal class DesktopServiceWorkerHost(
         }
         if (GenericUI.activeFactory != null) {
             GenericUiThreading.runOnUi(runUpdate)
-        } else if (traySupportedForTests == true) {
+        } else if (supportsSystemTrayOverride == true) {
             runUpdate()
         }
     }
@@ -437,15 +439,26 @@ internal class DesktopServiceWorkerHost(
         val byePacket = DesktopIpcPacketMapper.toIpcPacket(
             ServiceWorkerEnvelope(kind = ServiceWorkerEnvelope.KIND_BYE)
         )
-        val conns = withMainWindowLock {
+        val (sessionConns, trackedConns) = withMainWindowLock {
             pendingFragmentLaunches.clear()
-            val list = sessionsById.values.toList()
+            val sessions = sessionsById.values.toList()
             sessionsById.clear()
-            list
+            val tracked = allConnections.toList()
+            allConnections.clear()
+            sessions to tracked
         }
-        for (conn in conns) {
+        for (conn in sessionConns) {
             if (!conn.isClosed) {
                 conn.sendPacket(byePacket)
+            }
+        }
+        for (conn in trackedConns) {
+            if (!conn.isClosed) {
+                conn.close()
+            }
+        }
+        for (conn in sessionConns) {
+            if (!conn.isClosed) {
                 conn.close()
             }
         }
@@ -470,6 +483,18 @@ internal class DesktopServiceWorkerHost(
     }
 
     private fun handleAcceptedConnection(conn: IpcConnection) {
+        val shouldReject = withMainWindowLock {
+            if (stopped) {
+                true
+            } else {
+                allConnections.add(conn)
+                false
+            }
+        }
+        if (shouldReject) {
+            conn.close()
+            return
+        }
         ioScope.launch {
             var assignedClientId: String? = null
             try {
@@ -559,7 +584,8 @@ internal class DesktopServiceWorkerHost(
                 }
 
                 while (!stopped && !conn.isClosed) {
-                    val framePacket = conn.receivePacket(timeoutMs = 250) ?: continue
+                    val receiveTimeout = if (isControlClient) 5_000 else -1
+                    val framePacket = conn.receivePacket(timeoutMs = receiveTimeout) ?: break
                     val env = DesktopIpcPacketMapper.fromIpcPacket(framePacket) ?: continue
                     if (env.kind == ServiceWorkerEnvelope.KIND_PING) {
                         conn.sendPacket(
@@ -611,10 +637,13 @@ internal class DesktopServiceWorkerHost(
                 }
             } finally {
                 val cid = assignedClientId
-                if (cid != null) {
-                    withMainWindowLock {
+                withMainWindowLock {
+                    allConnections.remove(conn)
+                    if (cid != null && sessionsById[cid] === conn) {
                         sessionsById.remove(cid)
                     }
+                }
+                if (cid != null) {
                     worker.dispatchClientDisconnected(cid)
                 }
                 conn.close()
@@ -622,16 +651,8 @@ internal class DesktopServiceWorkerHost(
         }
     }
 
-    private inline fun <T> withMainWindowLock(block: () -> T): T {
-        while (!mainWindowStateLock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around microsecond in-memory map/state updates.
-        }
-        return try {
-            block()
-        } finally {
-            mainWindowStateLock.store(false)
-        }
-    }
+    private inline fun <T> withMainWindowLock(block: () -> T): T =
+        mainWindowStateLock.withLock(block)
 
     private fun constantTimeEquals(a: String, b: String): Boolean {
         if (a.length != b.length) return false

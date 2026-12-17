@@ -7,7 +7,7 @@ import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 /**
  * Server-side [SystemTrayNativeImpl] reporting unsupported system tray over remote sessions.
  */
-class RemoteSystemTrayNativeImpl(
+internal class RemoteSystemTrayNativeImpl(
     private val backendName: String = "Remote"
 ) : SystemTrayNativeImpl {
     override val isSupported: Boolean = false

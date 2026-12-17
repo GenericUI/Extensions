@@ -264,8 +264,8 @@ val wave12RemoteCommonCoverageSuite: JestSuiteNode = jestSuite("Wave12RemoteComm
             w12FindDescendants(fragCb, cbNodes)
             val buttons = cbNodes.filterIsInstance<Button>()
             expect(buttons.size >= 2).toBe(true)
-            // Trigger failure asynchronously via triggerConnectForTest
-            fragCb.triggerConnectForTest()
+            // Trigger failure asynchronously via connectWithConfig
+            fragCb.connectWithConfig(fragCb.buildConnectConfig())
             delay(80L)
             // Connect with callback via connectAndPush
             val cl2 = fragCb.connectAndPush(RemoteConnectConfig(transport = RemoteTransportKind.IN_MEMORY, inMemoryEndpointName = "w12-connect-mem"))

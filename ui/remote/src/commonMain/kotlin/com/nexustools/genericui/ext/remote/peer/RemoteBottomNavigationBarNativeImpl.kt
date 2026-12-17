@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeI
 /**
  * Server-side [BottomNavigationBarNativeImpl].
  */
-class RemoteBottomNavigationBarNativeImpl(
+internal class RemoteBottomNavigationBarNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.BOTTOM_NAVIGATION_BAR,
     componentClassPrefix = "",
@@ -30,7 +30,7 @@ class RemoteBottomNavigationBarNativeImpl(
 
     override fun setSelectedItemId(itemId: String) {
         selectedItemIdState = itemId
-        emitProps(RemotePropEntry.ofString("selectedItemId", itemId))
+        emitStringProp("selectedItemId", itemId)
     }
 
     override fun getSelectedItemId(): String? = selectedItemIdState

@@ -2,17 +2,16 @@ package com.nexustools.genericui.ext.remote.peer
 
 import com.nexustools.genericui.enums.dock.DockGroupMode
 import com.nexustools.genericui.ext.remote.protocol.RemoteComponentKind
-import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
 import com.nexustools.genericui.nativeimpl.dock.DockGroupNativeImpl
 
 /**
  * Server-side [DockGroupNativeImpl].
  */
-class RemoteDockGroupNativeImpl(
+internal class RemoteDockGroupNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.DOCK_GROUP,
     componentClassPrefix = "",
@@ -25,14 +24,14 @@ class RemoteDockGroupNativeImpl(
 
     override fun setGroupMode(mode: DockGroupMode) {
         groupModeState = mode
-        emitProps(RemotePropEntry.ofString("groupMode", mode.name))
+        emitStringProp("groupMode", mode.name)
     }
 
     override fun getGroupMode(): DockGroupMode = groupModeState
 
     override fun setActivePanelIndex(index: Int) {
         activePanelIndexState = index
-        emitProps(RemotePropEntry.ofInt("activePanelIndex", index))
+        emitIntProp("activePanelIndex", index)
     }
 
     override fun getActivePanelIndex(): Int = activePanelIndexState

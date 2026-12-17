@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.document.BookContainerNativeImpl
 /**
  * Server-side [BookContainerNativeImpl].
  */
-class RemoteBookContainerNativeImpl(
+internal class RemoteBookContainerNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.BOOK_CONTAINER,
     componentClassPrefix = "book-container",
@@ -29,9 +29,7 @@ class RemoteBookContainerNativeImpl(
         )
     }
 
-    override fun setDocumentTitle(title: String) {
-        emitProps(RemotePropEntry.ofString("documentTitle", title))
-    }
+    override fun setDocumentTitle(title: String) = emitStringProp("documentTitle", title)
 
     override fun printBook(
         documentTitle: String,

@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -87,6 +85,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -94,7 +93,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 
 private class W9MainFrag : Fragment() {
     init {
@@ -172,7 +170,7 @@ private class W9ConfigurableRuntime(
     val launchedRequests = mutableListOf<ServiceWorkerFragmentLaunchRequest>()
     val closedFragments = mutableListOf<Pair<String, String?>>()
     val sentToClient = mutableListOf<ServiceWorkerEnvelope>()
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
 
     override fun configure(options: ServiceWorkerOptions) {}
     override fun isClientConnected(): Boolean = connected
@@ -264,8 +262,7 @@ private class W9ConfigurableRuntime(
 
     override suspend fun sendToClient(clientId: String, envelope: ServiceWorkerEnvelope): Boolean {
         if (!connected || !allowSend) return false
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        try { sentToClient.add(envelope) } finally { lock.store(false) }
+        lock.withLock { sentToClient.add(envelope) }
         incomingToClient?.invoke(envelope)
         return true
     }
@@ -277,7 +274,7 @@ private class W9ConfigurableRuntime(
     }
 
     override fun disconnectClient(clientId: String) {}
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         worker?.performStop()
         worker = null
         connected = false
@@ -512,7 +509,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
 
     it("covers ServiceWorker notifications, tray, autostart, capabilities, modules, and outbound overflow", timeoutMs = 15_000L) {
         val rt = W9ConfigurableRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
         val worker = W9TestWorker()
         rt.worker = worker
         val opts = ServiceWorkerOptions(
@@ -636,7 +633,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
             supportsOngoingNotification = false,
             supportsAutostart = false
         )
-        ServiceWorkerExtension.installRuntimeOverrideForTests(restricted)
+        ServiceWorkerExtension.installRuntime(restricted)
         val rw = ServiceWorker()
         restricted.worker = rw
         rw.attachAndStart(restricted, opts)
@@ -675,7 +672,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
 
     it("covers slow/failing ServiceWorkerModule, ServiceWorkerModuleContext delegates, and ServiceWorkerChannel edge cases", timeoutMs = 15_000L) {
         val rt = W9ConfigurableRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+        ServiceWorkerExtension.installRuntime(rt)
 
         // 1. Failing module onAttach rejects queued KIND_REQUEST with KIND_RESPONSE_ERR
         val failGate = CompletableDeferred<Unit>()
@@ -697,7 +694,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
 
         // 2. Slow module succeeds, queues requests, handles wake & stop, and exposes ModuleContext API
         val rt2 = W9ConfigurableRuntime()
-        ServiceWorkerExtension.installRuntimeOverrideForTests(rt2)
+        ServiceWorkerExtension.installRuntime(rt2)
         val okGate = CompletableDeferred<Unit>()
         val okMod = W9SlowModule("w9.ok.mod", okGate, failOnAttach = false, failOnStop = false)
         ServiceWorkerModuleRegistry.registerFactory(okMod.moduleId) { okMod }
@@ -811,7 +808,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
             providerInstallers = listOf {
                 ServiceWorkerExtension.install(ServiceWorkerOptions(appId = "com.w9.coord", appName = "W9Coord", hasWorker = true))
                 ServiceWorkerExtension.registerWorkerFactory { worker }
-                ServiceWorkerExtension.installRuntimeOverrideForTests(rt)
+                ServiceWorkerExtension.installRuntime(rt)
             },
             fragmentRegistrations = listOf(
                 W9MainFrag::class to { _ -> W9MainFrag() },
@@ -845,7 +842,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
 
         // Pre-app queued W9SecFrag flushed during onAppEventLoopStarted
         withTimeout(2_000L) {
-            while (ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests() != 1) {
+            while (ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount() != 1) {
                 GenericUiThreading.flushAllQueues()
                 delay(10L)
             }
@@ -853,7 +850,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
         expect(ServiceWorkerUiWindowCoordinator.hasOpenCoordinatorFragments(app)).toBe(true)
 
         // Update existing secondary window (minimize + hide first, then re-launch without openAdditionalWindow)
-        val secWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindowsForTests().single()
+        val secWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindows().single()
         secWin.setWindowState(WindowState.MINIMIZED)
         secWin.hide()
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
@@ -871,17 +868,17 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
             ServiceWorkerFragmentLaunchRequest(fragmentId = "w9.main", openAdditionalWindow = true)
         )
-        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(2)
+        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(2)
 
         // Launch dialog fragment then re-launch to update existing dialog
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
             ServiceWorkerFragmentLaunchRequest(fragmentId = "w9.dlg", arguments = FragmentBundle.of("step" to 1))
         )
-        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
+        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
             ServiceWorkerFragmentLaunchRequest(fragmentId = "w9.dlg", arguments = FragmentBundle.of("step" to 2))
         )
-        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
+        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
 
         // Launch W9SingleWinFrag into main window (pushFragment, then clearTask = true)
         ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
@@ -903,7 +900,7 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
         // Trigger secondary window close request callback (user clicking close button)
         val secNative = secWin.nativeImpl as W9FakeWindowNative
         expect(secNative.onCloseRequested?.invoke()).toBe(true)
-        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(1)
+        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(1)
 
         // Reconnect channel triggers resendCoordinatorMounts()
         ServiceWorkerExtension.channel.disconnect()
@@ -912,8 +909,8 @@ val wave9ServiceWorkerCoreChannelCoordinatorSuite: JestSuiteNode = jestSuite("Wa
 
         // Wrong app shutdown is ignored, real app shutdown cleans up remaining secondary & dialog windows
         ServiceWorkerUiWindowCoordinator.onAppShutdown(null)
-        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(0)
-        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(0)
+        expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(0)
+        expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(0)
         expect(ServiceWorkerUiWindowCoordinator.hasOpenCoordinatorFragments(app)).toBe(false)
         worker.performStop()
         }

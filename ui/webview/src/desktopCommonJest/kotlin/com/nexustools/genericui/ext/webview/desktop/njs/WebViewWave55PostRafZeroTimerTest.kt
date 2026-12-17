@@ -7,6 +7,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
 
 private fun createWave55Runtime(
     jsErrors: MutableList<String> = ArrayList()
@@ -126,7 +127,7 @@ val webViewWave55PostRafZeroTimerSuite: JestSuiteNode =
 
                     runtime.loadHtml(html, "https://wave55.local/heavy-raf-zero-timer")
                     runtime.evaluateJavaScript("window.__armHeavyRaf();")
-                    Thread.sleep(55L)
+                    delay(55L)
                     runtime.stepPeriodicTick(16f)
 
                     val log = runtime.evaluateJavaScript("JSON.stringify(window.__w55Events)").second.orEmpty()

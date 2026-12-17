@@ -33,7 +33,7 @@ import com.nexustools.genericui.style.transition.CssTransitionSpec
  * the scene graph mutates or viewport bounds change, and dispatches pointer click / hover events
  * to hit [SvgElement] nodes via inverse-transform hit-testing.
  */
-class SystemSvgNativeImpl(
+internal class SystemSvgNativeImpl(
     val svgComponent: Svg,
     val hostFactory: NativeFactory
 ) : SvgNativeImpl<Any?> {

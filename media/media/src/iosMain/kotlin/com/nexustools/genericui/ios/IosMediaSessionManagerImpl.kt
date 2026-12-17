@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ios
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.apple.AppleMediaSessionBridge
 import com.nexustools.genericui.component.system.MediaSessionMetadata
 import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
@@ -9,12 +12,14 @@ import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
 
+private val catchLogger = NullLogger("genericui:media")
+
 /**
  * Apple iOS & iPadOS (`BackendTarget.IOS` and `BackendTarget.IPadOS`) implementation of
  * [MediaSessionManagerNativeImpl] backed by `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`,
  * and `AVAudioSession`.
  */
-class IosMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
+internal class IosMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
     private val bridge = AppleMediaSessionBridge()
 
     override var isDisposed: Boolean = false
@@ -73,7 +78,10 @@ class IosMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
             } else {
                 session.setActive(false, error = null)
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 }

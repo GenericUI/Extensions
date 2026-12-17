@@ -387,13 +387,20 @@ val mediaCaptureWebViewCompanionSuite: JestSuiteNode = jestSuite("MediaCaptureWe
             expect(runtime.evaluateJavaScript("window.__displayRes").second)
                 .toEqual("true|video|monitor|1920")
 
-            // MediaRecorder producing real non-empty WebM Blob
+            // MediaRecorder producing real non-empty WAV Blob (and rejecting unbacked WebM codecs)
             runtime.evaluateJavaScript(
                 """
                 window.__recEvents = [];
                 window.__blobInfo = '';
                 window.__blobMagic = '';
-                var rec = new MediaRecorder(window.__stream, { mimeType: 'audio/webm;codecs=opus' });
+                window.__videoWavRejected = '';
+                try {
+                  new MediaRecorder(window.__stream, { mimeType: 'audio/wav;codecs=pcm' });
+                } catch (e) {
+                  window.__videoWavRejected = e.name || 'err';
+                }
+                var audioOnlyStream = new MediaStream(window.__stream.getAudioTracks());
+                var rec = new MediaRecorder(audioOnlyStream, { mimeType: 'audio/wav;codecs=pcm' });
                 rec.onstart = function() { window.__recEvents.push('start:' + rec.state); };
                 rec.onpause = function() { window.__recEvents.push('pause:' + rec.state); };
                 rec.onresume = function() { window.__recEvents.push('resume:' + rec.state); };
@@ -422,15 +429,17 @@ val mediaCaptureWebViewCompanionSuite: JestSuiteNode = jestSuite("MediaCaptureWe
             runtime.evaluateJavaScript("window.__rec.stop();")
             runtime.stepPeriodicTick(5f)
 
+            expect(runtime.evaluateJavaScript("window.__videoWavRejected").second)
+                .toEqual("NotSupportedError")
             expect(runtime.evaluateJavaScript("window.__recSupport").second)
-                .toEqual("true|true|true|false")
+                .toEqual("false|false|true|false")
             expect(runtime.evaluateJavaScript("window.__recEvents.join(',')").second)
                 .toEqual("start:recording,pause:paused,resume:recording,data:true:true,stop:inactive")
             val blobInfoParts = runtime.evaluateJavaScript("window.__blobInfo").second.orEmpty().split('|')
             expect((blobInfoParts.firstOrNull()?.toIntOrNull() ?: 0) > 20).toEqual(true)
-            expect(blobInfoParts.getOrNull(1)).toEqual("audio/webm;codecs=opus")
-            // EBML magic bytes: 0x1A, 0x45, 0xDF, 0xA3 -> 26,69,223,163
-            expect(runtime.evaluateJavaScript("window.__blobMagic").second).toEqual("26,69,223,163")
+            expect(blobInfoParts.getOrNull(1)).toEqual("audio/wav;codecs=pcm")
+            // RIFF WAV magic bytes: 'R','I','F','F' -> 82,73,70,70
+            expect(runtime.evaluateJavaScript("window.__blobMagic").second).toEqual("82,73,70,70")
 
             // Permission denial returns honest NotAllowedError
             fakeProvider.audioPermission = PermissionStatus.DENIED

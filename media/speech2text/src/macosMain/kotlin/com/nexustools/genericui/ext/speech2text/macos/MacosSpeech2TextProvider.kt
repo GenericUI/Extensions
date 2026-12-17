@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.speech2text.macos
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.speech2text.Speech2TextEventSupport
 import com.nexustools.genericui.ext.speech2text.Speech2TextListener
 import com.nexustools.genericui.ext.speech2text.Speech2TextProvider
@@ -21,6 +24,8 @@ import platform.Foundation.NSThread
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+
+private val catchLogger = NullLogger("genericui:speech2text")
 
 /**
  * macOS (`macosMain`) [Speech2TextProvider] backed by `SFSpeechRecognizer` via
@@ -43,7 +48,10 @@ internal class MacosSpeech2TextProvider : Speech2TextProvider {
 
     private val nsSpeechAvailable: Boolean = try {
         !NSBundle.mainBundle.bundleIdentifier.isNullOrBlank()
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         false
     }
 

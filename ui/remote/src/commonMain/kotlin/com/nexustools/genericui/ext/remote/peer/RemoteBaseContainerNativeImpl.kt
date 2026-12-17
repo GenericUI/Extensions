@@ -15,7 +15,7 @@ import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
  * Base server-side [AbstractContainerNativeImpl] synchronizing structural container child
  * mutations and overflow/scroll state over the remote protocol.
  */
-open class RemoteBaseContainerNativeImpl(
+internal open class RemoteBaseContainerNativeImpl(
     componentId: String,
     kind: RemoteComponentKind,
     componentClassPrefix: String,

@@ -107,7 +107,7 @@ class DevToolsNetworkPanel(
         headersTabBtn.setOnClick { activeDrawerTab = "headers"; renderDetail() }
         responseTabBtn.setOnClick {
             activeDrawerTab = "response"
-            val reqId = selectedRequestId ?: controller.networkEntries.lastOrNull()?.requestId
+            val reqId = selectedRequestId ?: controller.snapshotNetworkEntries().lastOrNull()?.requestId
             if (reqId != null) {
                 controller.launchAsync { controller.loadNetworkBody(reqId) }
             }
@@ -123,55 +123,60 @@ class DevToolsNetworkPanel(
     }
 
     fun render() {
-        disableCacheCheck.isChecked = controller.cacheDisabled
-        val entries = controller.networkEntries.toList()
-        if (selectedRequestId == null && entries.isNotEmpty()) {
-            selectedRequestId = entries.last().requestId
-        }
-        val rows = entries.map { e ->
-            val statusStr = if (e.failed) "FAILED" else e.status.toString()
-            TableRow(
-                id = e.requestId,
-                cells = listOf(
-                    TableCell(e.method),
-                    TableCell(e.url),
-                    TableCell(statusStr),
-                    TableCell(e.resourceType),
-                    TableCell(e.cacheLabel()),
-                    TableCell("${e.encodedDataLength} B"),
-                    TableCell("${e.totalMs.toInt()} ms")
+        controller.withUiRenderLock {
+            disableCacheCheck.isChecked = controller.cacheDisabled
+            val entries = controller.snapshotNetworkEntries()
+            if (selectedRequestId == null && entries.isNotEmpty()) {
+                selectedRequestId = entries.last().requestId
+            }
+            val rows = entries.map { e ->
+                val statusStr = if (e.failed) "FAILED" else e.status.toString()
+                TableRow(
+                    id = e.requestId,
+                    cells = listOf(
+                        TableCell(e.method),
+                        TableCell(e.url),
+                        TableCell(statusStr),
+                        TableCell(e.resourceType),
+                        TableCell(e.cacheLabel()),
+                        TableCell("${e.encodedDataLength} B"),
+                        TableCell("${e.totalMs.toInt()} ms")
+                    )
                 )
-            )
+            }
+            waterfallTable.setRows(rows)
+            renderDetail()
         }
-        waterfallTable.setRows(rows)
-        renderDetail()
     }
 
     private fun renderDetail() {
-        val entry: DevToolsNetworkEntry? = controller.networkEntries.firstOrNull { it.requestId == selectedRequestId }
-            ?: controller.networkEntries.lastOrNull()
-        if (entry == null) {
-            detailText.text = "No requests captured."
-            return
-        }
-        detailText.text = when (activeDrawerTab) {
-            "response" -> entry.responseBody.ifBlank { "(response body empty or not loaded yet)" }
-            "timing" -> buildString {
-                appendLine("Request URL: ${entry.url}")
-                appendLine("DNS: ${entry.dnsMs} ms")
-                appendLine("Connect: ${entry.connectMs} ms")
-                appendLine("TLS: ${entry.tlsMs} ms")
-                appendLine("TTFB: ${entry.ttfbMs} ms")
-                appendLine("Download: ${entry.downloadMs} ms")
-                append("Total: ${entry.totalMs} ms")
+        controller.withUiRenderLock {
+            val entries = controller.snapshotNetworkEntries()
+            val entry: DevToolsNetworkEntry? = entries.firstOrNull { it.requestId == selectedRequestId }
+                ?: entries.lastOrNull()
+            if (entry == null) {
+                detailText.text = "No requests captured."
+                return@withUiRenderLock
             }
-            else -> buildString {
-                appendLine("General: ${entry.method} ${entry.url}")
-                appendLine("Status: ${if (entry.failed) entry.errorText else "${entry.status} ${entry.statusText}"}")
-                appendLine("MIME: ${entry.mimeType}")
-                appendLine("Cache: ${entry.cacheLabel()}")
-                for ((k, v) in entry.responseHeaders) {
-                    appendLine("$k: $v")
+            detailText.text = when (activeDrawerTab) {
+                "response" -> entry.responseBody.ifBlank { "(response body empty or not loaded yet)" }
+                "timing" -> buildString {
+                    appendLine("Request URL: ${entry.url}")
+                    appendLine("DNS: ${entry.dnsMs} ms")
+                    appendLine("Connect: ${entry.connectMs} ms")
+                    appendLine("TLS: ${entry.tlsMs} ms")
+                    appendLine("TTFB: ${entry.ttfbMs} ms")
+                    appendLine("Download: ${entry.downloadMs} ms")
+                    append("Total: ${entry.totalMs} ms")
+                }
+                else -> buildString {
+                    appendLine("General: ${entry.method} ${entry.url}")
+                    appendLine("Status: ${if (entry.failed) entry.errorText else "${entry.status} ${entry.statusText}"}")
+                    appendLine("MIME: ${entry.mimeType}")
+                    appendLine("Cache: ${entry.cacheLabel()}")
+                    for ((k, v) in entry.responseHeaders) {
+                        appendLine("$k: $v")
+                    }
                 }
             }
         }

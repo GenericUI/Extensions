@@ -79,7 +79,7 @@ object MediaPlayerSettingsSchemaFactory {
                     key = "deinterlaceMode",
                     label = "Deinterlace Mode",
                     description = "LibVLC video deinterlacing filter mode.",
-                    defaultValue = VlcDeinterlaceMode.OFF.id,
+                    defaultValue = VlcDeinterlaceMode.AUTO.id,
                     staticOptions = VlcDeinterlaceMode.entries.map { SchemaOption(it.id, it.displayName) }
                 )
             )

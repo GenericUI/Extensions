@@ -36,7 +36,7 @@ internal data class DesktopEndpointDescriptor(
             if (jsonText.isNullOrBlank()) return null
             val elem = try {
                 BinaryObjectCodec.jsonToValue(jsonText)
-            } catch (_: Throwable) {
+            } catch (_: IllegalArgumentException) {
                 return null
             }
             if (!elem.isObject && !elem.isMap) return null

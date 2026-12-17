@@ -21,7 +21,7 @@ import kotlin.concurrent.atomics.AtomicLong
  * Server-side [VideoPlayerNativeImpl] streaming media source/control commands to a real client
  * [com.nexustools.genericui.component.media.VideoPlayer] without transmitting video frames.
  */
-class RemoteVideoPlayerNativeImpl(
+internal class RemoteVideoPlayerNativeImpl(
     componentId: String,
     initialSourceUrl: String?,
     session: RemoteServerSessionBridge
@@ -40,6 +40,7 @@ class RemoteVideoPlayerNativeImpl(
     private var currentTimeState: Double = 0.0
     private var durationState: Double = 0.0
     private var playingState: Boolean = false
+    private var bufferingState: Boolean = false
     private var playbackSpeedState: Float = 1.0f
     private var volumeState: Float = 1.0f
     private var mutedState: Boolean = false
@@ -75,6 +76,7 @@ class RemoteVideoPlayerNativeImpl(
     }
 
     override fun setSource(url: String, options: MediaSourceOptions) {
+        bufferingState = false
         currentTimeState = options.seekOffsetSeconds
         options.durationOverrideSeconds?.let { durationState = it }
         emit(MediaRemoteCommandCodec.encodeSetSource(url, options))
@@ -94,6 +96,7 @@ class RemoteVideoPlayerNativeImpl(
 
     override fun stop() {
         playingState = false
+        bufferingState = false
         currentTimeState = 0.0
         onPlayingStateChangedListener?.invoke(false)
         emit(MediaRemoteCommandCodec.encodeSimple(MediaRemoteCommandOp.STOP))
@@ -107,6 +110,7 @@ class RemoteVideoPlayerNativeImpl(
     override fun getCurrentTimeSeconds(): Double = currentTimeState
     override fun getDurationSeconds(): Double = durationState
     override fun isPlaying(): Boolean = playingState
+    override fun isBuffering(): Boolean = bufferingState
 
     override fun setPlaybackSpeed(speed: Float) {
         playbackSpeedState = speed
@@ -231,6 +235,7 @@ class RemoteVideoPlayerNativeImpl(
                 }
                 MediaRemoteCommandOp.TELEMETRY_BUFFERING_STATE -> {
                     val buffering = reader.nextBoolean()
+                    bufferingState = buffering
                     onBufferingChangedListener?.invoke(buffering)
                     onBufferingStateChangedListener?.invoke(buffering)
                 }
@@ -260,6 +265,7 @@ class RemoteVideoPlayerNativeImpl(
     }
 
     override fun dispose() {
+        bufferingState = false
         MediaRemoteProxyHandler.unregisterServerPeer(componentId)
         super.dispose()
     }

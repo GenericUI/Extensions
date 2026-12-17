@@ -4,6 +4,7 @@ import com.nexustools.genericui.ext.webview.desktop.css.WebCompiledImportRef
 import com.nexustools.knode.codecs.ByteOrder
 import com.nexustools.knode.codecs.ReadableByteBuffer
 import com.nexustools.knode.codecs.WritableByteBuffer
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Sidecar cache metadata persisted alongside a `.guic` compiled stylesheet for HTTP
@@ -109,7 +110,8 @@ data class WebCssCacheMetadata(
                     binarySizeBytes = binSize,
                     lastAccessSeq = lastAccessSeq
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 null
             }
         }

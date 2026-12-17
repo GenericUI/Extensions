@@ -13,10 +13,25 @@ import com.nexustools.genericui.res.DataUrlCodec
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
 import java.awt.image.BufferedImage
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private fun resolveJvmTestMp4Path(): String {
+    val candidates = listOf(
+        "test.mp4",
+        "extensions/media/media/test.mp4",
+        "../extensions/media/media/test.mp4",
+        "../../extensions/media/media/test.mp4",
+        "../../../extensions/media/media/test.mp4"
+    )
+    val file = candidates.map { File(it) }.firstOrNull { it.isFile }
+        ?: error("Could not locate test.mp4 from ${File(".").canonicalPath}")
+    return file.canonicalPath
+}
 
 private fun buildTestWavBytes(): ByteArray {
     val sampleCount = 1024
@@ -150,7 +165,8 @@ val swingMediaComponentsCoverageSuite: JestSuiteNode = jestSuite("SwingMediaComp
         video.setOnDurationChanged { dur = it }
         video.setOnEnded { endedCount++ }
         video.setOnBufferingChanged {}
-        video.setOnError {}
+        var lastError: String? = null
+        video.setOnError { lastError = it }
         video.setOnPlayingStateChanged {}
         video.setOnBufferingStateChanged {}
         video.setOnBufferedRangesChanged {}
@@ -158,13 +174,11 @@ val swingMediaComponentsCoverageSuite: JestSuiteNode = jestSuite("SwingMediaComp
         video.setOnMediaReady { readyCount++ }
         video.setOnBeforeFramePresent { _, _ -> }
 
-        // Headless data:audio/wav playback path inside SwingVideoPlayerImpl
-        val wavUrl = DataUrlCodec.encodeBytes(buildTestWavBytes(), "audio/wav")
+        // Real libvlcj playback path with test.mp4 inside SwingVideoPlayerImpl
+        val mp4Path = resolveJvmTestMp4Path()
         video.enableOffscreenFrameCapture(true)
         video.attachAudioAnalyzer(analyzer)
-        video.setSource(wavUrl, MediaSourceOptions(seekOffsetSeconds = 0.0))
-        expect(video.isMediaReady()).toBe(true)
-        expect(readyCount >= 1).toBe(true)
+        video.setSource(mp4Path, MediaSourceOptions(seekOffsetSeconds = 0.0))
         video.setResizeMode(VideoResizeMode.FILL)
         expect(video.getResizeMode()).toEqual(VideoResizeMode.FILL)
         video.setPlaybackSpeed(1.25f)
@@ -181,18 +195,35 @@ val swingMediaComponentsCoverageSuite: JestSuiteNode = jestSuite("SwingMediaComp
         expect(video.isLoop()).toBe(true)
         video.play()
         expect(video.isPlaying()).toBe(true)
-        video.seekTo(0.01)
-        video.stepHeadlessPlaybackIfNeeded(0.01)
-        video.pause()
-        expect(video.isPlaying()).toBe(false)
-        video.stop()
-        expect(video.getAudioTracks().isNotEmpty()).toBe(true)
-        expect(video.selectAudioTrack("audio-0")).toBe(true)
+        if (SwingMediaExtensionProvider.isLibVlcRuntimeAvailable()) {
+            var tries = 0
+            while (tries < 200 && (!video.isMediaReady() || video.getAudioTracks().isEmpty()) && lastError == null) {
+                delay(25L)
+                tries++
+            }
+            expect(lastError).toBeNull()
+            expect(video.isMediaReady()).toBe(true)
+            expect(readyCount >= 1).toBe(true)
+            expect(video.getAudioTracks().isNotEmpty()).toBe(true)
+            expect(video.selectAudioTrack(video.getAudioTracks().first().id)).toBe(true)
+        }
+        video.seekTo(0.25)
         video.addExternalSubtitleTrack("EN", "en", DataUrlCodec.encodeUtf8Text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", "text/plain"))
         val subTracks = video.getSubtitleTracks()
         expect(subTracks.size).toEqual(1)
         expect(video.selectSubtitleTrack(subTracks.first().id)).toBe(true)
-        expect(video.getBufferedRanges().isNotEmpty()).toBe(true)
+        video.pause()
+        expect(video.isPlaying()).toBe(false)
+        video.stop()
+
+        // Valid and invalid data URLs route cleanly without fake headless player shims
+        val wavUrl = DataUrlCodec.encodeBytes(buildTestWavBytes(), "audio/wav")
+        video.setSource(wavUrl, MediaSourceOptions())
+        var badDataError: String? = null
+        video.setOnError { badDataError = it }
+        video.setSource("data:not-valid", MediaSourceOptions())
+        expect(badDataError).toBeNotNull()
+        video.setOnError {}
 
         // Direct non-data URL branch + Swing component paint
         video.setSource("https://example.com/stream.mp4", MediaSourceOptions(seekOffsetSeconds = 2.0, durationOverrideSeconds = 30.0))

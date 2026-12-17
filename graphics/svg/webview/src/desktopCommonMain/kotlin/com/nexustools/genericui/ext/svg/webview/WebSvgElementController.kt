@@ -19,6 +19,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.knode.htmlparser.DomHandler
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
 /**
@@ -86,7 +87,11 @@ object WebSvgElementController {
             engine.attachPluginAlienImpl(element, impl)
             engine.bindAlienNodeToElement(element, impl.node)
             impl.node
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Exception) {
             engine.emitDiagnostic("warn", "Ignoring malformed inline <svg>: ${t.message}")
             element.setPluginAttachment(ATTACHMENT_MARKUP_KEY, markup)
             null

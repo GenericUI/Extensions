@@ -17,6 +17,8 @@ import com.nexustools.genericui.ext.alien.impl.AlienImpl
 import com.nexustools.genericui.ext.alien.impl.ContainerAlienImpl
 import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuContext2DBackend
 import com.nexustools.genericui.ext.imageprocessing.context2d.DefaultCpuImageBuffer
+import com.nexustools.genericui.ext.media.MediaExtension
+import com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
@@ -245,22 +247,39 @@ private fun writeInt32Be(dst: ByteArray, offset: Int, v: Int) {
     dst[offset + 3] = (v and 0xFF).toByte()
 }
 
+private fun createMediaAlienSession(
+    hostFactory: TestHostNativeFactory,
+    initialWidth: Int,
+    initialHeight: Int,
+    appName: String
+): AlienRenderSession = AlienRenderSession(
+    hostFactory = hostFactory,
+    initialWidth = initialWidth,
+    initialHeight = initialHeight,
+    offscreenOnly = true
+).also { session ->
+    GenericUI.initialize(session.alienFactory, appName)
+    MediaExtension.registerProviders(videoPlayer = { MediaHeadlessBufferPlayer() })
+}
+
 @JestSuite
 val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest") {
     lateinit var hostFactory: TestHostNativeFactory
 
     beforeEach {
 
-        AlienExtension.clearAlienExtensionImplsForTests()
+        MediaAlienExtension.unregister()
+        MediaExtension.clearProviders()
         hostFactory = TestHostNativeFactory()
         GenericUI.initialize(hostFactory, "MediaAlienExtensionTestApp")
+        MediaExtension.registerProviders(videoPlayer = { MediaHeadlessBufferPlayer() })
 
     }
 
     afterEach {
 
         MediaAlienExtension.unregister()
-        AlienExtension.clearAlienExtensionImplsForTests()
+        MediaExtension.clearProviders()
 
     }
 
@@ -314,13 +333,7 @@ val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest
 
         MediaAlienExtension.register()
 
-        val session = AlienRenderSession(
-            hostFactory = hostFactory,
-            initialWidth = 320,
-            initialHeight = 200,
-            offscreenOnly = true
-        )
-        GenericUI.initialize(session.alienFactory, "MediaAlienMp4Test")
+        val session = createMediaAlienSession(hostFactory, 320, 200, "MediaAlienMp4Test")
 
         val mp4DataUrl = DataUrlCodec.encodeBytes(
             bytes = buildSyntheticIsoBmffMp4(width = 320, height = 180, durationMs = 12_000),
@@ -396,13 +409,7 @@ val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest
 
         MediaAlienExtension.register()
 
-        val session = AlienRenderSession(
-            hostFactory = hostFactory,
-            initialWidth = 300,
-            initialHeight = 150,
-            offscreenOnly = true
-        )
-        GenericUI.initialize(session.alienFactory, "MediaAlienWavTest")
+        val session = createMediaAlienSession(hostFactory, 300, 150, "MediaAlienWavTest")
 
         val wavBytes = buildSineWavPcm16(sampleRate = 44100, durationSeconds = 0.6, freqHz = 440.0)
         val wavDataUrl = DataUrlCodec.encodeBytes(wavBytes, "audio/wav")
@@ -449,13 +456,7 @@ val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest
 
     it("testVideoPlayerAlienImplResizeModesCssMeasurementsAndLifecycleDelegation", timeoutMs = 15_000L) {
         MediaAlienExtension.register()
-        val session = AlienRenderSession(
-            hostFactory = hostFactory,
-            initialWidth = 400,
-            initialHeight = 300,
-            offscreenOnly = true
-        )
-        GenericUI.initialize(session.alienFactory, "MediaAlienResizeMeasureTest")
+        val session = createMediaAlienSession(hostFactory, 400, 300, "MediaAlienResizeMeasureTest")
 
         val mp4DataUrl = DataUrlCodec.encodeBytes(
             bytes = buildSyntheticIsoBmffMp4(width = 320, height = 180, durationMs = 6_000),
@@ -506,13 +507,7 @@ val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest
 
     it("testVideoPlayerAlienImplPosterImageRenderingAndResizeModes", timeoutMs = 15_000L) {
         MediaAlienExtension.register()
-        val session = AlienRenderSession(
-            hostFactory = hostFactory,
-            initialWidth = 160,
-            initialHeight = 120,
-            offscreenOnly = true
-        )
-        GenericUI.initialize(session.alienFactory, "MediaAlienPosterTest")
+        val session = createMediaAlienSession(hostFactory, 160, 120, "MediaAlienPosterTest")
 
         val player = object : VideoPlayer() {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory
@@ -573,13 +568,7 @@ val mediaAlienExtensionSuite: JestSuiteNode = jestSuite("MediaAlienExtensionTest
 
     it("testVideoPlayerAlienImplBorderRadiusClipping", timeoutMs = 15_000L) {
         MediaAlienExtension.register()
-        val session = AlienRenderSession(
-            hostFactory = hostFactory,
-            initialWidth = 120,
-            initialHeight = 120,
-            offscreenOnly = true
-        )
-        GenericUI.initialize(session.alienFactory, "MediaAlienRadiusClipTest")
+        val session = createMediaAlienSession(hostFactory, 120, 120, "MediaAlienRadiusClipTest")
 
         val player = object : VideoPlayer() {
             override fun resolveActiveFactory(): NativeFactory = session.alienFactory

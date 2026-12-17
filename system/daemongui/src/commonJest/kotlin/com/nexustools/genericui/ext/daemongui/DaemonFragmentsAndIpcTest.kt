@@ -81,7 +81,7 @@ val daemonFragmentsAndIpcSuite: JestSuiteNode = jestSuite("DaemonFragmentsAndIpc
         expect(bridge.startServer("caster-cfg-ipc")).toBe(true)
         expect(bridge.connectClient("caster-cfg-ipc")).toBe(true)
 
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
         DaemonGuiExtension.install(DaemonGuiOptions(daemonId = "caster", settingsSchema = schema))
         try {
             val settingsFragment = DaemonSettingsFragment(
@@ -115,7 +115,7 @@ val daemonFragmentsAndIpcSuite: JestSuiteNode = jestSuite("DaemonFragmentsAndIpc
 
             settingsFragment.onDestroy()
         } finally {
-            DaemonGuiExtension.resetForTests()
+            DaemonGuiExtension.resetForTesting()
             bridge.close()
             supervisor.dispose()
         }

@@ -113,6 +113,9 @@ class AlienWidgetNode(
     var preferredSize: Size? = null
     var padding: EdgeInsets = EdgeInsets.ZERO
     var margin: EdgeInsets = EdgeInsets.ZERO
+    private var scrollContentInsetsState: EdgeInsets = EdgeInsets.ZERO
+    val scrollContentInsets: EdgeInsets
+        get() = scrollContentInsetsState
     var backgroundGradient: Gradient? = null
     var extraBackgroundGradients: List<Gradient> = emptyList()
     var maskImageBuffer: ImageBuffer? = null
@@ -264,8 +267,16 @@ class AlienWidgetNode(
         val canScrollY = style.overflowY == OverflowBehavior.AUTO ||
             style.overflowY == OverflowBehavior.SCROLL ||
             style.overflowY == OverflowBehavior.HIDDEN
-        val viewW = if (viewportContentWidth > 0) viewportContentWidth else bounds.width
-        val viewH = if (viewportContentHeight > 0) viewportContentHeight else bounds.height
+        val viewW = if (viewportContentWidth > 0) {
+            viewportContentWidth
+        } else {
+            (bounds.width - scrollContentInsets.left.coerceAtLeast(0) - scrollContentInsets.right.coerceAtLeast(0)).coerceAtLeast(1)
+        }
+        val viewH = if (viewportContentHeight > 0) {
+            viewportContentHeight
+        } else {
+            (bounds.height - scrollContentInsets.top.coerceAtLeast(0) - scrollContentInsets.bottom.coerceAtLeast(0)).coerceAtLeast(1)
+        }
         val maxX = if (canScrollX) (scrollWidth - viewW).coerceAtLeast(0) else 0
         val maxY = if (canScrollY) (scrollHeight - viewH).coerceAtLeast(0) else 0
         val clampedX = if (canScrollX) x.coerceIn(0, maxX) else 0
@@ -276,6 +287,14 @@ class AlienWidgetNode(
             markLayoutDirty()
             invalidateBounds()
             onScroll?.invoke(scrollOffsetX, scrollOffsetY)
+        }
+    }
+
+    fun setScrollContentInsets(insets: EdgeInsets) {
+        if (scrollContentInsetsState != insets) {
+            scrollContentInsetsState = insets
+            markLayoutDirty()
+            invalidateBounds()
         }
     }
 

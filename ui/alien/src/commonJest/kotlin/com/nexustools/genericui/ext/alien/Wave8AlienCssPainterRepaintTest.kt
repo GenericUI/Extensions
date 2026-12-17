@@ -471,4 +471,59 @@ val wave8AlienCssPainterRepaintSuite: JestSuiteNode = jestSuite("Wave8AlienCssPa
         val truncTrace = session.repaintManager.tracePaintAt(session, 10, 10)
         expect(truncTrace.contains("more)")).toBe(true)
     }
+
+    it("darkModeLightFilledButtonAndBadgeResolveDarkForegroundAndPreserveExplicitColor") {
+        val session = AlienRenderSession(W8StylePaintHostFactory(), 400, 300, offscreenOnly = true).apply {
+            themeMode = ThemeMode.DARK
+        }
+        val darkHost = AlienWidgetNode(tagName = "div", session = session).apply {
+            attributes["data-bs-theme"] = "dark"
+            attributes["--bs-dark"] = "#dee2e6"
+        }
+
+        val lightFilledDarkBtn = AlienWidgetNode(componentClassPrefix = "btn", tagName = "button", session = session).apply {
+            styleSnapshot = BootstrapStyleSnapshot(type = BootstrapType.DARK)
+        }
+        val lightFilledHoverOutlineBtn = AlienWidgetNode(componentClassPrefix = "btn", tagName = "button", session = session).apply {
+            styleSnapshot = BootstrapStyleSnapshot(type = BootstrapType.DARK, outline = true)
+            hoveredState = true
+        }
+        val lightFilledBadge = AlienWidgetNode(componentClassPrefix = "badge", tagName = "span", session = session).apply {
+            styleSnapshot = BootstrapStyleSnapshot(type = BootstrapType.DARK)
+        }
+        val darkFilledPrimaryBtn = AlienWidgetNode(componentClassPrefix = "btn", tagName = "button", session = session).apply {
+            styleSnapshot = BootstrapStyleSnapshot(type = BootstrapType.PRIMARY)
+        }
+        val explicitColorBtn = AlienWidgetNode(componentClassPrefix = "btn", tagName = "button", session = session).apply {
+            styleSnapshot = BootstrapStyleSnapshot(type = BootstrapType.DARK)
+            inlineComponentStyle = ComponentStyle().apply {
+                color = RgbaColor(12, 34, 56, 255)
+            }
+        }
+
+        darkHost.addChild(lightFilledDarkBtn)
+        darkHost.addChild(lightFilledHoverOutlineBtn)
+        darkHost.addChild(lightFilledBadge)
+        darkHost.addChild(darkFilledPrimaryBtn)
+        darkHost.addChild(explicitColorBtn)
+        session.rootNode.addChild(darkHost)
+
+        val btnStyle = lightFilledDarkBtn.resolveVisualStyle()
+        expect(btnStyle.backgroundColor).toEqual(RgbaColor(222, 226, 230, 255))
+        expect(btnStyle.textColor).toEqual(RgbaColor(33, 37, 41, 255))
+
+        val hoverOutlineStyle = lightFilledHoverOutlineBtn.resolveVisualStyle()
+        expect(hoverOutlineStyle.backgroundColor).toEqual(RgbaColor(222, 226, 230, 255))
+        expect(hoverOutlineStyle.textColor).toEqual(RgbaColor(33, 37, 41, 255))
+
+        val badgeStyle = lightFilledBadge.resolveVisualStyle()
+        expect(badgeStyle.backgroundColor).toEqual(RgbaColor(222, 226, 230, 255))
+        expect(badgeStyle.textColor).toEqual(RgbaColor(33, 37, 41, 255))
+
+        val primaryStyle = darkFilledPrimaryBtn.resolveVisualStyle()
+        expect(primaryStyle.textColor).toEqual(RgbaColor.WHITE)
+
+        val explicitStyle = explicitColorBtn.resolveVisualStyle()
+        expect(explicitStyle.textColor).toEqual(RgbaColor(12, 34, 56, 255))
+    }
 }

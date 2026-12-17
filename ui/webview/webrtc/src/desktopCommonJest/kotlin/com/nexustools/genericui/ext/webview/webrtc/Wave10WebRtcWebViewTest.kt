@@ -478,7 +478,8 @@ val wave10WebRtcWebViewSuite: JestSuiteNode = jestSuite("Wave10WebRtcWebViewTest
                 BinaryValue.ofObject(linkedMapOf("algorithm" to BinaryValue.ofString("INVALID_ALG"))),
                 hostCtx
             )
-            expect(badCertRes?.get("ok")?.asBoolean(false)).toBe(true)
+            expect(badCertRes?.get("ok")?.asBoolean(true)).toBe(false)
+            expect(badCertRes?.get("errorName")?.asString()).toEqual("NotSupportedError")
 
             val closedOfferRes = plugin.handleHostPluginRequest(
                 WebRtcWebViewFeaturePlugin.CMD_CREATE_OFFER,

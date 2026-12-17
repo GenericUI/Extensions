@@ -121,12 +121,13 @@ class WebAudioEngine(
         var loop: Boolean = false
         private var started: Boolean = false
         private var readCursor: Int = 0
+        private var startSampleIndex: Long = 0L
 
         fun start(whenSeconds: Double = 0.0) {
+            val delaySamples = (whenSeconds.coerceAtLeast(0.0) * engine.sampleRate).toLong()
+            startSampleIndex = engine.sampleClock + delaySamples
             started = true
             readCursor = 0
-            @Suppress("UNUSED_VARIABLE")
-            val unused = whenSeconds
         }
 
         fun stop() {
@@ -139,6 +140,7 @@ class WebAudioEngine(
             if (!started || buf.length <= 0 || buf.channelData.isEmpty()) return out
             val ch0 = buf.channelData[0]
             for (i in 0 until frameCount) {
+                if (startSample + i < startSampleIndex) continue
                 if (readCursor >= ch0.size) {
                     if (loop) {
                         readCursor = 0
@@ -175,17 +177,7 @@ class WebAudioEngine(
                 playCursorFrames = (playCursorFrames + frameCount) % frames
                 return out
             }
-            // Active video/audio elements still yield deterministic carrier energy if undecoded container
-            val out = FloatArray(frameCount)
-            val paused = WebMediaElementController.getAttachedVideoPlayerImpl(mediaElement)
-                ?.let { !it.isPlaying() } ?: false
-            if (!paused) {
-                for (i in 0 until frameCount) {
-                    val t = (startSample + i).toDouble() / engine.sampleRate
-                    out[i] = (0.35 * sin(2.0 * PI * 440.0 * t)).toFloat()
-                }
-            }
-            return out
+            return FloatArray(frameCount)
         }
     }
 
@@ -236,9 +228,6 @@ class WebAudioEngine(
         fun ensureFreshSamples() {
             if (inputs.isNotEmpty()) {
                 val block = renderMonoBlock(fftSize.coerceAtLeast(256), engine.sampleClock)
-                if (block.any { it != 0f }) {
-                    analyzer.pushPcmSamples(block, channels = 1)
-                }
                 engine.sampleClock += block.size
             }
         }

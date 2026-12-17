@@ -10,7 +10,7 @@ $on-primary: #ffffff !default;
 
 .pip-chrome-btn:hover:not(:disabled) {
     background-color: rgba($accent, 0.30);
-    color: $on-primary;
+    color: #ffffff;
 }
 
 .pip-chrome-btn:focus-visible:not(:disabled) {
@@ -19,5 +19,5 @@ $on-primary: #ffffff !default;
 
 .pip-chrome-btn:active:not(:disabled) {
     background-color: rgba($primary, 0.42);
-    color: $on-primary;
+    color: #ffffff;
 }

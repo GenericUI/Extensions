@@ -446,7 +446,7 @@ val wave13ServiceWorkerCoreCoverageSuite: JestSuiteNode = jestSuite("Wave13Servi
         val host = W13Host()
         val opts = ServiceWorkerOptions(appId = "com.w13.core", appName = "W13Core", hasWorker = true)
         ServiceWorkerExtension.install(opts)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(host)
+        ServiceWorkerExtension.installRuntime(host)
 
         val mod = W13Module("w13.mod")
         ServiceWorkerModuleRegistry.register(mod)
@@ -585,10 +585,10 @@ val wave13ServiceWorkerCoreCoverageSuite: JestSuiteNode = jestSuite("Wave13Servi
         val host = W13Host()
         val opts = ServiceWorkerOptions(appId = "com.w13.coord", appName = "W13Coord", hasWorker = true)
         ServiceWorkerExtension.install(opts)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(host)
+        ServiceWorkerExtension.installRuntime(host)
 
         val coord = ServiceWorkerUiWindowCoordinator
-        coord.resetForTests()
+        coord.reset()
 
         val app = Application(title = "W13App")
         Application.current = app
@@ -609,8 +609,8 @@ val wave13ServiceWorkerCoreCoverageSuite: JestSuiteNode = jestSuite("Wave13Servi
         coord.onAppPrepared(app)
         coord.onAppEventLoopStarted(app, factory)
 
-        expect(coord.activeDialogWindowCountForTests() >= 1).toBe(true)
-        expect(coord.activeSecondaryWindowCountForTests() >= 1).toBe(true)
+        expect(coord.activeDialogWindowCount() >= 1).toBe(true)
+        expect(coord.activeSecondaryWindowCount() >= 1).toBe(true)
 
         // Hide dialog with ownerWindow == null and GenericUI.activeFactory temporarily null -> hits factory != null branch
         val dlgNative = factory.dialogs.first()
@@ -669,7 +669,7 @@ val wave13ServiceWorkerCoreCoverageSuite: JestSuiteNode = jestSuite("Wave13Servi
         minRt.openMainWindowFromHost(opts, null)
         minRt.closeMainWindowFromHost(opts)
         minRt.onMainAppShutdown()
-        minRt.resetForTests()
+        minRt.resetRuntimeState()
 
         val minMod = object : ServiceWorkerModule {
             override val moduleId = "w13.minmod"

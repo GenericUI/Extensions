@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.ext.serviceworker
 
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -24,7 +25,7 @@ class ServiceWorkerClient internal constructor(
         val deferred: CompletableDeferred<ServiceWorkerEnvelope>
     )
 
-    private val pendingLock = AtomicBoolean(false)
+    private val pendingLock = KNodePlatformLock()
     private val pendingRequests = mutableListOf<PendingWorkerRequest>()
     private val nextCorrelationSeq = AtomicLong(1_000_000L)
 
@@ -191,14 +192,6 @@ class ServiceWorkerClient internal constructor(
         host.disconnectClient(clientId)
     }
 
-    private inline fun <T> withPendingLock(block: () -> T): T {
-        while (!pendingLock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around in-memory pending request updates.
-        }
-        return try {
-            block()
-        } finally {
-            pendingLock.store(false)
-        }
-    }
+    private inline fun <T> withPendingLock(block: () -> T): T =
+        pendingLock.withLock(block)
 }

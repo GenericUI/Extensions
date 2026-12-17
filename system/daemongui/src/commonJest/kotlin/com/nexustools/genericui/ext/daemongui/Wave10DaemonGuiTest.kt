@@ -46,12 +46,12 @@ val wave10DaemonGuiSuite: JestSuiteNode = jestSuite("Wave10DaemonGuiTest") {
 
     beforeEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     afterEach {
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     it("covers DaemonGui remaining branch combinations and generated resources", timeoutMs = 10_000L) {
@@ -61,7 +61,7 @@ val wave10DaemonGuiSuite: JestSuiteNode = jestSuite("Wave10DaemonGuiTest") {
         DaemonGuiExtension.onBeforeAppPrepare(GenericUiAppDescriptor(appName = "IgnoredName"))
         expect(DaemonGuiExtension.options.daemonDisplayName).toEqual("CustomName")
 
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
         DaemonGuiExtension.onBeforeAppPrepare(GenericUiAppDescriptor(appName = ""))
         expect(DaemonGuiExtension.options.daemonDisplayName).toEqual("Daemon")
 

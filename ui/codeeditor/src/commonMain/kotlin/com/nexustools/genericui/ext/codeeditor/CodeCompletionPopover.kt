@@ -2,7 +2,7 @@ package com.nexustools.genericui.ext.codeeditor
 
 import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.layout.HStack
-import com.nexustools.genericui.component.layout.VStack
+import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.overlay.Popover
 import com.nexustools.genericui.component.typography.Badge
 import com.nexustools.genericui.component.typography.Text
@@ -11,6 +11,9 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
+import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.ui.Placement
 import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
@@ -26,8 +29,16 @@ class CodeCompletionPopover(
     title = "Completions",
     placement = Placement.BOTTOM_START
 ) {
-    private val listStack = VStack(gapPx = 2).apply {
-        addClass("code-completion-list")
+    private val listStack = StyledContainer(
+        classPrefix = "code-completion-list",
+        tagName = "genericui:code-completion-list"
+    ).apply {
+        addClass("code-completion-list", "d-flex", "flex-column")
+        bootstrap.display = DisplayMode.FLEX
+        bootstrap.flexDirection = FlexDirection.COLUMN
+        style.display = CssDisplay.FLEX
+        style.flexDirection = FlexDirection.COLUMN
+        style.gap = CssLength.px(2)
         style.padding = CssEdgeLengths.px(4, 4)
         style.minWidth = CssLength.px(220)
     }

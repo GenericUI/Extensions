@@ -8,6 +8,8 @@ import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
 import com.nexustools.njs.runtime.EventLoop
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 
 private fun createWave54Runtime(
     jsErrors: MutableList<String> = ArrayList()
@@ -128,10 +130,10 @@ val webViewWave54ImageOnloadSingleHopAndTimerFairnessSuite: JestSuiteNode =
                         }, 60);
                         """
                     )
-                    Thread.sleep(75L)
+                    delay(75L)
                     // Queue a heavy microtask (>1500ms PERIODIC_TICK_BUDGET_MS) right before stepPeriodicTick.
                     EventLoop.queueMicrotask {
-                        Thread.sleep(1_600L)
+                        runBlocking { delay(1_600L) }
                     }
                     // On stepPeriodicTick(16f), drainMicrotasks exceeds budgetMs (softYield becomes true),
                     // yet iterationIndex == 0 must STILL flush the ready timer and its queued rAF.

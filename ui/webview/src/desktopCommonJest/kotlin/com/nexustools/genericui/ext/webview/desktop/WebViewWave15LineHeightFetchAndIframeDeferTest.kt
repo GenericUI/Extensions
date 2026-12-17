@@ -246,19 +246,16 @@ val webViewWave15LineHeightFetchAndIframeDeferSuite: JestSuiteNode = jestSuite("
 
             val hiddenEl = doc.getElementById("hidden-frame")!!
 
-            // Deferred hidden iframe must not load immediately or during a 0ms timer pump.
+            // Deferred hidden iframe must not load immediately or schedule an arbitrary 500ms timer.
             networkBridge.loadOutstandingIframes(deferHiddenIframes = true, shouldStop = { false })
             val immediateRan = scheduler.flushReadyTimersAndPump()
             expect(immediateRan).toBe(0)
             expect(fetchedUrls.isEmpty()).toBe(true)
             expect(engine.getIframeSubEngine(hiddenEl) == null).toBe(true)
-            expect(scheduler.hasImminentTimers(withinMs = 50.0)).toBe(false)
-            expect(scheduler.hasImminentTimers(withinMs = 600.0)).toBe(true)
+            expect(scheduler.hasImminentTimers(withinMs = 600.0)).toBe(false)
 
-            // Once >= 500ms passes, pumping ready timers loads the deferred hidden iframe.
-            runBlocking { delay(520L) }
-            val delayedRan = scheduler.flushReadyTimersAndPump()
-            expect(delayedRan >= 1).toBe(true)
+            // Flushing deferred iframes once initial page load completes loads the hidden iframe deterministically.
+            networkBridge.flushDeferredIframes(shouldStop = { false })
             expect(fetchedUrls).toEqual(listOf("https://wave15-defer.test/hidden.html"))
             expect(engine.getIframeSubEngine(hiddenEl) != null).toBe(true)
             expect(engine.getIframeSubEngine(hiddenEl)?.document?.url).toBe("https://wave15-defer.test/hidden.html")

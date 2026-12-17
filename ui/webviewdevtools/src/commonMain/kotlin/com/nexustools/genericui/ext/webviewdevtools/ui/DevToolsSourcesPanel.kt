@@ -79,32 +79,36 @@ class DevToolsSourcesPanel(
     }
 
     fun render() {
-        val entries = controller.sources.values.toList()
-        val roots = entries.map { entry ->
-            TreeNode(
-                id = entry.scriptId,
-                label = "[${entry.sourceType}] ${entry.url.ifBlank { entry.scriptId }}",
-                data = entry
-            )
+        controller.withUiRenderLock {
+            val entries = controller.snapshotSources()
+            val roots = entries.map { entry ->
+                TreeNode(
+                    id = entry.scriptId,
+                    label = "[${entry.sourceType}] ${entry.url.ifBlank { entry.scriptId }}",
+                    data = entry
+                )
+            }
+            resourceTree.setRootNodes(roots)
+            if (selectedScriptId == null && entries.isNotEmpty()) {
+                selectedScriptId = entries.first().scriptId
+                controller.launchAsync { controller.loadSourceText(entries.first().scriptId) }
+            }
+            renderSelectedSource()
         }
-        resourceTree.setRootNodes(roots)
-        if (selectedScriptId == null && entries.isNotEmpty()) {
-            selectedScriptId = entries.first().scriptId
-            controller.launchAsync { controller.loadSourceText(entries.first().scriptId) }
-        }
-        renderSelectedSource()
     }
 
     private fun renderSelectedSource() {
-        val src = controller.sources[selectedScriptId]
-        if (src == null) {
-            cacheBadge.text = "CACHE: -"
-            sourceTitleLabel.text = "No source selected"
-            sourceViewer.value = ""
-            return
+        controller.withUiRenderLock {
+            val src = selectedScriptId?.let { controller.snapshotSource(it) }
+            if (src == null) {
+                cacheBadge.text = "CACHE: -"
+                sourceTitleLabel.text = "No source selected"
+                sourceViewer.value = ""
+                return@withUiRenderLock
+            }
+            cacheBadge.text = src.cacheStatus
+            sourceTitleLabel.text = "${src.sourceType}: ${src.url}"
+            sourceViewer.value = src.sourceText
         }
-        cacheBadge.text = src.cacheStatus
-        sourceTitleLabel.text = "${src.sourceType}: ${src.url}"
-        sourceViewer.value = src.sourceText
     }
 }

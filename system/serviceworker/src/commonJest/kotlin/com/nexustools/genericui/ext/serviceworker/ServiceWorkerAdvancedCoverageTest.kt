@@ -637,10 +637,10 @@ val serviceWorkerAdvancedCoverageSuite: JestSuiteNode = jestSuite("ServiceWorker
         minimal.onMainAppShutdown()
         expect(minimal.currentBackendTarget()).toBeNull()
         expect(minimal.activeWorker()).toBeNull()
-        minimal.resetForTests()
+        minimal.resetRuntimeState()
 
         // Unsupported runtime paths on ServiceWorkerExtension & ServiceWorkerChannel
-        ServiceWorkerExtension.installRuntimeOverrideForTests(minimal)
+        ServiceWorkerExtension.installRuntime(minimal)
         expect(ServiceWorkerExtension.isSupported).toBe(false)
         expect(ServiceWorkerExtension.activeWorker()).toBeNull()
         expect(ServiceWorkerExtension.isAutostartEnabled()).toBe(false)
@@ -667,7 +667,7 @@ val serviceWorkerAdvancedCoverageSuite: JestSuiteNode = jestSuite("ServiceWorker
 
         // Install supported minimal runtime for channel control frames & request errors
         val liveRuntime = MinimalDefaultRuntime(isSupported = true)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(liveRuntime)
+        ServiceWorkerExtension.installRuntime(liveRuntime)
         ServiceWorkerExtension.install(ServiceWorkerOptions(appId = "com.cov.ext", appName = "ExtCov"))
         ServiceWorkerExtension.registerWorkerFactory { ServiceWorker() }
         expect(ServiceWorkerExtension.hasRegisteredWorkerFactory()).toBe(true)

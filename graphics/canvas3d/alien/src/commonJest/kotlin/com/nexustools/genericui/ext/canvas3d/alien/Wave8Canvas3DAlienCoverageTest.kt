@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.canvas3d.alien
 
 import com.nexustools.genericui.component.media.Canvas3D
 import com.nexustools.genericui.component.media.Canvas3DConfig
+import kotlinx.coroutines.CancellationException
 import com.nexustools.genericui.component.media.GLBackendKind
 import com.nexustools.genericui.component.media.GLBlendEquation
 import com.nexustools.genericui.component.media.GLBlendFactor
@@ -138,7 +139,9 @@ private inline fun expectThrows(block: () -> Unit): Boolean {
     return try {
         block()
         false
-    } catch (_: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
         true
     }
 }

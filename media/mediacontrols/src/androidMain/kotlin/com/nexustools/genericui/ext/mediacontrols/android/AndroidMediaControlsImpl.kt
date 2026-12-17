@@ -1,5 +1,8 @@
 package com.nexustools.genericui.ext.mediacontrols.android
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,11 +23,13 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlsStateSupport
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
 import com.nexustools.genericui.window.IWindow
 
+private val catchLogger = NullLogger("genericui:mediacontrols")
+
 /**
  * Android implementation of [MediaControlsNativeImpl] backed by `android.media.session.MediaSession`,
  * [MediaMetadata], [PlaybackState], and hardware/Bluetooth media button [KeyEvent] dispatching.
  */
-class AndroidMediaControlsImpl(
+internal class AndroidMediaControlsImpl(
     contextProvider: () -> Context? = { AndroidViewHandle.activeContext },
     private val sessionTag: String = "GenericUIMediaControls"
 ) : MediaControlsNativeImpl {
@@ -116,11 +121,11 @@ class AndroidMediaControlsImpl(
         state.setActive(active)
         if (active) {
             ensurePlatformSession()
-            try { platformSession?.isActive = true } catch (_: Throwable) {}
+            try { platformSession?.isActive = true } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}") }
             syncPlatformMetadata()
             syncPlatformPlaybackState()
         } else {
-            try { platformSession?.isActive = false } catch (_: Throwable) {}
+            try { platformSession?.isActive = false } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
         }
     }
 
@@ -163,8 +168,8 @@ class AndroidMediaControlsImpl(
     }
 
     fun handleAndroidKeyEvent(event: KeyEvent): Boolean {
-        val action = try { event.action } catch (_: Throwable) { return false }
-        val keyCode = try { event.keyCode } catch (_: Throwable) { return false }
+        val action = try { event.action } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}"); return false }
+        val keyCode = try { event.keyCode } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}"); return false }
         return handleAndroidKeyCode(keyCode, action)
     }
 
@@ -250,7 +255,10 @@ class AndroidMediaControlsImpl(
                 val created = MediaSession(ctx, sessionTag)
                 created.setCallback(sessionCallback)
                 platformSession = created
-            } catch (_: Throwable) {
+            } catch (caughtEx5: Throwable) {
+                if (caughtEx5 is CancellationException) throw caughtEx5
+                if (caughtEx5 is Error) throw caughtEx5
+                catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
             }
         }
     }
@@ -293,7 +301,10 @@ class AndroidMediaControlsImpl(
                     }
                 }
                 session.setMetadata(builder.build())
-            } catch (_: Throwable) {
+            } catch (caughtEx6: Throwable) {
+                if (caughtEx6 is CancellationException) throw caughtEx6
+                if (caughtEx6 is Error) throw caughtEx6
+                catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}")
             }
         }
     }
@@ -315,7 +326,10 @@ class AndroidMediaControlsImpl(
                     .setState(statusCode, pos, rate)
                     .build()
                 session.setPlaybackState(pbState)
-            } catch (_: Throwable) {
+            } catch (caughtEx7: Throwable) {
+                if (caughtEx7 is CancellationException) throw caughtEx7
+                if (caughtEx7 is Error) throw caughtEx7
+                catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
             }
         }
     }
@@ -327,7 +341,10 @@ class AndroidMediaControlsImpl(
         } else {
             intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
         }
-    } catch (_: Throwable) {
+    } catch (caughtEx8: Throwable) {
+        if (caughtEx8 is CancellationException) throw caughtEx8
+        if (caughtEx8 is Error) throw caughtEx8
+        catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
         null
     }
 
@@ -341,7 +358,10 @@ class AndroidMediaControlsImpl(
                     session.isActive = false
                     session.setCallback(null)
                     session.release()
-                } catch (_: Throwable) {
+                } catch (caughtEx9: Throwable) {
+                    if (caughtEx9 is CancellationException) throw caughtEx9
+                    if (caughtEx9 is Error) throw caughtEx9
+                    catchLogger.debug("Recovered exception: ${caughtEx9.message ?: caughtEx9}")
                 }
             }
         }

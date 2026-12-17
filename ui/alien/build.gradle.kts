@@ -1,3 +1,5 @@
+import java.io.File
+import java.net.URLClassLoader
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -219,39 +221,55 @@ kotlin {
     }
 }
 
-val syncPrecompileAlienBootstrapScss by tasks.registering {
+val alienStylesKtDir = layout.buildDirectory.dir("generated/genericui/alien-bootstrap/kotlin/commonMain")
+val gradlePluginProj = rootProject.project(":gradle-plugin")
+val pluginJarFileProp = objects.fileProperty()
+
+val generateAlienBootstrapStyleSheet by tasks.registering {
+    group = "genericui"
+    description = "Precompiles Alien bootstrap.scss into typed Kotlin CompiledStyleRule tables at build time."
     val scssFile = layout.projectDirectory.file("src/commonMain/resources/styles/bootstrap.scss")
-    val targetKtFile = layout.projectDirectory.file(
-        "src/commonMain/kotlin/com/nexustools/genericui/ext/alien/AlienPrecompiledBootstrapStyleSheet.kt"
-    )
+    val scssInputFile = scssFile.asFile
     inputs.file(scssFile)
-    outputs.file(targetKtFile)
+    inputs.file(pluginJarFileProp)
+    inputs.property("precompilerVersion", "v1-alien-bootstrap-kotlin-codegen")
+    outputs.dir(alienStylesKtDir)
+
+    val outDirProvider = alienStylesKtDir
+    val jarInputProp = pluginJarFileProp
     doLast {
-        val scssSource = scssFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
-        val escapedScss = scssSource.replace("$", "\${'$'}")
-        val currentKt = targetKtFile.asFile.readText(Charsets.UTF_8).replace("\r\n", "\n")
-        val beginMarker = "// BEGIN_PRECOMPILED_BOOTSTRAP_SCSS"
-        val endMarker = "// END_PRECOMPILED_BOOTSTRAP_SCSS"
-        val beginIdx = currentKt.indexOf(beginMarker)
-        val endIdx = currentKt.indexOf(endMarker)
-        if (beginIdx >= 0 && endIdx > beginIdx) {
-            val replacementBlock = buildString {
-                append(beginMarker).append("\n")
-                append("    const val BOOTSTRAP_SCSS_SOURCE: String = \"\"\"\n")
-                append(escapedScss).append("\n")
-                append("\"\"\"\n")
-                append("    ").append(endMarker)
-            }
-            val updatedKt = currentKt.substring(0, beginIdx) +
-                replacementBlock +
-                currentKt.substring(endIdx + endMarker.length)
-            if (updatedKt != currentKt) {
-                targetKtFile.asFile.writeText(updatedKt, Charsets.UTF_8)
-            }
+        val jarFile = jarInputProp.get().asFile
+        URLClassLoader(arrayOf(jarFile.toURI().toURL()), this::class.java.classLoader).use { cl ->
+            val precompilerCls = Class.forName(
+                "com.nexustools.genericui.plugin.GenericUiModuleStylePrecompiler",
+                true,
+                cl
+            )
+            val method = precompilerCls.getMethod(
+                "precompileAlienBootstrapStyleSheet",
+                File::class.java,
+                File::class.java
+            )
+            method.invoke(null, scssInputFile, outDirProvider.get().asFile)
         }
     }
 }
 
-tasks.matching { it.name.startsWith("compile") || it.name.contains("SourcesJar") }.configureEach {
-    dependsOn(syncPrecompileAlienBootstrapScss)
+gradlePluginProj.plugins.withId("java") {
+    val jarTask = gradlePluginProj.tasks.named<org.gradle.jvm.tasks.Jar>("jar")
+    generateAlienBootstrapStyleSheet.configure {
+        dependsOn(jarTask)
+    }
+    pluginJarFileProp.set(jarTask.flatMap { it.archiveFile })
+}
+
+kotlin.sourceSets.named("commonMain") {
+    kotlin.srcDir(alienStylesKtDir)
+}
+
+tasks.matching {
+    (it.name.startsWith("compile") || it.name.contains("SourcesJar") || it.name == "verifyKNodeJestOnlyTests") &&
+        it.name != "generateAlienBootstrapStyleSheet"
+}.configureEach {
+    dependsOn(generateAlienBootstrapStyleSheet)
 }

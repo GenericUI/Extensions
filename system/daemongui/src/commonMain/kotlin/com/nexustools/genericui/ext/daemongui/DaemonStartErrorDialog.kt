@@ -142,6 +142,8 @@ open class DaemonStartErrorDialog(
             clipboardStatusText.text = "Error report copied to clipboard."
             clipboardStatusText.isVisible = true
             true
+        } catch (err: Error) {
+            throw err
         } catch (t: Throwable) {
             clipboardStatusText.text = "Could not copy to clipboard: ${t.message ?: "select and copy above."}"
             clipboardStatusText.isVisible = true

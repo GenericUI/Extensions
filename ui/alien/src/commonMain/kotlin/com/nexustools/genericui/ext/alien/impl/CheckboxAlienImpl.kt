@@ -13,7 +13,7 @@ import com.nexustools.genericui.style.color.RgbaColor
  * Self-rendered Bootstrap 5.3 `.form-check` checkbox, switch (`.form-switch`), and radio button
  * (`CheckboxAlienImpl`) implementing [CheckboxNativeImpl].
  */
-class CheckboxAlienImpl(
+internal class CheckboxAlienImpl(
     val switchStyle: Boolean = false,
     val radioStyle: Boolean = false,
     session: AlienRenderSession? = null

@@ -21,7 +21,7 @@ import com.nexustools.genericui.window.IWindow
  * KDE (KDE multimedia key codes + `MPRIS D-Bus` via `libgio`) implementation of
  * [MediaControlsNativeImpl].
  */
-class KdeMediaControlsImpl : MediaControlsNativeImpl {
+internal class KdeMediaControlsImpl : MediaControlsNativeImpl {
 
     companion object {
         const val KDE_KEY_VOLUME_DOWN: Int = 0x01000070

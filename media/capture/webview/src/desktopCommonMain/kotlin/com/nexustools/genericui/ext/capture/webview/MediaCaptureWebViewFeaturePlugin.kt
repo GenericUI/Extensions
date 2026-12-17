@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.capture.webview
 
 import com.nexustools.genericui.core.Disposable
@@ -19,8 +17,10 @@ import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewFeaturePlugin
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewHostPluginContext
 import com.nexustools.genericui.ext.webview.desktop.plugin.WebViewWorkerPluginContext
 import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.nulllogger.NullLogger
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * [WebViewFeaturePlugin] (`genericui.mediacapture`) bridging W3C Media Capture & Streams
@@ -50,7 +50,8 @@ class MediaCaptureWebViewFeaturePlugin(
     override val capabilityKey: String = WebViewCapabilities.FEATURE_MEDIA_CAPTURE
     override val defaultEnabled: Boolean = false
 
-    private val lock = AtomicInt(0)
+    private val logger = NullLogger("genericui:capture:webview")
+    private val lock = KNodePlatformLock()
     private val activeContextsByWebView = LinkedHashMap<String, WebViewHostPluginContext>()
     private val bridgesByRuntime = LinkedHashMap<WebViewWorkerRuntime, BridgePair>()
     private val bridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, BridgePair>()
@@ -60,16 +61,7 @@ class MediaCaptureWebViewFeaturePlugin(
     private var nextStreamOrdinal: Long = 1L
     private var nextRecorderOrdinal: Long = 1L
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(0, 1)) {
-            // Brief spin protecting host track/recorder tables and bridge maps across IPC threads.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(0)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     override fun installWorkerApis(context: WebViewWorkerPluginContext) {
         if (!context.capabilities.isEnabled(capabilityKey, defaultEnabled)) return
@@ -141,13 +133,17 @@ class MediaCaptureWebViewFeaturePlugin(
         for (rec in recordersToStop) {
             try {
                 rec.stop()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed stopping recorder on WebView detach:", t.message ?: t)
             }
         }
         for (t in tracksToStop) {
             try {
                 t.stop()
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+                logger.warn("Failed stopping track on WebView detach:", err.message ?: err)
             }
         }
     }
@@ -182,7 +178,9 @@ class MediaCaptureWebViewFeaturePlugin(
     private fun handleEnumerateDevices(): BinaryValue {
         val devices = try {
             captureManager.enumerateDevices()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed enumerating capture devices:", t.message ?: t)
             emptyList()
         }
         return BinaryValue.ofArray(devices.map { encodeDeviceDescriptor(it) })
@@ -226,6 +224,8 @@ class MediaCaptureWebViewFeaturePlugin(
         } catch (mce: MediaCaptureException) {
             captureError(mce.errorName, mce.message ?: "Media capture error", mce.constraintName)
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Media capture request failed:", t.message ?: t)
             captureError(
                 MediaCaptureException.NOT_READABLE_ERROR,
                 t.message ?: "Media capture failed"
@@ -239,7 +239,9 @@ class MediaCaptureWebViewFeaturePlugin(
         val entry = withLock { hostTracksById.remove(trackId) } ?: return BinaryValue.ofBoolean(false)
         try {
             entry.track.stop()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed stopping track '$trackId':", t.message ?: t)
         }
         return BinaryValue.ofBoolean(true)
     }
@@ -322,6 +324,8 @@ class MediaCaptureWebViewFeaturePlugin(
         } catch (mce: MediaCaptureException) {
             captureError(mce.errorName, mce.message ?: "Failed to start MediaRecorder")
         } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            logger.warn("Failed starting MediaRecorder:", t.message ?: t)
             captureError(MediaCaptureException.NOT_SUPPORTED_ERROR, t.message ?: "Failed to start MediaRecorder")
         }
     }
@@ -391,13 +395,17 @@ class MediaCaptureWebViewFeaturePlugin(
         for (rec in recorders) {
             try {
                 rec.stop()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed stopping recorder during document resource cleanup:", t.message ?: t)
             }
         }
         for (t in tracks) {
             try {
                 t.stop()
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+                logger.warn("Failed stopping track during document resource cleanup:", err.message ?: err)
             }
         }
         return BinaryValue.ofBoolean(true)

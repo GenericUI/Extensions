@@ -137,16 +137,18 @@ val wave7MediaOverlaySuite: JestSuiteNode = jestSuite("Wave7MediaOverlayTest") {
             MediaOverlayActions.from(host.actions).onSelectAudioTrack?.invoke("a2")
             expect(player.getSelectedAudioTrackId()).toEqual("a2")
 
-            // Binder bind/unbind idempotency & polling timer tick via UiTimerScheduler
+            // Binder bind/unbind idempotency & event-driven observer sync (zero polling timers)
             host.binder.bind() // already bound -> no-op
             player.play()
-            expect(host.binder.isPollingActive).toBe(true)
-            val fired = UiTimerScheduler.advanceTimeBy(VideoPlayerOverlayBinder.POLL_INTERVAL_MS)
-            expect(fired >= 1).toBe(true)
+            expect(host.binder.isObserverBound).toBe(true)
+            player.seekTo(4.0)
+            expect(MediaOverlayState.from(host.state).positionSec).toEqual(4.0)
+            expect(MediaOverlayState.from(host.state).subtitleCueText).toEqual("Direct Cue")
 
-            // Pause stops polling on next tick if still active, or unbind stops it
+            // Pause and unbind detach observer cleanly
             player.pause()
             host.binder.unbind()
+            expect(host.binder.isObserverBound).toBe(false)
             host.binder.unbind() // already unbound -> no-op
             host.binder.dispose()
             host.binder.dispose() // already disposed -> no-op

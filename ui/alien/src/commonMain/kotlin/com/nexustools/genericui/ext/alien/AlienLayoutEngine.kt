@@ -194,8 +194,11 @@ class AlienLayoutEngine {
             }
         }
 
-        val innerAvailW = (containerTargetW - padBorderH).coerceAtLeast(0)
-        val innerAvailH = (containerTargetH - padBorderV).coerceAtLeast(0)
+        val sci = node.scrollContentInsets
+        val insetH = sci.left.coerceAtLeast(0) + sci.right.coerceAtLeast(0)
+        val insetV = sci.top.coerceAtLeast(0) + sci.bottom.coerceAtLeast(0)
+        val innerAvailW = (containerTargetW - padBorderH - insetH).coerceAtLeast(0)
+        val innerAvailH = (containerTargetH - padBorderV - insetV).coerceAtLeast(0)
         val childHasDefiniteHeight = (cssH != null && cssH > 0) ||
             (style.aspectRatio != null && style.aspectRatio > 0f && containerTargetW > 0) ||
             node.layoutKind.isRootOrPage ||
@@ -307,7 +310,7 @@ class AlienLayoutEngine {
                 val nativeBounds = node.wrappedUnderlayNativeImpl?.getBounds()
                 if (nativeBounds != null && nativeBounds.width > 0) nativeBounds.width else max(rawMeasured.width, 160)
             }
-            else -> rawMeasured.width
+            else -> rawMeasured.width + insetH
         }
         finalW = finalW.coerceAtLeast(minW)
         if (maxW != null) finalW = finalW.coerceAtMost(maxW)
@@ -322,7 +325,7 @@ class AlienLayoutEngine {
                 val nativeBounds = node.wrappedUnderlayNativeImpl?.getBounds()
                 if (nativeBounds != null && nativeBounds.height > 0) nativeBounds.height else max(rawMeasured.height, 120)
             }
-            else -> rawMeasured.height
+            else -> rawMeasured.height + insetV
         }
         if (shrinkChildWidth && maxW != null && rawMeasured.width > maxW && cssH == null && finalW > 0) {
             val wrapped = measureNode(
@@ -419,6 +422,12 @@ class AlienLayoutEngine {
         val borderR = style.borderRightWidthPx.roundToInt()
         val borderB = style.borderBottomWidthPx.roundToInt()
 
+        val sci = node.scrollContentInsets
+        val insetL = sci.left.coerceAtLeast(0)
+        val insetT = sci.top.coerceAtLeast(0)
+        val insetR = sci.right.coerceAtLeast(0)
+        val insetB = sci.bottom.coerceAtLeast(0)
+
         if (node.children.isEmpty()) {
             val sbEmpty = AlienScrollbarPainter.shared.computeMetrics(
                 bounds = effectiveBounds,
@@ -426,10 +435,11 @@ class AlienLayoutEngine {
                 scrollWidth = 0,
                 scrollHeight = 0,
                 scrollOffsetX = 0,
-                scrollOffsetY = 0
+                scrollOffsetY = 0,
+                scrollContentInsets = sci
             )
-            val rawViewW = (effectiveBounds.width - borderL - borderR - sbEmpty.gutterRightPx).coerceAtLeast(0)
-            val rawViewH = (effectiveBounds.height - borderT - borderB - sbEmpty.gutterBottomPx).coerceAtLeast(0)
+            val rawViewW = (effectiveBounds.width - borderL - borderR - insetL - insetR - sbEmpty.gutterRightPx).coerceAtLeast(0)
+            val rawViewH = (effectiveBounds.height - borderT - borderB - insetT - insetB - sbEmpty.gutterBottomPx).coerceAtLeast(0)
             node.viewportContentWidth = rawViewW.coerceAtLeast(1)
             node.viewportContentHeight = rawViewH.coerceAtLeast(1)
             node.scrollWidth = rawViewW
@@ -510,10 +520,15 @@ class AlienLayoutEngine {
         gutterB: Int,
         updateTracker: AlienUpdateRegionTracker?
     ) {
-        val contentX = effectiveBounds.x + resolvedPadding.left + borderL - node.scrollOffsetX
-        val contentY = effectiveBounds.y + resolvedPadding.top + borderT - node.scrollOffsetY
-        val contentW = (effectiveBounds.width - resolvedPadding.left - resolvedPadding.right - borderL - borderR - gutterR).coerceAtLeast(0)
-        val contentH = (effectiveBounds.height - resolvedPadding.top - resolvedPadding.bottom - borderT - borderB - gutterB).coerceAtLeast(0)
+        val sci = node.scrollContentInsets
+        val insetL = sci.left.coerceAtLeast(0)
+        val insetT = sci.top.coerceAtLeast(0)
+        val insetR = sci.right.coerceAtLeast(0)
+        val insetB = sci.bottom.coerceAtLeast(0)
+        val contentX = effectiveBounds.x + resolvedPadding.left + borderL + insetL - node.scrollOffsetX
+        val contentY = effectiveBounds.y + resolvedPadding.top + borderT + insetT - node.scrollOffsetY
+        val contentW = (effectiveBounds.width - resolvedPadding.left - resolvedPadding.right - borderL - borderR - insetL - insetR - gutterR).coerceAtLeast(0)
+        val contentH = (effectiveBounds.height - resolvedPadding.top - resolvedPadding.bottom - borderT - borderB - insetT - insetB - gutterB).coerceAtLeast(0)
 
         val visibleFlow = node.children.filter {
             isNodeRendered(it) && it.resolveVisualStyle().position.let { p -> p != "absolute" && p != "fixed" }
@@ -601,10 +616,11 @@ class AlienLayoutEngine {
         }
         val rawAnchor = scrollParent ?: node.parent ?: return assignedBounds
         val anchorStyle = rawAnchor.resolveVisualStyle()
-        val anchorPadL = anchorStyle.borderLeftWidthPx.roundToInt() + anchorStyle.padding.left
-        val anchorPadT = anchorStyle.borderTopWidthPx.roundToInt() + anchorStyle.padding.top
-        val anchorPadR = anchorStyle.borderRightWidthPx.roundToInt() + anchorStyle.padding.right
-        val anchorPadB = anchorStyle.borderBottomWidthPx.roundToInt() + anchorStyle.padding.bottom
+        val anchorSci = rawAnchor.scrollContentInsets
+        val anchorPadL = anchorStyle.borderLeftWidthPx.roundToInt() + anchorStyle.padding.left + anchorSci.left.coerceAtLeast(0)
+        val anchorPadT = anchorStyle.borderTopWidthPx.roundToInt() + anchorStyle.padding.top + anchorSci.top.coerceAtLeast(0)
+        val anchorPadR = anchorStyle.borderRightWidthPx.roundToInt() + anchorStyle.padding.right + anchorSci.right.coerceAtLeast(0)
+        val anchorPadB = anchorStyle.borderBottomWidthPx.roundToInt() + anchorStyle.padding.bottom + anchorSci.bottom.coerceAtLeast(0)
         val anchorBounds = Rect(
             rawAnchor.bounds.x + anchorPadL,
             rawAnchor.bounds.y + anchorPadT,
@@ -619,10 +635,11 @@ class AlienLayoutEngine {
         val parentNode = node.parent
         val pStyle = parentNode?.resolveVisualStyle()
         val parentBounds = if (parentNode != null && pStyle != null) {
-            val pbL = pStyle.borderLeftWidthPx.roundToInt() + pStyle.padding.left
-            val pbT = pStyle.borderTopWidthPx.roundToInt() + pStyle.padding.top
-            val pbR = pStyle.borderRightWidthPx.roundToInt() + pStyle.padding.right
-            val pbB = pStyle.borderBottomWidthPx.roundToInt() + pStyle.padding.bottom
+            val parentSci = parentNode.scrollContentInsets
+            val pbL = pStyle.borderLeftWidthPx.roundToInt() + pStyle.padding.left + parentSci.left.coerceAtLeast(0)
+            val pbT = pStyle.borderTopWidthPx.roundToInt() + pStyle.padding.top + parentSci.top.coerceAtLeast(0)
+            val pbR = pStyle.borderRightWidthPx.roundToInt() + pStyle.padding.right + parentSci.right.coerceAtLeast(0)
+            val pbB = pStyle.borderBottomWidthPx.roundToInt() + pStyle.padding.bottom + parentSci.bottom.coerceAtLeast(0)
             Rect(
                 parentNode.bounds.x + pbL,
                 parentNode.bounds.y + pbT,
@@ -668,16 +685,23 @@ class AlienLayoutEngine {
         gutterR: Int,
         gutterB: Int
     ) {
-        val viewW = (effectiveBounds.width - borderL - borderR - gutterR).coerceAtLeast(1)
-        val viewH = (effectiveBounds.height - borderT - borderB - gutterB).coerceAtLeast(1)
+        val sci = node.scrollContentInsets
+        val insetL = sci.left.coerceAtLeast(0)
+        val insetT = sci.top.coerceAtLeast(0)
+        val insetR = sci.right.coerceAtLeast(0)
+        val insetB = sci.bottom.coerceAtLeast(0)
+        val fullViewW = (effectiveBounds.width - borderL - borderR - gutterR).coerceAtLeast(1)
+        val fullViewH = (effectiveBounds.height - borderT - borderB - gutterB).coerceAtLeast(1)
+        val viewW = (fullViewW - insetL - insetR).coerceAtLeast(1)
+        val viewH = (fullViewH - insetT - insetB).coerceAtLeast(1)
         val contentW = (viewW - resolvedPadding.left - resolvedPadding.right).coerceAtLeast(0)
         node.viewportContentWidth = viewW
         node.viewportContentHeight = viewH
 
         var maxR = viewW
         var maxB = viewH
-        val baseX = effectiveBounds.x + borderL - node.scrollOffsetX
-        val baseY = effectiveBounds.y + borderT - node.scrollOffsetY
+        val baseX = effectiveBounds.x + borderL + insetL - node.scrollOffsetX
+        val baseY = effectiveBounds.y + borderT + insetT - node.scrollOffsetY
         val trailingPadR = if (style.overflowX != OverflowBehavior.VISIBLE) resolvedPadding.right else 0
         val trailingPadB = if (style.overflowY != OverflowBehavior.VISIBLE) resolvedPadding.bottom else 0
         for (child in node.children) {
@@ -1252,7 +1276,17 @@ class AlienLayoutEngine {
             if (r != null && r.bounds.width > 0 && r.bounds.height > 0) {
                 return paddingBoxOf(r)
             }
-            return Rect(0, 0, currentViewportWidthPx, currentViewportHeightPx)
+            val sci = r?.scrollContentInsets ?: EdgeInsets.ZERO
+            val insetL = sci.left.coerceAtLeast(0)
+            val insetT = sci.top.coerceAtLeast(0)
+            val insetR = sci.right.coerceAtLeast(0)
+            val insetB = sci.bottom.coerceAtLeast(0)
+            return Rect(
+                insetL,
+                insetT,
+                (currentViewportWidthPx - insetL - insetR).coerceAtLeast(1),
+                (currentViewportHeightPx - insetT - insetB).coerceAtLeast(1)
+            )
         }
         var root: AlienWidgetNode? = child.parent
         var firstPositioned: AlienWidgetNode? = null
@@ -1278,12 +1312,17 @@ class AlienLayoutEngine {
         val bt = st.borderTopWidthPx.roundToInt()
         val br = st.borderRightWidthPx.roundToInt()
         val bb = st.borderBottomWidthPx.roundToInt()
+        val sci = node.scrollContentInsets
+        val insetL = sci.left.coerceAtLeast(0)
+        val insetT = sci.top.coerceAtLeast(0)
+        val insetR = sci.right.coerceAtLeast(0)
+        val insetB = sci.bottom.coerceAtLeast(0)
         val sb = AlienScrollbarPainter.shared.computeMetrics(node, st)
         return Rect(
-            x = node.bounds.x + bl,
-            y = node.bounds.y + bt,
-            width = (node.bounds.width - bl - br - sb.gutterRightPx).coerceAtLeast(0),
-            height = (node.bounds.height - bt - bb - sb.gutterBottomPx).coerceAtLeast(0)
+            x = node.bounds.x + bl + insetL,
+            y = node.bounds.y + bt + insetT,
+            width = (node.bounds.width - bl - br - insetL - insetR - sb.gutterRightPx).coerceAtLeast(0),
+            height = (node.bounds.height - bt - bb - insetT - insetB - sb.gutterBottomPx).coerceAtLeast(0)
         )
     }
 
@@ -1344,13 +1383,13 @@ class AlienLayoutEngine {
         var absX = when {
             leftPx != null -> cbBounds.x + leftPx
             rightPx != null -> cbBounds.right - rightPx - absW
-            childStyle.position == "fixed" -> childStyle.margin.left
+            childStyle.position == "fixed" -> cbBounds.x + childStyle.margin.left
             else -> contentX + childStyle.margin.left
         }
         var absY = when {
             topPx != null -> cbBounds.y + topPx
             bottomPx != null -> cbBounds.bottom - bottomPx - absH
-            childStyle.position == "fixed" -> childStyle.margin.top
+            childStyle.position == "fixed" -> cbBounds.y + childStyle.margin.top
             else -> contentY + childStyle.margin.top
         }
 

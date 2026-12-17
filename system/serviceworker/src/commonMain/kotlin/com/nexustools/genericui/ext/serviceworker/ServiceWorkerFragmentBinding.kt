@@ -6,13 +6,12 @@ import com.nexustools.genericui.component.fragment.Fragment
 import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.enums.fragment.FragmentState
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,10 +43,10 @@ class ServiceWorkerFragmentBinding(
 
     private val bindingScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mountMutex = Mutex()
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     private val disposables = mutableListOf<Disposable>()
 
-    private var lifecycleWatchJob: Job? = null
+    private var lifecycleListenerHandle: Disposable? = null
     private var started: Boolean = false
     private var lastMountedEpoch: Long = -1L
 
@@ -107,6 +106,10 @@ class ServiceWorkerFragmentBinding(
         val handle = channel.onRequestForFragment(fragmentId, requestClass) { req, reply ->
             try {
                 reply.send(handler(req))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Error) {
+                throw err
             } catch (t: Throwable) {
                 if (!reply.isCompleted) {
                     reply.fail(t.message ?: t::class.simpleName ?: "Fragment request handler error")
@@ -226,8 +229,8 @@ class ServiceWorkerFragmentBinding(
         }
         if (!shouldDispose) return
         unregisterActiveBinding(fragment, this)
-        lifecycleWatchJob?.cancel()
-        lifecycleWatchJob = null
+        lifecycleListenerHandle?.dispose()
+        lifecycleListenerHandle = null
 
         val toDispose = withBindingLock {
             val snapshot = disposables.toList()
@@ -281,21 +284,23 @@ class ServiceWorkerFragmentBinding(
     }
 
     private fun startLifecycleWatcher() {
-        if (lifecycleWatchJob != null) return
+        if (lifecycleListenerHandle != null) return
+        if (fragment.isDisposed || fragment.state == FragmentState.DESTROYED) {
+            dispose()
+            return
+        }
         var sawActiveState = fragment.state == FragmentState.STARTED || fragment.state == FragmentState.RESUMED
-        lifecycleWatchJob = bindingScope.launch {
-            while (isActive && !disposed) {
-                val state = fragment.state
-                if (state == FragmentState.STARTED || state == FragmentState.RESUMED) {
-                    sawActiveState = true
-                }
-                if (fragment.isDisposed || state == FragmentState.DESTROYED || (sawActiveState && state == FragmentState.STOPPED)) {
-                    dispose()
-                    break
-                }
-                delay(LIFECYCLE_POLL_INTERVAL_MS)
+        val handle = fragment.addLifecycleListener { newState ->
+            if (disposed) return@addLifecycleListener
+            if (newState == FragmentState.STARTED || newState == FragmentState.RESUMED) {
+                sawActiveState = true
+            }
+            if (fragment.isDisposed || newState == FragmentState.DESTROYED || (sawActiveState && newState == FragmentState.STOPPED)) {
+                dispose()
             }
         }
+        lifecycleListenerHandle = handle
+        trackDisposable(ServiceWorkerDisposableHandle { handle.dispose() })
     }
 
     private fun trackDisposable(handle: ServiceWorkerDisposableHandle): ServiceWorkerDisposableHandle {
@@ -313,21 +318,12 @@ class ServiceWorkerFragmentBinding(
         return handle
     }
 
-    private inline fun <T> withBindingLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Brief spin around binding state.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withBindingLock(block: () -> T): T =
+        lock.withLock(block)
 
     companion object {
-        private const val LIFECYCLE_POLL_INTERVAL_MS: Long = 40L
         private val nextInstanceSeq = AtomicLong(1L)
-        private val registryLock = AtomicBoolean(false)
+        private val registryLock = KNodePlatformLock()
         private val activeBindingsByFragment = linkedMapOf<Fragment, MutableList<ServiceWorkerFragmentBinding>>()
         private val pendingInstanceIdsByFragment = linkedMapOf<Fragment, String>()
         private var appStartupMountHold: Boolean = false
@@ -437,10 +433,6 @@ class ServiceWorkerFragmentBinding(
             }
         }
 
-        internal fun clearAllForTests() {
-            disposeAllBindings()
-        }
-
         private fun consumeAssignedInstanceId(fragment: Fragment): String? = withRegistryLock {
             pendingInstanceIdsByFragment.remove(fragment)
         }
@@ -466,15 +458,7 @@ class ServiceWorkerFragmentBinding(
             }
         }
 
-        private inline fun <T> withRegistryLock(block: () -> T): T {
-            while (!registryLock.compareAndSet(expectedValue = false, newValue = true)) {
-                // Brief spin around binding registry.
-            }
-            return try {
-                block()
-            } finally {
-                registryLock.store(false)
-            }
-        }
+        private inline fun <T> withRegistryLock(block: () -> T): T =
+            registryLock.withLock(block)
     }
 }

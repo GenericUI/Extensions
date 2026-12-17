@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.capture
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.PermissionStatus
@@ -21,6 +24,9 @@ import kotlinx.cinterop.get
 import kotlinx.cinterop.interpretCPointer
 import kotlinx.cinterop.invoke
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.plus
+import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
@@ -47,6 +53,8 @@ import platform.windows.SM_CYSCREEN
 import platform.windows.SRCCOPY
 import platform.windows.SelectObject
 import kotlin.time.TimeSource
+
+private val catchLogger = NullLogger("genericui:capture")
 
 /**
  * Windows (`mingwMain`) [MediaCaptureProvider] using WinMM (`winmm.dll`) for audio device
@@ -335,10 +343,28 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
             waveHandle = handleVar.value
         }
         val activeHandle = waveHandle
-        fnWaveInStart?.invoke(activeHandle)
+            ?: throw MediaCaptureException.notReadable("winmm waveInOpen returned a null handle.")
 
         val trackId = nextTrackId("win-audio")
         val chunkFrames = (sampleRate / 50).coerceIn(160, 1024)
+        val bufferBytes = chunkFrames * channels * 2
+        val headerSizeBytes = 48
+        val waveHdr = nativeHeap.allocArray<ByteVar>(headerSizeBytes)
+        val pcmBuf = nativeHeap.allocArray<ByteVar>(bufferBytes)
+        for (i in 0 until headerSizeBytes) waveHdr[i] = 0
+        waveHdr.reinterpret<COpaquePointerVar>().pointed.value = pcmBuf
+        writeLe32(waveHdr, 8, bufferBytes)
+
+        val prepRc = fnWaveInPrepareHeader?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt()) ?: 1u
+        val addRc = if (prepRc == 0u) fnWaveInAddBuffer?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt()) ?: 1u else prepRc
+        if (addRc != 0u) {
+            fnWaveInClose?.invoke(activeHandle)
+            nativeHeap.free(pcmBuf.rawValue)
+            nativeHeap.free(waveHdr.rawValue)
+            throw MediaCaptureException.notReadable("winmm failed preparing/adding WAVEHDR buffer (error=$addRc).")
+        }
+        fnWaveInStart?.invoke(activeHandle)
+
         return CapturedMediaTrack(
             id = trackId,
             kind = CapturedTrackKind.AUDIO,
@@ -350,21 +376,44 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
             noiseSuppression = constraints.noiseSuppression ?: false,
             autoGainControl = constraints.autoGainControl ?: false,
             frameReader = {
-                CapturedMediaFrame(
-                    trackId = trackId,
-                    kind = CapturedTrackKind.AUDIO,
-                    timestampUs = startMark.elapsedNow().inWholeMicroseconds,
-                    pcm16Samples = ShortArray(chunkFrames * channels),
-                    sampleRate = sampleRate,
-                    channelCount = channels
-                )
+                val flags = readLe32(waveHdr, 24)
+                if ((flags and 0x1) == 0) {
+                    null
+                } else {
+                    val recordedBytes = readLe32(waveHdr, 12).coerceIn(0, bufferBytes)
+                    val sampleCount = recordedBytes / 2
+                    val frame = if (sampleCount > 0) {
+                        val samples = ShortArray(sampleCount)
+                        for (i in 0 until sampleCount) {
+                            val lo = pcmBuf[i * 2].toInt() and 0xFF
+                            val hi = pcmBuf[i * 2 + 1].toInt()
+                            samples[i] = ((hi shl 8) or lo).toShort()
+                        }
+                        CapturedMediaFrame(
+                            trackId = trackId,
+                            kind = CapturedTrackKind.AUDIO,
+                            timestampUs = startMark.elapsedNow().inWholeMicroseconds,
+                            pcm16Samples = samples,
+                            sampleRate = sampleRate,
+                            channelCount = channels
+                        )
+                    } else {
+                        null
+                    }
+                    // Clear dwBytesRecorded & WHDR_DONE bit, then re-enqueue buffer for next capture chunk.
+                    writeLe32(waveHdr, 12, 0)
+                    writeLe32(waveHdr, 24, flags and 0x1.inv())
+                    fnWaveInAddBuffer?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt())
+                    frame
+                }
             },
             onStopAction = {
-                if (activeHandle != null) {
-                    fnWaveInStop?.invoke(activeHandle)
-                    fnWaveInReset?.invoke(activeHandle)
-                    fnWaveInClose?.invoke(activeHandle)
-                }
+                fnWaveInStop?.invoke(activeHandle)
+                fnWaveInReset?.invoke(activeHandle)
+                fnWaveInUnprepareHeader?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt())
+                fnWaveInClose?.invoke(activeHandle)
+                nativeHeap.free(pcmBuf.rawValue)
+                nativeHeap.free(waveHdr.rawValue)
             }
         )
     }
@@ -450,17 +499,26 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
     private fun queryPermissionIfActive(permission: PermissionId): PermissionStatus {
         val mgr = try {
             GenericUI.activeFactory?.createPermissionManager()
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
             null
         } ?: return PermissionStatus.PROMPT_REQUIRED
         return try {
             mgr.checkPermission(permission)
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             PermissionStatus.PROMPT_REQUIRED
         } finally {
             try {
                 mgr.dispose()
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             }
         }
     }
@@ -475,6 +533,14 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
         buf[offset + 1] = ((value ushr 8) and 0xFF).toByte()
         buf[offset + 2] = ((value ushr 16) and 0xFF).toByte()
         buf[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+    }
+
+    private fun readLe32(buf: CPointer<ByteVar>, offset: Int): Int {
+        val b0 = buf[offset].toInt() and 0xFF
+        val b1 = buf[offset + 1].toInt() and 0xFF
+        val b2 = buf[offset + 2].toInt() and 0xFF
+        val b3 = buf[offset + 3].toInt() and 0xFF
+        return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
     }
 
     private fun nextTrackId(prefix: String): String = lock.withLock {

@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.ext.alien.AlienWidgetNode
 import com.nexustools.genericui.ext.webview.desktop.css.WebCssMediaL4Evaluator
 import com.nexustools.genericui.ext.webview.desktop.dom.WebCssStyleSheetModel
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomDocument
@@ -808,18 +809,41 @@ class NjsCssomAndGeometryBridge(
                 val sh = maxOf(el.cachedLayoutHeight, (node?.scrollHeight ?: 0).toDouble(), rootScrollH, minViewportH)
                 jsGlobal.wrap(sh.roundToInt().toDouble())
             }, jsGlobal.NOOP)
+            fun resolveScrollTargetNode(el: WebDomElement): AlienWidgetNode? =
+                if (el === engine.document.documentElement) engine.session.rootNode else el.alienNode
+
+            fun applyElementScroll(el: WebDomElement, targetX: Double, targetY: Double): Boolean {
+                engine.ensureLayoutSynced()
+                val targetNode = resolveScrollTargetNode(el)
+                val clampedX = targetX.coerceAtLeast(0.0)
+                val clampedY = targetY.coerceAtLeast(0.0)
+                val prevX = targetNode?.scrollOffsetX?.toDouble() ?: el.scrollLeftPx
+                val prevY = targetNode?.scrollOffsetY?.toDouble() ?: el.scrollTopPx
+                targetNode?.scrollTo(clampedX.roundToInt(), clampedY.roundToInt())
+                val nextX = targetNode?.scrollOffsetX?.toDouble() ?: clampedX
+                val nextY = targetNode?.scrollOffsetY?.toDouble() ?: clampedY
+                el.scrollLeftPx = nextX
+                el.scrollTopPx = nextY
+                return nextX != prevX || nextY != prevY
+            }
+
             definePrototypeAccessor(elemProto, "scrollLeft",
                 fn("get_scrollLeft") { _this, _ ->
                     val el = registry.unwrapElement(_this) ?: return@fn jsGlobal.wrap(0.0)
-                    jsGlobal.wrap(el.scrollLeftPx)
+                    engine.ensureLayoutSynced()
+                    val value = resolveScrollTargetNode(el)?.scrollOffsetX?.toDouble() ?: el.scrollLeftPx
+                    el.scrollLeftPx = value
+                    jsGlobal.wrap(value)
                 },
                 fn("set_scrollLeft") { _this, p ->
                     val el = registry.unwrapElement(_this) ?: return@fn Undefined
                     val v = (p.getOrNull(0)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
-                    if (el.scrollLeftPx != v) {
-                        el.scrollLeftPx = v
-                        el.alienNode?.scrollTo(v.roundToInt(), el.scrollTopPx.roundToInt())
+                    val curY = resolveScrollTargetNode(el)?.scrollOffsetY?.toDouble() ?: el.scrollTopPx
+                    if (applyElementScroll(el, v, curY)) {
                         events.dispatchSimpleEvent(el, "scroll", bubbles = false)
+                        if (el === engine.document.documentElement) {
+                            events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false)
+                        }
                     }
                     Undefined
                 }
@@ -827,15 +851,20 @@ class NjsCssomAndGeometryBridge(
             definePrototypeAccessor(elemProto, "scrollTop",
                 fn("get_scrollTop") { _this, _ ->
                     val el = registry.unwrapElement(_this) ?: return@fn jsGlobal.wrap(0.0)
-                    jsGlobal.wrap(el.scrollTopPx)
+                    engine.ensureLayoutSynced()
+                    val value = resolveScrollTargetNode(el)?.scrollOffsetY?.toDouble() ?: el.scrollTopPx
+                    el.scrollTopPx = value
+                    jsGlobal.wrap(value)
                 },
                 fn("set_scrollTop") { _this, p ->
                     val el = registry.unwrapElement(_this) ?: return@fn Undefined
                     val v = (p.getOrNull(0)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
-                    if (el.scrollTopPx != v) {
-                        el.scrollTopPx = v
-                        el.alienNode?.scrollTo(el.scrollLeftPx.roundToInt(), v.roundToInt())
+                    val curX = resolveScrollTargetNode(el)?.scrollOffsetX?.toDouble() ?: el.scrollLeftPx
+                    if (applyElementScroll(el, curX, v)) {
                         events.dispatchSimpleEvent(el, "scroll", bubbles = false)
+                        if (el === engine.document.documentElement) {
+                            events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false)
+                        }
                     }
                     Undefined
                 }
@@ -843,6 +872,9 @@ class NjsCssomAndGeometryBridge(
 
             val scrollToFn = fn("scrollTo") { _this, p ->
                 val el = registry.unwrapElement(_this) ?: return@fn Undefined
+                engine.ensureLayoutSynced()
+                val curX = resolveScrollTargetNode(el)?.scrollOffsetX?.toDouble() ?: el.scrollLeftPx
+                val curY = resolveScrollTargetNode(el)?.scrollOffsetY?.toDouble() ?: el.scrollTopPx
                 val arg0 = p.getOrNull(0)
                 val isOptsDict = arg0 is GenericObject &&
                     arg0 !is JSNumber.Instance &&
@@ -851,22 +883,26 @@ class NjsCssomAndGeometryBridge(
                 val x: Double
                 val y: Double
                 if (isOptsDict) {
-                    x = arg0.get("left", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: el.scrollLeftPx
-                    y = arg0.get("top", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: el.scrollTopPx
+                    x = arg0.get("left", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: curX
+                    y = arg0.get("top", Scopable.OR_NULL)?.takeIf { it !== Undefined }?.toDouble() ?: curY
                 } else {
                     x = arg0?.toDouble() ?: 0.0
                     y = p.getOrNull(1)?.toDouble() ?: 0.0
                 }
-                el.scrollLeftPx = x.coerceAtLeast(0.0)
-                el.scrollTopPx = y.coerceAtLeast(0.0)
-                el.alienNode?.scrollTo(el.scrollLeftPx.roundToInt(), el.scrollTopPx.roundToInt())
+                applyElementScroll(el, x, y)
                 events.dispatchSimpleEvent(el, "scroll", bubbles = false)
+                if (el === engine.document.documentElement) {
+                    events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false)
+                }
                 Undefined
             }
             elemProto.setHidden("scrollTo", scrollToFn)
             elemProto.setHidden("scroll", scrollToFn)
             elemProto.setHidden("scrollBy", fn("scrollBy") { _this, p ->
                 val el = registry.unwrapElement(_this) ?: return@fn Undefined
+                engine.ensureLayoutSynced()
+                val curX = resolveScrollTargetNode(el)?.scrollOffsetX?.toDouble() ?: el.scrollLeftPx
+                val curY = resolveScrollTargetNode(el)?.scrollOffsetY?.toDouble() ?: el.scrollTopPx
                 val arg0 = p.getOrNull(0)
                 val isOptsDict = arg0 is GenericObject &&
                     arg0 !is JSNumber.Instance &&
@@ -881,10 +917,11 @@ class NjsCssomAndGeometryBridge(
                     dx = arg0?.toDouble() ?: 0.0
                     dy = p.getOrNull(1)?.toDouble() ?: 0.0
                 }
-                el.scrollLeftPx = (el.scrollLeftPx + dx).coerceAtLeast(0.0)
-                el.scrollTopPx = (el.scrollTopPx + dy).coerceAtLeast(0.0)
-                el.alienNode?.scrollTo(el.scrollLeftPx.roundToInt(), el.scrollTopPx.roundToInt())
+                applyElementScroll(el, curX + dx, curY + dy)
                 events.dispatchSimpleEvent(el, "scroll", bubbles = false)
+                if (el === engine.document.documentElement) {
+                    events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false)
+                }
                 Undefined
             })
             elemProto.setHidden("scrollIntoView", fn("scrollIntoView") { _this, _ ->
@@ -905,15 +942,27 @@ class NjsCssomAndGeometryBridge(
                 }
                 val targetScroller = scroller ?: el.ownerDocument?.scrollingElement ?: el.ownerDocument?.body
                 if (targetScroller != null) {
-                    val sNode = targetScroller.alienNode
+                    val sNode = if (targetScroller === engine.document.documentElement ||
+                        (targetScroller === engine.document.body &&
+                            (targetScroller.alienNode?.resolveVisualStyle()?.overflowY == com.nexustools.genericui.enums.bootstrap.OverflowBehavior.VISIBLE))
+                    ) {
+                        engine.session.rootNode
+                    } else {
+                        targetScroller.alienNode
+                    }
                     val scrollerTop = sNode?.bounds?.y?.toDouble() ?: targetScroller.cachedLayoutY
-                    val scrollerH = sNode?.bounds?.height?.toDouble() ?: targetScroller.cachedLayoutHeight
+                    val scrollerH = (sNode?.viewportContentHeight?.takeIf { it > 0 } ?: sNode?.bounds?.height)?.toDouble()
+                        ?: targetScroller.cachedLayoutHeight
                     val maxScrollY = ((sNode?.scrollHeight?.toDouble() ?: scrollerH) - scrollerH).coerceAtLeast(0.0)
-                    val targetY = (el.cachedLayoutY - scrollerTop + targetScroller.scrollTopPx).coerceIn(0.0, maxScrollY)
-                    if (targetScroller.scrollTopPx != targetY) {
-                        targetScroller.scrollTopPx = targetY
-                        sNode?.scrollTo(targetScroller.scrollLeftPx.roundToInt(), targetY.roundToInt())
+                    val curScrollY = sNode?.scrollOffsetY?.toDouble() ?: targetScroller.scrollTopPx
+                    val targetY = (el.cachedLayoutY - scrollerTop + curScrollY).coerceIn(0.0, maxScrollY)
+                    if (curScrollY != targetY) {
+                        val curScrollX = sNode?.scrollOffsetX?.toDouble() ?: targetScroller.scrollLeftPx
+                        applyElementScroll(targetScroller, curScrollX, targetY)
                         events.dispatchSimpleEvent(targetScroller, "scroll", bubbles = false)
+                        if (sNode === engine.session.rootNode) {
+                            events.dispatchSimpleEvent(windowObj, "scroll", bubbles = false)
+                        }
                     }
                 }
                 Undefined

@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.gpuprocess
 
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -111,7 +112,11 @@ class InMemoryGpuProcessTransport : GpuProcessTransport {
             val effectiveReq = request.copy(id = assignedId, clientId = request.clientId.ifEmpty { clientId })
             return try {
                 handler(effectiveReq)
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Error) {
+                throw err
+            } catch (t: Exception) {
                 GpuProcessIpcMessage.error(
                     replyToId = assignedId,
                     message = t.message ?: t::class.simpleName ?: "InMemoryGpuTransportError",

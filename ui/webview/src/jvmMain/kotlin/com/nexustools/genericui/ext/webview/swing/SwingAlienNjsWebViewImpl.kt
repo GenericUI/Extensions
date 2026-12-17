@@ -6,6 +6,7 @@ import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
 import com.nexustools.genericui.ext.webview.WebViewRuntimeDiagnostics
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerHostSession
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.swing.SwingBaseNativeImpl
@@ -230,6 +231,15 @@ class SwingAlienNjsWebViewImpl(
 
     override fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {
         workerSession.setColorSchemeSmart(resolvedTheme == com.nexustools.genericui.enums.ui.ThemeMode.DARK)
+    }
+
+    override fun setContentInsets(insets: EdgeInsets) {
+        workerSession.setContentInsetsSmart(
+            top = insets.top.coerceAtLeast(0).toFloat(),
+            right = insets.right.coerceAtLeast(0).toFloat(),
+            bottom = insets.bottom.coerceAtLeast(0).toFloat(),
+            left = insets.left.coerceAtLeast(0).toFloat()
+        )
     }
 
     override fun addUserScript(script: String) {

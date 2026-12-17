@@ -1,17 +1,22 @@
 package com.nexustools.genericui.swing
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.component.system.MediaSessionMetadata
 import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
 
+private val catchLogger = NullLogger("genericui:media")
+
 /**
  * Java/AWT Swing implementation of [MediaSessionManagerNativeImpl] maintaining active session
  * metadata/playback snapshots and dispatching multimedia AWT [KeyEvent]s (`0xB0..0xB3`,
  * `XF86Audio*`) via [KeyboardFocusManager].
  */
-class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
+internal class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
 
     private companion object {
         const val RAW_VK_MEDIA_NEXT_TRACK: Int = 0xB0
@@ -123,7 +128,10 @@ class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
                 kfm.removeKeyEventDispatcher(keyDispatcher)
                 dispatcherInstalled = false
             }
-        } catch (_: Throwable) {
+        } catch (caughtEx1: Throwable) {
+            if (caughtEx1 is CancellationException) throw caughtEx1
+            if (caughtEx1 is Error) throw caughtEx1
+            catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         }
     }
 
@@ -133,7 +141,10 @@ class SwingMediaSessionManagerImpl : MediaSessionManagerNativeImpl {
         if (dispatcherInstalled) {
             try {
                 KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyDispatcher)
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
             dispatcherInstalled = false
         }

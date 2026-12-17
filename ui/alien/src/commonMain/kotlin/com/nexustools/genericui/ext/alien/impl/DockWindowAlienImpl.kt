@@ -9,7 +9,7 @@ import com.nexustools.genericui.nativeimpl.dock.DockWindowNativeImpl
 /**
  * Self-rendered floating dock window (`DockWindowAlienImpl`) implementing [DockWindowNativeImpl].
  */
-class DockWindowAlienImpl(
+internal class DockWindowAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "card",

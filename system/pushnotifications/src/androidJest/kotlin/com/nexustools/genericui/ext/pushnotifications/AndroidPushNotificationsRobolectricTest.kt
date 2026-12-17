@@ -16,7 +16,7 @@ import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
 
 @MainPushHandler
-private class ColdHeadlessTestPushHandler : PushBackgroundHandler {
+class ColdHeadlessTestPushHandler : PushBackgroundHandler {
     init {
         lastInstance = this
     }

@@ -12,6 +12,7 @@ import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Symbol
 import com.nexustools.njs.runtime.Uint8Array
 import com.nexustools.njs.runtime.Undefined
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Installs WHATWG Streams API write-side and transform primitives onto an NJS runtime:
@@ -163,7 +164,8 @@ class NjsWritableStreamBridge(
                 val abortMethod = ac.get("abort", Scopable.OR_NULL) as? BaseFunction
                 try {
                     abortMethod?.call(ac, reason)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                 }
             }
         }
@@ -692,7 +694,8 @@ class NjsWritableStreamBridge(
                     val ctrl = readableController ?: return
                     try {
                         (ctrl.get("error", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl, err)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
                     }
                 }
 
@@ -702,7 +705,8 @@ class NjsWritableStreamBridge(
                     val ctrl = readableController ?: return
                     try {
                         (ctrl.get("close", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
                     }
                 }
 
@@ -710,7 +714,8 @@ class NjsWritableStreamBridge(
                     val ctrl = writableController ?: return
                     try {
                         (ctrl.get("error", Scopable.OR_NULL) as? BaseFunction)?.call(ctrl, err)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is Error) throw t
                     }
                 }
 

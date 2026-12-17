@@ -12,11 +12,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSBundle
 import platform.Foundation.NSData
+import platform.Foundation.NSPropertyListImmutable
+import platform.Foundation.NSPropertyListSerialization
+import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSString
 import platform.Foundation.NSThread
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.create
+import platform.Foundation.dataUsingEncoding
 import platform.Foundation.dataWithContentsOfFile
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionBadge
@@ -53,10 +57,14 @@ internal object ApplePushNotificationsSupport {
 
     private const val PREF_TOKEN_KEY: String = "genericui.push.apns.token"
     private const val PREF_ENV_KEY: String = "genericui.push.apns.environment"
+    private const val KEY_LOCAL_MARKER: String = "__genericuiLocal"
+    private val SEL_WILL_PRESENT = NSSelectorFromString("userNotificationCenter:willPresentNotification:withCompletionHandler:")
+    private val SEL_DID_RECEIVE = NSSelectorFromString("userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:")
 
     private val lock = KNodePlatformLock()
     private val delegate = CenterDelegate()
     private var delegateInstalled: Boolean = false
+    private var previousDelegate: UNUserNotificationCenterDelegateProtocol? = null
     private var cachedPermissionStatus: PermissionStatus = PermissionStatus.PROMPT_REQUIRED
     private var pendingRegistration: CompletableDeferred<PushRegistration>? = null
     private val registeredCategories = LinkedHashMap<String, UNNotificationCategory>()
@@ -103,7 +111,7 @@ internal object ApplePushNotificationsSupport {
             UNUserNotificationCenter.currentNotificationCenter().requestAuthorizationWithOptions(options) { granted, error ->
                 val status = if (granted) PermissionStatus.GRANTED else PermissionStatus.DENIED
                 lock.withLock { cachedPermissionStatus = status }
-                if (!cont.isActive) return@requestAuthorizationWithCompletionHandler
+                if (!cont.isActive) return@requestAuthorizationWithOptions
                 if (error != null) {
                     cont.resumeWithException(
                         IllegalStateException("Apple notification authorization failed: ${error.localizedDescription}")
@@ -121,16 +129,21 @@ internal object ApplePushNotificationsSupport {
 
     fun ensureDelegateInstalled() {
         if (!isBundleNotificationCenterAvailable()) return
+        val center = UNUserNotificationCenter.currentNotificationCenter()
         val shouldInstall = lock.withLock {
             if (delegateInstalled) {
                 false
             } else {
+                val existing = center.delegate
+                if (existing !== delegate) {
+                    previousDelegate = existing
+                }
                 delegateInstalled = true
                 true
             }
         }
         if (shouldInstall) {
-            UNUserNotificationCenter.currentNotificationCenter().setDelegate(delegate)
+            center.setDelegate(delegate)
         }
     }
 
@@ -177,7 +190,7 @@ internal object ApplePushNotificationsSupport {
     }
 
     fun handleRemoteNotificationUserInfo(
-        userInfo: Map<Any?, *>,
+        userInfo: Map<*, *>,
         receivedInForeground: Boolean
     ) {
         PushNotificationsExtension.dispatchMessage(
@@ -256,16 +269,22 @@ internal object ApplePushNotificationsSupport {
             if (data != null) {
                 val rawText = NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString()
                     ?: nsDataToByteArray(data).decodeToString()
-                val keyIdx = rawText.indexOf("<key>aps-environment</key>")
-                if (keyIdx >= 0) {
-                    val startTag = "<string>"
-                    val endTag = "</string>"
-                    val startIdx = rawText.indexOf(startTag, startIndex = keyIdx)
-                    val endIdx = if (startIdx >= 0) rawText.indexOf(endTag, startIndex = startIdx + startTag.length) else -1
-                    if (startIdx >= 0 && endIdx > startIdx) {
-                        val value = rawText.substring(startIdx + startTag.length, endIdx).trim().lowercase()
-                        if (value == "development") return PushEnvironment.SANDBOX
-                        if (value == "production") return PushEnvironment.PRODUCTION
+                val plistStart = rawText.indexOf("<?xml").takeIf { it >= 0 } ?: rawText.indexOf("<plist")
+                val plistEnd = rawText.indexOf("</plist>").let { if (it >= 0) it + "</plist>".length else -1 }
+                if (plistStart >= 0 && plistEnd > plistStart) {
+                    val plistXml = rawText.substring(plistStart, plistEnd)
+                    val plistData = (plistXml as NSString).dataUsingEncoding(NSUTF8StringEncoding)
+                    if (plistData != null) {
+                        val parsed = NSPropertyListSerialization.propertyListWithData(
+                            plistData,
+                            options = NSPropertyListImmutable,
+                            format = null,
+                            error = null
+                        ) as? Map<*, *>
+                        val entitlements = parsed?.get("Entitlements") as? Map<*, *>
+                        val apsEnv = entitlements?.get("aps-environment")?.toString()?.trim()?.lowercase()
+                        if (apsEnv == "development") return PushEnvironment.SANDBOX
+                        if (apsEnv == "production") return PushEnvironment.PRODUCTION
                     }
                 }
             }
@@ -292,7 +311,7 @@ internal object ApplePushNotificationsSupport {
         return ByteArray(len) { idx -> ptr[idx] }
     }
 
-    private fun extractDataMap(userInfo: Map<Any?, *>?): Map<String, String> {
+    private fun extractDataMap(userInfo: Map<*, *>?): Map<String, String> {
         if (userInfo == null) return emptyMap()
         val out = LinkedHashMap<String, String>()
         for ((k, v) in userInfo) {
@@ -306,7 +325,7 @@ internal object ApplePushNotificationsSupport {
     }
 
     private fun toPushMessage(
-        userInfo: Map<Any?, *>?,
+        userInfo: Map<*, *>?,
         receivedInForeground: Boolean,
         fallbackId: String? = null,
         fallbackTitle: String? = null,
@@ -346,6 +365,18 @@ internal object ApplePushNotificationsSupport {
         ) {
             val request = willPresentNotification.request
             val content = request.content
+            if (content.userInfo[KEY_LOCAL_MARKER]?.toString() == "1") {
+                val prev = lock.withLock { previousDelegate }
+                val prevNs = prev as? NSObject
+                if (prev != null && prevNs?.respondsToSelector(SEL_WILL_PRESENT) == true) {
+                    prev.userNotificationCenter(
+                        center,
+                        willPresentNotification = willPresentNotification,
+                        withCompletionHandler = withCompletionHandler
+                    )
+                    return
+                }
+            }
             val message = toPushMessage(
                 userInfo = content.userInfo,
                 receivedInForeground = true,
@@ -368,6 +399,18 @@ internal object ApplePushNotificationsSupport {
         ) {
             val request = didReceiveNotificationResponse.notification.request
             val content = request.content
+            if (content.userInfo[KEY_LOCAL_MARKER]?.toString() == "1") {
+                val prev = lock.withLock { previousDelegate }
+                val prevNs = prev as? NSObject
+                if (prev != null && prevNs?.respondsToSelector(SEL_DID_RECEIVE) == true) {
+                    prev.userNotificationCenter(
+                        center,
+                        didReceiveNotificationResponse = didReceiveNotificationResponse,
+                        withCompletionHandler = withCompletionHandler
+                    )
+                    return
+                }
+            }
             val event = PushActionEvent(
                 actionId = didReceiveNotificationResponse.actionIdentifier,
                 categoryId = content.categoryIdentifier.takeIf { it.isNotBlank() },

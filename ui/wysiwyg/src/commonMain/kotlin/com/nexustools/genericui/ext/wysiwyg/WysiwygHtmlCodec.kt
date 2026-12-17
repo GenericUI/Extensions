@@ -10,7 +10,7 @@ import com.nexustools.genericui.style.color.RgbaColor
  */
 object WysiwygHtmlCodec {
 
-    private val DANGEROUS_TAG_BLOCKS = listOf("script", "style", "iframe", "object", "embed")
+    private val DANGEROUS_TAG_BLOCKS = setOf("script", "style", "iframe", "object", "embed")
 
     fun encode(document: WysiwygDocument): String =
         document.getBlocks().joinToString(separator = "\n") { encodeBlock(it) }
@@ -20,8 +20,7 @@ object WysiwygHtmlCodec {
         inlineComponentResolver: ((slotKey: String, fallback: String) -> WysiwygInlineComponent?)? = null,
         blockComponentResolver: ((slotKey: String) -> WysiwygEmbeddedComponentBlock?)? = null
     ): WysiwygDocument {
-        val sanitized = stripDangerousBlocks(html)
-        val tokens = tokenize(sanitized)
+        val tokens = tokenize(html)
         val blocks = mutableListOf<WysiwygBlock>()
         var idx = 0
         var seq = 0
@@ -366,17 +365,6 @@ object WysiwygHtmlCodec {
         return headers to rows
     }
 
-    private fun stripDangerousBlocks(raw: String): String {
-        var out = raw
-        for (tag in DANGEROUS_TAG_BLOCKS) {
-            val pairRegex = Regex("<$tag\\b[^>]*>[\\s\\S]*?</$tag\\s*>", RegexOption.IGNORE_CASE)
-            out = out.replace(pairRegex, "")
-            val selfRegex = Regex("<$tag\\b[^>]*/?>", RegexOption.IGNORE_CASE)
-            out = out.replace(selfRegex, "")
-        }
-        return out
-    }
-
     private sealed interface HtmlToken {
         data class Text(val raw: String) : HtmlToken
         data class OpenTag(val name: String, val attrs: Map<String, String>, val selfClosing: Boolean) : HtmlToken
@@ -400,28 +388,80 @@ object WysiwygHtmlCodec {
                 i = if (endComment >= 0) endComment + 3 else html.length
                 continue
             }
-            val gt = html.indexOf('>', lt + 1)
+            val gt = findTagEnd(html, lt + 1)
             if (gt < 0) {
                 out.add(HtmlToken.Text(html.substring(lt)))
                 break
             }
             val rawTag = html.substring(lt + 1, gt).trim()
+            if (rawTag.startsWith("!") || rawTag.startsWith("?")) {
+                i = gt + 1
+                continue
+            }
             if (rawTag.startsWith("/")) {
                 val name = rawTag.substring(1).trim().lowercase()
-                out.add(HtmlToken.CloseTag(name))
-            } else if (rawTag.isNotEmpty()) {
-                val selfClosing = rawTag.endsWith("/") || rawTag.lowercase().let {
-                    it.startsWith("hr") || it.startsWith("br") || it.startsWith("input")
+                if (name.isNotEmpty() && name !in DANGEROUS_TAG_BLOCKS) {
+                    out.add(HtmlToken.CloseTag(name))
                 }
+                i = gt + 1
+                continue
+            }
+            if (rawTag.isNotEmpty()) {
                 val cleanBody = rawTag.removeSuffix("/").trim()
                 val spaceIdx = cleanBody.indexOfFirst { it.isWhitespace() }
                 val name = (if (spaceIdx < 0) cleanBody else cleanBody.substring(0, spaceIdx)).lowercase()
+                val selfClosing = rawTag.endsWith("/") || name == "hr" || name == "br" || name == "input"
+                if (name in DANGEROUS_TAG_BLOCKS) {
+                    val closeEnd = if (selfClosing) -1 else findDangerousCloseEnd(html, gt + 1, name)
+                    i = if (closeEnd >= 0) closeEnd else gt + 1
+                    continue
+                }
                 val attrsRaw = if (spaceIdx < 0) "" else cleanBody.substring(spaceIdx + 1)
                 out.add(HtmlToken.OpenTag(name, parseAttributes(attrsRaw), selfClosing))
             }
             i = gt + 1
         }
         return out
+    }
+
+    private fun findTagEnd(html: String, start: Int): Int {
+        var i = start
+        var quote: Char? = null
+        while (i < html.length) {
+            val ch = html[i]
+            if (quote != null) {
+                if (ch == quote) {
+                    quote = null
+                }
+            } else {
+                when (ch) {
+                    '"', '\'' -> quote = ch
+                    '>' -> return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun findDangerousCloseEnd(html: String, start: Int, tagName: String): Int {
+        var i = start
+        while (i < html.length) {
+            val lt = html.indexOf('<', i)
+            if (lt < 0) return -1
+            if (lt + 1 < html.length && html[lt + 1] == '/') {
+                val gt = html.indexOf('>', lt + 2)
+                if (gt < 0) return -1
+                val closeName = html.substring(lt + 2, gt).trim().lowercase()
+                if (closeName == tagName) {
+                    return gt + 1
+                }
+                i = gt + 1
+            } else {
+                i = lt + 1
+            }
+        }
+        return -1
     }
 
     private fun parseAttributes(raw: String): Map<String, String> {

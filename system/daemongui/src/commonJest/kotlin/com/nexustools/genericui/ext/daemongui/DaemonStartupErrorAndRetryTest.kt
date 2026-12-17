@@ -114,13 +114,13 @@ val daemonStartupErrorAndRetrySuite: JestSuiteNode = jestSuite("DaemonStartupErr
     beforeEach {
         GenericUI.resetForTests()
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     afterEach {
         GenericUI.resetForTests()
         ServiceWorkerExtension.resetForTests()
-        DaemonGuiExtension.resetForTests()
+        DaemonGuiExtension.resetForTesting()
     }
 
     it("DaemonStartupFailure formatCopyableReport formats all diagnostic sections cleanly", timeoutMs = 10_000L) {
@@ -430,7 +430,7 @@ val daemonStartupErrorAndRetrySuite: JestSuiteNode = jestSuite("DaemonStartupErr
                 ipcEndpointName = "episode-caster-ipc"
             )
         )
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
 
         val worker = MissingSpecTrackingWorker(failSpecLookup = true)
 

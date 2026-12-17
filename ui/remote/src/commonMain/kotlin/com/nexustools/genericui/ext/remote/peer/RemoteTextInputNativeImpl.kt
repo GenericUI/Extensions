@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
 /**
  * Server-side [TextInputNativeImpl] handling bidirectional value sync and submit events.
  */
-open class RemoteTextInputNativeImpl(
+internal open class RemoteTextInputNativeImpl(
     componentId: String,
     classPrefix: String,
     multiline: Boolean,

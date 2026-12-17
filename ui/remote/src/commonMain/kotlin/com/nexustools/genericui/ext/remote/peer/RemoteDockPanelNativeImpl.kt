@@ -12,7 +12,7 @@ import com.nexustools.genericui.window.TitleBar
 /**
  * Server-side [DockPanelNativeImpl].
  */
-class RemoteDockPanelNativeImpl(
+internal class RemoteDockPanelNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

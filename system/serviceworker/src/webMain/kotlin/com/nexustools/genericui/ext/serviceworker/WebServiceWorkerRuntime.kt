@@ -294,7 +294,7 @@ internal class WebServiceWorkerRuntime : ServiceWorkerPlatformRuntime, ServiceWo
         runningWorker?.dispatchClientDisconnected(clientId)
     }
 
-    override fun resetForTests() {
+    override fun resetRuntimeState() {
         domListener?.let { WebServiceWorkerClientBridge.removeMessageListener(it) }
         domListener = null
         workerBridgeListener?.let { WebWorkerGlobalBridge.removeIncomingMessageHandler(it) }

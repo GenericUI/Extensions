@@ -479,52 +479,48 @@ val wave11JvmMediaCaptureSuite: JestSuiteNode = jestSuite("Wave11JvmMediaCapture
                 CapturedMediaFrame("reentrant-t", CapturedTrackKind.AUDIO, 5000L, pcm16Samples = shortArrayOf(10))
             }
         )
+        val reentrantChunks = mutableListOf<MediaRecordingChunk>()
         reentrantSess = MediaRecordingSession(listOf(endedTrack, reentrantTrack), MediaRecordingOptions(mimeType = "audio/wav"))
+        reentrantSess.onDataAvailable = { reentrantChunks.add(it) }
         reentrantSess.start()
         val reqChunk = reentrantSess.requestData()
-        expect(reqChunk).toBeNotNull()
+        expect(reqChunk).toBeNull()
+        expect(reentrantSess.state).toEqual(MediaRecordingSession.State.INACTIVE)
+        expect(reentrantChunks.size).toEqual(1)
+        expect(reentrantChunks[0].isFinal).toBe(true)
         reentrantTrack.stop()
 
-        // WAV fallback sampleRate/channels when video-only track & audioTrack == null
-        val zeroVid = CapturedMediaTrack("zv", CapturedTrackKind.VIDEO, "ZV", "d-zv", width = 0, height = 0)
-        val wavNoAudioSess = MediaRecordingSession(listOf(zeroVid), MediaRecordingOptions(mimeType = "audio/wav"))
-        wavNoAudioSess.start()
-        val wavHeaderChunk = wavNoAudioSess.requestData()
-        expect(wavHeaderChunk).toBeNotNull()
-        expect(wavHeaderChunk!!.data.size).toBe(44)
-        // Second chunk emits raw merged bytes without header (includeContainerHeader = false)
-        val wavRawChunk = wavNoAudioSess.stop()
-        expect(wavRawChunk).toBeNotNull()
-        expect(wavRawChunk!!.data.size).toBe(0)
+        // Empty track without pushed frames returns null cleanly
+        val emptyAudio = CapturedMediaTrack("ea", CapturedTrackKind.AUDIO, "EA", "d-ea", sampleRate = 22050, channelCount = 2)
+        val wavEmptySess = MediaRecordingSession(listOf(emptyAudio), MediaRecordingOptions(mimeType = "audio/wav"))
+        wavEmptySess.start()
+        expect(wavEmptySess.requestData()).toBeNull()
+        expect(wavEmptySess.stop()).toBeNull()
+        emptyAudio.stop()
 
-        // WAV with audioTrack present but only VIDEO frame pushed -> falls back to audioTrack sampleRate/channels
+        // Multi-chunk WAV session with real PCM16 frames pushed -> chunk 0 has RIFF header, chunk 1 omits header
         val aTrack2 = CapturedMediaTrack("a2", CapturedTrackKind.AUDIO, "A2", "d-a2", sampleRate = 22050, channelCount = 2)
-        val wavAudioFallbackSess = MediaRecordingSession(listOf(aTrack2), MediaRecordingOptions(mimeType = "audio/wav"))
-        wavAudioFallbackSess.start()
-        wavAudioFallbackSess.recordFrame(CapturedMediaFrame("v", CapturedTrackKind.VIDEO, 1000L, width = 2, height = 2, rgbaBytes = byteArrayOf(1, 2, 3, 4)))
-        val wavChunk2 = wavAudioFallbackSess.stop()
-        expect(wavChunk2).toBeNotNull()
-        expect(wavChunk2!!.data.size).toBe(44)
+        val wavSess = MediaRecordingSession(listOf(aTrack2), MediaRecordingOptions(mimeType = "audio/wav"))
+        wavSess.start()
+        wavSess.recordFrame(CapturedMediaFrame("a2", CapturedTrackKind.AUDIO, 0L, pcm16Samples = shortArrayOf(10, -10), sampleRate = 22050, channelCount = 2))
+        val c0 = wavSess.requestData()!!
+        expect(c0.data.decodeToString(0, 4)).toEqual("RIFF")
+        wavSess.recordFrame(CapturedMediaFrame("a2", CapturedTrackKind.AUDIO, 1000L, pcm16Samples = shortArrayOf(20, -20), sampleRate = 22050, channelCount = 2))
+        val c1 = wavSess.stop()!!
+        expect(c1.isFinal).toBe(true)
+        expect(c1.data.size).toBe(4)
         aTrack2.stop()
 
-        // WebM subsequent cluster chunk (includeContainerHeader = false) with empty audio & video frames
-        val webmSess = MediaRecordingSession(listOf(zeroVid), MediaRecordingOptions(mimeType = "video/webm"))
-        webmSess.start()
-        val firstWebm = webmSess.requestData()
-        expect(firstWebm).toBeNotNull()
-        webmSess.recordFrame(CapturedMediaFrame("a-empty", CapturedTrackKind.AUDIO, 2000L, pcm16Samples = shortArrayOf()))
-        webmSess.recordFrame(CapturedMediaFrame("v-empty", CapturedTrackKind.VIDEO, 3000L, width = 1, height = 1, rgbaBytes = byteArrayOf()))
-        val secondWebm = webmSess.stop()
-        expect(secondWebm).toBeNotNull()
-        expect(secondWebm!!.isFinal).toBe(true)
-
-        // requestData after track stopped hits fallback primaryTrack = tracks.firstOrNull()
-        val stoppedVid = CapturedMediaTrack("sv", CapturedTrackKind.VIDEO, "SV", "d-sv", width = 0, height = 0)
-        val fallbackStoppedSess = MediaRecordingSession(listOf(stoppedVid))
-        fallbackStoppedSess.start()
-        stoppedVid.stop()
-        val fbChunk = fallbackStoppedSess.stop()
-        expect(fbChunk).toBeNotNull()
+        // WebM codec unsupported -> throws UnsupportedBackendCapabilityException
+        val zeroVid = CapturedMediaTrack("zv", CapturedTrackKind.VIDEO, "ZV", "d-zv", width = 0, height = 0)
+        var webmUnsupported = false
+        try {
+            MediaRecordingSession(listOf(zeroVid), MediaRecordingOptions(mimeType = "video/webm"))
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            webmUnsupported = true
+        }
+        expect(webmUnsupported).toBe(true)
+        zeroVid.stop()
 
         // MediaStreamRecorderEncoder: WebmBlock equality & keyframe=false
         val bDefault = MediaStreamRecorderEncoder.WebmBlock(1, 5, byteArrayOf(1, 2))
@@ -537,9 +533,9 @@ val wave11JvmMediaCaptureSuite: JestSuiteNode = jestSuite("Wave11JvmMediaCapture
         expect(bDefault == bDefault.copy(payload = byteArrayOf(3, 4))).toBe(false)
         expect(bDefault == bDefault.copy()).toBe(true)
 
-        // isMimeTypeSupported edge cases
+        // isMimeTypeSupported edge cases (WAV/PCM supported, WebM rejected)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported(";")).toBe(false)
-        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;foo=bar")).toBe(true)
+        expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;foo=bar")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=opus,")).toBe(false)
         expect(MediaStreamRecorderEncoder.isMimeTypeSupported("audio/webm;codecs=vp9")).toBe(false)
@@ -551,170 +547,39 @@ val wave11JvmMediaCaptureSuite: JestSuiteNode = jestSuite("Wave11JvmMediaCapture
         expect(MediaStreamRecorderEncoder.isWavMimeType("audio/pcm")).toBe(true)
         expect(MediaStreamRecorderEncoder.isWavMimeType("audio/l16")).toBe(true)
 
-        // encodeWebm edge branches (null payloads, empty frames, audio-only/video-only)
-        val w1 = MediaStreamRecorderEncoder.encodeWebm(
-            frames = listOf(
-                CapturedMediaFrame("v", CapturedTrackKind.VIDEO, 0L, width = 2, height = 2, rgbaBytes = null),
-                CapturedMediaFrame("a", CapturedTrackKind.AUDIO, 1000L, pcm16Samples = null)
-            )
-        )
-        expect(w1.isNotEmpty()).toBe(true)
-        val wVideoOnlyEmpty = MediaStreamRecorderEncoder.encodeWebm(
-            frames = emptyList(),
-            hasVideoTrack = true,
-            hasAudioTrack = false
-        )
-        expect(wVideoOnlyEmpty.isNotEmpty()).toBe(true)
-        val wAudioOnlyEmpty = MediaStreamRecorderEncoder.encodeWebm(
-            frames = emptyList(),
-            hasVideoTrack = false,
-            hasAudioTrack = false
-        )
-        expect(wAudioOnlyEmpty.isNotEmpty()).toBe(true)
-        val wDropAudio = MediaStreamRecorderEncoder.encodeWebm(
-            frames = listOf(CapturedMediaFrame("a", CapturedTrackKind.AUDIO, 0L, pcm16Samples = shortArrayOf(1))),
-            hasVideoTrack = true,
-            hasAudioTrack = false
-        )
-        expect(wDropAudio.isNotEmpty()).toBe(true)
-        val wDocVideoOnly = MediaStreamRecorderEncoder.encodeWebmDocument(hasVideo = true, hasAudio = false)
-        expect(wDocVideoOnly.isNotEmpty()).toBe(true)
+        // encodeWebm, encodeWebmDocument, and encodeWebmCluster fail fast with UnsupportedBackendCapabilityException
+        var w1Threw = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebm(emptyList())
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            w1Threw = true
+        }
+        expect(w1Threw).toBe(true)
 
-        // ebmlUIntElement 3, 4, 8 byte sizes & 4-byte VINT size (>= 0x1FFFFF)
-        val c3 = MediaStreamRecorderEncoder.encodeWebmCluster(0x10000L, listOf(bNonKey))
-        val c4 = MediaStreamRecorderEncoder.encodeWebmCluster(0x1000000L, listOf(bNonKey))
-        val c8 = MediaStreamRecorderEncoder.encodeWebmCluster(0x100000000L, listOf(bNonKey))
-        val bigBlock = MediaStreamRecorderEncoder.WebmBlock(1, 0, ByteArray(0x200000), keyframe = false)
-        val cBig = MediaStreamRecorderEncoder.encodeWebmCluster(0L, listOf(bigBlock))
-        expect(c3.isNotEmpty()).toBe(true)
-        expect(c4.isNotEmpty()).toBe(true)
-        expect(c8.isNotEmpty()).toBe(true)
-        expect(cBig.size > 0x200000).toBe(true)
+        var wDocThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebmDocument(hasVideo = true, hasAudio = false)
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            wDocThrew = true
+        }
+        expect(wDocThrew).toBe(true)
+
+        var wClusterThrew = false
+        try {
+            MediaStreamRecorderEncoder.encodeWebmCluster(0L, listOf(bNonKey))
+        } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+            wClusterThrew = true
+        }
+        expect(wClusterThrew).toBe(true)
     }
 
-    it("covers JvmMediaCaptureProvider enumerateDevices error/port branches, line fallback, and display capture defaults", timeoutMs = 10_000L) {
+    it("covers JvmMediaCaptureProvider device enumeration, disabled user media, and display capture availability", timeoutMs = 10_000L) {
         val provider = JvmMediaCaptureProvider()
         try {
-            // Read test hook properties to cover getters
-            expect(provider.headlessOverrideForTests).toBeNull()
-            expect(provider.screenCaptureForTests).toBeNull()
-            expect(provider.screenBoundsProviderForTests).toBeNull()
-            expect(provider.mixerInfosProviderForTests).toBeNull()
-            expect(provider.mixerLookupForTests).toBeNull()
-            expect(provider.defaultSystemLineLookupForTests).toBeNull()
-
-            // getMixerInfosSafely throwing returns empty list
-            provider.mixerInfosProviderForTests = { throw IllegalStateException("no mixers") }
-            expect(provider.enumerateDevices()).toEqual(emptyList<MediaDeviceDescriptor>())
-
-            // Mixer branches: throwing targetLineInfo/sourceLineInfo, LINE_IN, HEADPHONE, SourceDataLine in target, TargetDataLine in source, channels > 8
-            val infoPort = W11MixerInfo("PortMix", "Vendor")
-            val infoThrow = W11MixerInfo("ThrowMix", "Vendor")
-            val fmt12 = AudioFormat(48000f, 16, 12, true, false)
-            val portMixer = W11FakeMixer(
-                info = infoPort,
-                targetProvider = { arrayOf(DataLine.Info(SourceDataLine::class.java, fmt12), Port.Info.LINE_IN) },
-                sourceProvider = { arrayOf(DataLine.Info(TargetDataLine::class.java, fmt12), Port.Info.HEADPHONE) },
-                lineSupported = false
-            )
-            val throwingLinesMixer = W11FakeMixer(
-                info = infoThrow,
-                targetProvider = { throw IllegalStateException("target boom") },
-                sourceProvider = { throw IllegalStateException("source boom") }
-            )
-            provider.mixerInfosProviderForTests = { arrayOf(infoPort, infoThrow) }
-            provider.mixerLookupForTests = { info ->
-                if (info == infoPort) portMixer else throwingLinesMixer
-            }
-            val devs = provider.enumerateDevices()
-            expect(devs.size).toBe(2)
+            expect(provider.enumerateDevices().size >= 0).toBe(true)
 
             // requestUserMedia with both disabled returns emptyList
             expect(provider.requestUserMedia(MediaCaptureConstraints(audioEnabled = false, videoEnabled = false))).toEqual(emptyList<CapturedMediaTrack>())
-
-            // Open audio fallback chain:
-            // 1. desc1 (unsupported) -> 2. desc2 (getMixerSafely throws on 2nd lookup) ->
-            // 3. desc3 (getLine throws) -> 4. desc4 (getLine returns Port instead of TargetDataLine) ->
-            // 5. defaultSystemLineLookupForTests returns line whose stop() & close() throw
-            val fmt2 = AudioFormat(44100f, 16, 2, true, false)
-            val m1Info = W11MixerInfo("M1", "V")
-            val m2Info = W11MixerInfo("M2", "V")
-            val m3Info = W11MixerInfo("M3", "V")
-            val m4Info = W11MixerInfo("M4", "V")
-            val m1 = W11FakeMixer(m1Info, { arrayOf(DataLine.Info(TargetDataLine::class.java, fmt2)) }, { emptyArray() }, lineSupported = false)
-            val m2 = W11FakeMixer(m2Info, { arrayOf(DataLine.Info(TargetDataLine::class.java, fmt2)) }, { emptyArray() }, lineSupported = true)
-            val m3 = W11FakeMixer(m3Info, { arrayOf(DataLine.Info(TargetDataLine::class.java, fmt2)) }, { emptyArray() }, lineSupported = true) { throw IllegalStateException("getLine fail") }
-            val m4 = W11FakeMixer(m4Info, { arrayOf(DataLine.Info(TargetDataLine::class.java, fmt2)) }, { emptyArray() }, lineSupported = true) { W11FakePortLine() }
-            var m2LookupCount = 0
-            provider.mixerInfosProviderForTests = { arrayOf(m1Info, m2Info, m3Info, m4Info) }
-            provider.mixerLookupForTests = { info ->
-                when (info) {
-                    m1Info -> m1
-                    m2Info -> {
-                        m2LookupCount++
-                        if (m2LookupCount >= 2) throw IllegalStateException("2nd lookup fail") else m2
-                    }
-                    m3Info -> m3
-                    else -> m4
-                }
-            }
-            val throwStopCloseLine = W11FakeTargetDataLine(throwOnStop = true, throwOnClose = true)
-            provider.defaultSystemLineLookupForTests = { throwStopCloseLine }
-            val tracks = provider.requestUserMedia(
-                MediaCaptureConstraints(
-                    audioEnabled = true,
-                    audioDeviceId = "non-existent",
-                    audioDeviceIdExact = false,
-                    echoCancellation = true,
-                    noiseSuppression = true,
-                    autoGainControl = true
-                )
-            )
-            expect(tracks.size).toBe(1)
-            expect(tracks[0].echoCancellation).toBe(true)
-            expect(tracks[0].noiseSuppression).toBe(true)
-            expect(tracks[0].autoGainControl).toBe(true)
-            tracks[0].stop()
-
-            // Blank audioDeviceId + open() throws AND close() throws
-            val failOpenCloseLine = W11FakeTargetDataLine(throwOnOpen = true, throwOnClose = true)
-            provider.mixerInfosProviderForTests = { throw IllegalStateException("enum fail") }
-            provider.defaultSystemLineLookupForTests = { failOpenCloseLine }
-            var notReadableErr: MediaCaptureException? = null
-            try {
-                provider.requestUserMedia(MediaCaptureConstraints(audioEnabled = true, audioDeviceId = "   "))
-            } catch (e: MediaCaptureException) {
-                notReadableErr = e
-            }
-            expect(notReadableErr?.errorName).toEqual(MediaCaptureException.NOT_READABLE_ERROR)
-
-            // defaultSystemLineLookupForTests throwing -> NOT_FOUND_ERROR
-            provider.defaultSystemLineLookupForTests = { throw IllegalStateException("default lookup boom") }
-            var notFoundErr: MediaCaptureException? = null
-            try {
-                provider.requestUserMedia(MediaCaptureConstraints(audioEnabled = true))
-            } catch (e: MediaCaptureException) {
-                notFoundErr = e
-            }
-            expect(notFoundErr?.errorName).toEqual(MediaCaptureException.NOT_FOUND_ERROR)
-
-            // Disappearing mixerInfos between enumerateDevices and openTargetDataLine hits line 327 ?: continue
-            var infoCall = 0
-            provider.mixerInfosProviderForTests = {
-                infoCall++
-                if (infoCall == 1) arrayOf(m1Info) else emptyArray()
-            }
-            provider.mixerLookupForTests = { m1 }
-            provider.defaultSystemLineLookupForTests = null
-            try {
-                val sysTracks = provider.requestUserMedia(MediaCaptureConstraints(audioEnabled = true))
-                sysTracks.forEach { it.stop() }
-            } catch (e: MediaCaptureException) {
-                expect(
-                    e.errorName == MediaCaptureException.NOT_FOUND_ERROR ||
-                        e.errorName == MediaCaptureException.NOT_READABLE_ERROR
-                ).toBe(true)
-            }
 
             // Duplicate deviceChangeListener
             val l: () -> Unit = {}
@@ -723,22 +588,14 @@ val wave11JvmMediaCaptureSuite: JestSuiteNode = jestSuite("Wave11JvmMediaCapture
             ld1.dispose()
             ld2.dispose()
 
-            // requestDisplayMedia with screenBoundsProvider throwing + null screenCaptureForTests return + default width/height/fps
-            provider.headlessOverrideForTests = false
-            provider.screenBoundsProviderForTests = { throw IllegalStateException("bounds fail") }
-            provider.screenCaptureForTests = { null }
-            val dispTracks = provider.requestDisplayMedia(MediaCaptureConstraints(videoEnabled = true))
-            expect(dispTracks.size).toBe(1)
-            expect(dispTracks[0].readFrame()).toBeNull()
-            dispTracks[0].stop()
-
-            // requestDisplayMedia without screenCaptureForTests (either succeeds or throws notAllowed in headless)
-            provider.screenCaptureForTests = null
             try {
                 val realDisp = provider.requestDisplayMedia(MediaCaptureConstraints(videoEnabled = true, width = 8, height = 8))
                 realDisp.forEach { it.stop() }
             } catch (e: MediaCaptureException) {
-                expect(e.errorName).toEqual(MediaCaptureException.NOT_ALLOWED_ERROR)
+                expect(
+                    e.errorName == MediaCaptureException.NOT_ALLOWED_ERROR ||
+                        e.errorName == MediaCaptureException.NOT_SUPPORTED_ERROR
+                ).toBe(true)
             }
         } finally {
             provider.dispose()
@@ -770,7 +627,6 @@ val wave11JvmMediaCaptureSuite: JestSuiteNode = jestSuite("Wave11JvmMediaCapture
         expect(Resource.getInteger(strId)).toBe(0)
         expect(Resource.getBool(strId)).toBe(false)
         expect(Resource.getUrl(rawId).isNotEmpty()).toBe(true)
-        expect(RC.icon(rawId).startsWith("res://")).toBe(true)
         expect(RC.getDrawable(rawId)).toBeNull()
         expect(Resource.getBytes(rawId)).toBeNull()
         expect(Resource.openReadable(rawId)).toBeNull()

@@ -1,56 +1,45 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.notifications
 
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.native.concurrent.ThreadLocal
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.free
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.ptr
+import platform.windows.CRITICAL_SECTION
+import platform.windows.DeleteCriticalSection
+import platform.windows.EnterCriticalSection
+import platform.windows.InitializeCriticalSection
+import platform.windows.LeaveCriticalSection
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.ref.createCleaner
 
-private val mingwTokenAllocLock = AtomicInt(0)
-private var nextMingwToken: Int = 1
+private class Win32CriticalSectionResource(
+    val cs: CPointer<CRITICAL_SECTION>
+)
 
-@ThreadLocal
-private var currentMingwToken: Int = 0
-
-private fun currentMingwThreadToken(): Int {
-    val existing = currentMingwToken
-    if (existing != 0) return existing
-    while (!mingwTokenAllocLock.compareAndSet(0, 1)) {
-        // Spin briefly for unique thread token allocation.
-    }
-    val allocated = try {
-        val tok = nextMingwToken
-        nextMingwToken = if (tok == Int.MAX_VALUE) 1 else tok + 1
-        tok
-    } finally {
-        mingwTokenAllocLock.store(0)
-    }
-    currentMingwToken = allocated
-    return allocated
+private fun allocateWin32CriticalSection(): CPointer<CRITICAL_SECTION> {
+    val cs = nativeHeap.alloc<CRITICAL_SECTION>()
+    InitializeCriticalSection(cs.ptr)
+    return cs.ptr
 }
 
 internal actual class NotificationsLock actual constructor() {
-    private val ownerToken = AtomicInt(0)
-    private var recursionDepth: Int = 0
+    private val resource = Win32CriticalSectionResource(allocateWin32CriticalSection())
+
+    @OptIn(ExperimentalNativeApi::class)
+    @Suppress("unused")
+    private val cleaner = createCleaner(resource) { res ->
+        DeleteCriticalSection(res.cs)
+        nativeHeap.free(res.cs)
+    }
 
     actual fun lock() {
-        val me = currentMingwThreadToken()
-        if (ownerToken.load() == me) {
-            recursionDepth++
-            return
-        }
-        while (!ownerToken.compareAndSet(0, me)) {
-            // Brief spin while peer thread completes notification dispatch.
-        }
-        recursionDepth = 1
+        EnterCriticalSection(resource.cs)
     }
 
     actual fun unlock() {
-        val me = currentMingwThreadToken()
-        if (ownerToken.load() != me) return
-        recursionDepth--
-        if (recursionDepth <= 0) {
-            recursionDepth = 0
-            ownerToken.store(0)
-        }
+        LeaveCriticalSection(resource.cs)
     }
 }

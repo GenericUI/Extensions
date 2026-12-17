@@ -578,7 +578,8 @@ open class YoutubePlayerOverlay(
             OverlayShortcutBinding(
                 id = "close_popovers_escape",
                 key = "Escape",
-                allowRepeat = false
+                allowRepeat = false,
+                enabled = { isAnyPopoverOpen }
             ) { _, _ ->
                 if (isAnyPopoverOpen) {
                     closeAllPopovers()
@@ -984,6 +985,7 @@ open class YoutubePlayerOverlay(
     }
 
     fun setFullscreenState(fullscreen: Boolean) {
+        hideTimelineHover()
         applyFullscreenVisuals(fullscreen)
         val synced = state.copy(isFullscreen = fullscreen)
         syncStateWithoutNotify(synced)

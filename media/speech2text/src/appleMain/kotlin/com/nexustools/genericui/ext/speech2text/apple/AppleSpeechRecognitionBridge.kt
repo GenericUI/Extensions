@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.ext.speech2text.apple
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.ext.speech2text.Speech2TextEventSupport
 import com.nexustools.genericui.ext.speech2text.Speech2TextListener
 import com.nexustools.genericui.ext.speech2text.SpeechRecognitionAlternative
@@ -32,6 +35,8 @@ import platform.Speech.SFTranscription
 import platform.Speech.SFTranscriptionSegment
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+
+private val catchLogger = NullLogger("genericui:speech2text")
 
 /**
  * Shared Apple (`macosMain` & `iosMain`) bridge wrapping `SFSpeechRecognizer`,
@@ -64,7 +69,10 @@ internal class AppleSpeechRecognitionBridge(
             .filterIsInstance<NSLocale>()
             .map { it.localeIdentifier.replace('_', '-') }
             .distinct()
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         emptyList()
     }
 
@@ -152,7 +160,10 @@ internal class AppleSpeechRecognitionBridge(
                 session.audioEngine.inputNode.removeTapOnBus(0u)
                 session.request.endAudio()
                 session.task?.finish()
-            } catch (_: Throwable) {
+            } catch (caughtEx2: Throwable) {
+                if (caughtEx2 is CancellationException) throw caughtEx2
+                if (caughtEx2 is Error) throw caughtEx2
+                catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
             }
         }
     }
@@ -167,7 +178,10 @@ internal class AppleSpeechRecognitionBridge(
                 session.audioEngine.inputNode.removeTapOnBus(0u)
                 session.request.endAudio()
                 session.task?.cancel()
-            } catch (_: Throwable) {
+            } catch (caughtEx3: Throwable) {
+                if (caughtEx3 is CancellationException) throw caughtEx3
+                if (caughtEx3 is Error) throw caughtEx3
+                catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
             }
             finishSession(session, emitAbortedError = true)
         }
@@ -250,7 +264,10 @@ internal class AppleSpeechRecognitionBridge(
             if (startError != null) {
                 try {
                     inputNode.removeTapOnBus(0u)
-                } catch (_: Throwable) {
+                } catch (caughtEx4: Throwable) {
+                    if (caughtEx4 is CancellationException) throw caughtEx4
+                    if (caughtEx4 is Error) throw caughtEx4
+                    catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}")
                 }
                 onAfterEndAudio()
                 emitOnLogic(listener) {
@@ -359,7 +376,10 @@ internal class AppleSpeechRecognitionBridge(
             session.audioEngine.stop()
             session.audioEngine.inputNode.removeTapOnBus(0u)
             session.request.endAudio()
-        } catch (_: Throwable) {
+        } catch (caughtEx5: Throwable) {
+            if (caughtEx5 is CancellationException) throw caughtEx5
+            if (caughtEx5 is Error) throw caughtEx5
+            catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
         }
         onAfterEndAudio()
 

@@ -39,77 +39,106 @@ import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.value
-import platform.windows.CallNextHookEx
-import platform.windows.CallWindowProcW
 import platform.windows.DWORDVar
 import platform.windows.FindWindowExW
-import platform.windows.GWLP_WNDPROC
 import platform.windows.GetActiveWindow
 import platform.windows.GetCurrentProcessId
-import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
 import platform.windows.GetWindowThreadProcessId
-import platform.windows.HHOOK
 import platform.windows.HICON
 import platform.windows.HRESULT
 import platform.windows.HWND
-import platform.windows.KBDLLHOOKSTRUCT
 import platform.windows.LPARAM
 import platform.windows.LRESULT
 import platform.windows.LoadLibraryW
 import platform.windows.RegisterWindowMessageW
-import platform.windows.SetWindowLongPtrW
-import platform.windows.SetWindowsHookExW
 import platform.windows.UINT
 import platform.windows.ULONG
 import platform.windows.ULONGLONG
-import platform.windows.UnhookWindowsHookEx
-import platform.windows.WH_KEYBOARD_LL
 import platform.windows.WM_COMMAND
 import platform.windows.WM_KEYDOWN
+import platform.windows.WM_NCDESTROY
 import platform.windows.WM_SYSKEYDOWN
-import platform.windows.WNDPROC
 import platform.windows.WPARAM
+import com.nexustools.knode.runtime.KNodePlatformLock
 
+private val winControlsLock = KNodePlatformLock()
 private val activeWindowsMediaControlsInstances = mutableListOf<WindowsMediaControlsImpl>()
-private var sharedKeyboardHookHandle: HHOOK? = null
 private var subclassedHwnd: HWND? = null
-private var originalWndProcPtr: Long = 0L
 private var taskbarButtonCreatedMsgId: UInt = 0u
+private const val MEDIA_CONTROLS_SUBCLASS_ID: ULong = 0x47554D43uL
 
-@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
-private fun win32LowLevelKeyboardHookProc(nCode: Int, wParam: WPARAM, lParam: LPARAM): LRESULT {
-    if (nCode >= 0 && (wParam.toInt() == WM_KEYDOWN || wParam.toInt() == WM_SYSKEYDOWN)) {
-        val kbStruct = lParam.toCPointer<KBDLLHOOKSTRUCT>()
-        if (kbStruct != null) {
-            val vkCode = kbStruct.pointed.vkCode.toInt()
-            if (WindowsMediaControlsImpl.isMappedMediaVirtualKey(vkCode)) {
-                val targets = activeWindowsMediaControlsInstances.filter { it.isKeyboardHookActive() }
-                if (targets.isNotEmpty()) {
-                    GenericUiThreading.runOnLogic {
-                        for (instance in targets) {
-                            instance.handleVirtualKey(vkCode)
-                        }
-                    }
-                }
-            }
+private object Win32Comctl32Subclass {
+    private var loaded = false
+    private var fnSetWindowSubclass: CPointer<
+        CFunction<(HWND?, CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM, ULong, ULong) -> LRESULT>>, ULong, ULong) -> Int>
+        >? = null
+    private var fnRemoveWindowSubclass: CPointer<
+        CFunction<(HWND?, CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM, ULong, ULong) -> LRESULT>>, ULong) -> Int>
+        >? = null
+    private var fnDefSubclassProc: CPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM) -> LRESULT>>? = null
+
+    fun ensureLoaded(): Boolean = winControlsLock.withLock {
+        if (loaded) {
+            return@withLock fnSetWindowSubclass != null && fnRemoveWindowSubclass != null && fnDefSubclassProc != null
         }
+        loaded = true
+        val comctl = LoadLibraryW("comctl32.dll") ?: return@withLock false
+        fnSetWindowSubclass = GetProcAddress(comctl, "SetWindowSubclass")?.reinterpret()
+        fnRemoveWindowSubclass = GetProcAddress(comctl, "RemoveWindowSubclass")?.reinterpret()
+        fnDefSubclassProc = GetProcAddress(comctl, "DefSubclassProc")?.reinterpret()
+        fnSetWindowSubclass != null && fnRemoveWindowSubclass != null && fnDefSubclassProc != null
     }
-    return CallNextHookEx(sharedKeyboardHookHandle, nCode, wParam, lParam)
+
+    fun install(hwnd: HWND): Boolean {
+        if (!ensureLoaded()) return false
+        val fn = fnSetWindowSubclass ?: return false
+        return fn.invoke(hwnd, staticCFunction(::win32MediaSubclassProc), MEDIA_CONTROLS_SUBCLASS_ID, 0uL) != 0
+    }
+
+    fun remove(hwnd: HWND) {
+        val fn = fnRemoveWindowSubclass ?: return
+        fn.invoke(hwnd, staticCFunction(::win32MediaSubclassProc), MEDIA_CONTROLS_SUBCLASS_ID)
+    }
+
+    fun defProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+        val fn = fnDefSubclassProc ?: return 0L
+        return fn.invoke(hwnd, msg, wParam, lParam)
+    }
 }
 
 @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
-private fun win32SubclassedMediaWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+private fun win32MediaSubclassProc(
+    hwnd: HWND?,
+    msg: UINT,
+    wParam: WPARAM,
+    lParam: LPARAM,
+    @Suppress("UNUSED_PARAMETER") uIdSubclass: ULong,
+    @Suppress("UNUSED_PARAMETER") dwRefData: ULong
+): LRESULT {
     val msgInt = msg.toInt()
+    val snapshot = winControlsLock.withLock { activeWindowsMediaControlsInstances.toList() }
     if (taskbarButtonCreatedMsgId != 0u && msg == taskbarButtonCreatedMsgId) {
-        val snapshot = activeWindowsMediaControlsInstances.toList()
         for (instance in snapshot) {
             instance.onTaskbarButtonCreated(hwnd)
+        }
+    } else if (msgInt == WM_KEYDOWN || msgInt == WM_SYSKEYDOWN) {
+        val vkCode = wParam.toInt()
+        if (WindowsMediaControlsImpl.isMappedMediaVirtualKey(vkCode)) {
+            val targets = snapshot.filter { it.isHardwareKeyDispatchActive() }
+            if (targets.isNotEmpty()) {
+                GenericUiThreading.runOnLogic {
+                    for (instance in targets) {
+                        instance.handleVirtualKey(vkCode)
+                    }
+                }
+                return 0L
+            }
         }
     } else if (msgInt == WindowsMediaControlsImpl.WM_APPCOMMAND) {
         val appCmd = ((lParam ushr 16) and 0x0FFFL).toInt()
         if (WindowsMediaControlsImpl.isMappedMediaAppCommand(appCmd)) {
-            val targets = activeWindowsMediaControlsInstances.filter { it.isActive() }
+            val targets = snapshot.filter { it.isActive() }
             if (targets.isNotEmpty()) {
                 GenericUiThreading.runOnLogic {
                     for (instance in targets) {
@@ -123,28 +152,30 @@ private fun win32SubclassedMediaWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, 
         val notifyCode = ((wParam.toLong() ushr 16) and 0xFFFFL).toInt()
         val buttonId = (wParam.toLong() and 0xFFFFL).toInt()
         if (notifyCode == WindowsMediaControlsImpl.THBN_CLICKED) {
-            val snapshot = activeWindowsMediaControlsInstances.toList()
             for (instance in snapshot) {
                 instance.handleTaskbarButtonClick(buttonId)
             }
         }
+    } else if (msgInt == WM_NCDESTROY && hwnd != null) {
+        Win32Comctl32Subclass.remove(hwnd)
+        winControlsLock.withLock {
+            if (subclassedHwnd == hwnd) {
+                subclassedHwnd = null
+            }
+        }
     }
-    val prevProc = originalWndProcPtr.toCPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM) -> LRESULT>>()
-    return if (prevProc != null) {
-        CallWindowProcW(prevProc, hwnd, msg, wParam, lParam)
-    } else {
-        0L
-    }
+    return Win32Comctl32Subclass.defProc(hwnd, msg, wParam, lParam)
 }
 
 /**
  * Windows (`mingwX64`) implementation of [MediaControlsNativeImpl].
  *
- * Hooks hardware multimedia keys via `SetWindowsHookExW(WH_KEYBOARD_LL, ...)` and `WM_APPCOMMAND`,
- * and manages Windows Taskbar thumbnail preview transport buttons (`ITaskbarList3::ThumbBarAddButtons`
- * and `ThumbBarUpdateButtons`) for Previous (`1001`), Play/Pause (`1002`), Next (`1003`), and Stop (`1004`).
+ * Binds per-HWND `SetWindowSubclass` (`comctl32.dll`) for `WM_APPCOMMAND`, `WM_KEYDOWN`/`WM_SYSKEYDOWN`
+ * multimedia keys, and Windows Taskbar thumbnail preview transport buttons
+ * (`ITaskbarList3::ThumbBarAddButtons` / `ThumbBarUpdateButtons`) for Previous (`1001`),
+ * Play/Pause (`1002`), Next (`1003`), and Stop (`1004`).
  */
-class WindowsMediaControlsImpl : MediaControlsNativeImpl {
+internal class WindowsMediaControlsImpl : MediaControlsNativeImpl {
     companion object {
         const val VK_VOLUME_MUTE: Int = 0xAD
         const val VK_VOLUME_DOWN: Int = 0xAE
@@ -245,7 +276,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
     var taskbarButtonsAdded: Boolean = false
         private set
 
-    var isLowLevelKeyboardHookInstalled: Boolean = false
+    var isWindowSubclassInstalled: Boolean = false
         private set
 
     val taskbarButtonCreatedMessageId: UInt
@@ -290,16 +321,14 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         if (subclassedHwnd == null || taskbarList3Ptr == null) {
             ensureWin32Bindings()
         }
-        if (state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS) && !isLowLevelKeyboardHookInstalled) {
-            syncKeyboardHookState()
-        }
+        syncWindowSubclassState()
     }
 
     override fun bindWindow(window: IWindow?) {
         state.bindWindow(window)
         if (isActive()) {
             ensureWin32Bindings()
-            syncKeyboardHookState()
+            syncWindowSubclassState()
             syncTaskbarButtons()
             syncTaskbarTooltipAndProgress()
         }
@@ -309,16 +338,20 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         if (isDisposed) return
         val wasActive = state.setActive(active)
         if (active && !wasActive) {
-            if (this !in activeWindowsMediaControlsInstances) {
-                activeWindowsMediaControlsInstances.add(this)
+            winControlsLock.withLock {
+                if (this !in activeWindowsMediaControlsInstances) {
+                    activeWindowsMediaControlsInstances.add(this)
+                }
             }
             ensureWin32Bindings()
-            syncKeyboardHookState()
+            syncWindowSubclassState()
             syncTaskbarButtons()
             syncTaskbarTooltipAndProgress()
         } else if (!active && wasActive) {
-            activeWindowsMediaControlsInstances.remove(this)
-            syncKeyboardHookState()
+            winControlsLock.withLock {
+                activeWindowsMediaControlsInstances.remove(this)
+            }
+            syncWindowSubclassState()
             syncTaskbarButtons()
         }
     }
@@ -330,7 +363,7 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         if (isActive()) {
             ensureActiveBindingsReady()
         }
-        syncKeyboardHookState()
+        syncWindowSubclassState()
         syncTaskbarButtons()
     }
 
@@ -376,11 +409,11 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
         state.dispatchEvent(action, source, seekPositionMs)
     }
 
-    internal fun isKeyboardHookActive(): Boolean =
+    internal fun isHardwareKeyDispatchActive(): Boolean =
         isActive() && state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
 
     fun handleVirtualKey(vkCode: Int): Boolean {
-        if (!isKeyboardHookActive()) return false
+        if (!isHardwareKeyDispatchActive()) return false
         val action = mapVirtualKeyToAction(vkCode) ?: return false
         return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
@@ -481,40 +514,42 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
             taskbarButtonCreatedMsgId = RegisterWindowMessageW("TaskbarButtonCreated")
         }
         val hwnd = resolveActiveProcessHwnd()
-        if (hwnd != null && subclassedHwnd != hwnd) {
-            val newProc: WNDPROC = staticCFunction(::win32SubclassedMediaWndProc)
-            val prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, newProc.toLong())
-            if (prev != 0L) {
-                originalWndProcPtr = prev
-                subclassedHwnd = hwnd
-            }
-        }
         if (hwnd != null) {
+            winControlsLock.withLock {
+                if (subclassedHwnd != hwnd) {
+                    subclassedHwnd?.let { old -> Win32Comctl32Subclass.remove(old) }
+                    if (Win32Comctl32Subclass.install(hwnd)) {
+                        subclassedHwnd = hwnd
+                    }
+                }
+            }
             ensureTaskbarListComInitialized()
         }
     }
 
-    private fun syncKeyboardHookState() {
-        val anyNeedsHook = activeWindowsMediaControlsInstances.any {
-            it.isActive() && it.state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)
-        }
-        val canInstallLiveHook = resolveActiveProcessHwnd() != null
-        if (anyNeedsHook && canInstallLiveHook) {
-            if (sharedKeyboardHookHandle == null) {
-                sharedKeyboardHookHandle = SetWindowsHookExW(
-                    WH_KEYBOARD_LL,
-                    staticCFunction(::win32LowLevelKeyboardHookProc),
-                    GetModuleHandleW(null),
-                    0u
-                )
+    private fun syncWindowSubclassState() {
+        val anyNeedsSubclass = winControlsLock.withLock { activeWindowsMediaControlsInstances.isNotEmpty() }
+        if (anyNeedsSubclass) {
+            val hwnd = resolveActiveProcessHwnd()
+            if (hwnd != null) {
+                winControlsLock.withLock {
+                    if (subclassedHwnd != hwnd) {
+                        subclassedHwnd?.let { old -> Win32Comctl32Subclass.remove(old) }
+                        if (Win32Comctl32Subclass.install(hwnd)) {
+                            subclassedHwnd = hwnd
+                        }
+                    }
+                }
             }
-            isLowLevelKeyboardHookInstalled = sharedKeyboardHookHandle != null
+            isWindowSubclassInstalled = winControlsLock.withLock { subclassedHwnd != null }
         } else {
-            if (!anyNeedsHook && sharedKeyboardHookHandle != null) {
-                UnhookWindowsHookEx(sharedKeyboardHookHandle)
-                sharedKeyboardHookHandle = null
+            winControlsLock.withLock {
+                subclassedHwnd?.let { old ->
+                    Win32Comctl32Subclass.remove(old)
+                    subclassedHwnd = null
+                }
             }
-            isLowLevelKeyboardHookInstalled = anyNeedsHook && sharedKeyboardHookHandle != null
+            isWindowSubclassInstalled = false
         }
     }
 
@@ -699,9 +734,11 @@ class WindowsMediaControlsImpl : MediaControlsNativeImpl {
 
     override fun dispose() {
         if (isDisposed) return
-        activeWindowsMediaControlsInstances.remove(this)
+        winControlsLock.withLock {
+            activeWindowsMediaControlsInstances.remove(this)
+        }
         state.markDisposed()
-        syncKeyboardHookState()
+        syncWindowSubclassState()
         val comPtr = taskbarList3Ptr
         taskbarList3Ptr = null
         taskbarButtonsAdded = false

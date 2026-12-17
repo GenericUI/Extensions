@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.imageprocessing.context2d
 
 import com.nexustools.genericui.web.WebBrowserDomBridge
 import com.nexustools.genericui.web.WebDomElement
+import kotlinx.coroutines.CancellationException
 
 /**
  * Kotlin/JS implementation of [WebImageBuffer2DBridge] operating on the browser's HTML5 `<canvas>`
@@ -9,6 +10,36 @@ import com.nexustools.genericui.web.WebDomElement
  * attribute synchronization when `document` is absent.
  */
 actual object WebImageBuffer2DBridge {
+
+    private fun logInteropWarning(operation: String, error: Throwable) {
+        val consoleObj: dynamic = js("typeof console !== 'undefined' ? console : null")
+        if (consoleObj != null && jsTypeOf(consoleObj.warn) == "function") {
+            consoleObj.warn("[WebImageBuffer2DBridge] " + operation + " failed:", error)
+        }
+    }
+
+    private inline fun <T> canvas2dCallOr(
+        operation: String,
+        fallback: T,
+        logOnFailure: Boolean = true,
+        block: () -> T
+    ): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Throwable) {
+            // Browser JS/DOM dynamic interop can throw non-Exception JS errors/DOMExceptions.
+            if (logOnFailure) logInteropWarning(operation, t)
+            fallback
+        }
+    }
+
+    private inline fun canvas2dCall(operation: String, logOnFailure: Boolean = true, block: () -> Unit) {
+        canvas2dCallOr(operation, Unit, logOnFailure, block)
+    }
 
     actual val isBrowserCanvasSupported: Boolean
         get() = WebBrowserDomBridge.isBrowserEnvironment
@@ -21,22 +52,18 @@ actual object WebImageBuffer2DBridge {
     }
 
     private fun copyBytesToUint8ClampedArray(src: ByteArray, dstUint8: dynamic, len: Int): Boolean {
-        return try {
+        return canvas2dCallOr("copyBytesToUint8ClampedArray", false, logOnFailure = false) {
             val view = createUint8View(src, len)
             dstUint8.set(view)
             true
-        } catch (_: Throwable) {
-            false
         }
     }
 
     private fun copyUint8ClampedArrayToBytes(srcUint8: dynamic, dst: ByteArray, len: Int): Boolean {
-        return try {
+        return canvas2dCallOr("copyUint8ClampedArrayToBytes", false, logOnFailure = false) {
             val view = createUint8View(dst, len)
             view.set(srcUint8)
             true
-        } catch (_: Throwable) {
-            false
         }
     }
 
@@ -52,14 +79,12 @@ actual object WebImageBuffer2DBridge {
 
     private fun resolveContext2D(surfaceElement: WebDomElement): dynamic {
         val peer = resolveCanvasPeer(surfaceElement) ?: return null
-        return try {
+        return canvas2dCallOr("resolveContext2D", null, logOnFailure = false) {
             if (jsTypeOf(peer.getContext) == "function") {
                 peer.getContext("2d")
             } else {
                 null
             }
-        } catch (_: Throwable) {
-            null
         }
     }
 
@@ -147,10 +172,9 @@ actual object WebImageBuffer2DBridge {
         surfaceElement.setAttribute("data-antialias", antialias.toString())
 
         val peer = resolveCanvasPeer(surfaceElement) ?: return
-        try {
+        canvas2dCall("ensureSurface2D") {
             if (peer.width != safeW) peer.width = safeW
             if (peer.height != safeH) peer.height = safeH
-        } catch (_: Throwable) {
         }
     }
 
@@ -158,9 +182,8 @@ actual object WebImageBuffer2DBridge {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         val peer = resolveCanvasPeer(surfaceElement)
-        var tmpCanvas: dynamic = null
-        if (peer != null) {
-            try {
+        val tmpCanvas: dynamic = if (peer != null) {
+            canvas2dCallOr("resizeSurface2D", null) {
                 val oldW = (peer.width as? Number)?.toInt() ?: 0
                 val oldH = (peer.height as? Number)?.toInt() ?: 0
                 if ((oldW != safeW || oldH != safeH) &&
@@ -169,17 +192,20 @@ actual object WebImageBuffer2DBridge {
                     jsTypeOf(peer.getContext) == "function"
                 ) {
                     val doc: dynamic = js("document")
-                    tmpCanvas = doc.createElement("canvas")
-                    tmpCanvas.width = oldW
-                    tmpCanvas.height = oldH
-                    val tmpCtx: dynamic = tmpCanvas.getContext("2d")
+                    val createdCanvas: dynamic = doc.createElement("canvas")
+                    createdCanvas.width = oldW
+                    createdCanvas.height = oldH
+                    val tmpCtx: dynamic = createdCanvas.getContext("2d")
                     if (tmpCtx != null) {
                         tmpCtx.drawImage(peer, 0, 0)
                     }
+                    createdCanvas
+                } else {
+                    null
                 }
-            } catch (_: Throwable) {
-                tmpCanvas = null
             }
+        } else {
+            null
         }
 
         surfaceElement.clientWidth = safeW
@@ -188,7 +214,7 @@ actual object WebImageBuffer2DBridge {
         surfaceElement.setAttribute("height", safeH.toString())
 
         if (peer != null) {
-            try {
+            canvas2dCall("resizeSurface2D") {
                 if (peer.width != safeW) peer.width = safeW
                 if (peer.height != safeH) peer.height = safeH
                 if (tmpCanvas != null && jsTypeOf(peer.getContext) == "function") {
@@ -197,7 +223,6 @@ actual object WebImageBuffer2DBridge {
                         ctx.drawImage(tmpCanvas, 0, 0)
                     }
                 }
-            } catch (_: Throwable) {
             }
         }
     }
@@ -212,12 +237,11 @@ actual object WebImageBuffer2DBridge {
     ) {
         recordCanvasAttr(surfaceElement, "data-last-op", "clearRect")
         val ctx = resolveContext2D(surfaceElement) ?: return
-        try {
+        canvas2dCall("clearRect") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.clearRect(x, y, width, height)
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -235,7 +259,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-last-op", "fillRect")
         recordCanvasAttr(surfaceElement, "data-fill-style", fillCss)
         val ctx = resolveContext2D(surfaceElement) ?: return
-        try {
+        canvas2dCall("fillRect") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -243,7 +267,6 @@ actual object WebImageBuffer2DBridge {
             ctx.fillStyle = fillCss
             ctx.fillRect(x, y, width, height)
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -266,7 +289,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
         val ctx = resolveContext2D(surfaceElement) ?: return
-        try {
+        canvas2dCall("strokeRect") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -278,7 +301,6 @@ actual object WebImageBuffer2DBridge {
             ctx.miterLimit = miterLimit
             ctx.strokeRect(x, y, width, height)
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -295,7 +317,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-fill-style", fillCss)
         val ctx = resolveContext2D(surfaceElement) ?: return
         if (pathCommands.isBlank()) return
-        try {
+        canvas2dCall("fillPath") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -304,7 +326,6 @@ actual object WebImageBuffer2DBridge {
             applyPathCommands(ctx, pathCommands)
             ctx.fill(fillRule)
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -325,7 +346,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
         val ctx = resolveContext2D(surfaceElement) ?: return
         if (pathCommands.isBlank()) return
-        try {
+        canvas2dCall("strokePath") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -338,7 +359,6 @@ actual object WebImageBuffer2DBridge {
             applyPathCommands(ctx, pathCommands)
             ctx.stroke()
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -361,7 +381,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-font", fontCss)
         recordCanvasAttr(surfaceElement, "data-fill-style", fillCss)
         val ctx = resolveContext2D(surfaceElement) ?: return
-        try {
+        canvas2dCall("fillText") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -376,7 +396,6 @@ actual object WebImageBuffer2DBridge {
                 ctx.fillText(text, x, y)
             }
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -403,7 +422,7 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-font", fontCss)
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         val ctx = resolveContext2D(surfaceElement) ?: return
-        try {
+        canvas2dCall("strokeText") {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -422,7 +441,6 @@ actual object WebImageBuffer2DBridge {
                 ctx.strokeText(text, x, y)
             }
             ctx.restore()
-        } catch (_: Throwable) {
         }
     }
 
@@ -435,13 +453,11 @@ actual object WebImageBuffer2DBridge {
         recordCanvasAttr(surfaceElement, "data-last-measure-text", text)
         recordCanvasAttr(surfaceElement, "data-font", fontCss)
         val ctx = resolveContext2D(surfaceElement) ?: return fallbackEstimate
-        return try {
+        return canvas2dCallOr("measureTextWidth", fallbackEstimate) {
             ctx.font = fontCss
             val metrics: dynamic = ctx.measureText(text)
             val width = (metrics?.width as? Number)?.toFloat() ?: -1f
             if (width > 0f) width else fallbackEstimate
-        } catch (_: Throwable) {
-            fallbackEstimate
         }
     }
 
@@ -465,7 +481,7 @@ actual object WebImageBuffer2DBridge {
         val ctx = resolveContext2D(surfaceElement) ?: return false
         val rawPeer: dynamic = if (sourcePeer is WebDomElement) sourcePeer.nativeBrowserPeer else sourcePeer
         if (rawPeer == null) return false
-        return try {
+        return canvas2dCallOr("drawSurfacePeer", false) {
             ctx.save()
             applyTransform(ctx, transform)
             ctx.globalAlpha = globalAlpha
@@ -474,8 +490,6 @@ actual object WebImageBuffer2DBridge {
             ctx.drawImage(rawPeer, sx, sy, sw, sh, dx, dy, dw, dh)
             ctx.restore()
             true
-        } catch (_: Throwable) {
-            false
         }
     }
 
@@ -501,7 +515,7 @@ actual object WebImageBuffer2DBridge {
         val ctx = resolveContext2D(surfaceElement) ?: return false
         val safeW = srcWidth.coerceAtLeast(1)
         val safeH = srcHeight.coerceAtLeast(1)
-        return try {
+        return canvas2dCallOr("drawRgbaBytes", false) {
             val doc: dynamic = js("document")
             val tmpCanvas: dynamic = doc.createElement("canvas")
             tmpCanvas.width = safeW
@@ -525,8 +539,6 @@ actual object WebImageBuffer2DBridge {
             ctx.drawImage(tmpCanvas, sx, sy, sw, sh, dx, dy, dw, dh)
             ctx.restore()
             true
-        } catch (_: Throwable) {
-            false
         }
     }
 
@@ -546,7 +558,7 @@ actual object WebImageBuffer2DBridge {
         val ctx = resolveContext2D(surfaceElement) ?: return
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        try {
+        canvas2dCall("putImageDataRgba") {
             val imgData: dynamic = ctx.createImageData(safeW, safeH)
             val data: dynamic = imgData.data
             val copyLen = minOf(rgbaBytes.size, safeW * safeH * 4)
@@ -556,7 +568,6 @@ actual object WebImageBuffer2DBridge {
                 }
             }
             ctx.putImageData(imgData, 0, 0, dirtyX, dirtyY, dirtyWidth, dirtyHeight)
-        } catch (_: Throwable) {
         }
     }
 
@@ -572,7 +583,7 @@ actual object WebImageBuffer2DBridge {
         val ctx = resolveContext2D(surfaceElement) ?: return fallbackBytes
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        return try {
+        return canvas2dCallOr("getImageDataRgba", fallbackBytes) {
             val imgData: dynamic = ctx.getImageData(x, y, safeW, safeH)
             val data: dynamic = imgData.data ?: return fallbackBytes
             val expectedLen = safeW * safeH * 4
@@ -583,23 +594,19 @@ actual object WebImageBuffer2DBridge {
                 }
             }
             out
-        } catch (_: Throwable) {
-            fallbackBytes
         }
     }
 
     actual fun toDataUrl(surfaceElement: WebDomElement, mimeType: String): String? {
         surfaceElement.setAttribute("data-last-export-mime", mimeType)
         val peer = resolveCanvasPeer(surfaceElement) ?: return null
-        return try {
+        return canvas2dCallOr("toDataUrl", null) {
             if (jsTypeOf(peer.toDataURL) == "function") {
                 val url = peer.toDataURL(mimeType) as? String
                 if (!url.isNullOrEmpty() && url.startsWith("data:")) url else null
             } else {
                 null
             }
-        } catch (_: Throwable) {
-            null
         }
     }
 }

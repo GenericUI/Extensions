@@ -12,13 +12,17 @@ import com.nexustools.genericui.component.media.res.GeneratedResourceRegistry
 import com.nexustools.genericui.component.media.res.R
 import com.nexustools.genericui.component.shell.IApplication
 import com.nexustools.genericui.core.ApplicationLifecycleExtensionHook
+import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.core.GenericUiExtensionRegistry
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlin.concurrent.Volatile
 import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.StyleSheetRegistry
@@ -68,6 +72,8 @@ object MediaExtension {
     private val mediaSourceResolverRef = AtomicReference<MediaSourceResolver?>(null)
     private val autoInstalledFactoryRef = AtomicReference<NativeFactory?>(null)
     private var isInstallingPlatformDefaults: Boolean = false
+    private val networkConnectivityLock = KNodePlatformLock()
+    private val networkConnectivityListeners = mutableListOf<(isOnline: Boolean) -> Unit>()
 
     init {
         SchemaRegistry.register(VlcConfigurationSchemaDescriptor, VlcConfiguration::class)
@@ -80,6 +86,9 @@ object MediaExtension {
     fun defaultStyleSheet(): CssStyleSheet {
         cachedDefaultStyleSheet?.let { return it }
         GeneratedResourceRegistry.ensureInitialized(Resources.activeTable)
+        if (GenericUI.activeFactory?.backendTarget != BackendTarget.Web) {
+            ensureMediaSystemStylesInstalled()
+        }
         val precompiled = StyleSheetRegistry.resolveByResourceId(R.style.style)
             ?: StyleSheetRegistry.resolveByPath(R.style.style.canonicalRelativePath)
             ?: Resources.activeTable.getStyleSheet(R.style.style)
@@ -174,6 +183,43 @@ object MediaExtension {
         mediaSourceResolverRef.store(resolver)
     }
 
+    /**
+     * Subscribes [listener] to OS-level network connectivity transitions and test notifications.
+     */
+    fun addNetworkConnectivityListener(listener: (isOnline: Boolean) -> Unit): Disposable {
+        networkConnectivityLock.withLock {
+            if (listener !in networkConnectivityListeners) {
+                networkConnectivityListeners.add(listener)
+            }
+        }
+        return object : Disposable {
+            @Volatile
+            override var isDisposed: Boolean = false
+                private set
+
+            override fun dispose() {
+                networkConnectivityLock.withLock {
+                    if (isDisposed) return
+                    isDisposed = true
+                    networkConnectivityListeners.remove(listener)
+                }
+            }
+        }
+    }
+
+    /**
+     * Dispatches a network connectivity state change to all registered [addNetworkConnectivityListener]
+     * subscribers.
+     */
+    fun notifyNetworkConnectivityChanged(isOnline: Boolean) {
+        val snapshot = networkConnectivityLock.withLock {
+            networkConnectivityListeners.toList()
+        }
+        for (listener in snapshot) {
+            listener(isOnline)
+        }
+    }
+
     internal fun resolveMediaSource(url: String, options: MediaSourceOptions): ResolvedMediaSource =
         mediaSourceResolverRef.load()?.resolve(url, options) ?: ResolvedMediaSource(url, options)
 
@@ -241,7 +287,11 @@ object MediaExtension {
             }
             providerGetter()?.let { return it }
         }
-        throw IllegalStateException(missingMessage)
+        throw UnsupportedBackendCapabilityException(
+            capability = "media.playback",
+            backendName = GenericUI.activeFactory?.backendTarget?.name ?: "uninitialized",
+            message = missingMessage
+        )
     }
 
     fun createVideoPlayerNative(): VideoPlayerNativeImpl<*>? {
@@ -249,20 +299,11 @@ object MediaExtension {
         return videoPlayerProvider?.invoke()
     }
 
-    fun createVideoPlayerNativeOrFallback(): VideoPlayerNativeImpl<*> {
-        invalidateAutoInstalledProvidersIfFactoryChanged()
-        videoPlayerProvider?.invoke()?.let { return it }
-        if (GenericUI.activeFactory != null) {
-            isInstallingPlatformDefaults = true
-            try {
-                installPlatformDefaultMediaProvidersIfNeeded()
-            } finally {
-                isInstallingPlatformDefaults = false
-            }
-            videoPlayerProvider?.invoke()?.let { return it }
-        }
-        return MediaHeadlessBufferPlayer()
-    }
+    fun createVideoPlayerNativeOrFallback(): VideoPlayerNativeImpl<*> =
+        createOrInstallDefaultProvider(
+            providerGetter = { videoPlayerProvider?.invoke() },
+            missingMessage = "No VideoPlayerNativeImpl provider registered in MediaExtension"
+        )
 
     fun createAudioPlayerNative(): AudioPlayerNativeImpl? {
         invalidateAutoInstalledProvidersIfFactoryChanged()
@@ -320,7 +361,7 @@ object MediaExtension {
         return null
     }
 
-    internal fun resetProvidersForTest() {
+    fun clearProviders() {
         autoInstalledFactoryRef.store(null)
         videoPlayerProvider = null
         audioPlayerProvider = null
@@ -335,6 +376,8 @@ object MediaExtension {
         previousHandler?.onDetached()
         vlcConfigurationRef.store(VlcConfiguration())
     }
+
+    internal fun resetProvidersForTest() = clearProviders()
 
     /**
      * Queries the uniform codec, container, 4K, HDR10/HLG/Dolby Vision, and surround audio capabilities

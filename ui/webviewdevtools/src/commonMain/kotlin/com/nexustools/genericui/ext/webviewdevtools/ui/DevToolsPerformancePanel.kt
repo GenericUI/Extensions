@@ -71,27 +71,29 @@ class DevToolsPerformancePanel(
     }
 
     fun render() {
-        val m = controller.performanceSnapshot
-        fpsBadge.text = "FPS: ${m.fps.toInt()}"
-        gpuBadge.text = if (m.gpuActive) "GPU: ${m.gpuMode} (${m.gpuBackend})" else "GPU: ${m.gpuBackend}"
+        controller.withUiRenderLock {
+            val m = controller.performanceSnapshot
+            fpsBadge.text = "FPS: ${m.fps.toInt()}"
+            gpuBadge.text = if (m.gpuActive) "GPU: ${m.gpuMode} (${m.gpuBackend})" else "GPU: ${m.gpuBackend}"
 
-        val rows = listOf(
-            "FPS" to "${m.fps}",
-            "Layout Duration" to "${m.layoutMs} ms",
-            "Paint Duration" to "${m.paintMs} ms",
-            "Composite Duration" to "${m.compositeMs} ms",
-            "DOM Nodes" to "${m.domNodeCount}",
-            "Dirty Tiles" to "${m.dirtyTileCount}",
-            "CSS Rules" to "${m.cssRuleCount}",
-            "JS Heap Used" to "${m.jsHeapBytes} B",
-            "NJS Cache Hits (L1 / L2)" to "${m.njsL1Hits} / ${m.njsL2Hits}",
-            "GPU Execution Mode" to m.gpuMode,
-            "GPU Backend / Adapter" to "${m.gpuBackend} / ${m.gpuAdapter}",
-            "GPU VRAM" to "${m.gpuVramBytes} B",
-            "GPU Restarts / Worker Restarts" to "${m.gpuRestartCount} / ${m.workerRestartCount}"
-        ).mapIndexed { idx, (k, v) ->
-            TableRow(id = "perf-$idx", cells = listOf(TableCell(k), TableCell(v)))
+            val rows = listOf(
+                "FPS" to "${m.fps}",
+                "Layout Duration" to "${m.layoutMs} ms",
+                "Paint Duration" to "${m.paintMs} ms",
+                "Composite Duration" to "${m.compositeMs} ms",
+                "DOM Nodes" to "${m.domNodeCount}",
+                "Dirty Tiles" to "${m.dirtyTileCount}",
+                "CSS Rules" to "${m.cssRuleCount}",
+                "JS Heap Used" to "${m.jsHeapBytes} B",
+                "NJS Cache Hits (L1 / L2)" to "${m.njsL1Hits} / ${m.njsL2Hits}",
+                "GPU Execution Mode" to m.gpuMode,
+                "GPU Backend / Adapter" to "${m.gpuBackend} / ${m.gpuAdapter}",
+                "GPU VRAM" to "${m.gpuVramBytes} B",
+                "GPU Restarts / Worker Restarts" to "${m.gpuRestartCount} / ${m.workerRestartCount}"
+            ).mapIndexed { idx, (k, v) ->
+                TableRow(id = "perf-$idx", cells = listOf(TableCell(k), TableCell(v)))
+            }
+            metricsTable.setRows(rows)
         }
-        metricsTable.setRows(rows)
     }
 }

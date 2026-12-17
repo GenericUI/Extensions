@@ -317,7 +317,7 @@ val wave12WebRtcWebViewSuite: JestSuiteNode = jestSuite("Wave12WebRtcWebView") {
             expect(plugin.handleHostPluginRequest(WebRtcWebViewFeaturePlugin.CMD_DATA_CHANNEL_CLOSE, BinaryValue.ofObject(linkedMapOf("peerId" to BinaryValue.ofString(peerId), "channelKey" to BinaryValue.ofString("nope"))), hostCtx)?.asBoolean()).toBe(false)
             expect(plugin.handleHostPluginRequest(WebRtcWebViewFeaturePlugin.CMD_DATA_CHANNEL_SEND, BinaryValue.ofObject(linkedMapOf("peerId" to BinaryValue.ofString(peerId))), hostCtx)?.get("ok")?.asBoolean()).toBe(false)
 
-            // Reload HTML while peer is open -> triggers ensurePumpTimerForCurrentDocument document change + resetForNewDocument
+            // Reload HTML while peer is open -> resets bridge state and closes active host peer
             runtime.loadHtml("<!DOCTYPE html><html><body></body></html>", "https://webrtc-w12.test/2")
 
             // Close peer and verify sctp becomes null

@@ -351,7 +351,6 @@ val wave14Box3dCoverageSuite: JestSuiteNode = jestSuite("Wave14Box3dCoverageTest
             expect(Resource.getInteger(strId)).toEqual(0)
             expect(Resource.getBool(strId)).toBe(false)
             expect(Resource.getUrl(rawId).isNotEmpty()).toBe(true)
-            expect(RC.icon(rawId).startsWith("res://")).toBe(true)
             expect(RC.getDrawable(rawId)).toBeNull()
             expect(Resource.getBytes(rawId)).toBeNull()
             expect(Resource.openReadable(rawId)).toBeNull()

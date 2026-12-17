@@ -324,7 +324,8 @@ val wave14AlienCoverageSuite: JestSuiteNode = jestSuite("Wave14AlienCoverageTest
         }
         engine.performLayout(stickyRoot, 200, 200)
         expect(stickyRoot.bounds.y).toBe(0)
-        expect(stickyRoot.bounds.width).toBe(80)
+        expect(stickyRoot.bounds.width).toBe(200)
+        expect(stickyRoot.measuredSize.width).toBe(80)
 
         val detachedRoot = AlienWidgetNode(tagName = "div", session = null).apply {
             authorComputedStyle = ComputedStyle(width = CssLength.px(90))

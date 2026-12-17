@@ -13,7 +13,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 /**
  * Self-rendered hierarchical tree view (`TreeViewAlienImpl`) implementing [TreeViewNativeImpl].
  */
-class TreeViewAlienImpl(
+internal class TreeViewAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "tree-view",

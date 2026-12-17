@@ -113,13 +113,13 @@ val svgParserPathAndFontSuite: JestSuiteNode = jestSuite("SvgParserPathAndFontTe
         expect((reparsed.findById("t1") as SvgText).text).toEqual("A&B <C>")
 
         // Missing <svg> root throws IllegalArgumentException
-        var missingSvgErr: Throwable? = null
+        var missingSvgErr: IllegalArgumentException? = null
         try {
             SvgDocumentParser.parse("<div>no svg</div>")
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             missingSvgErr = t
         }
-        expect(missingSvgErr is IllegalArgumentException).toBe(true)
+        expect(missingSvgErr).toBeNotNull()
 
         // Mutate element classes & transformList
         val r1 = reparsed.findById("r1") as SvgRect

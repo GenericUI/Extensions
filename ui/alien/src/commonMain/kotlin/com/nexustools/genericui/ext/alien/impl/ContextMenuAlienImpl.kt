@@ -11,7 +11,7 @@ import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 context menu (`ContextMenuAlienImpl`) implementing [ContextMenuNativeImpl].
  */
-class ContextMenuAlienImpl(
+internal class ContextMenuAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "dropdown-menu",

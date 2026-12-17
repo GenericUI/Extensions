@@ -345,14 +345,14 @@ val canvas3dRemoteExtensionSuite: JestSuiteNode = jestSuite("Canvas3DRemoteExten
         val bridge = CapturingBridge3D()
         val gl = RemoteGLContext("c3d_err", bridge)
 
-        var readPixelsError: Throwable? = null
+        var readPixelsError: UnsupportedBackendCapabilityException? = null
         try {
             gl.readPixels(0, 0, 16, 16, GLReadFormat.RGBA8)
-        } catch (t: Throwable) {
+        } catch (t: UnsupportedBackendCapabilityException) {
             readPixelsError = t
         }
-        expect(readPixelsError is UnsupportedBackendCapabilityException).toBe(true)
-        val rpe = readPixelsError as UnsupportedBackendCapabilityException
+        expect(readPixelsError).toBeNotNull()
+        val rpe = readPixelsError!!
         expect(rpe.capability).toEqual("canvas3d.readPixels")
         expect(rpe.backendName).toEqual("Remote")
 
@@ -381,23 +381,23 @@ val canvas3dRemoteExtensionSuite: JestSuiteNode = jestSuite("Canvas3DRemoteExten
         nativeImpl.setVBlankLoopActive(true) {}
         nativeImpl.setVBlankLoopActive(false) {}
 
-        var rgbaErr: Throwable? = null
+        var rgbaErr: UnsupportedBackendCapabilityException? = null
         try {
             nativeImpl.captureFrameToRgba()
-        } catch (t: Throwable) {
+        } catch (t: UnsupportedBackendCapabilityException) {
             rgbaErr = t
         }
-        expect(rgbaErr is UnsupportedBackendCapabilityException).toBe(true)
-        expect((rgbaErr as UnsupportedBackendCapabilityException).capability).toEqual("canvas3d.captureFrame")
+        expect(rgbaErr).toBeNotNull()
+        expect(rgbaErr!!.capability).toEqual("canvas3d.captureFrame")
 
-        var jpgErr: Throwable? = null
+        var jpgErr: UnsupportedBackendCapabilityException? = null
         try {
             nativeImpl.captureFrameToJpeg(80)
-        } catch (t: Throwable) {
+        } catch (t: UnsupportedBackendCapabilityException) {
             jpgErr = t
         }
-        expect(jpgErr is UnsupportedBackendCapabilityException).toBe(true)
-        expect((jpgErr as UnsupportedBackendCapabilityException).capability).toEqual("canvas3d.captureFrame")
+        expect(jpgErr).toBeNotNull()
+        expect(jpgErr!!.capability).toEqual("canvas3d.captureFrame")
 
         // Replay server commands onto a DesktopGLContextImpl-backed client Canvas3D via handler
         val serverGl = nativeImpl.glContext as RemoteGLContext
@@ -422,12 +422,12 @@ val canvas3dRemoteExtensionSuite: JestSuiteNode = jestSuite("Canvas3DRemoteExten
         val rgba = clientGl.readPixels(32, 32, 1, 1, GLReadFormat.RGBA8)
         expect((rgba[2].toInt() and 0xFF) > 170).toBe(true)
 
-        var badOpErr: Throwable? = null
+        var badOpErr: IllegalArgumentException? = null
         try {
             Canvas3DRemoteCommandOp.fromCode(127)
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             badOpErr = t
         }
-        expect(badOpErr is IllegalArgumentException).toBe(true)
+        expect(badOpErr).toBeNotNull()
     }
 }

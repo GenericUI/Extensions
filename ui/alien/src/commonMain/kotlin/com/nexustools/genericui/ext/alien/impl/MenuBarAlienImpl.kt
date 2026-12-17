@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 /**
  * Self-rendered Bootstrap 5.3 menu bar (`MenuBarAlienImpl`) implementing [MenuBarNativeImpl].
  */
-class MenuBarAlienImpl(
+internal class MenuBarAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "menubar",

@@ -10,6 +10,8 @@ import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.enums.media.VideoResizeMode
+import com.nexustools.genericui.event.KeyShortcut
+import com.nexustools.genericui.event.KeyShortcutBinding
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.readLocalMediaFileBytes
 import com.nexustools.genericui.image.ImageBuffer
@@ -225,6 +227,12 @@ open class VideoPlayer(
 
     override var onMediaReady: (() -> Unit)? = null
 
+    var keyboardShortcutsEnabled: Boolean = true
+    var keyboardSeekStepSeconds: Double = DEFAULT_KEYBOARD_SEEK_STEP_SECONDS
+    var keyboardVolumeStep: Float = DEFAULT_KEYBOARD_VOLUME_STEP
+    var shortcutHandler: VideoPlayerShortcutHandler? = null
+    var builtInShortcutsSuppressionProvider: (() -> Boolean)? = null
+
     init {
         setAttribute("data-antialiasing", antialiasing.toString())
         setAttribute("data-keep-screen-on", keepScreenOn.toString())
@@ -233,6 +241,7 @@ open class VideoPlayer(
         addFullscreenListener {
             notifyStateChangeObservers()
         }
+        registerDefaultKeyboardShortcuts()
     }
 
     private fun syncScreenWakeLockState() {
@@ -293,8 +302,11 @@ open class VideoPlayer(
         return result ?: isMediaReady
     }
 
-    final override var isBuffering: Boolean = false
-        private set
+    private var bufferingFallbackState: Boolean = false
+    private var lastNativeBufferingState: Boolean? = null
+
+    override val isBuffering: Boolean
+        get() = typedNative<VideoPlayerNativeImpl<*>>()?.isBuffering() ?: bufferingFallbackState
 
     final override var bufferedRanges: List<Pair<Double, Double>> = emptyList()
         get() {
@@ -362,6 +374,16 @@ open class VideoPlayer(
         }
     }
 
+    private fun resetBufferingState(notifyIfWasBuffering: Boolean) {
+        val wasBuffering = bufferingFallbackState || lastNativeBufferingState == true || isBuffering
+        bufferingFallbackState = false
+        lastNativeBufferingState = null
+        if (notifyIfWasBuffering && wasBuffering && !isDisposed) {
+            onBufferingChanged?.invoke(false)
+            onBufferingStateChanged?.invoke(false)
+        }
+    }
+
     override fun setSource(url: String, options: MediaSourceOptions) {
         val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
         val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
@@ -372,6 +394,7 @@ open class VideoPlayer(
         this.seekOffsetSeconds = coercedSeek
         this.durationOverrideSeconds = options.durationOverrideSeconds
         this.mediaReadyFallbackState = false
+        resetBufferingState(notifyIfWasBuffering = true)
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
             impl.setSource(url, normalizedOptions)
@@ -402,6 +425,7 @@ open class VideoPlayer(
         this.seekOffsetSeconds = coercedSeek
         this.durationOverrideSeconds = options.durationOverrideSeconds
         this.mediaReadyFallbackState = false
+        resetBufferingState(notifyIfWasBuffering = true)
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
             impl.setSourceResource(resId, normalizedOptions)
@@ -435,6 +459,7 @@ open class VideoPlayer(
         this.seekOffsetSeconds = coercedSeek
         this.durationOverrideSeconds = options.durationOverrideSeconds
         this.mediaReadyFallbackState = false
+        resetBufferingState(notifyIfWasBuffering = true)
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
             this.pendingReadableSource = null
@@ -489,6 +514,7 @@ open class VideoPlayer(
     override fun stop() {
         playingFallbackState = false
         seekOffsetSeconds = 0.0
+        resetBufferingState(notifyIfWasBuffering = true)
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
             impl.stop()
@@ -518,7 +544,7 @@ open class VideoPlayer(
     }
 
     override fun setBufferingState(buffering: Boolean) {
-        isBuffering = buffering
+        bufferingFallbackState = buffering
         onBufferingChanged?.invoke(buffering)
         onBufferingStateChanged?.invoke(buffering)
         notifyStateChangeObservers()
@@ -784,26 +810,30 @@ open class VideoPlayer(
         impl.setOnEnded {
             runOnLogicIfActive {
                 playingFallbackState = false
+                resetBufferingState(notifyIfWasBuffering = true)
                 syncScreenWakeLockState()
                 onPlayingStateChanged?.invoke(false)
                 onEnded?.invoke()
                 notifyStateChangeObservers()
             }
         }
+        lastNativeBufferingState = null
+        fun dispatchNativeBuffering(buffering: Boolean) {
+            if (lastNativeBufferingState == buffering) return
+            lastNativeBufferingState = buffering
+            bufferingFallbackState = buffering
+            onBufferingChanged?.invoke(buffering)
+            onBufferingStateChanged?.invoke(buffering)
+            notifyStateChangeObservers()
+        }
         impl.setOnBufferingChanged { buffering ->
             runOnLogicIfActive {
-                isBuffering = buffering
-                onBufferingChanged?.invoke(buffering)
-                onBufferingStateChanged?.invoke(buffering)
-                notifyStateChangeObservers()
+                dispatchNativeBuffering(buffering)
             }
         }
         impl.setOnBufferingStateChanged { buffering ->
             runOnLogicIfActive {
-                isBuffering = buffering
-                onBufferingChanged?.invoke(buffering)
-                onBufferingStateChanged?.invoke(buffering)
-                notifyStateChangeObservers()
+                dispatchNativeBuffering(buffering)
             }
         }
         impl.setOnPlayingStateChanged { playing ->
@@ -831,6 +861,7 @@ open class VideoPlayer(
         impl.setOnError { err ->
             runOnLogicIfActive {
                 playingFallbackState = false
+                resetBufferingState(notifyIfWasBuffering = true)
                 syncScreenWakeLockState()
                 onError?.invoke(err)
                 notifyStateChangeObservers()
@@ -859,12 +890,179 @@ open class VideoPlayer(
         syncScreenWakeLockState()
     }
 
+    fun defaultTogglePlayPause(): Boolean {
+        togglePlayPause()
+        return true
+    }
+
+    fun defaultSeekRelative(deltaSeconds: Double): Boolean {
+        skipDelta(deltaSeconds)
+        return true
+    }
+
+    fun defaultAdjustVolume(deltaFraction: Float): Boolean {
+        val next = (volume + deltaFraction).coerceIn(0f, 1f)
+        volume = next
+        if (deltaFraction > 0f && isMuted && next > 0f) {
+            isMuted = false
+        } else if (next <= 0f && !isMuted) {
+            isMuted = true
+        }
+        return true
+    }
+
+    fun defaultToggleMute(): Boolean {
+        isMuted = !isMuted
+        return true
+    }
+
+    fun defaultToggleFullscreen(): Boolean {
+        toggleFullscreen()
+        return true
+    }
+
+    private fun isBuiltInShortcutsActive(): Boolean =
+        !isDisposed &&
+            keyboardShortcutsEnabled &&
+            isVisible &&
+            isEnabled &&
+            !(builtInShortcutsSuppressionProvider?.invoke() == true)
+
+    private fun registerDefaultKeyboardShortcuts() {
+        val enabledCheck: () -> Boolean = { isBuiltInShortcutsActive() }
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_PLAY_PAUSE,
+                shortcuts = listOf(
+                    KeyShortcut.bare(" ", allowRepeat = false),
+                    KeyShortcut.bare("k", allowRepeat = false)
+                ),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val handler = shortcutHandler
+                val handled = handler?.onTogglePlayPause() ?: defaultTogglePlayPause()
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_SEEK_BACKWARD,
+                shortcuts = listOf(
+                    KeyShortcut.bare("ArrowLeft", allowRepeat = true),
+                    KeyShortcut.bare("j", allowRepeat = true)
+                ),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val step = -keyboardSeekStepSeconds.coerceAtLeast(0.0)
+                val handler = shortcutHandler
+                val handled = handler?.onSeekRelative(step) ?: defaultSeekRelative(step)
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_SEEK_FORWARD,
+                shortcuts = listOf(
+                    KeyShortcut.bare("ArrowRight", allowRepeat = true),
+                    KeyShortcut.bare("l", allowRepeat = true)
+                ),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val step = keyboardSeekStepSeconds.coerceAtLeast(0.0)
+                val handler = shortcutHandler
+                val handled = handler?.onSeekRelative(step) ?: defaultSeekRelative(step)
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_VOLUME_UP,
+                shortcut = KeyShortcut.bare("ArrowUp", allowRepeat = true),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val step = keyboardVolumeStep.coerceAtLeast(0f)
+                val handler = shortcutHandler
+                val handled = handler?.onAdjustVolume(step) ?: defaultAdjustVolume(step)
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_VOLUME_DOWN,
+                shortcut = KeyShortcut.bare("ArrowDown", allowRepeat = true),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val step = -keyboardVolumeStep.coerceAtLeast(0f)
+                val handler = shortcutHandler
+                val handled = handler?.onAdjustVolume(step) ?: defaultAdjustVolume(step)
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_MUTE,
+                shortcut = KeyShortcut.bare("m", allowRepeat = false),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val handler = shortcutHandler
+                val handled = handler?.onToggleMute() ?: defaultToggleMute()
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+        shortcuts.register(
+            KeyShortcutBinding(
+                id = SHORTCUT_ID_FULLSCREEN,
+                shortcut = KeyShortcut.bare("f", allowRepeat = false),
+                allowInTextInput = false,
+                enabled = enabledCheck
+            ) {
+                val handler = shortcutHandler
+                val handled = handler?.onToggleFullscreen() ?: defaultToggleFullscreen()
+                if (handled) handler?.onWakeOverlay()
+                handled
+            }
+        )
+    }
+
     override fun dispose() {
+        val wasBuffering = bufferingFallbackState || lastNativeBufferingState == true || isBuffering
         playerDisposed = true
+        shortcutHandler = null
+        builtInShortcutsSuppressionProvider = null
         playingFallbackState = false
+        bufferingFallbackState = false
+        lastNativeBufferingState = null
+        if (wasBuffering && !isDisposed) {
+            onBufferingChanged?.invoke(false)
+            onBufferingStateChanged?.invoke(false)
+        }
         pendingReadableSource = null
         wakeLockHandle?.dispose()
         wakeLockHandle = null
         super.dispose()
+    }
+
+    companion object {
+        const val DEFAULT_KEYBOARD_SEEK_STEP_SECONDS: Double = 5.0
+        const val DEFAULT_KEYBOARD_VOLUME_STEP: Float = 0.05f
+        private const val SHORTCUT_ID_PLAY_PAUSE: String = "video_player_play_pause"
+        private const val SHORTCUT_ID_SEEK_BACKWARD: String = "video_player_seek_backward"
+        private const val SHORTCUT_ID_SEEK_FORWARD: String = "video_player_seek_forward"
+        private const val SHORTCUT_ID_VOLUME_UP: String = "video_player_volume_up"
+        private const val SHORTCUT_ID_VOLUME_DOWN: String = "video_player_volume_down"
+        private const val SHORTCUT_ID_MUTE: String = "video_player_mute"
+        private const val SHORTCUT_ID_FULLSCREEN: String = "video_player_fullscreen"
     }
 }

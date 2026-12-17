@@ -155,11 +155,22 @@ val wave9MediaCaptureCommonSuite: JestSuiteNode = jestSuite("Wave9MediaCaptureCo
         val liveChunk = session.requestData()!!
         expect(liveChunk.isFinal).toBe(false)
         expect(liveChunk.mimeType).toEqual("audio/wav")
+        expect(liveChunk.data.size > 44).toBe(true)
 
+        session.recordFrame(
+            CapturedMediaFrame(
+                trackId = audioTrack.id,
+                kind = CapturedTrackKind.AUDIO,
+                timestampUs = 250L,
+                pcm16Samples = shortArrayOf(300, -300, 400, -400),
+                sampleRate = 16000,
+                channelCount = 1
+            )
+        )
         val chunk = session.stop()!!
         expect(chunk.isFinal).toBe(true)
         expect(chunk.mimeType).toEqual("audio/wav")
-        expect(chunk.data.size > 44).toBe(true)
+        expect(chunk.data.size).toEqual(8)
         audioTrack.stop()
     }
 }

@@ -1,67 +1,77 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import java.awt.AWTError
 import java.awt.GraphicsEnvironment
 import java.awt.HeadlessException
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
-import kotlin.concurrent.atomics.AtomicReference
+import java.awt.datatransfer.UnsupportedFlavorException
+import java.io.IOException
 
 /**
- * JVM Swing/AWT clipboard implementation for [WebViewHostClipboardPlatform] with deterministic
- * headless fallback storage when running without a display server.
+ * JVM Swing/AWT clipboard implementation for [WebViewHostClipboardPlatform].
+ * Throws [UnsupportedBackendCapabilityException] in headless/displayless JVM environments.
  */
 internal actual object WebViewHostClipboardPlatform {
-    private val headlessBuffer = AtomicReference<String?>(null)
+    private fun unsupportedHeadless(operation: String, cause: Throwable? = null): Nothing =
+        throw UnsupportedBackendCapabilityException(
+            capability = "Clipboard.$operation",
+            backendName = "jvm",
+            message = "JVM AWT system clipboard is unavailable in headless mode for '$operation'.",
+            cause = cause
+        )
 
     actual fun readOsClipboardText(): String? {
         if (GraphicsEnvironment.isHeadless()) {
-            return headlessBuffer.load()
+            unsupportedHeadless("readText")
         }
         return try {
             val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-            val contents = clipboard.getContents(null)
-            if (contents != null && contents.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+            val contents = clipboard.getContents(null) ?: return null
+            if (contents.isDataFlavorSupported(DataFlavor.stringFlavor)) {
                 contents.getTransferData(DataFlavor.stringFlavor) as? String
             } else {
-                headlessBuffer.load()
+                null
             }
-        } catch (_: HeadlessException) {
-            headlessBuffer.load()
-        } catch (_: AWTError) {
-            headlessBuffer.load()
-        } catch (_: IllegalStateException) {
-            headlessBuffer.load()
-        } catch (_: SecurityException) {
-            headlessBuffer.load()
+        } catch (e: HeadlessException) {
+            unsupportedHeadless("readText", e)
+        } catch (e: AWTError) {
+            unsupportedHeadless("readText", e)
+        } catch (e: IllegalStateException) {
+            println("[GenericUI WebView] Clipboard read unavailable: ${e.message}")
+            null
+        } catch (e: SecurityException) {
+            println("[GenericUI WebView] Clipboard read denied: ${e.message}")
+            null
+        } catch (e: UnsupportedFlavorException) {
+            println("[GenericUI WebView] Clipboard flavor unsupported: ${e.message}")
+            null
+        } catch (e: IOException) {
+            println("[GenericUI WebView] Clipboard read I/O error: ${e.message}")
+            null
         }
     }
 
     actual fun writeOsClipboardText(text: String): Boolean {
         if (GraphicsEnvironment.isHeadless()) {
-            headlessBuffer.store(text)
-            return true
+            unsupportedHeadless("writeText")
         }
         return try {
             val clipboard = Toolkit.getDefaultToolkit().systemClipboard
             clipboard.setContents(StringSelection(text), null)
-            headlessBuffer.store(text)
             true
-        } catch (_: HeadlessException) {
-            headlessBuffer.store(text)
-            true
-        } catch (_: AWTError) {
-            headlessBuffer.store(text)
-            true
-        } catch (_: IllegalStateException) {
-            headlessBuffer.store(text)
-            true
-        } catch (_: SecurityException) {
-            headlessBuffer.store(text)
-            true
+        } catch (e: HeadlessException) {
+            unsupportedHeadless("writeText", e)
+        } catch (e: AWTError) {
+            unsupportedHeadless("writeText", e)
+        } catch (e: IllegalStateException) {
+            println("[GenericUI WebView] Clipboard write unavailable: ${e.message}")
+            false
+        } catch (e: SecurityException) {
+            println("[GenericUI WebView] Clipboard write denied: ${e.message}")
+            false
         }
     }
 }

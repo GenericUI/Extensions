@@ -10,7 +10,7 @@ import com.nexustools.genericui.style.color.RgbaColor
  * Server-side [StandardDialogsNativeImpl] failing honestly when the Remote UI host does not relay
  * standard OS dialogs.
  */
-class RemoteStandardDialogsNativeImpl(
+internal class RemoteStandardDialogsNativeImpl(
     private val backendName: String = "Remote"
 ) : StandardDialogsNativeImpl {
     override fun showAlert(

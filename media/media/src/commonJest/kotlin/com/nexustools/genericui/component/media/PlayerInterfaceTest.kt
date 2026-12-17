@@ -149,6 +149,19 @@ val playerInterfaceSuite: JestSuiteNode = jestSuite("PlayerInterfaceTest") {
         expect(kotlin.math.abs((cues[1].endTimeSeconds) - (3726.75)) <= (0.001)).toBe(true)
         expect(cues[1].text).toEqual("Line one\nLine <two> \"quoted\" 'ok'")
 
+        val nbspVtt = """
+            WEBVTT
+
+            1
+            00:01.000 --> 00:04.000
+            \u00A0\u00A0Huh...  \t this guy's not\u200B\u00A0
+            \u3000half-bad-looking   for a\uFEFF\u00A0
+            &nbsp;&nbsp;\u00A0
+        """.trimIndent().replace("\\u00A0", "\u00A0").replace("\\u200B", "\u200B").replace("\\u3000", "\u3000").replace("\\uFEFF", "\uFEFF").replace("\\t", "\t")
+        val nbspCues = videoPlayer.loadSubtitleContent(nbspVtt)
+        expect(nbspCues.size).toEqual(1)
+        expect(nbspCues[0].text).toEqual("Huh... this guy's not\nhalf-bad-looking for a")
+
         videoPlayer.dispose()
 
     }

@@ -24,6 +24,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
+import kotlinx.coroutines.delay
 
 private class DeepFakeCaptureProvider : MediaCaptureProvider {
     override val backendId: String = "deep-fake-webview-capture"
@@ -457,6 +458,7 @@ val mediaCaptureWebViewDeepCoverageSuite: JestSuiteNode = jestSuite("MediaCaptur
             )
             runtime.stepPeriodicTick(15f)
             expect(plugin.hasPendingAsyncWork(runtime)).toBe(true)
+            delay(25L)
             runtime.stepPeriodicTick(15f)
             expect(runtime.evaluateJavaScript("window.__tsChunks >= 2").second).toEqual("true")
             expect(runtime.evaluateJavaScript("window.__tsErrors.join(',')").second).toEqual("InvalidStateError")

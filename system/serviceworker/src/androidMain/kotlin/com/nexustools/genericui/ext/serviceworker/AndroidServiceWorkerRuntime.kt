@@ -74,7 +74,7 @@ internal class AndroidServiceWorkerRuntime : ServiceWorkerPlatformRuntime {
 
     override fun currentBackendTarget(): BackendTarget = BackendTarget.Android
 
-    override fun resetForTests() {
-        AndroidServiceWorkerController.resetForTests()
+    override fun resetRuntimeState() {
+        AndroidServiceWorkerController.resetForTesting()
     }
 }

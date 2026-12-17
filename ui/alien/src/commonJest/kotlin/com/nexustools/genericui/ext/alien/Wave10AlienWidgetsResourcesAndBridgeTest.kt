@@ -112,6 +112,11 @@ private class W10WidgetsHostFactory : NativeFactory {
     override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = throw UnsupportedOperationException()
     override fun createClipboardService(): ClipboardService = throw UnsupportedOperationException()
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = throw UnsupportedOperationException()
+    override fun createResourceResolver(): com.nexustools.genericui.resources.ResourceResolverNativeImpl =
+        object : com.nexustools.genericui.resources.DefaultResourceResolverNativeImpl() {
+            override fun resolveBytes(resId: com.nexustools.genericui.resources.ResourceID): ByteArray? =
+                if (resId == Resource.style.bootstrap) ":root {}".encodeToByteArray() else null
+        }
 }
 
 @JestSuite
@@ -122,68 +127,73 @@ val wave10AlienWidgetsResourcesAndBridgeSuite: JestSuiteNode = jestSuite("Wave10
     }
 
     test("res.RC, res.Resource, AlienFactory delegation/unwrap, SystemAlienPlatformBridge, and AlienImplProvider") {
-        // RC & Resource entrypoints
-        expect(RC.drawable === Resource.drawable).toBe(true)
-        expect(RC.string === Resource.string).toBe(true)
-        expect(RC.color === Resource.color).toBe(true)
-        expect(RC.dimen === Resource.dimen).toBe(true)
-        expect(RC.integer === Resource.integer).toBe(true)
-        expect(RC.bool === Resource.bool).toBe(true)
-        expect(RC.raw === Resource.raw).toBe(true)
-        expect(RC.font === Resource.font).toBe(true)
-        expect(RC.xml === Resource.xml).toBe(true)
-        expect(RC.style === Resource.style).toBe(true)
-        expect(Resource.style.bootstrap.getUrl()).toEqual(Resource.getUrl(Resource.style.bootstrap))
-        expect(Resource.getUrl(Resource.style.bootstrap).isNotEmpty()).toBe(true)
-        expect(Resource.getBytes(Resource.style.bootstrap)).toBeNotNull()
-
+        val prevFactory = GenericUI.activeFactory
         val hostFactory = W10WidgetsHostFactory()
         AlienExtension.useSystemCanvasRenderer()
-        GenericUI.initialize(AlienFactory(hostFactory), "W10AlienApp")
+        try {
+            GenericUI.initialize(AlienFactory(hostFactory), "W10AlienApp")
 
-        expect(AlienFactory.unwrapHostFactory(null) === hostFactory).toBe(true)
+            // RC & Resource entrypoints
+            expect(RC.drawable === Resource.drawable).toBe(true)
+            expect(RC.string === Resource.string).toBe(true)
+            expect(RC.color === Resource.color).toBe(true)
+            expect(RC.dimen === Resource.dimen).toBe(true)
+            expect(RC.integer === Resource.integer).toBe(true)
+            expect(RC.bool === Resource.bool).toBe(true)
+            expect(RC.raw === Resource.raw).toBe(true)
+            expect(RC.font === Resource.font).toBe(true)
+            expect(RC.xml === Resource.xml).toBe(true)
+            expect(RC.style === Resource.style).toBe(true)
+            expect(Resource.style.bootstrap.getUrl()).toEqual(Resource.getUrl(Resource.style.bootstrap))
+            expect(Resource.getUrl(Resource.style.bootstrap).isNotEmpty()).toBe(true)
+            expect(Resource.getBytes(Resource.style.bootstrap)).toBeNotNull()
 
-        val alienFactory = AlienFactory(hostFactory)
-        for (block in listOf<() -> Unit>(
-            { alienFactory.createApplication() },
-            { alienFactory.createWindow() },
-            { alienFactory.createFileBrowserDialog() },
-            { alienFactory.createStandardDialogs() },
-            { alienFactory.createPermissionManager() },
-            { alienFactory.createSystemTray() },
-            { alienFactory.createScreenWakeLock() },
-            { alienFactory.createClipboardService() },
-            { alienFactory.createNetworkMonitor() }
-        )) {
-            try {
-                block()
-            } catch (_: UnsupportedOperationException) {
+            expect(AlienFactory.unwrapHostFactory(null) === hostFactory).toBe(true)
+
+            val alienFactory = AlienFactory(hostFactory)
+            for (block in listOf<() -> Unit>(
+                { alienFactory.createApplication() },
+                { alienFactory.createWindow() },
+                { alienFactory.createFileBrowserDialog() },
+                { alienFactory.createStandardDialogs() },
+                { alienFactory.createPermissionManager() },
+                { alienFactory.createSystemTray() },
+                { alienFactory.createScreenWakeLock() },
+                { alienFactory.createClipboardService() },
+                { alienFactory.createNetworkMonitor() }
+            )) {
+                try {
+                    block()
+                } catch (_: UnsupportedOperationException) {
+                }
             }
-        }
 
-        // AlienContainer + AlienImplProvider + SystemAlienPlatformBridge
-        GenericUI.initialize(hostFactory, "W10AlienApp2")
-        val alienContainer = AlienContainer().apply {
-            style.width = CssLength.px(320)
-            style.height = CssLength.px(240)
-        }
-        val provider = AlienImplProvider(alienContainer)
-        provider.applyStyleSheet(".w10-p { color: #112233; }", "w10.css")
-        provider.resizeAlienViewport(320, 240)
-        provider.repaintAlien(16f)
+            // AlienContainer + AlienImplProvider + SystemAlienPlatformBridge
+            GenericUI.initialize(hostFactory, "W10AlienApp2")
+            val alienContainer = AlienContainer().apply {
+                style.width = CssLength.px(320)
+                style.height = CssLength.px(240)
+            }
+            val provider = AlienImplProvider(alienContainer)
+            provider.applyStyleSheet(".w10-p { color: #112233; }", "w10.css")
+            provider.resizeAlienViewport(320, 240)
+            provider.repaintAlien(16f)
 
-        val wrappedRoot = AlienExtension.platformBridge.createAlienRootContainerImpl(
-            alienRoot = alienContainer,
-            hostFactory = alienFactory,
-            sessionProvider = { alienContainer.renderSession ?: AlienRenderSession(hostFactory, 320, 240, offscreenOnly = true) }
-        )
-        expect(wrappedRoot).toBeNotNull()
-        val resolvedChildFactory = AlienExtension.platformBridge.resolveChildFactory(
-            alienRoot = alienContainer,
-            parentFactory = hostFactory,
-            sessionProvider = { null }
-        )
-        expect(resolvedChildFactory is AlienFactory).toBe(true)
+            val wrappedRoot = AlienExtension.platformBridge.createAlienRootContainerImpl(
+                alienRoot = alienContainer,
+                hostFactory = alienFactory,
+                sessionProvider = { alienContainer.renderSession ?: AlienRenderSession(hostFactory, 320, 240, offscreenOnly = true) }
+            )
+            expect(wrappedRoot).toBeNotNull()
+            val resolvedChildFactory = AlienExtension.platformBridge.resolveChildFactory(
+                alienRoot = alienContainer,
+                parentFactory = hostFactory,
+                sessionProvider = { null }
+            )
+            expect(resolvedChildFactory is AlienFactory).toBe(true)
+        } finally {
+            GenericUI.activeFactory = prevFactory
+        }
     }
 
     test("AlienImpl, AlienWidgetNode selectors, and AlienEventDispatcher edge branches") {

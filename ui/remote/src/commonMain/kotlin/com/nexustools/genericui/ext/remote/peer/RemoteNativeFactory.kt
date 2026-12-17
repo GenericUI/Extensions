@@ -4,6 +4,8 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.ext.remote.protocol.RemoteComponentKind
+import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.spi.RemoteComponentRegistry
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
@@ -114,7 +116,13 @@ class RemoteNativeFactory(
         RemoteWindowNativeImpl(nextId("win"), session)
 
     override fun createMenuBar(): MenuBarNativeImpl<*> =
-        RemoteMenuBarNativeImpl(nextId("menubar"), session)
+        RemoteComponentPeer(
+            componentId = nextId("menubar"),
+            kind = RemoteComponentKind.MENU_BAR,
+            componentClassPrefix = "navbar-nav",
+            htmlTag = "genericui:menubar",
+            session = session
+        )
 
     override fun createMenu(): MenuNativeImpl<*> =
         RemoteMenuNativeImpl(nextId("menu"), session)
@@ -159,13 +167,31 @@ class RemoteNativeFactory(
         RemoteBookContainerNativeImpl(nextId("book"), session)
 
     override fun createScrollView(): ScrollViewNativeImpl<*> =
-        RemoteScrollViewNativeImpl(nextId("scroll"), "div", session)
+        RemoteComponentPeer(
+            componentId = nextId("scroll"),
+            kind = RemoteComponentKind.SCROLL_VIEW,
+            componentClassPrefix = "overflow-auto",
+            htmlTag = "div",
+            session = session
+        )
 
     override fun createScrollView(tagName: String): ScrollViewNativeImpl<*> =
-        RemoteScrollViewNativeImpl(nextId("scroll"), tagName, session)
+        RemoteComponentPeer(
+            componentId = nextId("scroll"),
+            kind = RemoteComponentKind.SCROLL_VIEW,
+            componentClassPrefix = "overflow-auto",
+            htmlTag = tagName,
+            session = session
+        )
 
     override fun createDivider(): DividerNativeImpl<*> =
-        RemoteDividerNativeImpl(nextId("hr"), session)
+        RemoteComponentPeer(
+            componentId = nextId("hr"),
+            kind = RemoteComponentKind.DIVIDER,
+            componentClassPrefix = "hr",
+            htmlTag = "hr",
+            session = session
+        )
 
     override fun createText(tagName: String, classPrefix: String): TextNativeImpl<*> =
         RemoteTextNativeImpl(nextId("txt"), tagName, classPrefix, session)
@@ -180,7 +206,13 @@ class RemoteNativeFactory(
         RemoteTableNativeImpl(nextId("tbl"), session)
 
     override fun createButton(classPrefix: String): ButtonNativeImpl<*> =
-        RemoteButtonNativeImpl(nextId("btn"), classPrefix, session)
+        RemoteComponentPeer(
+            componentId = nextId("btn"),
+            kind = RemoteComponentKind.BUTTON,
+            componentClassPrefix = classPrefix,
+            htmlTag = "button",
+            session = session
+        )
 
     override fun createStyledButton(classPrefix: String): StyledButtonNativeImpl<*> =
         RemoteStyledButtonNativeImpl(nextId("sbtn"), classPrefix, session)
@@ -198,7 +230,17 @@ class RemoteNativeFactory(
         RemoteSelectNativeImpl(nextId("sel"), session)
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
-        RemoteCheckboxNativeImpl(nextId("chk"), switchStyle, radioStyle, session)
+        RemoteComponentPeer(
+            componentId = nextId("chk"),
+            kind = RemoteComponentKind.CHECKBOX,
+            componentClassPrefix = "",
+            htmlTag = "input",
+            session = session,
+            initialProps = listOf(
+                RemotePropEntry.ofBoolean("switchStyle", switchStyle),
+                RemotePropEntry.ofBoolean("radioStyle", radioStyle)
+            )
+        )
 
     override fun createRangeSlider(): RangeSliderNativeImpl<*> =
         RemoteRangeSliderNativeImpl(nextId("rng"), session)

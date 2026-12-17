@@ -15,6 +15,7 @@ import com.nexustools.genericui.ext.remote.transport.RemoteTransportConnector
 import com.nexustools.genericui.ext.remote.transport.RemoteTransportListener
 import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 
@@ -68,7 +69,13 @@ class RemoteUiServer(
         val assignedSessionId = "sess_${sessionCounter.fetchAndAdd(1)}"
 
         connection.onFrame { frame ->
-            val msg = runCatching { RemoteMessageCodec.decodeFromFrame(frame) }.getOrNull() ?: return@onFrame
+            val msg = try {
+                RemoteMessageCodec.decodeFromFrame(frame)
+            } catch (err: Throwable) {
+                if (err is CancellationException || err is Error) throw err
+                onError?.invoke(err)
+                return@onFrame
+            }
             val currentSession = activeSession
             if (currentSession != null) {
                 currentSession.handleClientMessage(msg)
@@ -147,6 +154,11 @@ class RemoteUiServer(
         for (sess in toClose) {
             sess.close(sendGoodbye = true, reason = "server_shutdown")
         }
-        runCatching { activeListener?.close() }
+        try {
+            activeListener?.close()
+        } catch (err: Throwable) {
+            if (err is CancellationException || err is Error) throw err
+            onError?.invoke(err)
+        }
     }
 }

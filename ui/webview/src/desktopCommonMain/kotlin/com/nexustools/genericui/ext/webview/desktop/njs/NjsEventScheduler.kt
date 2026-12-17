@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
 import com.nexustools.njs.runtime.EventLoop
@@ -15,7 +16,7 @@ import kotlin.time.TimeSource
  * - `requestAnimationFrame` / `cancelAnimationFrame`
  * - Deferred observer / transition / animation tick deliveries
  */
-class NjsEventScheduler {
+class NjsEventScheduler(private val isolatedMicrotasks: Boolean = false) {
 
     companion object {
         internal fun isBudgetExceeded(t: Throwable?): Boolean {
@@ -48,7 +49,8 @@ class NjsEventScheduler {
     )
 
     private val startMark = TimeSource.Monotonic.markNow()
-    private val microtasks = ArrayList<() -> Unit>()
+    private val microtaskLock = KNodePlatformLock()
+    private val localMicrotasks = ArrayDeque<() -> Unit>()
     private val timers = ArrayList<ScheduledTimer>()
     private val rafCallbacks = LinkedHashMap<Int, ScheduledRaf>()
     private var rafStarvedOnPreviousFlush: Boolean = false
@@ -61,13 +63,16 @@ class NjsEventScheduler {
     fun nowMs(): Double = startMark.elapsedNow().inWholeMicroseconds / 1000.0
 
     fun queueMicrotask(task: () -> Unit) {
-        EventLoop.queueMicrotask {
+        val wrapped: () -> Unit = {
             try {
                 task()
             } catch (t: Throwable) {
                 if (isBudgetExceeded(t)) throw t
                 onError?.invoke(t)
             }
+        }
+        microtaskLock.withLock {
+            localMicrotasks.addLast(wrapped)
         }
     }
 
@@ -115,7 +120,22 @@ class NjsEventScheduler {
         onTaskStart()
         val start = TimeSource.Monotonic.markNow()
         try {
-            EventLoop.drainMicrotasks(onMicrotaskStart = onTaskStart)
+            var guard = 0
+            while (guard < 65_536) {
+                val nextLocal = microtaskLock.withLock { localMicrotasks.removeFirstOrNull() }
+                if (nextLocal != null) {
+                    guard++
+                    onTaskStart()
+                    nextLocal()
+                    continue
+                }
+                if (!isolatedMicrotasks && EventLoop.pendingMicrotaskCount() > 0) {
+                    EventLoop.drainMicrotasks(onMicrotaskStart = onTaskStart)
+                    val hasMoreLocal = microtaskLock.withLock { localMicrotasks.isNotEmpty() }
+                    if (hasMoreLocal) continue
+                }
+                break
+            }
         } catch (t: Throwable) {
             if (isBudgetExceeded(t)) {
                 onSlowTask?.invoke("microtasks", start.elapsedNow().inWholeMilliseconds, "", true)
@@ -147,7 +167,7 @@ class NjsEventScheduler {
     ): Int {
         if (rafCallbacks.isEmpty()) return 0
         val timestamp = nowMs()
-        val snapshot = rafCallbacks.entries.toList()
+        val snapshot = rafCallbacks.values.toList()
         rafCallbacks.clear()
         var invoked = 0
         fun requeueFrom(startIndex: Int) {
@@ -156,7 +176,7 @@ class NjsEventScheduler {
             rafCallbacks.clear()
             for (j in startIndex until snapshot.size) {
                 val entry = snapshot[j]
-                rafCallbacks[entry.key] = entry.value
+                rafCallbacks[entry.id] = entry
             }
             rafCallbacks.putAll(newlyQueued)
         }
@@ -167,7 +187,7 @@ class NjsEventScheduler {
                 break
             }
             invoked++
-            val entry = snapshot[idx].value
+            val entry = snapshot[idx]
             onTaskStart()
             val rafStart = TimeSource.Monotonic.markNow()
             var rafAborted = false
@@ -337,7 +357,9 @@ class NjsEventScheduler {
     }
 
     fun clearAll() {
-        microtasks.clear()
+        microtaskLock.withLock {
+            localMicrotasks.clear()
+        }
         timers.clear()
         rafCallbacks.clear()
         rafStarvedOnPreviousFlush = false

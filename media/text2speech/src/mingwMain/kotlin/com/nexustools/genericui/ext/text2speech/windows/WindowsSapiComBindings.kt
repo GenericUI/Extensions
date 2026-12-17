@@ -5,6 +5,7 @@ package com.nexustools.genericui.ext.text2speech.windows
 import com.nexustools.genericui.ext.text2speech.SpeechVoice
 import com.nexustools.genericui.ext.text2speech.SpeechVoiceGender
 import com.nexustools.genericui.ext.text2speech.SpeechVoiceQuality
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaque
@@ -79,6 +80,7 @@ internal object WindowsSapiComBindings {
     private const val SPCAT_VOICES = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices"
     private const val SPVOICESTATUS_SIZE_BYTES = 64
 
+    private val lock = KNodePlatformLock()
     private var ole32Loaded = false
     private var fnCoInitializeEx: CPointer<CFunction<(COpaquePointer?, UInt) -> HRESULT>>? = null
     private var fnCoCreateInstance: CPointer<
@@ -88,12 +90,12 @@ internal object WindowsSapiComBindings {
     private var fnCoUninitialize: CPointer<CFunction<() -> Unit>>? = null
     private var fnLcidToLocaleName: CPointer<CFunction<(UInt, CPointer<UShortVar>?, Int, UInt) -> Int>>? = null
 
-    fun ensureOle32Loaded(): Boolean {
+    fun ensureOle32Loaded(): Boolean = lock.withLock {
         if (ole32Loaded) {
-            return fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
+            return@withLock fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
         }
         ole32Loaded = true
-        val ole32 = LoadLibraryW("ole32.dll") ?: return false
+        val ole32 = LoadLibraryW("ole32.dll") ?: return@withLock false
         fnCoInitializeEx = GetProcAddress(ole32, "CoInitializeEx")?.reinterpret()
         fnCoCreateInstance = GetProcAddress(ole32, "CoCreateInstance")?.reinterpret()
         fnCoTaskMemFree = GetProcAddress(ole32, "CoTaskMemFree")?.reinterpret()
@@ -102,7 +104,7 @@ internal object WindowsSapiComBindings {
         if (kernel32 != null) {
             fnLcidToLocaleName = GetProcAddress(kernel32, "LCIDToLocaleName")?.reinterpret()
         }
-        return fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
+        fnCoInitializeEx != null && fnCoCreateInstance != null && fnCoTaskMemFree != null
     }
 
     fun coInitializeSta(): Boolean {

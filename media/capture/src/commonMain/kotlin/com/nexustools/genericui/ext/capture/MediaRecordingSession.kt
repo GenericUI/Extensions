@@ -1,6 +1,8 @@
 package com.nexustools.genericui.ext.capture
 
 import com.nexustools.genericui.core.Disposable
+import com.nexustools.genericui.core.UiTimerScheduler
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.time.TimeSource
 
@@ -25,6 +27,7 @@ class MediaRecordingSession(
     private var currentState: State = State.INACTIVE
     private var chunkSequence: Int = 0
     private var headerEmitted: Boolean = false
+    private var timesliceTimerId: Int? = null
 
     val mimeType: String = MediaStreamRecorderEncoder.resolveMimeType(
         hasAudio = tracks.any { it.kind == CapturedTrackKind.AUDIO },
@@ -46,8 +49,7 @@ class MediaRecordingSession(
     var onError: ((MediaCaptureException) -> Unit)? = null
 
     fun start(timesliceMs: Long? = options.timesliceMs) {
-        @Suppress("UNUSED_VARIABLE")
-        val unusedTimeslice = timesliceMs
+        var oldTimerToClear: Int? = null
         val startCallback: (() -> Unit)? = lock.withLock {
             if (currentState != State.INACTIVE) {
                 throw MediaCaptureException.invalidState(
@@ -59,6 +61,8 @@ class MediaRecordingSession(
                     "Cannot start MediaRecordingSession without at least one live track."
                 )
             }
+            oldTimerToClear = timesliceTimerId
+            timesliceTimerId = null
             pendingFrames.clear()
             chunkSequence = 0
             headerEmitted = false
@@ -73,6 +77,27 @@ class MediaRecordingSession(
                 }
             }
             onStart
+        }
+        oldTimerToClear?.let { UiTimerScheduler.clearTimer(it) }
+        if (timesliceMs != null && timesliceMs > 0L) {
+            val intervalMs = timesliceMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+            val timerId = UiTimerScheduler.setInterval(intervalMs) {
+                val active = lock.withLock { currentState == State.RECORDING }
+                if (active) {
+                    flushChunk(isFinal = false)
+                }
+            }
+            val stillRecording = lock.withLock {
+                if (currentState != State.INACTIVE) {
+                    timesliceTimerId = timerId
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!stillRecording) {
+                UiTimerScheduler.clearTimer(timerId)
+            }
         }
         startCallback?.invoke()
     }
@@ -111,25 +136,30 @@ class MediaRecordingSession(
 
     /**
      * Pulls available frames from live tracks, encodes a [MediaRecordingChunk], emits [onDataAvailable],
-     * and returns the chunk (or `null` if inactive).
+     * and returns the chunk (or `null` if no captured frames are available).
      */
     fun requestData(): MediaRecordingChunk? {
         val isRecordingOrPaused = lock.withLock { currentState != State.INACTIVE }
         if (!isRecordingOrPaused) {
             throw MediaCaptureException.invalidState("Cannot call requestData() on an inactive MediaRecordingSession.")
         }
-        return flushChunk(isFinal = false, includeFallbackFrame = true)
+        return flushChunk(isFinal = false)
     }
 
     /**
      * Stops recording, flushes any remaining buffered/live frames as a final [MediaRecordingChunk],
-     * notifies [onDataAvailable] and [onStop], and returns the final chunk (if any).
+     * notifies [onDataAvailable] and [onStop], and returns the final chunk (if any frames were captured).
      */
     fun stop(): MediaRecordingChunk? {
         val wasInactive = lock.withLock { currentState == State.INACTIVE }
         if (wasInactive) return null
 
-        val finalChunk = flushChunk(isFinal = true, includeFallbackFrame = true)
+        val timerToClear = lock.withLock {
+            timesliceTimerId.also { timesliceTimerId = null }
+        }
+        timerToClear?.let { UiTimerScheduler.clearTimer(it) }
+
+        val finalChunk = flushChunk(isFinal = true)
         val stopCallback = lock.withLock {
             currentState = State.INACTIVE
             for (d in frameDisposables) {
@@ -143,7 +173,7 @@ class MediaRecordingSession(
         return finalChunk
     }
 
-    private fun flushChunk(isFinal: Boolean, includeFallbackFrame: Boolean): MediaRecordingChunk? {
+    private fun flushChunk(isFinal: Boolean): MediaRecordingChunk? {
         val liveTracks = tracks.filter { it.state == CapturedTrackState.LIVE && it.enabled }
         for (track in liveTracks) {
             track.readFrame()?.let { pulled ->
@@ -158,13 +188,6 @@ class MediaRecordingSession(
         val (framesSnapshot, seq, emitHeader) = lock.withLock {
             val copy = pendingFrames.toMutableList()
             pendingFrames.clear()
-            if (copy.isEmpty() && includeFallbackFrame) {
-                val primaryTrack = tracks.firstOrNull { it.state == CapturedTrackState.LIVE } ?: tracks.firstOrNull()
-                if (primaryTrack != null) {
-                    val nowUs = clockStart.elapsedNow().inWholeMicroseconds
-                    copy.add(createFallbackFrameForTrack(primaryTrack, nowUs))
-                }
-            }
             if (copy.isEmpty()) return@withLock null
             val currentSeq = chunkSequence++
             val needsHeader = !headerEmitted
@@ -173,6 +196,7 @@ class MediaRecordingSession(
         } ?: return null
 
         val encodedBytes = encodeFrames(framesSnapshot, includeContainerHeader = emitHeader)
+        if (encodedBytes.isEmpty()) return null
         val chunk = MediaRecordingChunk(
             data = encodedBytes,
             mimeType = mimeType,
@@ -185,99 +209,39 @@ class MediaRecordingSession(
         return chunk
     }
 
-    private fun createFallbackFrameForTrack(
-        track: CapturedMediaTrack,
-        timestampUs: Long
-    ): CapturedMediaFrame = when (track.kind) {
-        CapturedTrackKind.AUDIO -> {
-            val frameCount = (track.sampleRate / 50).coerceIn(160, 1024)
-            CapturedMediaFrame(
-                trackId = track.id,
-                kind = CapturedTrackKind.AUDIO,
-                timestampUs = timestampUs,
-                pcm16Samples = ShortArray(frameCount * track.channelCount),
-                sampleRate = track.sampleRate,
-                channelCount = track.channelCount
-            )
-        }
-        CapturedTrackKind.VIDEO -> {
-            val w = track.width.takeIf { it > 0 } ?: 16
-            val h = track.height.takeIf { it > 0 } ?: 16
-            CapturedMediaFrame(
-                trackId = track.id,
-                kind = CapturedTrackKind.VIDEO,
-                timestampUs = timestampUs,
-                width = w,
-                height = h,
-                rgbaBytes = ByteArray(minOf(w * h * 4, 1024))
-            )
-        }
-    }
-
     private fun encodeFrames(
         frames: List<CapturedMediaFrame>,
         includeContainerHeader: Boolean
     ): ByteArray {
         val audioTrack = tracks.firstOrNull { it.kind == CapturedTrackKind.AUDIO }
-        val videoTrack = tracks.firstOrNull { it.kind == CapturedTrackKind.VIDEO }
-        if (MediaStreamRecorderEncoder.isWavMimeType(mimeType)) {
-            val pcmChunks = frames.mapNotNull { f ->
-                if (f.kind == CapturedTrackKind.AUDIO) f.pcmLittleEndianBytes() else null
-            }
-            val totalSize = pcmChunks.sumOf { it.size }
-            val merged = ByteArray(totalSize)
-            var pos = 0
-            for (c in pcmChunks) {
-                c.copyInto(merged, pos)
-                pos += c.size
-            }
-            val sr = frames.firstOrNull { it.kind == CapturedTrackKind.AUDIO }?.sampleRate
-                ?: audioTrack?.sampleRate
-                ?: 44100
-            val ch = frames.firstOrNull { it.kind == CapturedTrackKind.AUDIO }?.channelCount
-                ?: audioTrack?.channelCount
-                ?: 1
-            return if (includeContainerHeader) {
-                MediaStreamRecorderEncoder.encodeWavFromPcmBytes(merged, sr, ch)
-            } else {
-                merged
-            }
-        }
-
-        if (includeContainerHeader) {
-            return MediaStreamRecorderEncoder.encodeWebm(
-                frames = frames,
-                mimeType = mimeType,
-                hasAudioTrack = audioTrack != null,
-                hasVideoTrack = videoTrack != null,
-                fallbackSampleRate = audioTrack?.sampleRate ?: 48000,
-                fallbackChannels = audioTrack?.channelCount ?: 1,
-                fallbackWidth = videoTrack?.width?.takeIf { it > 0 } ?: 640,
-                fallbackHeight = videoTrack?.height?.takeIf { it > 0 } ?: 480
+        if (!MediaStreamRecorderEncoder.isWavMimeType(mimeType)) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "media.recorder.codec",
+                backendName = "MediaRecordingSession",
+                message = "No real encoder is available for mimeType '$mimeType'."
             )
         }
-
-        val baseTs = frames.minOfOrNull { it.timestampUs / 1000L } ?: 0L
-        val blocks = frames.map { f ->
-            val trackNum = when {
-                f.kind == CapturedTrackKind.VIDEO -> 1
-                videoTrack != null -> 2
-                else -> 1
-            }
-            val payload = when (f.kind) {
-                CapturedTrackKind.AUDIO -> f.pcmLittleEndianBytes().takeIf { it.isNotEmpty() } ?: ByteArray(4)
-                CapturedTrackKind.VIDEO -> f.rgbaBytes?.takeIf { it.isNotEmpty() } ?: ByteArray(4)
-            }
-            MediaStreamRecorderEncoder.WebmBlock(
-                trackNumber = trackNum,
-                relativeTimestampMs = ((f.timestampUs / 1000L) - baseTs).toInt().coerceIn(0, 32767),
-                payload = payload,
-                keyframe = true
-            )
+        val pcmChunks = frames.mapNotNull { f ->
+            if (f.kind == CapturedTrackKind.AUDIO) f.pcmLittleEndianBytes() else null
         }
-        return MediaStreamRecorderEncoder.encodeWebmCluster(
-            clusterTimestampMs = baseTs,
-            blocks = blocks
-        )
+        if (pcmChunks.isEmpty()) return ByteArray(0)
+        val totalSize = pcmChunks.sumOf { it.size }
+        val merged = ByteArray(totalSize)
+        var pos = 0
+        for (c in pcmChunks) {
+            c.copyInto(merged, pos)
+            pos += c.size
+        }
+        val sr = frames.firstOrNull { it.kind == CapturedTrackKind.AUDIO }?.sampleRate
+            ?: audioTrack?.sampleRate
+            ?: 44100
+        val ch = frames.firstOrNull { it.kind == CapturedTrackKind.AUDIO }?.channelCount
+            ?: audioTrack?.channelCount
+            ?: 1
+        return if (includeContainerHeader) {
+            MediaStreamRecorderEncoder.encodeWavFromPcmBytes(merged, sr, ch)
+        } else {
+            merged
+        }
     }
 }

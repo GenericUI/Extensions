@@ -184,24 +184,24 @@ val threeJsControlsLoadersAndRendererSuite: JestSuiteNode = jestSuite("ThreeJsCo
         expect(parsedJson.bool("f")).toBe(false)
         expect(parsedJson.intList("arr")).toEqual(listOf(1, 2))
 
-        var jsonErr: Throwable? = null
+        var jsonErr: IllegalArgumentException? = null
         try {
             GltfJsonParser("{bad").parseRoot()
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             jsonErr = t
         }
-        expect(jsonErr is IllegalArgumentException).toBe(true)
+        expect(jsonErr).toBeNotNull()
 
         val emptyGlbGroup = GltfLoader().parseGlb(byteArrayOf(0, 1, 2, 3))
         expect(emptyGlbGroup.children.isEmpty()).toBe(true)
 
-        var gltfErr: Throwable? = null
+        var gltfErr: IllegalArgumentException? = null
         try {
             GltfLoader().parseJson("{bad")
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             gltfErr = t
         }
-        expect(gltfErr is IllegalArgumentException).toBe(true)
+        expect(gltfErr).toBeNotNull()
 
         // TextureLoader
         val texLoader = TextureLoader()

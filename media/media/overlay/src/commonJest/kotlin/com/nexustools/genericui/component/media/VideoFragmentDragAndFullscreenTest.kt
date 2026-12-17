@@ -585,6 +585,20 @@ val videoFragmentDragAndFullscreenSuite: JestSuiteNode = jestSuite("VideoFragmen
         expect(ytOverlay.fullscreenButton.isFullscreen).toBe(false)
         expect(fragment.windowTitleBar.isVisible).toBe(true)
 
+        // Window.dispatchShortcutKeyDown 'f' enters fullscreen, and 'Escape' closes open popover first, then exits fullscreen when no popover is open.
+        expect(window.dispatchShortcutKeyDown(KeyEvent(key = "f"))).toBe(true)
+        expect(window.isFullscreen()).toBe(true)
+        expect(fragment.isFullscreen()).toBe(true)
+        val menuPopover = com.nexustools.genericui.component.layout.Container("menu-popover")
+        ytOverlay.registerPopoverLayer("menu", menuPopover, initiallyOpen = true)
+        expect(window.dispatchShortcutKeyDown(KeyEvent(key = "Escape"))).toBe(true)
+        expect(ytOverlay.isAnyPopoverOpen).toBe(false)
+        expect(window.isFullscreen()).toBe(true)
+        expect(window.dispatchShortcutKeyDown(KeyEvent(key = "Escape"))).toBe(true)
+        expect(window.isFullscreen()).toBe(false)
+        expect(fragment.isFullscreen()).toBe(false)
+        expect(fragment.windowTitleBar.isVisible).toBe(true)
+
         controlsBinder.dispose()
         window.close()
 

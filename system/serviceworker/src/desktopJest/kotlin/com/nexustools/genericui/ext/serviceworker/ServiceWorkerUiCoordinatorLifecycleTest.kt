@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -95,11 +93,11 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.WindowChromePreference
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.WindowConfiguration
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicBoolean
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -112,7 +110,7 @@ private data class UiToWorkerNote(val origin: String, val note: String)
 private data class UiToWorkerQuery(val value: Int)
 private data class UiToWorkerAnswer(val origin: String, val doubled: Int)
 private class MainTestFragment : Fragment() {
-    val lock = AtomicBoolean(false)
+    val lock = KNodePlatformLock()
     val receivedMainMsgs = mutableListOf<MainMsg>()
     val receivedPingReqs = mutableListOf<FragPingReq>()
     var binding: ServiceWorkerFragmentBinding? = null
@@ -126,19 +124,13 @@ private class MainTestFragment : Fragment() {
         if (binding == null) {
             binding = ServiceWorkerFragmentBinding(this).apply {
                 onMessage<MainMsg> { msg ->
-                    while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-                    try {
+                    lock.withLock {
                         receivedMainMsgs.add(msg)
-                    } finally {
-                        lock.store(false)
                     }
                 }
                 onRequest<FragPingReq, FragPingResp> { req ->
-                    while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-                    try {
+                    lock.withLock {
                         receivedPingReqs.add(req)
-                    } finally {
-                        lock.store(false)
                     }
                     FragPingResp("MainTestFragment", req.tag)
                 }
@@ -148,7 +140,7 @@ private class MainTestFragment : Fragment() {
     }
 }
 private class SettingsTestFragment : Fragment() {
-    val lock = AtomicBoolean(false)
+    val lock = KNodePlatformLock()
     val receivedSettingsMsgs = mutableListOf<SettingsMsg>()
     val receivedPingReqs = mutableListOf<FragPingReq>()
     var binding: ServiceWorkerFragmentBinding? = null
@@ -164,19 +156,13 @@ private class SettingsTestFragment : Fragment() {
         if (binding == null) {
             binding = ServiceWorkerFragmentBinding(this).apply {
                 onMessage<SettingsMsg> { msg ->
-                    while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-                    try {
+                    lock.withLock {
                         receivedSettingsMsgs.add(msg)
-                    } finally {
-                        lock.store(false)
                     }
                 }
                 onRequest<FragPingReq, FragPingResp> { req ->
-                    while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-                    try {
+                    lock.withLock {
                         receivedPingReqs.add(req)
-                    } finally {
-                        lock.store(false)
                     }
                     FragPingResp("SettingsTestFragment", req.tag)
                 }
@@ -186,7 +172,7 @@ private class SettingsTestFragment : Fragment() {
     }
 }
 private class CoordinatorWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val receivedNotes = mutableListOf<Pair<String, UiToWorkerNote>>()
     val disconnectedFragmentIds = mutableListOf<String>()
 
@@ -212,14 +198,7 @@ private class CoordinatorWorker : ServiceWorker() {
     fun snapshotNotes(): List<Pair<String, UiToWorkerNote>> = withLock { receivedNotes.toList() }
     fun snapshotDisconnectedIds(): List<String> = withLock { disconnectedFragmentIds.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class InMemoryLoopbackRuntime(
     private val worker: ServiceWorker
@@ -713,7 +692,7 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                                 hasWorker = true
                             )
                         )
-                        ServiceWorkerExtension.installRuntimeOverrideForTests(bridgeRuntime)
+                        ServiceWorkerExtension.installRuntime(bridgeRuntime)
                     },
                     fragmentRegistrations = listOf(
                         MainTestFragment::class to { _ -> MainTestFragment() },
@@ -739,9 +718,9 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                 // Step 1: Secondary CLI launch suppressed mainWindow and tailored secondary Window.
                 expect(app.suppressInitialMainWindowShow).toBe(true)
                 expect(app.mainWindow.fragmentContainer?.currentFragment).toBeNull()
-                expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(1)
+                expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(1)
                 expect(factory.windows.size).toEqual(1)
-                val settingsWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindowsForTests().single()
+                val settingsWin = ServiceWorkerUiWindowCoordinator.activeSecondaryWindows().single()
                 val settingsNativeWin = settingsWin.nativeImpl as SwuFakeWindowNativeImpl
                 expect(settingsNativeWin.isUndecorated()).toBe(true)
                 expect(settingsNativeWin.getTitle()).toEqual("Settings Panel")
@@ -804,7 +783,7 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                 waitUntil { !worker.isFragmentActive<MainTestFragment>() && app.mainWindow.fragmentContainer?.currentFragment == null }
                 expect(mainNativeWin.visibleFlag).toBe(false)
                 expect(fakeApp.exitCalls).toEqual(0)
-                expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests()).toEqual(1)
+                expect(ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount()).toEqual(1)
                 expect(worker.isFragmentActive<SettingsTestFragment>()).toBe(true)
 
                 // Re-launching MainTestFragment re-shows mainWindow and mounts MainTestFragment cleanly.
@@ -817,7 +796,7 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                 worker.closeFragment<SettingsTestFragment>()
                 waitUntil {
                     !worker.isFragmentActive<SettingsTestFragment>() &&
-                        ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCountForTests() == 0
+                        ServiceWorkerUiWindowCoordinator.activeSecondaryWindowCount() == 0
                 }
                 expect(settingsNativeWin.closeWindowCalls).toEqual(1)
                 expect(fakeApp.exitCalls).toEqual(0)
@@ -851,7 +830,7 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                                 hasWorker = true
                             )
                         )
-                        ServiceWorkerExtension.installRuntimeOverrideForTests(bridgeRuntime)
+                        ServiceWorkerExtension.installRuntime(bridgeRuntime)
                     },
                     fragmentRegistrations = listOf(
                         MainTestFragment::class to { _ -> MainTestFragment() },
@@ -882,19 +861,66 @@ val serviceWorkerUiCoordinatorLifecycleSuite: JestSuiteNode = jestSuite("Service
                 ) as Application
 
                 expect(app.suppressInitialMainWindowShow).toBe(true)
-                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(1)
+                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(1)
                 val fakeApp = factory.apps.single()
                 expect(fakeApp.exitCalls).toEqual(0)
 
-                val dialogWindow = ServiceWorkerUiWindowCoordinator.activeDialogWindowsForTests().single()
+                val dialogWindow = ServiceWorkerUiWindowCoordinator.activeDialogWindows().single()
                 val dialogFrag = dialogWindow.fragmentContainer?.currentFragment as? SettingsTestFragment
                 expect(dialogFrag).toBeNotNull(); if (dialogFrag == null) throw AssertionError("Expected dialogFrag to be non-null")
                 expect(dialogFrag.finishFragment()).toBe(true)
 
                 waitUntil { fakeApp.exitCalls == 1 }
                 expect(fakeApp.lastExitCode).toEqual(0)
-                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCountForTests()).toEqual(0)
+                expect(ServiceWorkerUiWindowCoordinator.activeDialogWindowCount()).toEqual(0)
                 worker.performStop()
             }
+    }
+
+    it("resetForTestsUnregistersLifecycleHookAndCoordinatorIgnoresShutdownApplicationLaunches") {
+        ServiceWorkerExtension.install(
+            ServiceWorkerOptions(
+                appId = "com.test.shutdownhook",
+                appName = "ShutdownHookApp",
+                hasWorker = false
+            )
+        )
+        expect(ServiceWorkerExtension in GenericUiExtensionRegistry.registeredLifecycleHooks()).toBe(true)
+        ServiceWorkerExtension.resetForTests()
+        expect(ServiceWorkerExtension in GenericUiExtensionRegistry.registeredLifecycleHooks()).toBe(false)
+
+        val factory = SwuFakeDesktopFactory()
+        GenericUI.initialize(factory, "ShutdownHookApp")
+        FragmentRegistry.register(MainTestFragment::class) { MainTestFragment() }
+        FragmentRegistry.registerMetadata(
+            MainTestFragment::class,
+            com.nexustools.genericui.component.fragment.FragmentMetadata(
+                fragmentId = "com.test.MainTestFragment",
+                route = "/main"
+            )
+        )
+        val mainFrag = MainTestFragment()
+        val app = FragmentApplication(
+            initialFragment = mainFrag,
+            title = "ShutdownHookApp"
+        )
+        app.mainFragmentClass = MainTestFragment::class
+        Application.current = app
+
+        ServiceWorkerUiWindowCoordinator.onAppPrepared(app)
+        ServiceWorkerUiWindowCoordinator.onAppEventLoopStarted(app, factory)
+        app.mainWindow.fragmentContainer?.clearCurrentFragment()
+        ServiceWorkerUiWindowCoordinator.onAppShutdown(app)
+
+        // Simulate late launchFragment arriving while Application.current still points to shut-down app
+        ServiceWorkerUiWindowCoordinator.handleLaunchFragment(
+            ServiceWorkerFragmentLaunchRequest(
+                fragmentId = "com.test.MainTestFragment",
+                route = "/main"
+            )
+        )
+        expect(app.mainWindow.fragmentContainer?.currentFragment).toBeNull()
+        ServiceWorkerUiWindowCoordinator.reset()
+        app.dispose()
     }
 }

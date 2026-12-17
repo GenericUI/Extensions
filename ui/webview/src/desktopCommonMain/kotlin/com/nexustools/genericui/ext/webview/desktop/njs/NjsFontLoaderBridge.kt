@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.webview.desktop.njs
 
+import com.nexustools.genericui.ext.webview.desktop.css.WebCssStylesheetCompiler
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
 import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceResult
 import com.nexustools.genericui.res.DataUrlCodec
@@ -82,8 +83,6 @@ class NjsFontLoaderBridge(
     }
 
     private companion object {
-        val AT_FONT_FACE_REGEX = Regex("@font-face\\s*\\{([^}]*)\\}", RegexOption.IGNORE_CASE)
-        val CSS_PROP_REGEX = Regex("([a-zA-Z-]+)\\s*:\\s*([^;]+)")
         val CSS_URL_REGEX = Regex("url\\(\\s*['\"]?([^'\")\\s]+)['\"]?\\s*\\)", RegexOption.IGNORE_CASE)
         val FONT_SIZE_TOKEN_REGEX = Regex("^\\s*(?:(?:italic|oblique|normal|bold|bolder|lighter|\\d{3})\\s+)*\\d+(?:\\.\\d+)?(?:px|pt|em|rem|%)\\s*(?:/\\s*[^\\s]+\\s*)?(.+)$", RegexOption.IGNORE_CASE)
         val WHITESPACE_REGEX = Regex("\\s+")
@@ -177,55 +176,42 @@ class NjsFontLoaderBridge(
     }
 
     /**
-     * Parses CSS `@font-face` rules from [cssText] and registers each face into `document.fonts`.
+     * Parses CSS `@font-face` rules from [cssText] via [WebCssStylesheetCompiler] and registers each face into `document.fonts`.
      */
     fun registerCssFontFaceRules(cssText: String, baseUrl: String? = engine?.document?.url): Int {
         if (!::fontFaceCtor.isInitialized || cssText.isBlank()) return 0
+        val compiled = WebCssStylesheetCompiler.compileStyleSheet(
+            cssText = cssText,
+            baseUrl = baseUrl.orEmpty()
+        )
         var count = 0
-        for (match in AT_FONT_FACE_REGEX.findAll(cssText)) {
-            val block = match.groupValues[1]
-            var family = ""
-            var src = ""
-            var style = "normal"
-            var weight = "normal"
-            var stretch = "normal"
-            var unicodeRange = "U+0-10FFFF"
-            var variant = "normal"
-            var featureSettings = "normal"
-            var display = "auto"
+        for (descriptors in compiled.fontFaces) {
+            val family = normalizeFamilyName(descriptors["font-family"].orEmpty())
+            val src = descriptors["src"]?.trim().orEmpty()
+            if (family.isEmpty() || src.isEmpty()) continue
+            val style = descriptors["font-style"]?.trim()?.ifEmpty { null } ?: "normal"
+            val weight = descriptors["font-weight"]?.trim()?.ifEmpty { null } ?: "normal"
+            val stretch = descriptors["font-stretch"]?.trim()?.ifEmpty { null } ?: "normal"
+            val unicodeRange = descriptors["unicode-range"]?.trim()?.ifEmpty { null } ?: "U+0-10FFFF"
+            val variant = descriptors["font-variant"]?.trim()?.ifEmpty { null } ?: "normal"
+            val featureSettings = descriptors["font-feature-settings"]?.trim()?.ifEmpty { null } ?: "normal"
+            val display = descriptors["font-display"]?.trim()?.ifEmpty { null } ?: "auto"
 
-            for (propMatch in CSS_PROP_REGEX.findAll(block)) {
-                val prop = propMatch.groupValues[1].trim().lowercase()
-                val rawVal = propMatch.groupValues[2].trim()
-                when (prop) {
-                    "font-family" -> family = normalizeFamilyName(rawVal)
-                    "src" -> src = rawVal
-                    "font-style" -> style = rawVal
-                    "font-weight" -> weight = rawVal
-                    "font-stretch" -> stretch = rawVal
-                    "unicode-range" -> unicodeRange = rawVal
-                    "font-variant" -> variant = rawVal
-                    "font-feature-settings" -> featureSettings = rawVal
-                    "font-display" -> display = rawVal
-                }
+            val resolvedSrc = resolveCssSrcUrl(src, baseUrl)
+            val desc = GenericObject(jsGlobal).apply {
+                set("style", jsGlobal.wrap(style))
+                set("weight", jsGlobal.wrap(weight))
+                set("stretch", jsGlobal.wrap(stretch))
+                set("unicodeRange", jsGlobal.wrap(unicodeRange))
+                set("variant", jsGlobal.wrap(variant))
+                set("featureSettings", jsGlobal.wrap(featureSettings))
+                set("display", jsGlobal.wrap(display))
             }
-            if (family.isNotEmpty() && src.isNotEmpty()) {
-                val resolvedSrc = resolveCssSrcUrl(src, baseUrl)
-                val desc = GenericObject(jsGlobal).apply {
-                    set("style", jsGlobal.wrap(style))
-                    set("weight", jsGlobal.wrap(weight))
-                    set("stretch", jsGlobal.wrap(stretch))
-                    set("unicodeRange", jsGlobal.wrap(unicodeRange))
-                    set("variant", jsGlobal.wrap(variant))
-                    set("featureSettings", jsGlobal.wrap(featureSettings))
-                    set("display", jsGlobal.wrap(display))
-                }
-                val face = fontFaceCtor.construct(jsGlobal.wrap(family), jsGlobal.wrap(resolvedSrc), desc)
-                val entry = fontFaceEntries.firstOrNull { it.jsObject === face }
-                if (entry != null) {
-                    fontFaceSetMembers.add(entry)
-                    count++
-                }
+            val face = fontFaceCtor.construct(jsGlobal.wrap(family), jsGlobal.wrap(resolvedSrc), desc)
+            val entry = fontFaceEntries.firstOrNull { it.jsObject === face }
+            if (entry != null) {
+                fontFaceSetMembers.add(entry)
+                count++
             }
         }
         return count

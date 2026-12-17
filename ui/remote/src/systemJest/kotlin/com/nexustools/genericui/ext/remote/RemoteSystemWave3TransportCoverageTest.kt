@@ -18,6 +18,7 @@ import com.nexustools.knode.buffer.KNodeBufferEncoding
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.model.KNodeKeyPairOptions
 import com.nexustools.knode.modules.crypto.KNodeCrypto
 import com.nexustools.knode.modules.crypto.KNodeCryptoModuleProvider
@@ -61,7 +62,26 @@ private suspend fun generateSelfSignedRemoteTestCert(commonName: String = "local
     val serial = tlv(0x02, byteArrayOf(0x01, 0x55, 0x66, 0x79))
     val rdnCn = tlv(0x31, tlv(0x30, tlv(0x06, byteArrayOf(0x55, 0x04, 0x03)) + tlv(0x0C, commonName.encodeToByteArray())))
     val name = tlv(0x30, rdnCn)
-    val validity = tlv(0x30, tlv(0x17, "250101000000Z".encodeToByteArray()) + tlv(0x17, "350101000000Z".encodeToByteArray()))
+    fun utc(epochMillis: Long): String {
+        val totalSec = epochMillis / 1000L
+        val days = totalSec.floorDiv(86_400L)
+        val sec = totalSec.mod(86_400L).toInt()
+        val z = days + 719_468L
+        val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+        val doe = (z - era * 146_097L).toInt()
+        val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        val y = yoe + era.toInt() * 400
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        val mp = (5 * doy + 2) / 153
+        val day = doy - (153 * mp + 2) / 5 + 1
+        val month = mp + (if (mp < 10) 3 else -9)
+        val year = y + (if (month <= 2) 1 else 0)
+        fun two(v: Int): String = v.toString().padStart(2, '0')
+        return "${two(year % 100)}${two(month)}${two(day)}${two(sec / 3600)}${two((sec % 3600) / 60)}${two(sec % 60)}Z"
+    }
+    val nowMs = KNodeEventLoop.current().hook.currentTimeMillis()
+    val dayMs = 86_400_000L
+    val validity = tlv(0x30, tlv(0x17, utc(nowMs - 7L * dayMs).encodeToByteArray()) + tlv(0x17, utc(nowMs + 365L * dayMs).encodeToByteArray()))
     val sanVal = tlv(0x30, tlv(0x82, commonName.encodeToByteArray()) + tlv(0x87, byteArrayOf(127, 0, 0, 1)))
     val sanExt = tlv(0x30, tlv(0x06, byteArrayOf(0x55, 0x1D, 0x11)) + tlv(0x04, sanVal))
     val basicConstraints = tlv(
@@ -70,7 +90,9 @@ private suspend fun generateSelfSignedRemoteTestCert(commonName: String = "local
             tlv(0x01, byteArrayOf(0xFF.toByte())) +
             tlv(0x04, tlv(0x30, byteArrayOf(0x01, 0x01, 0xFF.toByte())))
     )
-    val exts = tlv(0xA3, tlv(0x30, basicConstraints + sanExt))
+    val ekuVal = tlv(0x30, tlv(0x06, byteArrayOf(0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01)))
+    val ekuExt = tlv(0x30, tlv(0x06, byteArrayOf(0x55, 0x1D, 0x25)) + tlv(0x04, ekuVal))
+    val exts = tlv(0xA3, tlv(0x30, basicConstraints + ekuExt + sanExt))
     val tbs = tlv(0x30, version + serial + algSha256Rsa + name + validity + name + spkiDer + exts)
     val sig = KNodeCrypto.sign("sha256", KNodeBuffer.wrap(tbs), kp.privateKeyPem).toByteArray()
     val certDer = tlv(0x30, tbs + algSha256Rsa + tlv(0x03, byteArrayOf(0x00) + sig))

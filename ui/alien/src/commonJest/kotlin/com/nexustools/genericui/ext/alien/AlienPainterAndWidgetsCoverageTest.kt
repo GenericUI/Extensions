@@ -145,9 +145,14 @@ val alienPainterAndWidgetsCoverageSuite: JestSuiteNode = jestSuite("AlienPainter
         )
         AlienBootstrapPainter.paintText(ctx, "hello world\nsuperlongunbreakableword here", Rect(4, 24, 60, 50), textStyle2, verticalCenter = false)
 
-        // 7. cutTransparentHole clears pixels to RGBA transparent
+        // 7. cutTransparentHole clears pixels to RGBA transparent and honors borderRadiusPx
         AlienBootstrapPainter.cutTransparentHole(ctx, Rect(0, 0, 10, 10))
         expect(buf.getPixel(5, 5).a).toBe(0)
+        ctx.setFillColor(RgbaColor.BLUE)
+        ctx.fillRect(20f, 20f, 20f, 20f)
+        AlienBootstrapPainter.cutTransparentHole(ctx, Rect(20, 20, 20, 20), borderRadiusPx = 6f)
+        expect(buf.getPixel(30, 30).a).toBe(0)
+        expect(buf.getPixel(20, 20).a).toBe(255)
         AlienBootstrapPainter.clearBackgroundImageCache()
     }
 

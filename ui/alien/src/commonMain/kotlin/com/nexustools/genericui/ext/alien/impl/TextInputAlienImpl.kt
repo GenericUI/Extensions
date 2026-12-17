@@ -14,7 +14,7 @@ import com.nexustools.genericui.style.color.RgbaColor
  * Self-rendered Bootstrap 5.3 `.form-control` text field / textarea (`TextInputAlienImpl`)
  * implementing [TextInputNativeImpl].
  */
-open class TextInputAlienImpl(
+internal open class TextInputAlienImpl(
     private var multiline: Boolean = false,
     componentClassPrefix: String = "form-control",
     tagName: String = if (multiline) "textarea" else "input",

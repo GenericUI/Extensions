@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
 /**
  * Self-rendered Bootstrap 5.3 `.form-range` slider (`RangeSliderAlienImpl`) implementing [RangeSliderNativeImpl].
  */
-class RangeSliderAlienImpl(
+internal class RangeSliderAlienImpl(
     session: AlienRenderSession? = null
 ) : AlienImpl(
     componentClassPrefix = "form-range",

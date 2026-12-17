@@ -296,21 +296,18 @@ val webViewWave13IframeBudgetSuite: JestSuiteNode = jestSuite("WebViewWave13Ifra
             val visibleEl = doc.getElementById("visible-frame")!!
             val hiddenEl = doc.getElementById("hidden-frame")!!
 
-            // Visible iframe loads immediately; 0x0 hidden iframe is deferred by 500ms onto the scheduler queue.
+            // Visible iframe loads immediately; 0x0 hidden iframe is deferred until flushDeferredIframes() without a timer hack.
             networkBridge.loadOutstandingIframes(shouldStop = { false }, deferHiddenIframes = true)
             expect(fetchedUrls.size).toBe(1)
             expect(fetchedUrls[0]).toBe("https://wave13-defer.test/visible.html")
             expect(engine.getIframeSubEngine(visibleEl) != null).toBe(true)
             expect(engine.getIframeSubEngine(hiddenEl) == null).toBe(true)
-            expect(scheduler.hasImminentTimers(withinMs = 50.0)).toBe(false)
-            expect(scheduler.hasImminentTimers(withinMs = 600.0)).toBe(true)
+            expect(scheduler.hasImminentTimers(withinMs = 600.0)).toBe(false)
             expect(scheduler.flushReadyTimersAndPump()).toBe(0)
             expect(fetchedUrls.size).toBe(1)
 
-            // Once >= 500ms elapses, pumping ready timers lazily loads the deferred hidden iframe.
-            delay(520L)
-            val ranTimers = scheduler.flushReadyTimersAndPump()
-            expect(ranTimers >= 1).toBe(true)
+            // Flushing deferred iframes after initial load deterministically loads the hidden iframe.
+            networkBridge.flushDeferredIframes(shouldStop = { false })
             expect(fetchedUrls.size).toBe(2)
             expect(fetchedUrls[1]).toBe("https://wave13-defer.test/hidden.html")
             expect(engine.getIframeSubEngine(hiddenEl) != null).toBe(true)

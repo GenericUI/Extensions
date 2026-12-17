@@ -1,7 +1,4 @@
-@file:OptIn(
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
-    kotlinx.cinterop.ExperimentalForeignApi::class
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.ext.serviceworker
 
@@ -41,7 +38,7 @@ import platform.posix.sockaddr
 import platform.posix.socket
 import platform.posix.stat
 import platform.posix.unlink
-import kotlin.concurrent.atomics.AtomicBoolean
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -51,7 +48,7 @@ private data class LinuxCommand(val name: String, val payload: String = "")
 private data class LinuxPing(val seq: Int)
 private data class LinuxPong(val seq: Int, val origin: String)
 private class LinuxIpcWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val receivedFromFragment = mutableListOf<LinuxCommand>()
     val disconnectedIds = mutableListOf<String>()
 
@@ -71,14 +68,7 @@ private class LinuxIpcWorker : ServiceWorker() {
     fun snapshotReceived(): List<LinuxCommand> = withLock { receivedFromFragment.toList() }
     fun snapshotDisconnected(): List<String> = withLock { disconnectedIds.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {}
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class LinuxUnixRuntime(
     private val descriptor: DesktopEndpointDescriptor,
@@ -424,7 +414,7 @@ val linuxServiceWorkerIpcSuite: JestSuiteNode = jestSuite("LinuxServiceWorkerIpc
 
                     // Connect valid client runtime.
                     ServiceWorkerExtension.install(options)
-                    ServiceWorkerExtension.installRuntimeOverrideForTests(LinuxUnixRuntime(descriptor, worker))
+                    ServiceWorkerExtension.installRuntime(LinuxUnixRuntime(descriptor, worker))
                     val channel = ServiceWorkerExtension.channel
                     expect(channel.connect()).toBe(true)
 

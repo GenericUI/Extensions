@@ -35,10 +35,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
-import com.sun.jna.Platform
 import kotlinx.coroutines.runBlocking
-import java.io.File
-import kotlin.io.path.createTempDirectory
 
 private class W13DefaultVideoPlayerNativeImpl : VideoPlayerNativeImpl<Any> {
     override val nativeWidget: Any = Any()
@@ -234,12 +231,10 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
 
     beforeEach {
         MediaExtension.resetProvidersForTest()
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         SwingMediaExtensionProvider.install()
     }
 
     afterEach {
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         MediaExtension.resetProvidersForTest()
     }
 
@@ -317,22 +312,12 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
         player.dispose()
     }
 
-    it("covers SwingVideoPlayerImpl, SwingAudioPlayerImpl, SwingMediaExtensionProvider opusFixDir, MediaHeadlessBufferPlayer frame capture, and AudioPcmFftAnalyzer", timeoutMs = 15_000L) {
-        val tempDir = createTempDirectory("w13_opus_fix").toFile()
-        val pluginName = when {
-            Platform.isMac() -> "libgenericui_opus_fix_plugin.dylib"
-            Platform.isWindows() -> "libgenericui_opus_fix_plugin.dll"
-            else -> "libgenericui_opus_fix_plugin.so"
-        }
-        File(tempDir, pluginName).writeBytes(byteArrayOf(0x01, 0x02, 0x03))
-
+    it("covers SwingVideoPlayerImpl, SwingAudioPlayerImpl, SwingMediaExtensionProvider, MediaHeadlessBufferPlayer frame capture, and AudioPcmFftAnalyzer", timeoutMs = 15_000L) {
         val analyzer = AudioAnalyzer(AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_128))
         val video = SwingVideoPlayerImpl()
         val audio = SwingAudioPlayerImpl()
         val headlessMp4 = MediaHeadlessBufferPlayer()
         try {
-            // Exercise SwingMediaExtensionProvider.findSwingOpusFixPluginsDir & ensureOpusFixPluginPathConfigured
-            SwingMediaExtensionProvider.opusFixDirOverrideForTests = tempDir.absolutePath
             SwingMediaExtensionProvider.createMediaPlayerFactorySafely(emptyList())?.release()
 
             // SwingVideoPlayerImpl live URL -> play -> attach analyzer while playing + handleVlcj* callbacks
@@ -347,7 +332,7 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
             video.setSource("https://example.com/w13-stream.mp4", MediaSourceOptions())
             video.play()
             video.attachAudioAnalyzer(analyzer)
-            video.handleAnalyzerPcmBytesForTests(ByteArray(32) { 0x11 }, 8)
+            video.handleAnalyzerPcmBytes(ByteArray(32) { 0x11 }, 8)
             video.handleVlcjPaused()
             video.handleVlcjStopped()
             video.handleVlcjTimeChanged(2500L)
@@ -358,19 +343,19 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
             expect(finishedSeen).toBe(true)
             expect(errorSeen).toBeNotNull()
 
-            // SwingVideoPlayerImpl headless WAV fallback -> seek near end -> stepHeadlessPlaybackIfNeeded triggers onEnded
+            // Explicit MediaHeadlessBufferPlayer WAV -> seek near end -> stepHeadlessPlaybackIfNeeded triggers onEnded
             val wavUrl = DataUrlCodec.encodeBytes(w13BuildWavBytes(), "audio/wav")
             var fallbackEnded = false
-            val videoFallback = SwingVideoPlayerImpl()
+            val headlessPlayer = com.nexustools.genericui.ext.media.MediaHeadlessBufferPlayer()
             try {
-                videoFallback.setOnEnded { fallbackEnded = true }
-                videoFallback.setSource(wavUrl, MediaSourceOptions(durationOverrideSeconds = 0.1))
-                videoFallback.play()
-                videoFallback.seekTo(0.09)
-                videoFallback.stepHeadlessPlaybackIfNeeded(0.1)
+                headlessPlayer.setOnEnded { fallbackEnded = true }
+                headlessPlayer.setSource(wavUrl, MediaSourceOptions(durationOverrideSeconds = 0.1))
+                headlessPlayer.play()
+                headlessPlayer.seekTo(0.09)
+                headlessPlayer.stepHeadlessPlaybackIfNeeded(0.1)
                 expect(fallbackEnded).toBe(true)
             } finally {
-                videoFallback.dispose()
+                headlessPlayer.dispose()
             }
 
             // SwingAudioPlayerImpl callbacks & analyzer PCM helper
@@ -383,7 +368,7 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
             audio.setOnEnded { audioEnded = true }
             audio.setOnError { audioErr = it }
             audio.attachAudioAnalyzer(analyzer)
-            audio.handleAnalyzerPcmBytesForTests(ByteArray(32) { 0x22 }, 8)
+            audio.handleAnalyzerPcmBytes(ByteArray(32) { 0x22 }, 8)
             audio.handleVlcjPlaying()
             audio.handleVlcjPaused()
             audio.handleVlcjStopped()
@@ -433,7 +418,6 @@ val wave13MediaCoverageSuite: JestSuiteNode = jestSuite("Wave13MediaCoverage") {
             audio.dispose()
             video.dispose()
             analyzer.dispose()
-            tempDir.deleteRecursively()
         }
     }
 }

@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
  * `:mobile`, `:swing`) where [ScrollCanvas3D] composes a viewport-sized [com.nexustools.genericui.component.media.Canvas3D]
  * with right and bottom scrollbar components (`RangeSlider`).
  */
-class SystemScrollCanvas3DNativeImpl(
+internal class SystemScrollCanvas3DNativeImpl(
     initialViewportWidth: Int = 800,
     initialViewportHeight: Int = 600,
     initialContentWidth: Int = initialViewportWidth,

@@ -27,7 +27,7 @@ import kotlin.time.TimeSource
  *   `position: absolute; left: 0; top: 0; width: 0; height: 0;` whose WebGPU/WebGL2 swapchain
  *   only allocates the visible viewport (`viewportWidth` x `viewportHeight`).
  */
-class WebScrollCanvas3DImpl(
+internal class WebScrollCanvas3DImpl(
     initialViewportWidth: Int = 800,
     initialViewportHeight: Int = 600,
     initialContentWidth: Int = initialViewportWidth,

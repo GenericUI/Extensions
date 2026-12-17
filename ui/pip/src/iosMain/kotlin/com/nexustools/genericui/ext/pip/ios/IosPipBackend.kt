@@ -10,6 +10,7 @@ import com.nexustools.genericui.ext.pip.PipBackend
 import com.nexustools.genericui.ext.pip.PipCapabilities
 import com.nexustools.genericui.ext.pip.PipContentKind
 import com.nexustools.genericui.window.IWindow
+import kotlinx.coroutines.CancellationException
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
@@ -136,14 +137,16 @@ class IosPipBackend : PipBackend {
         val config = helper.resolveEffectiveConfig()
         val supportsAutoInline = try {
             ctrl.respondsToSelector(sel_registerName("setCanStartPictureInPictureAutomaticallyFromInline:"))
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             false
         }
         if (supportsAutoInline) {
             try {
                 ctrl.canStartPictureInPictureAutomaticallyFromInline =
                     config.autoEnterOnBackground && enabled
-            } catch (_: Throwable) {
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
             }
         }
     }
@@ -157,11 +160,21 @@ class IosPipBackend : PipBackend {
         ensureControllerForTarget(helper.resolveEffectiveTarget())
 
         val ctrl = pipController ?: return false
-        val ctrlActive = try { ctrl.pictureInPictureActive } catch (_: Throwable) { false }
+        val ctrlActive = try {
+            ctrl.pictureInPictureActive
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            false
+        }
         if (isInPipMode || ctrlActive) {
             return true
         }
-        val possible = try { ctrl.pictureInPicturePossible } catch (_: Throwable) { false }
+        val possible = try {
+            ctrl.pictureInPicturePossible
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            false
+        }
         if (!possible) {
             return false
         }
@@ -172,7 +185,8 @@ class IosPipBackend : PipBackend {
         return try {
             ctrl.startPictureInPicture()
             true
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             helper.markEnteringPip(false)
             false
         }
@@ -180,14 +194,20 @@ class IosPipBackend : PipBackend {
 
     override fun exitPip(): Boolean {
         val ctrl = pipController ?: return false
-        val ctrlActive = try { ctrl.pictureInPictureActive } catch (_: Throwable) { false }
+        val ctrlActive = try {
+            ctrl.pictureInPictureActive
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            false
+        }
         val active = isInPipMode || ctrlActive
         if (!active) return false
         programmaticStopRequested = true
         return try {
             ctrl.stopPictureInPicture()
             true
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             programmaticStopRequested = false
             false
         }
@@ -231,7 +251,8 @@ class IosPipBackend : PipBackend {
             } else {
                 null
             }
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
             null
         }
         pipController = created
@@ -242,10 +263,16 @@ class IosPipBackend : PipBackend {
             val session = AVAudioSession.sharedInstance()
             session.setCategory(AVAudioSessionCategoryPlayback, error = null)
             session.setActive(true, error = null)
-        } catch (_: Throwable) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
         }
     }
 
     private fun isPipSupportedBySystem(): Boolean =
-        try { AVPictureInPictureController.isPictureInPictureSupported() } catch (_: Throwable) { false }
+        try {
+            AVPictureInPictureController.isPictureInPictureSupported()
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            false
+        }
 }

@@ -9,6 +9,7 @@ import com.nexustools.genericui.ext.xr.XrSessionMode
 import com.nexustools.genericui.ext.xr.XrSessionOptions
 import com.nexustools.genericui.ext.xr.XrUnsupportedException
 import com.nexustools.genericui.ext.xr.XrVisibilityState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -121,7 +122,16 @@ internal actual object WebXrBridge {
         val session = sessions.remove(sessionId) ?: return
         try {
             session.end()
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Error) {
+            throw err
+        } catch (t: Throwable) {
+            // Browser XRSession.end() may reject when the session already closed.
+            val consoleObj: dynamic = js("typeof console !== 'undefined' ? console : null")
+            if (consoleObj != null && jsTypeOf(consoleObj.warn) == "function") {
+                consoleObj.warn("[WebXrBridge] endSession failed:", t)
+            }
         }
     }
 }

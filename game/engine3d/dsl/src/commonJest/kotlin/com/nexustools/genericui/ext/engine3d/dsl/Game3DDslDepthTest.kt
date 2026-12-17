@@ -3,7 +3,7 @@ package com.nexustools.genericui.ext.engine3d.dsl
 import com.nexustools.genericui.component.layout.Container
 import com.nexustools.genericui.ext.canvas3d.Canvas3DRegistry
 import com.nexustools.genericui.ext.engine.scene.FixedStepAccumulator
-import com.nexustools.genericui.ext.gamepad.GamepadButton
+import com.nexustools.knode.gamepad.GamepadButton
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite

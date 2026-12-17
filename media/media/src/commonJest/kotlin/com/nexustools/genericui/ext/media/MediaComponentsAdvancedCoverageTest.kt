@@ -694,7 +694,7 @@ val mediaComponentsAdvancedCoverageSuite: JestSuiteNode = jestSuite("MediaCompon
         )
         expect(merged.contains("--spdif")).toBe(true)
         expect(merged.contains("--vout=gl")).toBe(true)
-        expect(merged.contains("--deinterlace=1")).toBe(true)
+        expect(merged.contains("--deinterlace=-1")).toBe(true)
         val mediaOpts = VlcPlatformCapabilities.buildMediaOptions(
             config = cfg,
             seekOffsetSeconds = 12.0,

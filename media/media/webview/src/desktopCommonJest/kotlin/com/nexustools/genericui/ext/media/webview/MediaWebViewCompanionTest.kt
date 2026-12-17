@@ -372,8 +372,8 @@ val mediaWebViewCompanionSuite: JestSuiteNode = jestSuite("MediaWebViewCompanion
 
             val mediaEl = WebDomElement("audio")
             val mes = engine.createMediaElementSource(mediaEl)
-            val mesBlock = mes.renderMonoBlock(64, 0L)
-            expect(mesBlock.any { abs(it) > 0.01f }).toBe(true)
+            val emptyMesBlock = mes.renderMonoBlock(64, 0L)
+            expect(emptyMesBlock.all { it == 0f }).toBe(true)
 
             val frames = 16
             val wav = ByteArray(44 + frames * 2)
@@ -399,6 +399,10 @@ val mediaWebViewCompanionSuite: JestSuiteNode = jestSuite("MediaWebViewCompanion
             expect(decoded).toBeNotNull()
             expect(decoded?.numberOfChannels).toEqual(2)
             expect(decoded?.length).toEqual(frames)
+
+            mes.decodedAudio = WebWavDecoder.decodeOrNull(wav)
+            val decodedMesBlock = mes.renderMonoBlock(frames, 0L)
+            expect(decodedMesBlock.any { abs(it) > 0.01f }).toBe(true)
 
             engine.state = "suspended"
             val beforeClock = engine.sampleClock

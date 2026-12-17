@@ -97,12 +97,12 @@ val svgRemoteExtensionSuite: JestSuiteNode = jestSuite("SvgRemoteExtensionTest")
         expect(syncedMarkup).toEqual("<svg viewBox=\"0 0 10 10\"/>")
         expect(invalidated).toEqual(1)
 
-        var badOpErr: Throwable? = null
+        var badOpErr: IllegalArgumentException? = null
         try {
             SvgRemoteCommandOp.fromCode(99)
-        } catch (t: Throwable) {
+        } catch (t: IllegalArgumentException) {
             badOpErr = t
         }
-        expect(badOpErr is IllegalArgumentException).toBe(true)
+        expect(badOpErr).toBeNotNull()
     }
 }

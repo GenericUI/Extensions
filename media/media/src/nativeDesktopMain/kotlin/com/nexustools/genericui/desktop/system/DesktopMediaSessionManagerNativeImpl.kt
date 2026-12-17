@@ -5,10 +5,10 @@ import com.nexustools.genericui.nativeimpl.system.MediaSessionManagerNativeImpl
 
 /**
  * Shared desktop implementation of [MediaSessionManagerNativeImpl] delegating OS integration to
- * [DesktopMediaSessionPlatformBridge] (Windows `WH_KEYBOARD_LL` / taskbar progress, macOS
+ * [DesktopMediaSessionPlatformBridge] (Windows `SetWindowSubclass` / taskbar progress, macOS
  * `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`, and Linux MPRIS2 D-Bus via `libgio`).
  */
-open class DesktopMediaSessionManagerNativeImpl(
+internal open class DesktopMediaSessionManagerNativeImpl(
     val backendToolkit: String = "Desktop"
 ) : MediaSessionManagerNativeImpl {
 

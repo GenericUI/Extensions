@@ -53,9 +53,9 @@ object NotificationsExtension {
         }
     }
 
-    fun installProviderOverrideForTests(override: NotificationProvider?) {
+    fun installProvider(provider: NotificationProvider?) {
         lock.withLock {
-            providerOverride = override
+            providerOverride = provider
         }
     }
 

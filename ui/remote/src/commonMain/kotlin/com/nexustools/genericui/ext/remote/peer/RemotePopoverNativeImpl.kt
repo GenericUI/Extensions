@@ -10,10 +10,10 @@ import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 /**
  * Server-side [PopoverNativeImpl].
  */
-class RemotePopoverNativeImpl(
+internal class RemotePopoverNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
-) : RemoteBaseContainerNativeImpl(
+) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.POPOVER,
     componentClassPrefix = "",
@@ -21,13 +21,9 @@ class RemotePopoverNativeImpl(
     session = session
 ), PopoverNativeImpl<String> {
 
-    override fun setTitle(title: String?) {
-        emitProps(RemotePropEntry.ofString("title", title))
-    }
+    override fun setTitle(title: String?) = emitStringProp("title", title)
 
-    override fun setPlacement(placement: Placement) {
-        emitProps(RemotePropEntry.ofString("placement", placement.name))
-    }
+    override fun setPlacement(placement: Placement) = emitStringProp("placement", placement.name)
 
     override fun showAnchored(anchor: NativeImpl<*>?, x: Int, y: Int) {
         val anchorId = anchor?.let { resolveRemoteId(it) }
@@ -39,7 +35,5 @@ class RemotePopoverNativeImpl(
         )
     }
 
-    override fun hide() {
-        emitProps(RemotePropEntry.ofBoolean("popupVisible", false))
-    }
+    override fun hide() = emitBoolProp("popupVisible", false)
 }

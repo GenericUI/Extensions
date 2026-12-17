@@ -6,12 +6,16 @@ import java.net.URISyntaxException
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.StandardWatchEventKinds
 import java.nio.file.attribute.PosixFilePermission
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 internal actual object DesktopOsHelpers {
 
@@ -21,43 +25,11 @@ internal actual object DesktopOsHelpers {
     private val shutdownHooks = mutableListOf<() -> Unit>()
     private var shutdownHookRegistered: Boolean = false
 
-    @Volatile
-    internal var osNameOverrideForTests: String? = null
+    private fun hostOsName(): String =
+        System.getProperty("os.name").orEmpty().lowercase()
 
-    @Volatile
-    internal var userHomeOverrideForTests: String? = null
-
-    @Volatile
-    internal var envOverrideForTests: ((String) -> String?)? = null
-
-    @Volatile
-    internal var commandExitCodeRunnerForTests: ((List<String>, Long) -> Int)? = null
-
-    @Volatile
-    internal var posixUidResolverForTests: (() -> String?)? = null
-
-    @Volatile
-    internal var systemctlCandidatesForTests: List<String>? = null
-
-    internal fun resetOverridesForTests() {
-        osNameOverrideForTests = null
-        userHomeOverrideForTests = null
-        envOverrideForTests = null
-        commandExitCodeRunnerForTests = null
-        posixUidResolverForTests = null
-        systemctlCandidatesForTests = null
-    }
-
-    private fun effectiveOsName(): String =
-        (osNameOverrideForTests ?: System.getProperty("os.name")).orEmpty().lowercase()
-
-    private fun effectiveUserHome(): String =
-        userHomeOverrideForTests ?: System.getProperty("user.home").orEmpty()
-
-    private fun effectiveEnv(name: String): String? {
-        val override = envOverrideForTests
-        return if (override != null) override(name) else System.getenv(name)
-    }
+    private fun hostUserHome(): String =
+        System.getProperty("user.home").orEmpty()
 
     actual fun currentExecutablePath(): String? {
         val codeSource = try {
@@ -80,22 +52,34 @@ internal actual object DesktopOsHelpers {
             0L
         }
 
-    actual fun runtimeDataDirectory(appId: String): String {
+    actual fun runtimeDataDirectory(appId: String): String =
+        runtimeDataDirectoryFor(
+            appId = appId,
+            osName = hostOsName(),
+            userHome = hostUserHome(),
+            env = System::getenv
+        )
+
+    internal fun runtimeDataDirectoryFor(
+        appId: String,
+        osName: String,
+        userHome: String,
+        env: (String) -> String?
+    ): String {
         val cleanId = sanitizeId(appId)
-        val os = effectiveOsName()
-        val home = effectiveUserHome()
+        val os = osName.lowercase()
         val base = when {
             os.contains("win") -> {
-                effectiveEnv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
-                    ?: File(home, "AppData/Local").absolutePath
+                env("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+                    ?: File(userHome, "AppData/Local").absolutePath
             }
             os.contains("mac") || os.contains("darwin") -> {
-                File(home, "Library/Application Support").absolutePath
+                File(userHome, "Library/Application Support").absolutePath
             }
             else -> {
-                effectiveEnv("XDG_RUNTIME_DIR")?.takeIf { it.isNotBlank() }
-                    ?: effectiveEnv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
-                    ?: File(home, ".local/share").absolutePath
+                env("XDG_RUNTIME_DIR")?.takeIf { it.isNotBlank() }
+                    ?: env("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
+                    ?: File(userHome, ".local/share").absolutePath
             }
         }
         return File(base, cleanId).absolutePath
@@ -193,7 +177,9 @@ internal actual object DesktopOsHelpers {
                     heldLocks[lockKey] = channel to lock
                     true
                 }
-            } catch (_: Throwable) {
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
                 false
             }
         }
@@ -273,7 +259,7 @@ internal actual object DesktopOsHelpers {
             if (!workingDir.isNullOrBlank()) {
                 pb.directory(File(workingDir))
             }
-            val nullDevice = if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+            val nullDevice = if (hostOsName().contains("win")) {
                 File("NUL")
             } else {
                 File("/dev/null")
@@ -283,7 +269,9 @@ internal actual object DesktopOsHelpers {
             pb.redirectError(ProcessBuilder.Redirect.DISCARD)
             pb.start()
             true
-        } catch (_: Throwable) {
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
     }
@@ -297,14 +285,31 @@ internal actual object DesktopOsHelpers {
         targetExecutablePath: String,
         args: List<String>,
         enabled: Boolean
+    ): Boolean = writeAutostartConfigFor(
+        file = autostartTargetFile(appId, appName),
+        osName = hostOsName(),
+        appId = appId,
+        appName = appName,
+        targetExecutablePath = targetExecutablePath,
+        args = args,
+        enabled = enabled
+    )
+
+    internal fun writeAutostartConfigFor(
+        file: File,
+        osName: String,
+        appId: String,
+        appName: String,
+        targetExecutablePath: String,
+        args: List<String>,
+        enabled: Boolean
     ): Boolean {
-        val file = autostartTargetFile(appId, appName)
         if (!enabled) {
             return !file.exists() || file.delete()
         }
         return try {
             file.parentFile?.mkdirs()
-            val os = effectiveOsName()
+            val os = osName.lowercase()
             when {
                 os.contains("win") -> {
                     val bytes = WindowsShortcutWriter.buildLnkBytes(
@@ -316,32 +321,8 @@ internal actual object DesktopOsHelpers {
                     file.writeBytes(bytes)
                 }
                 os.contains("mac") || os.contains("darwin") -> {
-                    val progArgs = buildList {
-                        add(targetExecutablePath)
-                        addAll(args)
-                    }.joinToString("\n        ") { "<string>${escapeXml(it)}</string>" }
-                    val label = "${sanitizeId(appId)}.serviceworker"
                     file.writeText(
-                        """<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>${escapeXml(label)}</string>
-    <key>ProgramArguments</key>
-    <array>
-        $progArgs
-    </array>
-    <key>MachServices</key>
-    <dict>
-        <key>${escapeXml(label)}</key>
-        <true/>
-    </dict>
-    <key>RunAtLoad</key>
-    <true/>
-</dict>
-</plist>
-""",
+                        buildLaunchAgentPlistXml(appId, targetExecutablePath, args),
                         Charsets.UTF_8
                     )
                 }
@@ -364,9 +345,43 @@ X-GNOME-Autostart-enabled=true
                 }
             }
             true
-        } catch (_: Throwable) {
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
+    }
+
+    internal fun buildLaunchAgentPlistXml(
+        appId: String,
+        targetExecutablePath: String,
+        args: List<String>
+    ): String {
+        val progArgs = buildList {
+            add(targetExecutablePath)
+            addAll(args)
+        }.joinToString("\n        ") { "<string>${escapeXml(it)}</string>" }
+        val label = "${sanitizeId(appId)}.serviceworker"
+        return """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${escapeXml(label)}</string>
+    <key>ProgramArguments</key>
+    <array>
+        $progArgs
+    </array>
+    <key>MachServices</key>
+    <dict>
+        <key>${escapeXml(label)}</key>
+        <true/>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+"""
     }
 
     actual fun generateRandomHexToken(byteCount: Int): String {
@@ -397,7 +412,7 @@ X-GNOME-Autostart-enabled=true
     ): Pair<String, List<String>>? {
         if (jvmMainClassFqn.isBlank()) return null
         val javaHome = System.getProperty("java.home").orEmpty()
-        val os = effectiveOsName()
+        val os = hostOsName()
         val javaBin = if (os.contains("win")) {
             File(javaHome, "bin/javaw.exe").takeIf { it.isFile }
                 ?: File(javaHome, "bin/java.exe")
@@ -415,12 +430,62 @@ X-GNOME-Autostart-enabled=true
         return javaBin.absolutePath to args
     }
 
-    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean {
-        val os = effectiveOsName()
-        return when {
-            os.contains("win") -> tryWakeWindowsBackgroundService(appId)
-            os.contains("mac") || os.contains("darwin") -> tryWakeMacosBackgroundService(appId)
-            else -> tryWakeLinuxBackgroundService(appId)
+    actual fun tryWakeRegisteredBackgroundService(appId: String): Boolean =
+        // JVM host does not shell out to external OS service CLI tools; caller falls back to direct sibling launch.
+        false
+
+    actual fun waitForEndpointReady(
+        endpointPath: String,
+        timeoutMs: Long,
+        isReady: () -> Boolean
+    ): Boolean {
+        if (isReady()) return true
+        if (timeoutMs <= 0L) return false
+
+        val targetFile = File(endpointPath)
+        val parentDir = targetFile.parentFile ?: File(".")
+        parentDir.mkdirs()
+
+        val watchService = try {
+            FileSystems.getDefault().newWatchService()
+        } catch (_: IOException) {
+            return isReady()
+        } catch (_: UnsupportedOperationException) {
+            return isReady()
+        }
+        return try {
+            parentDir.toPath().register(
+                watchService,
+                StandardWatchEventKinds.ENTRY_CREATE,
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+            if (isReady()) return true
+
+            val start = TimeSource.Monotonic.markNow()
+            val totalBudget = timeoutMs.milliseconds
+            while (true) {
+                val elapsed = start.elapsedNow()
+                if (elapsed >= totalBudget) break
+                val remainingMs = (totalBudget - elapsed).inWholeMilliseconds.coerceAtLeast(1L)
+                val key = try {
+                    watchService.poll(remainingMs, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                } ?: break
+                key.pollEvents()
+                key.reset()
+                if (isReady()) return true
+            }
+            isReady()
+        } catch (_: IOException) {
+            isReady()
+        } finally {
+            try {
+                watchService.close()
+            } catch (_: IOException) {
+                // Closing watch service on exit.
+            }
         }
     }
 
@@ -455,8 +520,8 @@ X-GNOME-Autostart-enabled=true
     }
 
     private fun defaultSystemdUserDirs(): List<File> = buildList {
-        val home = effectiveUserHome()
-        val configHome = effectiveEnv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
+        val home = hostUserHome()
+        val configHome = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
             ?: if (home.isNotBlank()) File(home, ".config").absolutePath else ""
         if (configHome.isNotBlank()) {
             add(File(configHome, "systemd/user"))
@@ -465,102 +530,37 @@ X-GNOME-Autostart-enabled=true
         add(File("/usr/lib/systemd/user"))
     }
 
-    private fun tryWakeLinuxBackgroundService(appId: String): Boolean {
-        val unitName = findRegisteredSystemdUserUnit(appId) ?: return false
-        val candidates = systemctlCandidatesForTests ?: listOf("/usr/bin/systemctl", "/bin/systemctl")
-        val systemctl = candidates
-            .firstOrNull { File(it).let { f -> f.isFile && f.canExecute() } }
-            ?: return false
-        return runCommandExitCode(listOf(systemctl, "--user", "start", unitName)) == 0
-    }
+    private fun autostartTargetFile(appId: String, appName: String): File =
+        autostartTargetFileFor(
+            appId = appId,
+            appName = appName,
+            osName = hostOsName(),
+            userHome = hostUserHome(),
+            env = System::getenv
+        )
 
-    private fun tryWakeWindowsBackgroundService(appId: String): Boolean {
-        val sysRoot = (effectiveEnv("SystemRoot")?.takeIf { it.isNotBlank() } ?: "C:\\Windows")
-            .trimEnd('\\', '/')
-        val scExe = File("$sysRoot\\System32\\sc.exe").let { if (it.isFile) it.absolutePath else "sc.exe" }
-        val schtasksExe = File("$sysRoot\\System32\\schtasks.exe").let { if (it.isFile) it.absolutePath else "schtasks.exe" }
-        val candidates = serviceNameCandidates(appId)
-        for (name in candidates) {
-            if (runCommandExitCode(listOf(scExe, "query", name)) == 0) {
-                return runCommandExitCode(listOf(scExe, "start", name)) == 0
-            }
-        }
-        for (name in candidates) {
-            if (runCommandExitCode(listOf(schtasksExe, "/Query", "/TN", name)) == 0) {
-                return runCommandExitCode(listOf(schtasksExe, "/Run", "/TN", name)) == 0
-            }
-        }
-        return false
-    }
-
-    private fun tryWakeMacosBackgroundService(appId: String): Boolean {
-        val cleanId = sanitizeId(appId)
-        val home = effectiveUserHome()
-        val plist = File(home, "Library/LaunchAgents/$cleanId.serviceworker.plist")
-        if (!plist.isFile) {
-            return false
-        }
-        val uid = posixUidResolverForTests?.invoke() ?: resolvePosixUid() ?: return false
-        val label = "$cleanId.serviceworker"
-        if (runCommandExitCode(listOf("/bin/launchctl", "kickstart", "gui/$uid/$label")) == 0) {
-            return true
-        }
-        runCommandExitCode(listOf("/bin/launchctl", "bootstrap", "gui/$uid", plist.absolutePath))
-        return runCommandExitCode(listOf("/bin/launchctl", "kickstart", "gui/$uid/$label")) == 0
-    }
-
-    internal fun resolvePosixUid(): String? =
-        try {
-            val proc = ProcessBuilder("/usr/bin/id", "-u")
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
-            if (proc.waitFor(2L, TimeUnit.SECONDS) && proc.exitValue() == 0 && out.isNotEmpty()) out else null
-        } catch (_: Throwable) {
-            null
-        }
-
-    internal fun runCommandExitCode(command: List<String>, timeoutMs: Long = 2_000L): Int {
-        commandExitCodeRunnerForTests?.let { return it(command, timeoutMs) }
-        return try {
-            val nullDevice = if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
-                File("NUL")
-            } else {
-                File("/dev/null")
-            }
-            val proc = ProcessBuilder(command)
-                .redirectInput(ProcessBuilder.Redirect.from(nullDevice))
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                proc.destroyForcibly()
-                -1
-            } else {
-                proc.exitValue()
-            }
-        } catch (_: Throwable) {
-            -1
-        }
-    }
-
-    private fun autostartTargetFile(appId: String, appName: String): File {
+    internal fun autostartTargetFileFor(
+        appId: String,
+        appName: String,
+        osName: String,
+        userHome: String,
+        env: (String) -> String?
+    ): File {
         val cleanId = sanitizeId(appId)
         val cleanName = appName.trim().ifEmpty { cleanId }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val os = effectiveOsName()
-        val home = effectiveUserHome()
+        val os = osName.lowercase()
         return when {
             os.contains("win") -> {
-                val appData = effectiveEnv("APPDATA")?.takeIf { it.isNotBlank() }
-                    ?: File(home, "AppData/Roaming").absolutePath
+                val appData = env("APPDATA")?.takeIf { it.isNotBlank() }
+                    ?: File(userHome, "AppData/Roaming").absolutePath
                 File(appData, "Microsoft/Windows/Start Menu/Programs/Startup/$cleanName.lnk")
             }
             os.contains("mac") || os.contains("darwin") -> {
-                File(home, "Library/LaunchAgents/$cleanId.serviceworker.plist")
+                File(userHome, "Library/LaunchAgents/$cleanId.serviceworker.plist")
             }
             else -> {
-                val configHome = effectiveEnv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
-                    ?: File(home, ".config").absolutePath
+                val configHome = env("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
+                    ?: File(userHome, ".config").absolutePath
                 File(configHome, "autostart/$cleanId-serviceworker.desktop")
             }
         }

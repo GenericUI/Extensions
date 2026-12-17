@@ -27,6 +27,8 @@ object PushNotifications {
                 Result.success(requestPermissionAndRegister())
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (err: Error) {
+                throw err
             } catch (t: Throwable) {
                 Result.failure(t)
             }

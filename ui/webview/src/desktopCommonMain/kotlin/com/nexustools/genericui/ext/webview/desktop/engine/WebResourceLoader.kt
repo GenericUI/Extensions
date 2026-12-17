@@ -19,6 +19,7 @@ import com.nexustools.knode.fetchcache.FsFetchCacheStore
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.model.KNodeFetchRequestInit
 import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.TimeSource
 
 /**
@@ -474,7 +475,8 @@ class WebResourceLoader(
         ensureKNodeIoProvidersRegistered()
         val exists = try {
             KNode.fs.existsSync(path)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
             false
         }
         return if (exists) path else null
@@ -487,7 +489,9 @@ class WebResourceLoader(
             if (!fs.existsSync(localPath)) return null
             if (fs.statSync(localPath).isDirectory) return null
             fs.readFileSync(localPath).toByteArray()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI WebView] Local resource read error '$localPath': ${t.message}")
             null
         }
     }
@@ -503,7 +507,9 @@ class WebResourceLoader(
                     KNode.zlib.inflateSync(KNodeBuffer.wrap(rawBytes)).toByteArray()
                 else -> rawBytes
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) throw t
+            println("[GenericUI WebView] Failed to decompress '$enc' response body: ${t.message}")
             rawBytes
         }
     }

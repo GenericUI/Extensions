@@ -1,5 +1,3 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.ext.serviceworker
 
 import com.nexustools.genericui.component.fragment.Fragment
@@ -8,11 +6,11 @@ import com.nexustools.genericui.component.fragment.FragmentRegistry
 import com.nexustools.genericui.component.shell.ContextMenu
 import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
-import kotlin.concurrent.atomics.AtomicBoolean
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -24,7 +22,7 @@ private data class StatusUpdate(val label: String)
 private data class FragCalcReq(val a: Int, val b: Int)
 private data class FragCalcResp(val product: Int)
 private class QueueWorker : ServiceWorker() {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val connectedHandles = mutableListOf<ServiceWorkerFragmentHandle>()
     val disconnectedHandles = mutableListOf<ServiceWorkerFragmentHandle>()
     val receivedFromTarget = mutableListOf<Pair<String, StatusUpdate>>()
@@ -52,19 +50,10 @@ private class QueueWorker : ServiceWorker() {
     fun snapshotDisconnected(): List<ServiceWorkerFragmentHandle> = withLock { disconnectedHandles.toList() }
     fun snapshotMessages(): List<Pair<String, StatusUpdate>> = withLock { receivedFromTarget.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Spin briefly around in-memory test collections.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private class RecordingRuntimeHost : ServiceWorkerRuntimeHost {
-    private val lock = AtomicBoolean(false)
+    private val lock = KNodePlatformLock()
     val launchRequests = mutableListOf<ServiceWorkerFragmentLaunchRequest>()
     val closeRequests = mutableListOf<Pair<String, String?>>()
     val sentEnvelopes = mutableListOf<ServiceWorkerEnvelope>()
@@ -127,16 +116,7 @@ private class RecordingRuntimeHost : ServiceWorkerRuntimeHost {
     fun snapshotCloses(): List<Pair<String, String?>> = withLock { closeRequests.toList() }
     fun snapshotSent(): List<ServiceWorkerEnvelope> = withLock { sentEnvelopes.toList() }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lock.compareAndSet(expectedValue = false, newValue = true)) {
-            // Spin briefly around in-memory test collections.
-        }
-        return try {
-            block()
-        } finally {
-            lock.store(false)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }
 private fun registerCodecs() {
     ServiceWorkerCodecRegistry.register(object : ServiceWorkerMessageCodec<QueuedCmd> {

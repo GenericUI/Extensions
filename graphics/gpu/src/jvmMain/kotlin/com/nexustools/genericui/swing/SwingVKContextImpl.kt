@@ -38,7 +38,9 @@ class SwingVKContextImpl(
         fun isLwjglVulkanAvailable(): Boolean = try {
             Class.forName("org.lwjgl.vulkan.VK10")
             true
-        } catch (_: Throwable) {
+        } catch (_: ClassNotFoundException) {
+            false
+        } catch (_: LinkageError) {
             false
         }
     }

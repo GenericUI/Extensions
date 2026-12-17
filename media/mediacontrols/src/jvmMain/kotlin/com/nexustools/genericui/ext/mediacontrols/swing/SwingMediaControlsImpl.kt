@@ -23,7 +23,7 @@ import java.awt.event.KeyEvent
  * [KeyboardFocusManager.addKeyEventDispatcher] hook to intercept multimedia keys (`0xAD..0xB3`,
  * `XF86Audio*` extended key codes, and `KeyEvent.VK_AGAIN`) when active.
  */
-class SwingMediaControlsImpl : MediaControlsNativeImpl {
+internal class SwingMediaControlsImpl : MediaControlsNativeImpl {
 
     companion object {
         const val RAW_VK_VOLUME_MUTE: Int = 0xAD
@@ -74,12 +74,10 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
 
     private val state = MediaControlsStateSupport(capabilities)
     private var dispatcherInstalled = false
-    internal var headlessOverrideForTests: Boolean? = null
 
-    private fun isHeadlessEnvironment(): Boolean =
-        headlessOverrideForTests ?: GraphicsEnvironment.isHeadless()
+    private fun isHeadlessEnvironment(): Boolean = GraphicsEnvironment.isHeadless()
 
-    internal fun dispatchKeyEventForTests(event: KeyEvent): Boolean =
+    internal fun handleKeyEvent(event: KeyEvent): Boolean =
         keyEventDispatcher.dispatchKeyEvent(event)
 
     val boundWindow: IWindow?
@@ -168,7 +166,7 @@ class SwingMediaControlsImpl : MediaControlsNativeImpl {
     fun handleAwtKeyCodes(keyCode: Int, extendedKeyCode: Int = keyCode): Boolean {
         if (!isActive() || !state.isSurfaceEnabled(MediaControlSurface.HARDWARE_KEYS)) return false
         val action = mapKeyCodeToAction(keyCode) ?: mapKeyCodeToAction(extendedKeyCode) ?: return false
-        return state.dispatchEvent(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
+        return state.dispatchWithCrossSourceDedupe(action, MediaControlEventSource.KEYBOARD_MEDIA_KEY)
     }
 
     fun dispatchTransportAction(

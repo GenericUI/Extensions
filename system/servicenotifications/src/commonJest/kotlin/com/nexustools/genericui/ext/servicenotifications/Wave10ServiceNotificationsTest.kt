@@ -95,8 +95,8 @@ val wave10ServiceNotificationsSuite: JestSuiteNode = jestSuite("Wave10ServiceNot
 
     it("covers ServiceNotificationsExtension direct dispatch, module resolution, IPC defaults, module lifecycle branches, and generated resources", timeoutMs = 15_000L) {
         val provider = W10NotifProvider(isSupported = true, backendTarget = BackendTarget.Swing)
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        NotificationsExtension.installProvider(provider)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
 
         // stateStore() when ServiceWorkerExtension.options.appName is blank
         ServiceWorkerExtension.install(ServiceWorkerOptions(appName = ""))
@@ -156,8 +156,8 @@ val wave10ServiceNotificationsSuite: JestSuiteNode = jestSuite("Wave10ServiceNot
         ServiceWorkerExtension.resetForTests()
         ServiceNotificationsExtension.resetForTesting()
         ServiceWorkerModuleRegistry.clearForTesting()
-        NotificationsExtension.installProviderOverrideForTests(provider)
-        ServiceWorkerExtension.installLoopbackRuntimeForTests(isSupported = true, backendTarget = BackendTarget.Swing)
+        NotificationsExtension.installProvider(provider)
+        ServiceWorkerExtension.installLoopbackRuntime(isSupported = true, backendTarget = BackendTarget.Swing)
 
         val store = PreferenceStore(appName = "W10ServiceNotif")
         store.clear()

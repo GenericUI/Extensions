@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.feedback.SpinnerNativeImpl
 /**
  * Server-side [SpinnerNativeImpl].
  */
-class RemoteSpinnerNativeImpl(
+internal class RemoteSpinnerNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseNativeImpl(

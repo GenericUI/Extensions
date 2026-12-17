@@ -12,7 +12,7 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 /**
  * Server-side [DialogWindowNativeImpl].
  */
-class RemoteDialogWindowNativeImpl(
+internal class RemoteDialogWindowNativeImpl(
     componentId: String,
     session: RemoteServerSessionBridge
 ) : RemoteBaseContainerNativeImpl(

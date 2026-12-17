@@ -1,5 +1,6 @@
 package com.nexustools.genericui.component.media
 
+import com.nexustools.genericui.animation.Animator
 import com.nexustools.genericui.component.action.styled.StyledButton
 import com.nexustools.genericui.component.composite.Composite
 import com.nexustools.genericui.component.form.styled.StyledSlider
@@ -483,16 +484,19 @@ val seekBarAndVolumeCompositeRegressionSuite: JestSuiteNode = jestSuite("SeekBar
             expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(0))
 
             vol.dispatchPointerEnter(PointerEvent())
+            Animator.flushAll()
             expect(vol.isExpanded).toBe(true)
             expect(vol.hasClass(ExpandingVolumeSlider.EXPANDED_CLASS)).toBe(false)
             expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(92))
             vol.dispatchPointerLeave(PointerEvent())
+            Animator.flushAll()
             expect(vol.isExpanded).toBe(false)
             expect(innerSlider.computedStyle?.width).toEqual(CssLength.px(0))
 
             val testWindow = hostInTestWindow(vol)
             innerSlider.internalTrackButton().setTestBounds(Rect(0, 0, 92, 24))
             vol.beginScrub()
+            Animator.flushAll()
             expect(vol.isScrubbing).toBe(true)
             expect(vol.isExpanded).toBe(true)
             expect(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS)).toBe(true)
@@ -504,7 +508,59 @@ val seekBarAndVolumeCompositeRegressionSuite: JestSuiteNode = jestSuite("SeekBar
             expect(vol.hasClass(ExpandingVolumeSlider.SCRUBBING_CLASS)).toBe(false)
             expect(volumeCallbacks.isNotEmpty()).toBe(true)
 
+            com.nexustools.genericui.event.InputFocusManager.reset()
+            try {
+                com.nexustools.genericui.event.InputFocusManager.onComponentFocusChanged(vol, true)
+                expect(
+                    com.nexustools.genericui.component.form.styled.StyledSlider.resolveFocusedSliderForNavigationKey(
+                        com.nexustools.genericui.event.KeyEvent("ArrowUp")
+                    ) === innerSlider
+                ).toBe(true)
+            } finally {
+                com.nexustools.genericui.event.InputFocusManager.reset()
+            }
+
             vol.dispose()
+            testWindow.close()
+        } finally {
+            GenericUI.resetForTests()
+            GenericUI.activeFactory = prevFactory
+        }
+
+    }
+
+
+    it("testSeekBarOnPointerEnterTriggersHoverPreviewImmediatelyOnSelfAndTrackButton") {
+
+        val prevFactory = GenericUI.activeFactory
+        GenericUI.initialize(MediaRegFakeFactory())
+        try {
+            val seekBar = SeekBar(value = 25.0, min = 0.0, max = 100.0, step = 1.0)
+            val track = seekBar.mediaTrackButton()
+            val knob = seekBar.mediaKnobButton()
+            val testWindow = hostInTestWindow(seekBar)
+            seekBar.setTestBounds(Rect(0, 0, 200, 24))
+            track.setTestBounds(Rect(0, 10, 200, 4))
+            knob.setTestBounds(Rect(44, 6, 12, 12))
+
+            val hoverEvents = mutableListOf<Pair<Double, Boolean>>()
+            seekBar.onTrackHoverMove = { fraction, isOverKnob ->
+                hoverEvents.add(fraction to isOverKnob)
+            }
+
+            // Entering SeekBar root immediately emits hover preview without waiting for a move event.
+            seekBar.onPointerEnter?.invoke(PointerEvent(x = 120f, y = 12f))
+            expect(hoverEvents.size).toEqual(1)
+            expect(kotlin.math.abs(hoverEvents[0].first - 0.60) <= 0.001).toBe(true)
+            expect(hoverEvents[0].second).toBe(false)
+
+            // Entering trackButton near knob immediately emits hover preview with isOverKnob = true.
+            track.onPointerEnter?.invoke(PointerEvent(x = 50f, y = 12f))
+            expect(hoverEvents.size).toEqual(2)
+            expect(kotlin.math.abs(hoverEvents[1].first - 0.25) <= 0.001).toBe(true)
+            expect(hoverEvents[1].second).toBe(true)
+
+            seekBar.dispose()
             testWindow.close()
         } finally {
             GenericUI.resetForTests()

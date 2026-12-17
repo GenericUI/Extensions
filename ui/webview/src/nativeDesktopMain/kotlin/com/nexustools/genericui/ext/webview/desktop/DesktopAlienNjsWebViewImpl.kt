@@ -14,6 +14,7 @@ import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewDevToolsSession
 import com.nexustools.genericui.ext.webview.WebViewRuntimeDiagnostics
 import com.nexustools.genericui.ext.webview.desktop.ipc.WebViewWorkerHostSession
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.css.ComponentStyle
 import kotlin.math.roundToInt
@@ -25,7 +26,7 @@ import kotlin.reflect.KClass
  * `NJS` over `knode:extensions:ipc` and compositing incoming RGBA tiles onto a
  * [DesktopInteractiveSurfaceSpec].
  */
-class DesktopAlienNjsWebViewImpl(
+internal class DesktopAlienNjsWebViewImpl(
     val config: WebViewConfig = WebViewConfig()
 ) : DesktopBaseNativeImpl<DesktopNativeWidget>(
     nativeWidget = SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle?.invoke("AlienNjsWebView")?.handle as? DesktopNativeWidget
@@ -42,6 +43,14 @@ class DesktopAlienNjsWebViewImpl(
     private var userKeyDown: ((KeyEvent) -> Unit)? = null
     private var userKeyUp: ((KeyEvent) -> Unit)? = null
     private var viewportRedrawListener: (() -> Unit)? = null
+    private var explicitContentInsets: EdgeInsets = EdgeInsets.ZERO
+    private var autoGlassTopPx: Float = 0f
+    private var autoGlassBottomPx: Float = 0f
+    private var autoGlassLeftPx: Float = 0f
+    private var autoGlassRightPx: Float = 0f
+
+    override val participatesInGlassUnderscroll: Boolean
+        get() = true
 
     init {
         DesktopInteractiveSurfaceSpec(
@@ -297,6 +306,40 @@ class DesktopAlienNjsWebViewImpl(
 
     override fun setColorScheme(resolvedTheme: com.nexustools.genericui.enums.ui.ThemeMode) {
         workerSession.setColorSchemeSmart(resolvedTheme == com.nexustools.genericui.enums.ui.ThemeMode.DARK)
+    }
+
+    override fun onAutoGlassContentInsetsChanged(
+        topPx: Float,
+        bottomPx: Float,
+        leftPx: Float,
+        rightPx: Float
+    ) {
+        val t = topPx.coerceAtLeast(0f)
+        val b = bottomPx.coerceAtLeast(0f)
+        val l = leftPx.coerceAtLeast(0f)
+        val r = rightPx.coerceAtLeast(0f)
+        if (autoGlassTopPx == t && autoGlassBottomPx == b && autoGlassLeftPx == l && autoGlassRightPx == r) {
+            return
+        }
+        autoGlassTopPx = t
+        autoGlassBottomPx = b
+        autoGlassLeftPx = l
+        autoGlassRightPx = r
+        syncComposedContentInsets()
+    }
+
+    override fun setContentInsets(insets: EdgeInsets) {
+        if (explicitContentInsets == insets) return
+        explicitContentInsets = insets
+        syncComposedContentInsets()
+    }
+
+    private fun syncComposedContentInsets() {
+        val top = explicitContentInsets.top.coerceAtLeast(0).toFloat() + autoGlassTopPx
+        val right = explicitContentInsets.right.coerceAtLeast(0).toFloat() + autoGlassRightPx
+        val bottom = explicitContentInsets.bottom.coerceAtLeast(0).toFloat() + autoGlassBottomPx
+        val left = explicitContentInsets.left.coerceAtLeast(0).toFloat() + autoGlassLeftPx
+        workerSession.setContentInsetsSmart(top = top, right = right, bottom = bottom, left = left)
     }
 
     override suspend fun clearHttpCache() {

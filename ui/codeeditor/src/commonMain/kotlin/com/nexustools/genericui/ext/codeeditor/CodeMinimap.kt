@@ -114,6 +114,7 @@ class CodeMinimap(
         style.minWidth = CssLength.px(minimapWidthPx)
         style.height = CssLength.px(minimapHeightPx)
         style.overflow = OverflowBehavior.HIDDEN
+        style.backgroundColor = theme.gutterBackground
 
         layerHost.addFillLayer(linesStack, zIndex = 1, passThroughPointerEvents = false)
         layerHost.addLayer(viewportIndicator, viewportConstraint)
@@ -139,7 +140,7 @@ class CodeMinimap(
 
     fun refreshMinimap(pretokenized: List<List<SyntaxToken>>? = null) {
         linesStack.clearChildren()
-        layerHost.style.backgroundColor = theme.gutterBackground
+        style.backgroundColor = theme.gutterBackground
 
         val tokenized = pretokenized ?: tokenizer.tokenizeDocument(document.getLines())
         val rowPitchPx = ROW_HEIGHT_PX + ROW_GAP_PX

@@ -7,6 +7,7 @@ import com.nexustools.genericui.ext.mediacontrols.MediaControlButtonConfig
 import com.nexustools.genericui.ext.mediacontrols.MediaControlMetadata
 import com.nexustools.genericui.ext.mediacontrols.MediaPlaybackStatus
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -170,14 +171,28 @@ internal class LinuxMprisDbusBridge(
             includeMetadata = true,
             includeButtons = true
         ) ?: return
-        val strType = MprisGioBindings.variantTypeNew("s") ?: run {
-            MprisGioBindings.variantUnref(changed)
+        val strType = MprisGioBindings.variantTypeNew("s")
+        if (strType == null) {
+            MprisGioBindings.dropFloatingVariant(changed)
             return
         }
+        var ifaceVar: COpaquePointer? = null
+        var invalidated: COpaquePointer? = null
+        var tuple: COpaquePointer? = null
         try {
-            val ifaceVar = MprisGioBindings.variantNewString(MPRIS_PLAYER_INTERFACE) ?: return
-            val invalidated = MprisGioBindings.variantNewArray(strType, emptyList()) ?: return
-            val tuple = MprisGioBindings.variantNewTuple(listOf(ifaceVar, changed, invalidated)) ?: return
+            ifaceVar = MprisGioBindings.variantNewString(MPRIS_PLAYER_INTERFACE) ?: return
+            invalidated = MprisGioBindings.variantNewArray(strType, emptyList()) ?: return
+            tuple = MprisGioBindings.variantNewTuple(listOf(ifaceVar, changed, invalidated))
+            if (tuple == null) {
+                MprisGioBindings.dropFloatingVariant(ifaceVar)
+                MprisGioBindings.dropFloatingVariant(changed)
+                MprisGioBindings.dropFloatingVariant(invalidated)
+                return
+            }
+            // tuple now owns ifaceVar, changed, and invalidated; clear locals before signal emission
+            ifaceVar = null
+            invalidated = null
+            MprisGioBindings.variantRefSink(tuple)
             MprisGioBindings.dbusEmitSignal(
                 connection = conn,
                 objectPath = MPRIS_OBJECT_PATH,
@@ -186,6 +201,15 @@ internal class LinuxMprisDbusBridge(
                 parameters = tuple
             )
         } finally {
+            if (tuple != null) {
+                MprisGioBindings.variantUnref(tuple)
+            } else {
+                ifaceVar?.let { MprisGioBindings.dropFloatingVariant(it) }
+                invalidated?.let { MprisGioBindings.dropFloatingVariant(it) }
+                if (ifaceVar == null || invalidated == null) {
+                    MprisGioBindings.dropFloatingVariant(changed)
+                }
+            }
             MprisGioBindings.variantTypeFree(strType)
         }
     }
@@ -195,14 +219,23 @@ internal class LinuxMprisDbusBridge(
         if (disposed || !isActiveProvider()) return
         val us = positionMs.coerceAtLeast(0L) * 1000L
         val posVar = MprisGioBindings.variantNewInt64(us) ?: return
-        val tuple = MprisGioBindings.variantNewTuple(listOf(posVar)) ?: return
-        MprisGioBindings.dbusEmitSignal(
-            connection = conn,
-            objectPath = MPRIS_OBJECT_PATH,
-            interfaceName = MPRIS_PLAYER_INTERFACE,
-            signalName = "Seeked",
-            parameters = tuple
-        )
+        val tuple = MprisGioBindings.variantNewTuple(listOf(posVar))
+        if (tuple == null) {
+            MprisGioBindings.dropFloatingVariant(posVar)
+            return
+        }
+        MprisGioBindings.variantRefSink(tuple)
+        try {
+            MprisGioBindings.dbusEmitSignal(
+                connection = conn,
+                objectPath = MPRIS_OBJECT_PATH,
+                interfaceName = MPRIS_PLAYER_INTERFACE,
+                signalName = "Seeked",
+                parameters = tuple
+            )
+        } finally {
+            MprisGioBindings.variantUnref(tuple)
+        }
     }
 
     fun dispose() {
@@ -371,6 +404,41 @@ internal class LinuxMprisDbusBridge(
         MediaPlaybackStatus.STOPPED, MediaPlaybackStatus.LOADING -> "Stopped"
     }
 
+    private fun appendDictEntry(entries: MutableList<COpaquePointer>, key: String, valueVariant: COpaquePointer?) {
+        if (valueVariant == null) return
+        val k = MprisGioBindings.variantNewString(key)
+        if (k == null) {
+            MprisGioBindings.dropFloatingVariant(valueVariant)
+            return
+        }
+        val v = MprisGioBindings.variantNewVariant(valueVariant)
+        if (v == null) {
+            MprisGioBindings.dropFloatingVariant(k)
+            MprisGioBindings.dropFloatingVariant(valueVariant)
+            return
+        }
+        val entry = MprisGioBindings.variantNewDictEntry(k, v)
+        if (entry == null) {
+            MprisGioBindings.dropFloatingVariant(k)
+            MprisGioBindings.dropFloatingVariant(v)
+            return
+        }
+        entries.add(entry)
+    }
+
+    private fun buildDictArrayOrDrop(
+        dictEntryType: COpaquePointer,
+        entries: List<COpaquePointer>
+    ): COpaquePointer? {
+        val array = MprisGioBindings.variantNewArray(dictEntryType, entries)
+        if (array == null) {
+            for (e in entries) {
+                MprisGioBindings.dropFloatingVariant(e)
+            }
+        }
+        return array
+    }
+
     private fun buildMetadataDict(): COpaquePointer? {
         val dictEntryType = MprisGioBindings.variantTypeNew("{sv}") ?: return null
         val strType = MprisGioBindings.variantTypeNew("s") ?: run {
@@ -380,32 +448,32 @@ internal class LinuxMprisDbusBridge(
         try {
             val meta = metadataProvider()
             val entries = ArrayList<COpaquePointer>(6)
-            fun addEntry(key: String, valueVariant: COpaquePointer?) {
-                val k = MprisGioBindings.variantNewString(key) ?: return
-                val v = MprisGioBindings.variantNewVariant(valueVariant) ?: return
-                MprisGioBindings.variantNewDictEntry(k, v)?.let { entries.add(it) }
-            }
-            addEntry("mpris:trackid", MprisGioBindings.variantNewObjectPath("/org/mpris/MediaPlayer2/Track/1"))
+            appendDictEntry(entries, "mpris:trackid", MprisGioBindings.variantNewObjectPath("/org/mpris/MediaPlayer2/Track/1"))
             val durUs = durationMsProvider().coerceAtLeast(0L) * 1000L
             if (durUs > 0L) {
-                addEntry("mpris:length", MprisGioBindings.variantNewInt64(durUs))
+                appendDictEntry(entries, "mpris:length", MprisGioBindings.variantNewInt64(durUs))
             }
             if (meta.title.isNotEmpty()) {
-                addEntry("xesam:title", MprisGioBindings.variantNewString(meta.title))
+                appendDictEntry(entries, "xesam:title", MprisGioBindings.variantNewString(meta.title))
             }
             if (meta.artist.isNotEmpty()) {
                 val artistItem = MprisGioBindings.variantNewString(meta.artist)
                 if (artistItem != null) {
-                    addEntry("xesam:artist", MprisGioBindings.variantNewArray(strType, listOf(artistItem)))
+                    val artistArr = MprisGioBindings.variantNewArray(strType, listOf(artistItem))
+                    if (artistArr == null) {
+                        MprisGioBindings.dropFloatingVariant(artistItem)
+                    } else {
+                        appendDictEntry(entries, "xesam:artist", artistArr)
+                    }
                 }
             }
             if (meta.album.isNotEmpty()) {
-                addEntry("xesam:album", MprisGioBindings.variantNewString(meta.album))
+                appendDictEntry(entries, "xesam:album", MprisGioBindings.variantNewString(meta.album))
             }
             meta.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                addEntry("mpris:artUrl", MprisGioBindings.variantNewString(url))
+                appendDictEntry(entries, "mpris:artUrl", MprisGioBindings.variantNewString(url))
             }
-            return MprisGioBindings.variantNewArray(dictEntryType, entries)
+            return buildDictArrayOrDrop(dictEntryType, entries)
         } finally {
             MprisGioBindings.variantTypeFree(strType)
             MprisGioBindings.variantTypeFree(dictEntryType)
@@ -420,29 +488,24 @@ internal class LinuxMprisDbusBridge(
         val dictEntryType = MprisGioBindings.variantTypeNew("{sv}") ?: return null
         try {
             val entries = ArrayList<COpaquePointer>(10)
-            fun addEntry(key: String, valueVariant: COpaquePointer?) {
-                val k = MprisGioBindings.variantNewString(key) ?: return
-                val v = MprisGioBindings.variantNewVariant(valueVariant) ?: return
-                MprisGioBindings.variantNewDictEntry(k, v)?.let { entries.add(it) }
-            }
             if (includePlayback) {
-                addEntry("PlaybackStatus", MprisGioBindings.variantNewString(mprisStatusString()))
+                appendDictEntry(entries, "PlaybackStatus", MprisGioBindings.variantNewString(mprisStatusString()))
                 val rate = if (statusProvider() == MediaPlaybackStatus.PLAYING) rateProvider().toDouble() else 0.0
-                addEntry("Rate", MprisGioBindings.variantNewDouble(rate.coerceAtLeast(0.0)))
+                appendDictEntry(entries, "Rate", MprisGioBindings.variantNewDouble(rate.coerceAtLeast(0.0)))
             }
             if (includeMetadata) {
-                buildMetadataDict()?.let { addEntry("Metadata", it) }
+                buildMetadataDict()?.let { appendDictEntry(entries, "Metadata", it) }
             }
             if (includeButtons) {
                 val cfg = buttonConfigProvider()
-                addEntry("CanPlay", MprisGioBindings.variantNewBoolean(cfg.playPauseEnabled))
-                addEntry("CanPause", MprisGioBindings.variantNewBoolean(cfg.playPauseEnabled))
-                addEntry("CanGoNext", MprisGioBindings.variantNewBoolean(cfg.nextEnabled))
-                addEntry("CanGoPrevious", MprisGioBindings.variantNewBoolean(cfg.previousEnabled))
-                addEntry("CanSeek", MprisGioBindings.variantNewBoolean(cfg.seekEnabled))
-                addEntry("CanControl", MprisGioBindings.variantNewBoolean(isActiveProvider()))
+                appendDictEntry(entries, "CanPlay", MprisGioBindings.variantNewBoolean(cfg.playPauseEnabled))
+                appendDictEntry(entries, "CanPause", MprisGioBindings.variantNewBoolean(cfg.playPauseEnabled))
+                appendDictEntry(entries, "CanGoNext", MprisGioBindings.variantNewBoolean(cfg.nextEnabled))
+                appendDictEntry(entries, "CanGoPrevious", MprisGioBindings.variantNewBoolean(cfg.previousEnabled))
+                appendDictEntry(entries, "CanSeek", MprisGioBindings.variantNewBoolean(cfg.seekEnabled))
+                appendDictEntry(entries, "CanControl", MprisGioBindings.variantNewBoolean(isActiveProvider()))
             }
-            return MprisGioBindings.variantNewArray(dictEntryType, entries)
+            return buildDictArrayOrDrop(dictEntryType, entries)
         } finally {
             MprisGioBindings.variantTypeFree(dictEntryType)
         }
@@ -503,6 +566,7 @@ internal class LinuxMprisDbusBridge(
 
 private object MprisGioBindings {
     private const val G_BUS_TYPE_SESSION = 2
+    private val lock = KNodePlatformLock()
     private var initialized = false
     private var available = false
 
@@ -522,6 +586,7 @@ private object MprisGioBindings {
     private var fnVariantNewDictEntry: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnVariantGetChildValue: CPointer<CFunction<(COpaquePointer?, ULong) -> COpaquePointer?>>? = null
     private var fnVariantGetInt64: CPointer<CFunction<(COpaquePointer?) -> Long>>? = null
+    private var fnVariantRefSink: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnVariantUnref: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
 
     private var fnObjectUnref: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
@@ -545,12 +610,12 @@ private object MprisGioBindings {
         return null
     }
 
-    fun ensureLoaded(): Boolean {
-        if (initialized) return available
+    fun ensureLoaded(): Boolean = lock.withLock {
+        if (initialized) return@withLock available
         initialized = true
-        val glib = openFirst("libglib-2.0.so.0", "libglib-2.0.so") ?: return false
-        val gobject = openFirst("libgobject-2.0.so.0", "libgobject-2.0.so") ?: return false
-        val gio = openFirst("libgio-2.0.so.0", "libgio-2.0.so") ?: return false
+        val glib = openFirst("libglib-2.0.so.0", "libglib-2.0.so") ?: return@withLock false
+        val gobject = openFirst("libgobject-2.0.so.0", "libgobject-2.0.so") ?: return@withLock false
+        val gio = openFirst("libgio-2.0.so.0", "libgio-2.0.so") ?: return@withLock false
 
         fnFree = dlsym(glib, "g_free")?.reinterpret()
         fnMalloc0 = dlsym(glib, "g_malloc0")?.reinterpret()
@@ -568,6 +633,7 @@ private object MprisGioBindings {
         fnVariantNewDictEntry = dlsym(glib, "g_variant_new_dict_entry")?.reinterpret()
         fnVariantGetChildValue = dlsym(glib, "g_variant_get_child_value")?.reinterpret()
         fnVariantGetInt64 = dlsym(glib, "g_variant_get_int64")?.reinterpret()
+        fnVariantRefSink = dlsym(glib, "g_variant_ref_sink")?.reinterpret()
         fnVariantUnref = dlsym(glib, "g_variant_unref")?.reinterpret()
 
         fnObjectUnref = dlsym(gobject, "g_object_unref")?.reinterpret()
@@ -656,8 +722,18 @@ private object MprisGioBindings {
     fun variantGetInt64(variant: COpaquePointer?): Long =
         if (variant != null) fnVariantGetInt64?.invoke(variant) ?: 0L else 0L
 
+    fun variantRefSink(variant: COpaquePointer?) {
+        if (variant != null) fnVariantRefSink?.invoke(variant)
+    }
+
     fun variantUnref(variant: COpaquePointer?) {
         if (variant != null) fnVariantUnref?.invoke(variant)
+    }
+
+    fun dropFloatingVariant(variant: COpaquePointer?) {
+        if (variant == null) return
+        fnVariantRefSink?.invoke(variant)
+        fnVariantUnref?.invoke(variant)
     }
 
     private fun clearError(errPtr: CPointer<COpaquePointerVar>) {

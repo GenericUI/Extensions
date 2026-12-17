@@ -10,7 +10,7 @@ import com.nexustools.genericui.nativeimpl.dock.DockWorkspaceNativeImpl
 /**
  * Self-rendered dockable workspace (`DockWorkspaceAlienImpl`) implementing [DockWorkspaceNativeImpl].
  */
-class DockWorkspaceAlienImpl(
+internal class DockWorkspaceAlienImpl(
     session: AlienRenderSession? = null
 ) : ContainerAlienImpl(
     componentClassPrefix = "dock-workspace",

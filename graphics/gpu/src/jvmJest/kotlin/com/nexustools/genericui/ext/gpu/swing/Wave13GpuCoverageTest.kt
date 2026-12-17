@@ -742,21 +742,21 @@ val wave13GpuCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuCoverageTest") {
                 backendType = GpuBackendType.VULKAN,
                 vkContext = swVk
             )
-            expect(
-                runCatching {
-                    swingLwjglVk.dispatchCompute(
-                        GpuShaderProgram(999L, "", "", GpuShaderStage.COMPUTE, GpuBackendType.VULKAN, vulkanModuleHandle = 999L),
-                        emptyMap(),
-                        groupX = 1
-                    )
-                }.isFailure
-            ).toBe(true)
+            expect {
+                swingLwjglVk.dispatchCompute(
+                    GpuShaderProgram(999L, "", "", GpuShaderStage.COMPUTE, GpuBackendType.VULKAN, vulkanModuleHandle = 999L),
+                    emptyMap(),
+                    groupX = 1
+                )
+            }.toThrow()
 
             // LwjglVulkanComputeContext safe guards, descriptor cache hit, pending readback/close, and forceSoftwareDevice path
             try {
                 val swOnly = LwjglVulkanComputeContext(forceSoftwareDevice = true)
                 swOnly.close()
-            } catch (_: Throwable) {
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                println("Optional software Vulkan context unavailable: ${t.message}")
             }
 
             val ctx = GpuComputeFactory.createComputeContext(forceSoftware = false)
@@ -773,8 +773,7 @@ val wave13GpuCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuCoverageTest") {
                     val indBuf = ctx.createBuffer(VKBufferDescriptor(16L, setOf(VKBufferUsage.STORAGE, VKBufferUsage.COPY_DST)))
 
                     // Indirect dispatch without bound pipeline -> throws IllegalStateException
-                    val noPipeInd = runCatching { ctx.dispatchComputeIndirect(indBuf, 0L) }.isFailure
-                    expect(noPipeInd).toBe(true)
+                    expect { ctx.dispatchComputeIndirect(indBuf, 0L) }.toThrow()
 
                     // Unknown buffer copy/fill/readback early returns
                     val ghostBuf = VKBuffer(999999L, 16L, emptySet())
@@ -825,11 +824,11 @@ val wave13GpuCoverageSuite: JestSuiteNode = jestSuite("Wave13GpuCoverageTest") {
 
                     // Error paths with valid pipeline bound: unknown bindGroup and bindGroup with unknown buffer
                     ctx.bindComputeGroup(0, VKBindGroup(999998L))
-                    expect(runCatching { ctx.dispatchCompute(1) }.isFailure).toBe(true)
+                    expect { ctx.dispatchCompute(1) }.toThrow()
 
                     val badBufBg = ctx.createBindGroup(VKBindGroupDescriptor(listOf(VKBindGroupEntry(0, buffer = ghostBuf))))
                     ctx.bindComputeGroup(0, badBufBg)
-                    expect(runCatching { ctx.dispatchCompute(1) }.isFailure).toBe(true)
+                    expect { ctx.dispatchCompute(1) }.toThrow()
                     ctx.destroyBindGroup(badBufBg)
 
                     // Leave pending fillBuffer command to exercise flush-in-close and idempotent double-close

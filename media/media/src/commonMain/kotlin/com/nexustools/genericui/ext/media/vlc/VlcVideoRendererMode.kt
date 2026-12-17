@@ -12,6 +12,7 @@ enum class VlcVideoRendererMode(
     RV16("RV16", "Memory RGB16 / Low Bandwidth"),
     DIRECT3D11("direct3d11", "Direct3D 11 (Windows)"),
     OPENGL("gl", "OpenGL"),
+    CAOPENGLLAYER("caopengllayer", "macOS Core Animation OpenGL"),
     MACOSX("macosx", "macOS CoreVideo"),
     XCB_X11("xcb_x11", "X11 (XCB)"),
     WL_SHM("wl_shm", "Wayland Shared Memory");

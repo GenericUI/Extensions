@@ -1,8 +1,13 @@
 package com.nexustools.genericui.ext.text2speech
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.knode.runtime.KNodePlatformLock
+
+private val catchLogger = NullLogger("genericui:text2speech")
 
 /**
  * Global convenience entry point for probing runtime text-to-speech support and speaking with
@@ -20,7 +25,10 @@ object Text2Speech {
      */
     fun isSupported(): Boolean = try {
         capabilities().isSupported
-    } catch (_: Throwable) {
+    } catch (caughtEx1: Throwable) {
+        if (caughtEx1 is CancellationException) throw caughtEx1
+        if (caughtEx1 is Error) throw caughtEx1
+        catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}")
         false
     }
 
@@ -30,6 +38,8 @@ object Text2Speech {
     fun capabilities(): Text2SpeechCapabilities = try {
         defaultEngine().capabilities
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        if (t is Error) throw t
         Text2SpeechCapabilities(
             isSupported = false,
             backendId = GenericUI.activeFactory?.backendTarget?.id ?: "error",
@@ -71,7 +81,10 @@ object Text2Speech {
         }
         try {
             staleEngine?.dispose()
-        } catch (_: Throwable) {
+        } catch (caughtEx2: Throwable) {
+            if (caughtEx2 is CancellationException) throw caughtEx2
+            if (caughtEx2 is Error) throw caughtEx2
+            catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}")
         }
         return resolved
     }
@@ -94,7 +107,10 @@ object Text2Speech {
         }
         try {
             previous?.dispose()
-        } catch (_: Throwable) {
+        } catch (caughtEx3: Throwable) {
+            if (caughtEx3 is CancellationException) throw caughtEx3
+            if (caughtEx3 is Error) throw caughtEx3
+            catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}")
         }
     }
 

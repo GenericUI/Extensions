@@ -1,4 +1,7 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
+    kotlinx.coroutines.ExperimentalCoroutinesApi::class
+)
 
 package com.nexustools.genericui.ext.webview.desktop.process
 
@@ -12,6 +15,7 @@ import com.nexustools.knode.ipc.IpcConfig
 import com.nexustools.knode.ipc.IpcConnection
 import com.nexustools.knode.ipc.IpcExtension
 import com.nexustools.knode.ipc.IpcPacket
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.genericui.ext.webview.desktop.NjsPlatformCompilerBootstrap
 import com.nexustools.genericui.ext.webview.desktop.cache.WebViewDiskNjsCompilationCache
 import com.nexustools.genericui.ext.webview.desktop.engine.WorkerPlatformServices
@@ -27,14 +31,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.jvm.JvmStatic
 
 /**
@@ -101,10 +108,10 @@ object WebViewWorkerMain {
         private val sharedNjsCache: WebViewDiskNjsCompilationCache
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val queueLock = AtomicInt(0)
-        private val pendingLock = AtomicInt(0)
-        private val sendLock = AtomicInt(0)
-        private val inboundCommands = ArrayList<IpcPacket>()
+        private val pendingLock = KNodePlatformLock()
+        private val sendLock = KNodePlatformLock()
+        private val inboundCommands = Channel<IpcPacket>(Channel.UNLIMITED)
+        private val queuedCommandCount = AtomicInt(0)
         private val pendingBridgeReplies = LinkedHashMap<Long, CompletableDeferred<IpcPacket>>()
         private val nextPacketId = AtomicLong(1L)
         private val shutdownFlag = AtomicBoolean(false)
@@ -117,7 +124,7 @@ object WebViewWorkerMain {
         private var lastReportedFaviconUrl: String? = null
         private var hasReportedFaviconUrl: Boolean = false
 
-        fun runUntilShutdown() {
+        fun runUntilShutdown() = runBlocking {
             val engineName = "AlienRenderSession+${NjsPlatformCompilerBootstrap.activeEngineName()}"
             sendEvent(
                 WebViewIpcPacketTypes.EVT_READY,
@@ -146,11 +153,15 @@ object WebViewWorkerMain {
                                 sendOk(packet, BinaryValue.Null)
                             }
                             else -> {
-                                withQueueLock { inboundCommands.add(packet) }
+                                queuedCommandCount.fetchAndAdd(1)
+                                if (!inboundCommands.trySend(packet).isSuccess) {
+                                    queuedCommandCount.fetchAndAdd(-1)
+                                }
                             }
                         }
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException || t is Error) throw t
                     if (!shutdownFlag.load()) {
                         sendEvent(
                             WebViewIpcPacketTypes.EVT_JS_ERROR,
@@ -162,29 +173,40 @@ object WebViewWorkerMain {
                 } finally {
                     failAllBridgeWaiters(IllegalStateException("Worker IPC reader terminated"))
                     shutdownFlag.store(true)
+                    inboundCommands.close()
                 }
             }
 
             try {
                 while (!shutdownFlag.load() && !connection.isClosed) {
-                    val cmd = withQueueLock {
-                        if (inboundCommands.isNotEmpty()) inboundCommands.removeAt(0) else null
-                    }
-                    if (cmd != null) {
-                        handleCommandPacket(cmd)
+                    val immediate = inboundCommands.tryReceive().getOrNull()
+                    if (immediate != null) {
+                        queuedCommandCount.fetchAndAdd(-1)
+                        handleCommandPacket(immediate)
                         continue
                     }
                     val rt = runtime
                     if (rt != null && rt.needsPeriodicTick()) {
-                        runBlocking { delay(16L) }
+                        val nextCmd = select<IpcPacket?> {
+                            inboundCommands.onReceiveCatching { res ->
+                                res.getOrNull()?.also { queuedCommandCount.fetchAndAdd(-1) }
+                            }
+                            onTimeout(16L) { null }
+                        }
+                        if (nextCmd != null) {
+                            handleCommandPacket(nextCmd)
+                            continue
+                        }
+                        if (shutdownFlag.load() || connection.isClosed) break
                         activeCommandId = 0L
                         bufferedPageFinished = null
                         val dirty = try {
                             rt.stepPeriodicTick(
                                 explicitDeltaMs = null,
-                                shouldYield = { shutdownFlag.load() || withQueueLock { inboundCommands.isNotEmpty() } }
+                                shouldYield = { shutdownFlag.load() || queuedCommandCount.load() > 0 }
                             )
                         } catch (t: Throwable) {
+                            if (t is CancellationException || t is Error) throw t
                             emitJsError("Worker tick error: ${t.message ?: t::class.simpleName}")
                             emptyList()
                         } finally {
@@ -201,26 +223,33 @@ object WebViewWorkerMain {
                             emitPageFinishedEvent(commandId = 0L, rt = rt, finished = pendingNav)
                         }
                     } else {
-                        runBlocking { delay(10L) }
+                        val received = inboundCommands.receiveCatching().getOrNull() ?: break
+                        queuedCommandCount.fetchAndAdd(-1)
+                        handleCommandPacket(received)
                     }
                 }
             } finally {
                 shutdownFlag.store(true)
+                inboundCommands.close()
                 runtimeRef.store(null)
                 runtime?.dispose()
                 runtime = null
                 connection.close()
-                runBlocking { withTimeoutOrNull(1_000L) { readerJob.join() } }
+                withTimeoutOrNull(1_000L) { readerJob.join() }
                 scope.cancel()
             }
         }
 
-        private fun handleCommandPacket(cmd: IpcPacket) {
+        private suspend fun handleCommandPacket(cmd: IpcPacket) {
             try {
                 when (cmd.type) {
                     WebViewIpcPacketTypes.CMD_INIT -> {
                         val width = (cmd.payload["width"]?.asInt(1024) ?: 1024).coerceAtLeast(1)
                         val height = (cmd.payload["height"]?.asInt(768) ?: 768).coerceAtLeast(1)
+                        val insetTop = (cmd.payload["contentInsetTop"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val insetRight = (cmd.payload["contentInsetRight"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val insetBottom = (cmd.payload["contentInsetBottom"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val insetLeft = (cmd.payload["contentInsetLeft"]?.asDouble(0.0) ?: 0.0).toFloat()
                         val enableJs = cmd.payload["enableJavaScript"]?.asBoolean(true) ?: true
                         val allowFileAccess = cmd.payload["allowFileAccess"]?.asBoolean(false) ?: false
                         val uaOverride = cmd.payload["userAgentOverride"]?.asString()
@@ -332,6 +361,9 @@ object WebViewWorkerMain {
                         }
                         runtime = rt
                         runtimeRef.store(rt)
+                        if (insetTop != 0f || insetRight != 0f || insetBottom != 0f || insetLeft != 0f) {
+                            rt.setContentInsets(insetTop, insetRight, insetBottom, insetLeft)
+                        }
                         val initialTiles = rt.renderDirtyTiles()
                         sendOk(cmd, buildTilesPayload(rt, initialTiles))
                     }
@@ -461,7 +493,7 @@ object WebViewWorkerMain {
                     }
                     WebViewIpcPacketTypes.CMD_CLEAR_HTTP_CACHE -> {
                         val rt = requireRuntime()
-                        runBlocking { rt.clearHttpCache() }
+                        rt.clearHttpCache()
                         sendOk(cmd, BinaryValue.Null)
                     }
                     WebViewIpcPacketTypes.CMD_RESIZE -> {
@@ -469,6 +501,15 @@ object WebViewWorkerMain {
                         val w = cmd.payload["width"]?.asInt(rt.viewportWidth) ?: rt.viewportWidth
                         val h = cmd.payload["height"]?.asInt(rt.viewportHeight) ?: rt.viewportHeight
                         val tiles = rt.resizeViewport(w, h)
+                        sendOk(cmd, buildTilesPayload(rt, tiles))
+                    }
+                    WebViewIpcPacketTypes.CMD_SET_CONTENT_INSETS -> {
+                        val rt = requireRuntime()
+                        val top = (cmd.payload["top"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val right = (cmd.payload["right"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val bottom = (cmd.payload["bottom"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val left = (cmd.payload["left"]?.asDouble(0.0) ?: 0.0).toFloat()
+                        val tiles = rt.setContentInsets(top, right, bottom, left)
                         sendOk(cmd, buildTilesPayload(rt, tiles))
                     }
                     WebViewIpcPacketTypes.CMD_SET_COLOR_SCHEME -> {
@@ -595,6 +636,7 @@ object WebViewWorkerMain {
                     }
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
                 sendError(cmd, t.message ?: t::class.simpleName ?: "WorkerCommandFailed")
             }
         }
@@ -884,16 +926,8 @@ object WebViewWorkerMain {
             }
         }
 
-        private inline fun <T> withSendLock(block: () -> T): T {
-            while (!sendLock.compareAndSet(0, 1)) {
-                // Brief spin protecting IPC writes between readerJob stop replies and worker loop.
-            }
-            return try {
-                block()
-            } finally {
-                sendLock.store(0)
-            }
-        }
+        private inline fun <T> withSendLock(block: () -> T): T =
+            sendLock.withLock(block)
 
         private fun requireRuntime(): WebViewWorkerRuntime =
             runtime ?: throw IllegalStateException("WebView worker runtime not initialized")
@@ -909,26 +943,7 @@ object WebViewWorkerMain {
             }
         }
 
-        private inline fun <T> withQueueLock(block: () -> T): T {
-            while (!queueLock.compareAndSet(0, 1)) {
-                // Brief spin lock between IPC reader coroutine and single worker execution thread.
-            }
-            return try {
-                block()
-            } finally {
-                queueLock.store(0)
-            }
-        }
-
-        private inline fun <T> withPendingLock(block: () -> T): T {
-            while (!pendingLock.compareAndSet(0, 1)) {
-                // Brief spin lock protecting pending synchronous bridge RPC map.
-            }
-            return try {
-                block()
-            } finally {
-                pendingLock.store(0)
-            }
-        }
+        private inline fun <T> withPendingLock(block: () -> T): T =
+            pendingLock.withLock(block)
     }
 }

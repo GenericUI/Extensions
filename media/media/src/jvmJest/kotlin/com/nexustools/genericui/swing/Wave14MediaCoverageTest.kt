@@ -33,11 +33,8 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
-import com.sun.jna.Platform
 import java.awt.KeyboardFocusManager
-import java.io.File
 import javax.swing.JPanel
-import kotlin.io.path.createTempDirectory
 
 private class W14MinimalVideoPlayerNativeImpl : VideoPlayerNativeImpl<Any> {
     override val nativeWidget: Any = Any()
@@ -172,12 +169,10 @@ val wave14MediaCoverageSuite: JestSuiteNode = jestSuite("Wave14MediaCoverage") {
 
     beforeEach {
         MediaExtension.resetProvidersForTest()
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         SwingMediaExtensionProvider.install()
     }
 
     afterEach {
-        SwingMediaExtensionProvider.opusFixDirOverrideForTests = null
         MediaExtension.resetProvidersForTest()
     }
 
@@ -244,14 +239,6 @@ val wave14MediaCoverageSuite: JestSuiteNode = jestSuite("Wave14MediaCoverage") {
     }
 
     it("covers SwingVideoPlayerImpl tracks/resize/analyzer/playback, SwingMediaExtensionProvider vlcConfigHandler, SwingMediaSessionManagerImpl, MediaHeadlessBufferPlayer loop, and MediaNotification metadata", timeoutMs = 15_000L) {
-        val tempDir = createTempDirectory("w14_opus").toFile()
-        val pluginName = when {
-            Platform.isMac() -> "libgenericui_opus_fix_plugin.dylib"
-            Platform.isWindows() -> "libgenericui_opus_fix_plugin.dll"
-            else -> "libgenericui_opus_fix_plugin.so"
-        }
-        File(tempDir, pluginName).writeBytes(byteArrayOf(0x01, 0x02))
-
         val analyzer = AudioAnalyzer(AudioAnalyzerConfig(fftSize = AudioFftSize.FFT_128))
         val video = SwingVideoPlayerImpl()
         val audio = SwingAudioPlayerImpl()
@@ -259,8 +246,7 @@ val wave14MediaCoverageSuite: JestSuiteNode = jestSuite("Wave14MediaCoverage") {
         val headless = MediaHeadlessBufferPlayer()
         try {
             // SwingMediaExtensionProvider queries & config broadcast
-            SwingMediaExtensionProvider.opusFixDirOverrideForTests = tempDir.absolutePath
-            val handler = SwingMediaExtensionProvider.vlcConfigHandlerForTests
+            val handler = SwingMediaExtensionProvider.vlcConfigHandler
             handler.listAudioOutputModules()
             handler.listAudioOutputDevices("")
             handler.listAudioOutputDevices("nonexistent_w14_ao")
@@ -405,7 +391,6 @@ val wave14MediaCoverageSuite: JestSuiteNode = jestSuite("Wave14MediaCoverage") {
             audio.dispose()
             video.dispose()
             analyzer.dispose()
-            tempDir.deleteRecursively()
         }
     }
 }

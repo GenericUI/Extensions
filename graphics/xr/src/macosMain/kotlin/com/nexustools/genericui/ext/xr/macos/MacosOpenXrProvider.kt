@@ -31,8 +31,8 @@ import platform.posix.read
 
 /**
  * macOS (`macosArm64`) [XrProvider] probing `XR_RUNTIME_JSON`, OpenXR runtime manifests,
- * `/usr/local/lib/libopenxr_loader.dylib`, `/opt/homebrew/lib/libopenxr_loader.dylib`, and
- * `xrCreateInstance` / `xrGetSystem`.
+ * dynamic loader search paths (`DYLD_LIBRARY_PATH`, `/usr/local/lib/libopenxr_loader.dylib`,
+ * system `libopenxr_loader.dylib`), and `xrCreateInstance` / `xrGetSystem`.
  */
 internal class MacosOpenXrProvider : XrProvider {
     override val backendId: String = "macos-openxr"
@@ -48,12 +48,22 @@ internal class MacosOpenXrProvider : XrProvider {
             null
         }
 
-        val candidates = listOfNotNull(
-            resolvedLibFromManifest,
-            "/usr/local/lib/libopenxr_loader.dylib",
-            "/opt/homebrew/lib/libopenxr_loader.dylib",
-            "libopenxr_loader.dylib"
-        )
+        val candidates = ArrayList<String>()
+        if (resolvedLibFromManifest != null) {
+            candidates.add(resolvedLibFromManifest)
+        }
+        getenv("DYLD_LIBRARY_PATH")?.toKString()?.split(':')?.forEach { dir ->
+            val clean = dir.trim()
+            if (clean.isNotEmpty()) {
+                candidates.add("${clean.trimEnd('/')}/libopenxr_loader.dylib")
+            }
+        }
+        getenv("HOMEBREW_PREFIX")?.toKString()?.trim()?.takeIf { it.isNotEmpty() }?.let { prefix ->
+            candidates.add("${prefix.trimEnd('/')}/lib/libopenxr_loader.dylib")
+        }
+        candidates.add("/usr/local/lib/libopenxr_loader.dylib")
+        candidates.add("libopenxr_loader.dylib")
+
         var handle: kotlinx.cinterop.COpaquePointer? = null
         var loadedPath: String? = null
         for (candidate in candidates) {
@@ -152,7 +162,9 @@ internal class MacosOpenXrProvider : XrProvider {
             candidates.add("$it/.config/openxr/1/active_runtime.json")
         }
         candidates.add("/usr/local/share/openxr/1/active_runtime.json")
-        candidates.add("/opt/homebrew/share/openxr/1/active_runtime.json")
+        getenv("HOMEBREW_PREFIX")?.toKString()?.trim()?.takeIf { it.isNotEmpty() }?.let { prefix ->
+            candidates.add("${prefix.trimEnd('/')}/share/openxr/1/active_runtime.json")
+        }
         return candidates.firstOrNull { access(it, F_OK) == 0 }
     }
 

@@ -1,6 +1,7 @@
 package com.nexustools.genericui.ext.gpu.swing
 
 import com.nexustools.genericui.animation.Animator
+import kotlinx.coroutines.CancellationException
 import com.nexustools.genericui.component.media.GLBackendKind
 import com.nexustools.genericui.component.media.GLBlendEquation
 import com.nexustools.genericui.component.media.GLBlendFactor
@@ -489,7 +490,9 @@ val wave14GpuCoverageSuite: JestSuiteNode = jestSuite("Wave14GpuCoverage") {
                 computeCtx.bindComputePipeline(cPipe)
                 computeCtx.bindComputeGroup(0, VKBindGroup(999999L))
                 computeCtx.dispatchCompute(1)
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 badBgThrew = true
             }
             expect(badBgThrew).toBe(true)

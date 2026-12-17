@@ -1,9 +1,69 @@
 package com.nexustools.genericui.swing
 
+import kotlin.coroutines.cancellation.CancellationException
+import com.nexustools.knode.nulllogger.NullLogger
+
 import com.nexustools.knode.io.KNodeDisposable
 import com.nexustools.knode.io.KNodeReadable
+import uk.co.caprica.vlcj.media.callback.CallbackMedia
 import uk.co.caprica.vlcj.media.callback.nonseekable.NonSeekableCallbackMedia
+import uk.co.caprica.vlcj.media.callback.seekable.SeekableCallbackMedia
 import java.io.IOException
+
+private val catchLogger = NullLogger("genericui:media")
+
+internal interface SwingManagedCallbackMedia : CallbackMedia {
+    fun signalAbort()
+    fun closeStream()
+}
+
+/**
+ * Seekable, re-openable in-memory [SeekableCallbackMedia] backed by a fixed [ByteArray]
+ * (e.g. `data:` URLs) for `libvlcj`.
+ */
+open class ByteArrayVlcCallbackMedia(
+    private val bytes: ByteArray
+) : SeekableCallbackMedia(KNodeReadableVlcCallbackMedia.READ_BUFFER_BYTES), SwingManagedCallbackMedia {
+
+    private var position: Int = 0
+
+    @Volatile
+    private var aborted: Boolean = false
+
+    override fun onGetSize(): Long = bytes.size.toLong()
+
+    override fun onOpen(): Boolean {
+        if (aborted) return false
+        position = 0
+        return true
+    }
+
+    override fun onRead(buffer: ByteArray, bufferSize: Int): Int {
+        if (aborted) return -1
+        val remaining = bytes.size - position
+        if (remaining <= 0 || bufferSize <= 0) return -1
+        val toCopy = minOf(remaining, bufferSize, buffer.size)
+        System.arraycopy(bytes, position, buffer, 0, toCopy)
+        position += toCopy
+        return toCopy
+    }
+
+    override fun onSeek(offset: Long): Boolean {
+        if (aborted || offset < 0L || offset > bytes.size.toLong()) return false
+        position = offset.toInt()
+        return true
+    }
+
+    override fun onClose() = Unit
+
+    override fun signalAbort() {
+        aborted = true
+    }
+
+    override fun closeStream() {
+        aborted = true
+    }
+}
 
 /**
  * `vlcj` [NonSeekableCallbackMedia] adapter streaming a [KNodeReadable] into `libvlcj`
@@ -17,7 +77,7 @@ open class KNodeReadableVlcCallbackMedia(
     private val readable: KNodeReadable,
     private val contentLength: Long? = null,
     private val queueCapacityBytes: Int = DEFAULT_QUEUE_CAPACITY_BYTES
-) : NonSeekableCallbackMedia(READ_BUFFER_BYTES) {
+) : NonSeekableCallbackMedia(READ_BUFFER_BYTES), SwingManagedCallbackMedia {
 
     private val lock = Object()
     private val chunkQueue = ArrayDeque<ByteArray>()
@@ -48,7 +108,7 @@ open class KNodeReadableVlcCallbackMedia(
         }
         if (shouldResume) {
             attachListeners()
-            try { readable.resume() } catch (_: Throwable) {}
+            try { readable.resume() } catch (caughtEx1: Throwable) { if (caughtEx1 is CancellationException) throw caughtEx1; if (caughtEx1 is Error) throw caughtEx1; catchLogger.debug("Recovered exception: ${caughtEx1.message ?: caughtEx1}") }
         }
         return true
     }
@@ -95,7 +155,7 @@ open class KNodeReadableVlcCallbackMedia(
                     lock.notifyAll()
                 }
                 if (shouldPause) {
-                    try { readable.pause() } catch (_: Throwable) {}
+                    try { readable.pause() } catch (caughtEx2: Throwable) { if (caughtEx2 is CancellationException) throw caughtEx2; if (caughtEx2 is Error) throw caughtEx2; catchLogger.debug("Recovered exception: ${caughtEx2.message ?: caughtEx2}") }
                 }
             }
         )
@@ -146,7 +206,7 @@ open class KNodeReadableVlcCallbackMedia(
         }
 
         if (shouldResume) {
-            try { readable.resume() } catch (_: Throwable) {}
+            try { readable.resume() } catch (caughtEx3: Throwable) { if (caughtEx3 is CancellationException) throw caughtEx3; if (caughtEx3 is Error) throw caughtEx3; catchLogger.debug("Recovered exception: ${caughtEx3.message ?: caughtEx3}") }
         }
         return copied
     }
@@ -159,14 +219,14 @@ open class KNodeReadableVlcCallbackMedia(
      * Non-blocking abort signal safe to invoke before `mediaPlayer.controls().stop()` so any
      * blocked `onRead` call unblocks promptly while keeping this instance pinned until stop finishes.
      */
-    fun signalAbort() {
+    override fun signalAbort() {
         synchronized(lock) {
             aborted = true
             lock.notifyAll()
         }
     }
 
-    fun closeStream() {
+    override fun closeStream() {
         val toDispose: List<KNodeDisposable>
         synchronized(lock) {
             aborted = true
@@ -177,9 +237,9 @@ open class KNodeReadableVlcCallbackMedia(
             lock.notifyAll()
         }
         for (d in toDispose) {
-            try { d.dispose() } catch (_: Throwable) {}
+            try { d.dispose() } catch (caughtEx4: Throwable) { if (caughtEx4 is CancellationException) throw caughtEx4; if (caughtEx4 is Error) throw caughtEx4; catchLogger.debug("Recovered exception: ${caughtEx4.message ?: caughtEx4}") }
         }
-        try { readable.close() } catch (_: Throwable) {}
+        try { readable.close() } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
     }
 
     companion object {

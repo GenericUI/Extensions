@@ -217,7 +217,7 @@ object ServiceNotificationsExtension {
         }
     }
 
-    internal fun installStateStoreForTests(store: PreferenceStore?) {
+    internal fun installStateStore(store: PreferenceStore?) {
         lock.withLock {
             customStateStore = store
         }
@@ -225,7 +225,7 @@ object ServiceNotificationsExtension {
 
     fun resetForTesting() {
         val currentMod = activeModule
-        currentMod?.clearPersistedStateForTests()
+        currentMod?.clearPersistedState()
         activeModule = null
         ServiceWorkerModuleRegistry.unregister(PollingNotificationServiceWorkerModule.MODULE_ID)
         ServiceNotificationsCodecRegistrar.unregisterAll()

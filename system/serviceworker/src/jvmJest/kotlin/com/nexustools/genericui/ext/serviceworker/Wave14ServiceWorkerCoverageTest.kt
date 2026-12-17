@@ -87,6 +87,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import kotlin.concurrent.thread
 
 private class W14MainFrag : Fragment() {
     init {
@@ -387,10 +388,9 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
 
     beforeEach {
         savedFactory = GenericUI.activeFactory
-        DesktopOsHelpers.resetOverridesForTests()
         DesktopOsHelpers.releaseSingleInstanceLock()
         ServiceWorkerExtension.resetForTests()
-        ServiceWorkerUiWindowCoordinator.resetForTests()
+        ServiceWorkerUiWindowCoordinator.reset()
         ServiceWorkerModuleRegistry.clearForTesting()
         FragmentRegistry.clear()
         GenericUiExtensionRegistry.clear()
@@ -404,9 +404,8 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
     }
 
     afterEach {
-        DesktopOsHelpers.resetOverridesForTests()
         DesktopOsHelpers.releaseSingleInstanceLock()
-        ServiceWorkerUiWindowCoordinator.resetForTests()
+        ServiceWorkerUiWindowCoordinator.reset()
         ServiceWorkerExtension.resetForTests()
         ServiceWorkerModuleRegistry.clearForTesting()
         FragmentRegistry.clear()
@@ -425,7 +424,7 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         val host = W14Host()
         val opts = ServiceWorkerOptions(appId = "com.w14.sw", appName = "W14SW", hasWorker = true)
         ServiceWorkerExtension.install(opts)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(host)
+        ServiceWorkerExtension.installRuntime(host)
 
         // 1. Fresh worker: performStop before attachAndStart is a no-op; once attached, performStop invokes onStop & disposes tracked module disposables
         val earlyWorker = W14Worker()
@@ -661,7 +660,7 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         val host = W14Host()
         val opts = ServiceWorkerOptions(appId = "com.w14.coord", appName = "W14Coord", hasWorker = true)
         ServiceWorkerExtension.install(opts)
-        ServiceWorkerExtension.installRuntimeOverrideForTests(host)
+        ServiceWorkerExtension.installRuntime(host)
 
         val coord = ServiceWorkerUiWindowCoordinator
         val app = Application(title = "W14App")
@@ -679,10 +678,10 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         coord.onAppEventLoopStarted(app, factory)
 
         // Unknown fragmentId AND null/unknown route -> early return without creating new windows
-        val secBefore = coord.activeSecondaryWindowCountForTests()
+        val secBefore = coord.activeSecondaryWindowCount()
         coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "nope.w14", route = null))
         coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "nope.w14", route = "/nope"))
-        expect(coord.activeSecondaryWindowCountForTests()).toEqual(secBefore)
+        expect(coord.activeSecondaryWindowCount()).toEqual(secBefore)
 
         // Re-launch secondary window using route as fragmentId when secondary already exists
         coord.handleLaunchFragment(
@@ -692,7 +691,7 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
                 arguments = FragmentBundle.of("k" to "v")
             )
         )
-        expect(coord.activeSecondaryWindowCountForTests()).toEqual(secBefore)
+        expect(coord.activeSecondaryWindowCount()).toEqual(secBefore)
 
         // Launch main fragment when mainWindow is hidden -> mainWin.show(factory) and re-launch with arguments
         app.mainWindow.hide()
@@ -717,10 +716,10 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         app.mainWindow.hide()
         GenericUI.activeFactory = null
         coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "w14.dlg", route = "/w14-dlg"))
-        expect(coord.activeDialogWindowCountForTests()).toEqual(1)
+        expect(coord.activeDialogWindowCount()).toEqual(1)
 
         // Set isVisible = false (keeping isWindowShown = true) so pruneClosedDialogWindows retains entry and re-launch hits lines 597-606
-        val dlg = coord.activeDialogWindowsForTests().first()
+        val dlg = coord.activeDialogWindows().first()
         dlg.isVisible = false
         // Re-launch with factory != null and ownerWindow == null
         coord.handleLaunchFragment(
@@ -745,9 +744,9 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         expect(app.mainWindow.isVisible).toBe(false)
 
         // Test resetForTests while a dialog window is still open -> closes & disposes dialog windows
-        expect(coord.activeDialogWindowCountForTests() >= 1).toBe(true)
-        coord.resetForTests()
-        expect(coord.activeDialogWindowCountForTests()).toEqual(0)
+        expect(coord.activeDialogWindowCount() >= 1).toBe(true)
+        coord.reset()
+        expect(coord.activeDialogWindowCount()).toEqual(0)
 
         // Test closeTrackedDialogEntry -> exitAppIfNoWindowsRemain -> app.exit(0)
         val app2 = Application(title = "W14App2")
@@ -760,18 +759,17 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
         app2.exitWhenNoFragmentsOpen = true
         coord.handleLaunchFragment(ServiceWorkerFragmentLaunchRequest(fragmentId = "w14.dlg", route = "/w14-dlg"))
         expect(factory.lastApp?.exitCode).toBeNull()
-        val dlg2 = coord.activeDialogWindowsForTests().first()
+        val dlg2 = coord.activeDialogWindows().first()
         dlg2.close()
         expect(factory.lastApp?.exitCode).toEqual(0)
     }
 
-    it("covers DesktopOsHelpers and DesktopServiceWorkerRuntime edge paths (lock overlap, wake+poll, auth failure)", timeoutMs = 20_000L) {
+    it("covers DesktopOsHelpers and DesktopServiceWorkerRuntime edge paths (lock overlap, autostart helpers, event-driven endpoint wait, auth failure)", timeoutMs = 20_000L) {
         val tmpDir = Files.createTempDirectory("w14-sw-desk-").toFile()
+        val appId = "com.w14.rt.${System.nanoTime()}"
+        val epDir = File(DesktopOsHelpers.runtimeDataDirectory(appId)).apply { mkdirs() }
         try {
             val homeDir = File(tmpDir, "home").apply { mkdirs() }
-            DesktopOsHelpers.userHomeOverrideForTests = homeDir.absolutePath
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            DesktopOsHelpers.envOverrideForTests = { null }
 
             // Overlapping lock on same file under a different key triggers FileChannel lock exception -> false
             val lockPath = File(tmpDir, "locks/overlap.lock").absolutePath
@@ -779,64 +777,58 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
             expect(DesktopOsHelpers.acquireSingleInstanceLock("w14-k2", lockPath)).toBe(false)
             DesktopOsHelpers.releaseSingleInstanceLock()
 
-            // Blank env fallback for autostartTargetFile on Windows and Linux via setAutostartEnabled/isAutostartEnabled
-            expect(DesktopOsHelpers.isAutostartEnabled("com.w14.app", "W14App")).toBe(false)
-            expect(DesktopOsHelpers.setAutostartEnabled("com.w14.app", "W14App", "C:\\App\\app.exe", emptyList(), true)).toBe(true)
-            expect(DesktopOsHelpers.isAutostartEnabled("com.w14.app", "W14App")).toBe(true)
+            // Blank env fallback for autostartTargetFileFor on Windows and Linux via writeAutostartConfigFor
+            val winStartup = DesktopOsHelpers.autostartTargetFileFor("com.w14.app", "W14App", "Windows 11", homeDir.absolutePath) { null }
+            expect(winStartup.isFile).toBe(false)
+            expect(DesktopOsHelpers.writeAutostartConfigFor(winStartup, "Windows 11", "com.w14.app", "W14App", "C:\\App\\app.exe", emptyList(), true)).toBe(true)
             expect(File(homeDir, "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/W14App.lnk").isFile).toBe(true)
-            expect(DesktopOsHelpers.setAutostartEnabled("com.w14.app", "W14App", "C:\\App\\app.exe", emptyList(), false)).toBe(true)
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
-            expect(DesktopOsHelpers.isAutostartEnabled("com.w14.app", "W14App")).toBe(false)
-            expect(DesktopOsHelpers.setAutostartEnabled("com.w14.app", "W14App", "/usr/bin/w14app", emptyList(), true)).toBe(true)
+            expect(DesktopOsHelpers.writeAutostartConfigFor(winStartup, "Windows 11", "com.w14.app", "W14App", "C:\\App\\app.exe", emptyList(), false)).toBe(true)
+
+            val linDesktop = DesktopOsHelpers.autostartTargetFileFor("com.w14.app", "W14App", "Linux", homeDir.absolutePath) { null }
+            expect(linDesktop.isFile).toBe(false)
+            expect(DesktopOsHelpers.writeAutostartConfigFor(linDesktop, "Linux", "com.w14.app", "W14App", "/usr/bin/w14app", emptyList(), true)).toBe(true)
             expect(File(homeDir, ".config/autostart/com.w14.app-serviceworker.desktop").isFile).toBe(true)
-            expect(DesktopOsHelpers.setAutostartEnabled("com.w14.app", "W14App", "/usr/bin/w14app", emptyList(), false)).toBe(true)
+            expect(DesktopOsHelpers.writeAutostartConfigFor(linDesktop, "Linux", "com.w14.app", "W14App", "/usr/bin/w14app", emptyList(), false)).toBe(true)
             expect(DesktopOsHelpers.currentProcessId() > 0L).toBe(true)
             expect(DesktopOsHelpers.currentExecutablePath()).toBeNotNull()
 
-            // DesktopServiceWorkerRuntime: wake succeeds & writes live endpoint while waitForLiveEndpoint polls
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            val appId = "com.w14.rt.${System.nanoTime()}"
+            // DesktopOsHelpers.waitForEndpointReady wakes via WatchService when host starts & publishes endpoint
             val rt = DesktopServiceWorkerRuntime(BackendTarget.Swing)
             val opts = ServiceWorkerOptions(appId = appId, appName = "W14Rt", hasWorker = true)
-            val epDir = File(DesktopOsHelpers.runtimeDataDirectory(appId)).apply { mkdirs() }
             val epFile = File(epDir, "serviceworker-endpoint.json")
-            // Write stale descriptor first so existing != null delete branch runs
             epFile.writeText(
                 DesktopEndpointDescriptor(transport = "tcp", address = "127.0.0.1:1", token = "stale", pid = 99999L, appId = appId).toJson(),
                 Charsets.UTF_8
             )
 
-            // Start a real DesktopServiceWorkerHost on demand when wake command runs
             var liveHost: DesktopServiceWorkerHost? = null
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "SystemRoot") tmpDir.absolutePath else null }
-            DesktopOsHelpers.commandExitCodeRunnerForTests = { cmd, _ ->
-                if (cmd.contains("start") || cmd.contains("query")) {
-                    if (liveHost == null && cmd.contains("start")) {
-                        val h = DesktopServiceWorkerHost(
-                            options = opts,
-                            worker = W14Worker(),
-                            endpointFilePath = epFile.absolutePath,
-                            mainBinaryBaseName = "w14-main",
-                            swingMainClassFqn = "",
-                            stopEventLoop = {},
-                            lockRelease = {}
-                        )
-                        if (h.start()) {
-                            liveHost = h
-                        }
-                    }
-                    0
-                } else {
-                    1
+            val starter = thread(isDaemon = true) {
+                Thread.sleep(50L)
+                val h = DesktopServiceWorkerHost(
+                    options = opts,
+                    worker = W14Worker(),
+                    endpointFilePath = epFile.absolutePath,
+                    mainBinaryBaseName = "w14-main",
+                    swingMainClassFqn = "",
+                    stopEventLoop = {},
+                    lockRelease = {}
+                )
+                if (h.start()) {
+                    liveHost = h
                 }
             }
-
             try {
+                val becameReady = DesktopOsHelpers.waitForEndpointReady(epFile.absolutePath, 5_000L) {
+                    val desc = DesktopEndpointDescriptor.parse(DesktopOsHelpers.readTextFileOrNull(epFile.absolutePath))
+                    desc != null && desc.token != "stale"
+                }
+                starter.join(2_000L)
+                expect(becameReady).toBe(true)
                 expect(rt.connectClient(opts, {}, {})).toBe(true)
                 rt.disconnectClient()
             } finally {
                 liveHost?.shutdown()
-                rt.resetForTests()
+                rt.resetRuntimeState()
             }
 
             // Control frame & query auth rejection when endpoint file has mismatched token against live DesktopServiceWorkerHost
@@ -860,14 +852,14 @@ val wave14ServiceWorkerCoverageSuite: JestSuiteNode = jestSuite("Wave14ServiceWo
                 expect(rt.prepareDesktopMainLaunch(arrayOf("--open-window"), opts, "w14-sw")).toBe(true)
                 // Now rt2 sees main lock held -> queries queryShouldOpenMainWindowControl (gets AUTH_ERR -> null) and sendActivateMainWindowControl (gets AUTH_ERR -> false)
                 expect(rt2.prepareDesktopMainLaunch(arrayOf("--open-window"), opts, "w14-sw")).toBe(false)
-                rt2.resetForTests()
-                rt.resetForTests()
+                rt2.resetRuntimeState()
+                rt.resetRuntimeState()
             } finally {
                 authFailHost.shutdown()
             }
         } finally {
-            DesktopOsHelpers.resetOverridesForTests()
             DesktopOsHelpers.releaseSingleInstanceLock()
+            epDir.deleteRecursively()
             tmpDir.deleteRecursively()
         }
     }

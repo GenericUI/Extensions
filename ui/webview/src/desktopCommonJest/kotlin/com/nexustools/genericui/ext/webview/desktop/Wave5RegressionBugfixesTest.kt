@@ -340,7 +340,12 @@ val wave5RegressionBugfixesSuite: JestSuiteNode = jestSuite("Wave5RegressionBugf
             expect(jsErrors).toEqual(emptyList<String>())
             expect(consoleErrors).toEqual(emptyList<String>())
         } finally {
-            runCatching { runtime.evaluateJavaScript("window.__mcWorker && window.__mcWorker.terminate();") }
+            try {
+                runtime.evaluateJavaScript("window.__mcWorker && window.__mcWorker.terminate();")
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                println("Cleanup warning (terminate __mcWorker): ${t.message}")
+            }
             runtime.dispose()
         }
     }

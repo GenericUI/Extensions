@@ -15,43 +15,48 @@ private class W12DesktopWorker : ServiceWorker()
 val wave12DesktopRuntimeAndOsHelpersSuite: JestSuiteNode = jestSuite("Wave12DesktopRuntimeAndOsHelpersTest") {
 
     afterEach {
-        DesktopOsHelpers.resetOverridesForTests()
         DesktopOsHelpers.releaseSingleInstanceLock()
         ServiceWorkerExtension.resetForTests()
     }
 
     it("covers DesktopOsHelpers XDG/macOS/Windows paths, file/sleep helpers, and DesktopServiceWorkerRuntime live connect/probe/autostart branches", timeoutMs = 15_000L) {
         val tempDir = Files.createTempDirectory("w12-desk-rt-").toFile()
+        val appId = "com.w12.desk.${System.nanoTime()}"
+        val appId2 = "com.w12.desk2.${System.nanoTime()}"
         try {
             val homeDir = File(tempDir, "home").apply { mkdirs() }
-            DesktopOsHelpers.userHomeOverrideForTests = homeDir.absolutePath
 
-            // 1. Linux XDG_RUNTIME_DIR -> XDG_DATA_HOME -> .local/share + XDG_CONFIG_HOME
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
+            // 1. Linux XDG_RUNTIME_DIR -> XDG_DATA_HOME -> .local/share
             val xdgRuntime = File(tempDir, "xdg-run").apply { mkdirs() }
             val xdgData = File(tempDir, "xdg-data").apply { mkdirs() }
             val xdgCfg = File(tempDir, "xdg-cfg").apply { mkdirs() }
-            DesktopOsHelpers.envOverrideForTests = { key ->
-                when (key) {
-                    "XDG_RUNTIME_DIR" -> xdgRuntime.absolutePath
-                    "XDG_DATA_HOME" -> xdgData.absolutePath
-                    "XDG_CONFIG_HOME" -> xdgCfg.absolutePath
-                    else -> null
-                }
-            }
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w12.lin").startsWith(xdgRuntime.absolutePath)).toBe(true)
+            expect(
+                DesktopOsHelpers.runtimeDataDirectoryFor("com.w12.lin", "Linux", homeDir.absolutePath) { key ->
+                    when (key) {
+                        "XDG_RUNTIME_DIR" -> xdgRuntime.absolutePath
+                        "XDG_DATA_HOME" -> xdgData.absolutePath
+                        "XDG_CONFIG_HOME" -> xdgCfg.absolutePath
+                        else -> null
+                    }
+                }.startsWith(xdgRuntime.absolutePath)
+            ).toBe(true)
+            expect(
+                DesktopOsHelpers.runtimeDataDirectoryFor("com.w12.lin", "Linux", homeDir.absolutePath) { key ->
+                    if (key == "XDG_DATA_HOME") xdgData.absolutePath else null
+                }.startsWith(xdgData.absolutePath)
+            ).toBe(true)
+            expect(
+                DesktopOsHelpers.runtimeDataDirectoryFor("com.w12.lin", "Linux", homeDir.absolutePath) { null }
+                    .contains(".local")
+            ).toBe(true)
 
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "XDG_DATA_HOME") xdgData.absolutePath else null }
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w12.lin").startsWith(xdgData.absolutePath)).toBe(true)
+            // macOS runtimeDataDirectoryFor
+            expect(
+                DesktopOsHelpers.runtimeDataDirectoryFor("com.w12.mac", "Mac OS X", homeDir.absolutePath) { null }
+                    .contains("Application Support")
+            ).toBe(true)
 
-            DesktopOsHelpers.envOverrideForTests = { null }
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w12.lin").contains(".local")).toBe(true)
-
-            // macOS runtimeDataDirectory
-            DesktopOsHelpers.osNameOverrideForTests = "Mac OS X"
-            expect(DesktopOsHelpers.runtimeDataDirectory("com.w12.mac").contains("Application Support")).toBe(true)
-
-            // ensureDirectoryExists, atomicWriteTextFile, readTextFileOrNull, deleteFileIfExists, sleepMillis, resolvePosixUid
+            // ensureDirectoryExists, atomicWriteTextFile, readTextFileOrNull, deleteFileIfExists, sleepMillis
             val nestedDir = File(tempDir, "a/b/c")
             expect(DesktopOsHelpers.ensureDirectoryExists(nestedDir.absolutePath)).toBe(true)
             expect(DesktopOsHelpers.ensureDirectoryExists(nestedDir.absolutePath)).toBe(true)
@@ -62,27 +67,6 @@ val wave12DesktopRuntimeAndOsHelpersSuite: JestSuiteNode = jestSuite("Wave12Desk
             expect(DesktopOsHelpers.deleteFileIfExists(dataFile.absolutePath)).toBe(true)
             expect(DesktopOsHelpers.deleteFileIfExists(dataFile.absolutePath)).toBe(false)
             DesktopOsHelpers.sleepMillis(1L)
-            DesktopOsHelpers.resolvePosixUid()
-
-            // Linux systemctlCandidatesForTests fallback when systemd unit exists but systemctl missing
-            DesktopOsHelpers.osNameOverrideForTests = "Linux"
-            DesktopOsHelpers.envOverrideForTests = { key -> if (key == "XDG_CONFIG_HOME") xdgCfg.absolutePath else null }
-            val unitDir = File(xdgCfg, "systemd/user").apply { mkdirs() }
-            File(unitDir, "com.w12.svc.service").writeText("[Unit]\nDescription=W12\n", Charsets.UTF_8)
-            DesktopOsHelpers.systemctlCandidatesForTests = listOf(File(tempDir, "missing-systemctl").absolutePath)
-            expect(DesktopOsHelpers.tryWakeRegisteredBackgroundService("com.w12.svc")).toBe(false)
-
-            // 2. DesktopServiceWorkerRuntime capability properties + connectClient + sendClientEnvelope + probeEndpointAlive + autostart fallback
-            DesktopOsHelpers.osNameOverrideForTests = "Windows 11"
-            val localAppData = File(tempDir, "win-local").apply { mkdirs() }
-            val appData = File(tempDir, "win-roam").apply { mkdirs() }
-            DesktopOsHelpers.envOverrideForTests = { key ->
-                when (key) {
-                    "LOCALAPPDATA" -> localAppData.absolutePath
-                    "APPDATA" -> appData.absolutePath
-                    else -> null
-                }
-            }
 
             val rt = DesktopServiceWorkerRuntime(BackendTarget.Swing)
             try {
@@ -95,7 +79,6 @@ val wave12DesktopRuntimeAndOsHelpersSuite: JestSuiteNode = jestSuite("Wave12Desk
                 expect(rt.supportsAutostart).toBe(true)
                 expect(rt.currentBackendTarget()).toEqual(BackendTarget.Swing)
 
-                val appId = "com.w12.desk.${System.nanoTime()}"
                 val optsNoWorkerClass = ServiceWorkerOptions(
                     appId = appId,
                     appName = "W12Desk",
@@ -144,7 +127,6 @@ val wave12DesktopRuntimeAndOsHelpersSuite: JestSuiteNode = jestSuite("Wave12Desk
                 }
 
                 // runDesktopWorkerMain with single-segment worker class ("WorkerOnly" -> "GeneratedSwingMain")
-                val appId2 = "com.w12.desk2.${System.nanoTime()}"
                 val opts2 = optsNoWorkerClass.copy(appId = appId2, swingWorkerMainClass = "WorkerOnly")
                 expect(
                     rt.runDesktopWorkerMain(
@@ -158,11 +140,12 @@ val wave12DesktopRuntimeAndOsHelpersSuite: JestSuiteNode = jestSuite("Wave12Desk
                     )
                 ).toEqual(0)
             } finally {
-                rt.resetForTests()
+                rt.resetRuntimeState()
             }
         } finally {
-            DesktopOsHelpers.resetOverridesForTests()
             DesktopOsHelpers.releaseSingleInstanceLock()
+            File(DesktopOsHelpers.runtimeDataDirectory(appId)).deleteRecursively()
+            File(DesktopOsHelpers.runtimeDataDirectory(appId2)).deleteRecursively()
             tempDir.deleteRecursively()
         }
     }

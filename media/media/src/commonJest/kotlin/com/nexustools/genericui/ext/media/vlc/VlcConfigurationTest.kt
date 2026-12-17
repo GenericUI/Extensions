@@ -71,7 +71,7 @@ val vlcConfigurationSuite: JestSuiteNode = jestSuite("VlcConfigurationTest") {
         expect(defaults.audioOutputDeviceId).toEqual("")
         expect(defaults.videoRenderer).toEqual(VlcVideoRendererMode.AUTO)
         expect(defaults.hardwareDecode).toEqual(VlcHardwareDecodeMode.ANY)
-        expect(defaults.deinterlaceMode).toEqual(VlcDeinterlaceMode.OFF)
+        expect(defaults.deinterlaceMode).toEqual(VlcDeinterlaceMode.AUTO)
         expect(defaults.spdifPassthrough).toBe(false)
         expect(defaults.networkCachingMs).toEqual(1000)
         expect(defaults.fileCachingMs).toEqual(300)
@@ -98,8 +98,11 @@ val vlcConfigurationSuite: JestSuiteNode = jestSuite("VlcConfigurationTest") {
             expect(VlcDeinterlaceMode.fromId("  ${deinterlace.id.uppercase()}  ")).toEqual(deinterlace)
         }
         expect(VlcDeinterlaceMode.OFF.vlcMode).toBeNull()
+        expect(VlcDeinterlaceMode.OFF.vlcState).toEqual(0)
+        expect(VlcDeinterlaceMode.AUTO.vlcState).toEqual(-1)
         expect(VlcDeinterlaceMode.YADIF2X.vlcMode).toEqual("yadif2x")
-        expect(VlcDeinterlaceMode.fromId("unknown-deinterlace")).toEqual(VlcDeinterlaceMode.OFF)
+        expect(VlcDeinterlaceMode.YADIF2X.vlcState).toEqual(-1)
+        expect(VlcDeinterlaceMode.fromId("unknown-deinterlace")).toEqual(VlcDeinterlaceMode.AUTO)
 
     }
 
@@ -199,7 +202,8 @@ val vlcConfigurationSuite: JestSuiteNode = jestSuite("VlcConfigurationTest") {
         expect("--file-caching=150" in merged).toBe(true)
         expect("--aout=auhal" in merged).toBe(true)
         expect("--vout=gl" in merged).toBe(true)
-        expect("--deinterlace=1" in merged).toBe(true)
+        expect("--deinterlace=-1" in merged).toBe(true)
+        expect("--deinterlace=1" in merged).toBe(false)
         expect("--deinterlace-mode=yadif2x" in merged).toBe(true)
 
         val mediaOptions = VlcPlatformCapabilities.buildMediaOptions(
@@ -217,8 +221,9 @@ val vlcConfigurationSuite: JestSuiteNode = jestSuite("VlcConfigurationTest") {
         expect(":aout=auhal" in mediaOptions).toBe(true)
         expect(":avcodec-hw=videotoolbox" in mediaOptions).toBe(true)
         expect(":vout=gl" in mediaOptions).toBe(true)
-        expect(":deinterlace=1" in mediaOptions).toBe(true)
-        expect(":deinterlace-mode=yadif2x" in mediaOptions).toBe(true)
+        expect(":deinterlace=1" in mediaOptions).toBe(false)
+        expect(":deinterlace=-1" in mediaOptions).toBe(false)
+        expect(":deinterlace-mode=yadif2x" in mediaOptions).toBe(false)
 
     }
 }

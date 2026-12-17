@@ -30,7 +30,7 @@ import platform.darwin.dispatch_get_main_queue
  * Touch Bar, and `NSEvent` `NSSystemDefined` (`subtype == 8`, `NX_KEYTYPE_*`) hardware media key
  * monitoring.
  */
-class MacosMediaControlsImpl : MediaControlsNativeImpl {
+internal class MacosMediaControlsImpl : MediaControlsNativeImpl {
 
     companion object {
         const val NSEVENT_SUBTYPE_AUX_CONTROL_BUTTONS: Int = 8

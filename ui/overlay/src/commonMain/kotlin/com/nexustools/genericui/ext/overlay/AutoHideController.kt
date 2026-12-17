@@ -173,7 +173,9 @@ class AutoHideController(
         currentOpacity = 1.0f
         targetComponent?.let { target ->
             syncVisibleAndOpacityAttr(target, true, "1.0")
-            syncClass(target, INSTANT_FADE_CLASS, fadeInDuration <= 0)
+            if (changed) {
+                syncClass(target, INSTANT_FADE_CLASS, fadeInDuration <= 0)
+            }
             syncClass(target, KEEP_CURSOR_CLASS, !spec.hideCursorWhenOverlayHidden)
             val extra = extraHiddenClass
             val hasHidden = target.hasClass(HIDDEN_CLASS)
@@ -209,7 +211,9 @@ class AutoHideController(
         currentOpacity = 0.0f
         targetComponent?.let { target ->
             syncVisibleAndOpacityAttr(target, forcedVisibility != false, "0.0")
-            syncClass(target, INSTANT_FADE_CLASS, fadeOutDuration <= 0)
+            if (changed || instant) {
+                syncClass(target, INSTANT_FADE_CLASS, fadeOutDuration <= 0)
+            }
             syncClass(target, KEEP_CURSOR_CLASS, !spec.hideCursorWhenOverlayHidden)
             val extra = extraHiddenClass
             val includeExtra = extra != null &&

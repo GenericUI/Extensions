@@ -7,6 +7,7 @@ import com.nexustools.genericui.component.media.MediaSourceOptions
 import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
 import com.nexustools.genericui.ext.media.desktop.libvlc.DesktopLibVlcVideoPlayerImpl
 import com.nexustools.genericui.macos.MacosNativeFactory
@@ -50,7 +51,12 @@ val macosScreenWakeLockSuite: JestSuiteNode = jestSuite("MacosScreenWakeLockTest
     }
 
     afterEach {
-        GenericUI.activeFactory = previousFactory
+        MediaExtension.resetProvidersForTest()
+        if (previousFactory != null) {
+            GenericUI.initialize(previousFactory!!)
+        } else {
+            GenericUI.resetForTests()
+        }
     }
 
     it("testVideoAndAudioPlayersAcquireAndReleaseRealMacosIoKitAssertionByDefault", timeoutMs = 15_000L) {
@@ -92,7 +98,7 @@ val macosScreenWakeLockSuite: JestSuiteNode = jestSuite("MacosScreenWakeLockTest
     }
 
     it("testPausedFirstFramePrerollDoesNotHoldScreenWakeLockUntilPlayCalled", timeoutMs = 15_000L) {
-        val path = resolveTestMp4Path() ?: return
+        val path = resolveTestMp4Path() ?: return@it
         val initialLocks = ScreenWakeLockManager.activeLockCount
         val player = VideoPlayer()
         try {
