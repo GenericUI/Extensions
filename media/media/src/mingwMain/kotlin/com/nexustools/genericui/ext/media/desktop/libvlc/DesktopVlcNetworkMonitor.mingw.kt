@@ -39,7 +39,6 @@ internal actual object DesktopVlcNetworkMonitor {
     private val lock = KNodePlatformLock()
     private var started = false
     private var lastOnline = true
-    private var lastInterfaceSignature = ""
     private var notificationHandle: HANDLE? = null
 
     private val iphlpapiModule by lazy {
@@ -62,29 +61,42 @@ internal actual object DesktopVlcNetworkMonitor {
         }
     }
 
-    private fun inspectInterfaceState(): Pair<Boolean, String> = try {
+    private fun isVirtualInterfaceName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.contains("loopback") ||
+            lower.contains("docker") ||
+            lower.contains("orb") ||
+            lower.contains("hyper-v") ||
+            lower.contains("vethernet") ||
+            lower.contains("wsl") ||
+            lower.contains("vmware") ||
+            lower.contains("virtualbox") ||
+            lower.contains("vbox") ||
+            lower.contains("tailscale") ||
+            lower.contains("zerotier") ||
+            lower.contains("teredo") ||
+            lower.contains("isatap") ||
+            lower.contains("bridge") ||
+            lower.startsWith("tap") ||
+            lower.startsWith("tun") ||
+            lower.startsWith("wg")
+    }
+
+    private fun inspectOnlineState(): Boolean = try {
         val ifaces = KNodeOs.networkInterfaces()
-        val active = mutableListOf<String>()
-        var online = false
-        for ((name, addrs) in ifaces) {
-            for (entry in addrs) {
-                if (!entry.internal && entry.address.isNotBlank()) {
-                    online = true
-                    active.add("$name:${entry.family}:${entry.address}")
-                }
-            }
+        ifaces.entries.any { (name, addrs) ->
+            !isVirtualInterfaceName(name) &&
+                addrs.any { entry -> !entry.internal && entry.address.isNotBlank() }
         }
-        online to active.sorted().joinToString(",")
     } catch (_: KNodeSystemException) {
-        true to ""
+        true
     }
 
     internal fun onNativeConnectivityChange() {
-        val (online, sig) = inspectInterfaceState()
+        val online = inspectOnlineState()
         val changed = lock.withLock {
-            val diff = (online != lastOnline) || (online && sig != lastInterfaceSignature)
+            val diff = online != lastOnline
             lastOnline = online
-            lastInterfaceSignature = sig
             diff
         }
         if (changed) {
@@ -135,10 +147,9 @@ internal actual object DesktopVlcNetworkMonitor {
         }
         if (!shouldInit) return
 
-        val (initialOnline, initialSig) = inspectInterfaceState()
+        val initialOnline = inspectOnlineState()
         lock.withLock {
             lastOnline = initialOnline
-            lastInterfaceSignature = initialSig
         }
 
         val fnNotifyIp = fnNotifyIpInterfaceChange

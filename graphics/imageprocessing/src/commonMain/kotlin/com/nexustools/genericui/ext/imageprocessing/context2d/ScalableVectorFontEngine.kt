@@ -1031,12 +1031,12 @@ object ScalableVectorFontEngine {
             line(0.16f, b, 0.42f, b)
         }
         put('2', 0.58f) {
-            arc(0.29f, 0.32f, 0.18f, 0.18f, 195f, 35f, 10)
+            arc(0.29f, 0.32f, 0.18f, 0.18f, 195f, 395f, 10)
             line(0.44f, 0.42f, 0.10f, b)
             line(0.10f, b, 0.48f, b)
         }
         put('3', 0.58f) {
-            arc(0.28f, 0.32f, 0.17f, 0.18f, 200f, 90f, 10)
+            arc(0.28f, 0.32f, 0.17f, 0.18f, 200f, 450f, 10)
             arc(0.28f, 0.68f, 0.19f, 0.18f, -90f, 155f, 10)
         }
         put('4', 0.58f) {
@@ -1147,7 +1147,7 @@ object ScalableVectorFontEngine {
             line(0.46f, 0.52f, 0.10f, 0.74f)
         }
         put('?', 0.52f) {
-            arc(0.26f, 0.30f, 0.16f, 0.16f, 190f, 65f, 10)
+            arc(0.26f, 0.30f, 0.16f, 0.16f, 190f, 425f, 10)
             line(0.32f, 0.45f, 0.26f, 0.64f)
             dot(0.26f, b, 0.02f)
         }

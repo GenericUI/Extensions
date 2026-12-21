@@ -1066,12 +1066,12 @@ val overlayDeepCoverageSuite: JestSuiteNode = jestSuite("OverlayDeepCoverageTest
             expect(customMax).toBe(1)
             expect(customDrag).toBe(1)
 
-            // Native controls mode (hides custom buttons & uses MACOS_NATIVE_HEIGHT_PX when height == default)
+            // Native controls mode (hides custom buttons, keeps titleLabel visible when usesNativeClientTitleBarTitle == false, uses MACOS_NATIVE_HEIGHT_PX when height == default)
             tb.config = OverlayWindowTitleBarConfig(enabled = true)
             tb.bindWindow(nativeMacWin)
             expect(tb.effectiveHeightPx).toBe(OverlayWindowTitleBar.MACOS_NATIVE_HEIGHT_PX)
             expect(tb.closeButton.isVisible).toBe(false)
-            expect(tb.titleLabel.isVisible).toBe(false)
+            expect(tb.titleLabel.isVisible).toBe(true)
 
             // YoutubePlayerOverlay branches: timeline placement, scrub preview, popovers, transport actions, responsive layout
             overlay.setTimelinePlacement(YoutubeTimelinePlacement.BELOW_CONTROLS)

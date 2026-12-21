@@ -10,12 +10,15 @@ import com.nexustools.genericui.component.media.VideoPlayer
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopNativeVideoDrawable
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoHost
+import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.MacosApplicationNativeImpl
 import com.nexustools.genericui.macos.MacosNativeFactory
 import com.nexustools.genericui.macos.MacosNativeWindowHost
+import com.nexustools.genericui.macos.MacosWindowNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
@@ -162,6 +165,62 @@ val macosLibVlcCaOpenGlLayerSuite: JestSuiteNode = jestSuite("MacosLibVlcCaOpenG
             }
         } finally {
             MediaExtension.resetProvidersForTest()
+            if (prevFactory != null) {
+                GenericUI.initialize(prevFactory)
+            } else {
+                GenericUI.resetForTests()
+            }
+            MacosNativeWindowHost.visualTestMode = savedVisual
+            MacosApplicationNativeImpl.interactiveMacosGuiEnabled = savedInteractive
+        }
+    }
+
+    it("testSynchronizedVideoHostObserverDeliveryAndFullscreenHideExitsCleanly") {
+        val widget = DesktopNativeWidget("macOS", "test-video-host-sync")
+        val host = object : DesktopNativeVideoHost {
+            override fun currentDrawable(): DesktopNativeVideoDrawable = DesktopNativeVideoDrawable.MacosNsView(0L)
+            override fun currentDrawableSizePx(): Pair<Int, Int> = 640 to 360
+            override fun setOnDrawableChanged(listener: ((DesktopNativeVideoDrawable?) -> Unit)?) = Unit
+            override fun setOnDrawableResized(listener: ((Int, Int) -> Unit)?) = Unit
+            override fun setOnBeforeDispose(listener: (() -> Unit)?) = Unit
+            override fun setNativeVideoActive(active: Boolean) = Unit
+            override fun setNativeSnapshotProvider(provider: ((String) -> Boolean)?) = Unit
+            override val hasNativeEmbeddedSurface: Boolean = false
+        }
+        widget.nativeVideoHost = host
+        var observedHost: DesktopNativeVideoHost? = null
+        widget.onNativeVideoHostChanged = { observedHost = it }
+        expect(observedHost === host).toBe(true)
+
+        val savedInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
+        val savedVisual = MacosNativeWindowHost.visualTestMode
+        val prevFactory = GenericUI.activeFactory
+        MacosApplicationNativeImpl.interactiveMacosGuiEnabled = true
+        MacosNativeWindowHost.visualTestMode = true
+        try {
+            val factory = MacosNativeFactory()
+            GenericUI.initialize(factory)
+            val window = Window(title = "fullscreen hide", initialSize = Size(480, 320)).apply {
+                setContent(LayeredContainer())
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(25L)
+            try {
+                val impl = window.ensureNativeImpl() as MacosWindowNativeImpl
+                window.setFullscreen(true)
+                MacosNativeWindowHost.pumpVisualWindowEvents(50L)
+                MacosNativeWindowHost.syncWindowVisibility(impl, visible = false)
+                var tries = 0
+                while (tries < 60 && window.isFullscreen()) {
+                    NSRunLoop.mainRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.03))
+                    MacosNativeWindowHost.pumpVisualWindowEvents(15L)
+                    tries++
+                }
+                expect(window.isFullscreen()).toBe(false)
+            } finally {
+                window.close()
+            }
+        } finally {
             if (prevFactory != null) {
                 GenericUI.initialize(prevFactory)
             } else {

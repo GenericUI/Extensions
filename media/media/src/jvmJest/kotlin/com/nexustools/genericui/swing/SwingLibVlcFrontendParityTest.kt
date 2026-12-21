@@ -17,6 +17,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import uk.co.caprica.vlcj.player.base.State
 
 private fun resolveJvmTestMp4Path(): String {
     val candidates = listOf(
@@ -225,18 +226,106 @@ private fun buildSwingLiveStreamingMkv(clusterCount: Int = 35): SwingSyntheticMk
     return SwingSyntheticMkvBundle(ByteArray(0), prefix, clusters)
 }
 
+private fun buildSwingDualAudioMkv(clusterCount: Int = 20): SwingSyntheticMkvBundle {
+    val header = swingEbmlElem(
+        0x1A45DFA3L,
+        swingEbmlElem(0x4282L, "matroska".encodeToByteArray()) +
+            swingEbmlUInt(0x4287L, 4L) +
+            swingEbmlUInt(0x4285L, 2L)
+    )
+    val info = swingEbmlElem(0x1549A966L, swingEbmlUInt(0x2AD7B1L, 1_000_000L) + swingEbmlFloat32(0x4489L, (clusterCount * 1000).toFloat()))
+    val bmpHdr = ByteArray(40)
+    fun putInt32Le(buf: ByteArray, off: Int, v: Int) {
+        buf[off] = (v and 0xFF).toByte()
+        buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        buf[off + 2] = ((v ushr 16) and 0xFF).toByte()
+        buf[off + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+    putInt32Le(bmpHdr, 0, 40); putInt32Le(bmpHdr, 4, 16); putInt32Le(bmpHdr, 8, 16)
+    bmpHdr[12] = 1; bmpHdr[14] = 24; putInt32Le(bmpHdr, 20, 16 * 16 * 3)
+    val vidFrame = ByteArray(16 * 16 * 3) { 0x60.toByte() }
+    val audFrame = ByteArray(16_000) { 0x00 }
+    val t1 = swingEbmlElem(
+        0xAEL,
+        swingEbmlUInt(0xD7L, 1L) + swingEbmlUInt(0x73C5L, 1L) + swingEbmlUInt(0x83L, 1L) +
+            swingEbmlElem(0x86L, "V_MS/VFW/FOURCC".encodeToByteArray()) +
+            swingEbmlElem(0x63A2L, bmpHdr) +
+            swingEbmlElem(0xE0L, swingEbmlUInt(0xB0L, 16L) + swingEbmlUInt(0xBAL, 16L))
+    )
+    fun audioTrack(num: Long, name: String, lang: String) = swingEbmlElem(
+        0xAEL,
+        swingEbmlUInt(0xD7L, num) + swingEbmlUInt(0x73C5L, num) + swingEbmlUInt(0x83L, 2L) +
+            swingEbmlElem(0x536EL, name.encodeToByteArray()) +
+            swingEbmlElem(0x22B59CL, lang.encodeToByteArray()) +
+            swingEbmlElem(0x86L, "A_PCM/INT/LIT".encodeToByteArray()) +
+            swingEbmlElem(0xE1L, swingEbmlFloat32(0xB5L, 8000f) + swingEbmlUInt(0x9FL, 1L) + swingEbmlUInt(0x6264L, 16L))
+    )
+    val tracks = swingEbmlElem(0x1654AE6BL, t1 + audioTrack(2L, "English", "eng") + audioTrack(3L, "Japanese", "jpn"))
+    fun makeSeekHead(infoPos: Long, tracksPos: Long, cuesPos: Long): ByteArray {
+        fun se(idBytes: ByteArray, pos: Long) =
+            swingEbmlElem(0x4DBBL, swingEbmlElem(0x53ABL, idBytes) + swingEbmlUInt32Be(0x53ACL, pos))
+        return swingEbmlElem(
+            0x114D9B74L,
+            se(swingEbmlId(0x1549A966L), infoPos) +
+                se(swingEbmlId(0x1654AE6BL), tracksPos) +
+                se(swingEbmlId(0x1C53BB6BL), cuesPos)
+        )
+    }
+    val clusters = (0 until clusterCount).map { ci ->
+        val tc = (ci * 1000).toLong()
+        val sb1 = swingEbmlElem(0xA3L, byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()) + vidFrame)
+        val sb2 = swingEbmlElem(0xA3L, byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x80.toByte()) + audFrame)
+        val sb3 = swingEbmlElem(0xA3L, byteArrayOf(0x83.toByte(), 0x00, 0x00, 0x80.toByte()) + audFrame)
+        swingEbmlElem(0x1F43B675L, swingEbmlUInt(0xE7L, tc) + sb1 + sb2 + sb3)
+    }
+    val sh0 = makeSeekHead(0L, 0L, 0L)
+    val infoPos = sh0.size.toLong()
+    val tracksPos = infoPos + info.size
+    var cursor = tracksPos + tracks.size
+    val cuePoints = mutableListOf<ByteArray>()
+    for (ci in 0 until clusterCount) {
+        cuePoints.add(
+            swingEbmlElem(
+                0xBBL,
+                swingEbmlUInt(0xB3L, (ci * 1000).toLong()) +
+                    swingEbmlElem(0xB7L, swingEbmlUInt(0xF7L, 1L) + swingEbmlUInt(0xF1L, cursor))
+            )
+        )
+        cursor += clusters[ci].size
+    }
+    val shFinal = makeSeekHead(infoPos, tracksPos, cursor)
+    val cuesBytes = swingEbmlElem(0x1C53BB6BL, cuePoints.fold(ByteArray(0)) { acc, b -> acc + b })
+    val totalSegBodySize = shFinal.size + info.size + tracks.size + clusters.sumOf { it.size } + cuesBytes.size
+    val segHeader = swingEbmlId(0x18538067L) + swingEbmlVint(totalSegBodySize)
+    val full = ByteArray(header.size + segHeader.size + totalSegBodySize)
+    var pos = 0
+    fun append(b: ByteArray) { b.copyInto(full, pos); pos += b.size }
+    append(header); append(segHeader); append(shFinal); append(info); append(tracks)
+    clusters.forEach(::append)
+    append(cuesBytes)
+    val prefixSize = header.size + segHeader.size + shFinal.size + info.size + tracks.size
+    return SwingSyntheticMkvBundle(full, full.copyOfRange(0, prefixSize), clusters)
+}
+
 private inline fun withSwingRangeHttpServer(
     payload: ByteArray,
     urlPath: String = "/video.mp4",
+    contentType: String = "video/mp4",
+    chunkDelayMs: Long = 0L,
+    noinline onRequest: (() -> Unit)? = null,
     block: (String) -> Unit
 ) {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val httpExecutor = Executors.newCachedThreadPool()
     server.executor = httpExecutor
     server.createContext(urlPath) { exchange ->
+        onRequest?.invoke()
+        if (chunkDelayMs > 0L) {
+            try { Thread.sleep(chunkDelayMs) } catch (_: InterruptedException) {}
+        }
         val headers = exchange.responseHeaders
         headers.add("Accept-Ranges", "bytes")
-        headers.add("Content-Type", "video/mp4")
+        headers.add("Content-Type", contentType)
         val rangeHeader = exchange.requestHeaders.getFirst("Range")
         if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
             val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
@@ -249,16 +338,16 @@ private inline fun withSwingRangeHttpServer(
             headers.add("Content-Range", "bytes $start-$end/${payload.size}")
             exchange.sendResponseHeaders(206, len.toLong())
             if (!exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
-                exchange.responseBody.use { os -> os.write(payload, start, len) }
+                try { exchange.responseBody.use { os -> os.write(payload, start, len) } } catch (_: Throwable) {}
             } else {
-                exchange.responseBody.close()
+                try { exchange.responseBody.close() } catch (_: Throwable) {}
             }
         } else {
             exchange.sendResponseHeaders(200, payload.size.toLong())
             if (!exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
-                exchange.responseBody.use { os -> os.write(payload) }
+                try { exchange.responseBody.use { os -> os.write(payload) } } catch (_: Throwable) {}
             } else {
-                exchange.responseBody.close()
+                try { exchange.responseBody.close() } catch (_: Throwable) {}
             }
         }
     }
@@ -745,12 +834,14 @@ val swingLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("SwingLibVlcFronte
 
         // 2. Playing state buffering transitions on a held loopback HTTP stream
         val holdLatch = CountDownLatch(1)
+        val requestReceived = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val httpExecutor = Executors.newCachedThreadPool()
         server.executor = httpExecutor
         server.createContext("/stalled-buf.mp4") { exchange ->
             exchange.responseHeaders.add("Content-Type", "video/mp4")
             exchange.sendResponseHeaders(200, 0L)
+            requestReceived.countDown()
             try {
                 holdLatch.await(10L, TimeUnit.SECONDS)
             } catch (_: InterruptedException) {
@@ -768,6 +859,13 @@ val swingLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("SwingLibVlcFronte
             video.setMuted(true)
             video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0))
             video.play()
+            requestReceived.await(2L, TimeUnit.SECONDS)
+            var settleTries = 0
+            while (settleTries < 40 && !video.isBuffering()) {
+                Thread.sleep(10L)
+                video.flushCommandQueueForTest()
+                settleTries++
+            }
             video.flushCommandQueueForTest()
             GenericUiThreading.flushAllQueues()
 
@@ -888,7 +986,17 @@ val swingLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("SwingLibVlcFronte
                 tries++
             }
             if (video.mediaPlayerForTest() != null) {
-                expect(video.lastCreatedMediaOptionsForTest.contains(":http-reconnect")).toBe(true)
+                expect(video.lastCreatedMediaOptionsForTest.contains(":http-reconnect")).toBe(false)
+                expect(video.lastCreatedMediaOptionsForTest.none { it.startsWith(":network-caching=") }).toBe(true)
+                val beforeSpurious = requestCount.get()
+
+                // Spurious online -> online notification during healthy playback must NOT reopen media
+                SwingVlcNetworkMonitor.notifyConnectivityForTest(true)
+                video.flushCommandQueueForTest()
+                Thread.sleep(100L)
+                expect(video.isPlaying()).toBe(true)
+                expect(requestCount.get()).toEqual(beforeSpurious)
+
                 val beforeRecovery = requestCount.get()
 
                 SwingVlcNetworkMonitor.notifyConnectivityForTest(false)
@@ -935,6 +1043,281 @@ val swingLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("SwingLibVlcFronte
             video.dispose()
             server.stop(0)
             httpExecutor.shutdownNow()
+        }
+    }
+
+    it("testSwingNoSpuAndAudioTrackOptionsSequentialSwitchAndEofOrdering") {
+        SwingMediaExtensionProvider.install()
+        val path = resolveJvmTestMp4Path()
+        val video = SwingVideoPlayerImpl()
+        try {
+            video.setMuted(true)
+            video.enableOffscreenFrameCapture(true)
+            video.setInternalSubtitlesEnabled(false)
+            video.setPreloadMode(MediaPreloadMode.AUTO)
+            video.setSource(path, MediaSourceOptions(seekOffsetSeconds = 0.0))
+            video.flushCommandQueueForTest()
+            if (video.mediaPlayerForTest() != null) {
+                expect(video.lastCreatedMediaOptionsForTest.contains(":no-spu")).toBe(true)
+                video.selectAudioTrack("index:2")
+                video.play()
+                video.flushCommandQueueForTest()
+                expect(video.lastCreatedMediaOptionsForTest.contains(":no-spu")).toBe(true)
+                expect(video.lastCreatedMediaOptionsForTest.none { it.startsWith(":audio-track=") }).toBe(true)
+
+                var tries = 0
+                while (tries < 140 && video.getPresentedFrameCount() < 2L) {
+                    Thread.sleep(25L)
+                    tries++
+                }
+                if (video.getAudioTracks().isNotEmpty()) {
+                    expect(video.getAudioTracks().any { it.isSelected }).toBe(true)
+                }
+                val callbackOrder = Collections.synchronizedList(mutableListOf<String>())
+                var endedTime = -1.0
+                video.setOnEnded {
+                    endedTime = video.getCurrentTimeSeconds()
+                    callbackOrder.add("ended")
+                }
+                video.setOnPlayingStateChanged { playing ->
+                    callbackOrder.add("playing:$playing")
+                }
+
+                // Switch source while playing and trigger EOF near natural end.
+                video.setSource(path, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                var readyTries = 0
+                while (readyTries < 140 && (!video.isMediaReady() || video.getDurationSeconds() <= 0.0)) {
+                    Thread.sleep(25L)
+                    readyTries++
+                }
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isPlaying()).toBe(true)
+                val mp = video.mediaPlayerForTest()
+                val adapter = video.eventAdapterForTest()
+                if (mp != null) {
+                    val dur = video.getDurationSeconds()
+                    synchronized(callbackOrder) { callbackOrder.clear() }
+                    video.updateDurationOverride(dur + 0.25)
+                    video.seekTo((dur - 0.1).coerceAtLeast(0.0))
+                    video.flushCommandQueueForTest()
+                    adapter.finished(mp)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(synchronized(callbackOrder) { callbackOrder.takeLast(2) }).toEqual(listOf("ended", "playing:false"))
+                    expect(endedTime >= dur + 0.24).toBe(true)
+                }
+            }
+        } finally {
+            video.dispose()
+        }
+    }
+
+    it("testSwingInPlaceStartPausedResumeWithoutHttpReopen") {
+        SwingMediaExtensionProvider.install()
+        val payload = File(resolveJvmTestMp4Path()).readBytes()
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        withSwingRangeHttpServer(
+            payload = payload,
+            onRequest = { requestCount.incrementAndGet() }
+        ) { url ->
+            val video = SwingVideoPlayerImpl()
+            try {
+                video.setMuted(true)
+                video.enableOffscreenFrameCapture(true)
+                video.setPreloadMode(MediaPreloadMode.AUTO)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+
+                var tries = 0
+                while (tries < 120 && (!video.isMediaReady() || video.mediaPlayerForTest()?.status()?.state() != State.PAUSED)) {
+                    Thread.sleep(25L)
+                    tries++
+                }
+                video.flushCommandQueueForTest()
+                Thread.sleep(50L)
+                video.flushCommandQueueForTest()
+                if (video.mediaPlayerForTest() != null) {
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":start-paused")).toBe(true)
+                    val requestsAfterPreload = requestCount.get()
+                    val framesAfterPreload = video.getPresentedFrameCount()
+
+                    video.play()
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 120 && video.getPresentedFrameCount() <= framesAfterPreload) {
+                        Thread.sleep(25L)
+                        tries++
+                    }
+                    expect(video.isPlaying()).toBe(true)
+                    expect(video.getPresentedFrameCount() > framesAfterPreload).toBe(true)
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":start-paused")).toBe(true)
+                    expect(requestCount.get()).toEqual(requestsAfterPreload)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testSwingDualAudioSecondaryTrackPersistsAcrossSeekAndReopenAndOutOfRangeIndexDoesNotSilence") {
+        SwingMediaExtensionProvider.install()
+        val bundle = buildSwingDualAudioMkv(clusterCount = 20)
+        withSwingRangeHttpServer(
+            payload = bundle.fullFile,
+            urlPath = "/dual.mkv",
+            contentType = "video/x-matroska"
+        ) { url ->
+            val video = SwingVideoPlayerImpl()
+            try {
+                val emittedTimes = Collections.synchronizedList(mutableListOf<Double>())
+                video.setOnTimeUpdate { emittedTimes.add(it) }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+
+                var tries = 0
+                while (tries < 160 && video.getAudioTracks().size < 2) {
+                    Thread.sleep(25L)
+                    tries++
+                }
+                if (video.mediaPlayerForTest() != null) {
+                    expect(video.getAudioTracks().size >= 2).toBe(true)
+
+                    // Out-of-range track selection must not silence active audio.
+                    video.selectAudioTrack("index:2")
+                    video.flushCommandQueueForTest()
+                    expect(video.getAudioTracks().any { it.isSelected }).toBe(true)
+
+                    // Select secondary audio track and verify it persists across seek + reopen.
+                    video.selectAudioTrack("index:1")
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 80 && video.getAudioTracks().getOrNull(1)?.isSelected != true) {
+                        Thread.sleep(25L)
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+
+                    synchronized(emittedTimes) { emittedTimes.clear() }
+                    video.seekTo(5.0)
+                    tries = 0
+                    while (tries < 120 && synchronized(emittedTimes) { emittedTimes.none { it >= 3.5 } }) {
+                        Thread.sleep(25L)
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+
+                    // Trigger genuine offline -> online reopen and confirm track 1 stays selected.
+                    SwingVlcNetworkMonitor.notifyConnectivityForTest(false)
+                    SwingVlcNetworkMonitor.notifyConnectivityForTest(true)
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 120 && video.getAudioTracks().getOrNull(1)?.isSelected != true) {
+                        Thread.sleep(25L)
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testSwingUnconditionalPausedUnpauseUnexpectedStopAndNativeLengthEof") {
+        SwingMediaExtensionProvider.install()
+        withSwingRangeHttpServer(
+            payload = ByteArray(1024),
+            urlPath = "/parity-stalled.mp4",
+            chunkDelayMs = 60_000L
+        ) { stalledUrl ->
+            val video = SwingVideoPlayerImpl()
+            try {
+                val playingEvents = Collections.synchronizedList(mutableListOf<Boolean>())
+                val errorEvents = Collections.synchronizedList(mutableListOf<String>())
+                val endedOrder = Collections.synchronizedList(mutableListOf<String>())
+                video.setOnPlayingStateChanged {
+                    playingEvents.add(it)
+                    endedOrder.add("playing:$it")
+                }
+                video.setOnError { errorEvents.add(it) }
+                video.setOnEnded { endedOrder.add("ended") }
+                video.setMuted(true)
+                video.setPreloadMode(MediaPreloadMode.NONE)
+
+                video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                var openTries = 0
+                while (openTries < 50 && !video.isBuffering()) {
+                    Thread.sleep(10L)
+                    openTries++
+                }
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+
+                val mp = video.mediaPlayerForTest()
+                val adapter = video.eventAdapterForTest()
+                if (mp != null) {
+                    expect(video.isPlaying()).toBe(true)
+
+                    // PAUSED event while playingIntent && !stoppedIntent must unconditionally unpause and not emit false.
+                    adapter.paused(mp)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isPlaying()).toBe(true)
+                    expect(synchronized(playingEvents) { playingEvents.toList() }).toEqual(listOf(true))
+
+                    // Forward timeChanged clears buffering even if playing() was missed/reordered.
+                    adapter.buffering(mp, 20f)
+                    adapter.lengthChanged(mp, 10_000L)
+                    adapter.timeChanged(mp, 500L)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isBuffering()).toBe(false)
+
+                    // Sub-50ms per-frame timeChanged increments accumulate cumulatively to clear buffering.
+                    adapter.timeChanged(mp, 869L)
+                    video.flushCommandQueueForTest()
+                    adapter.buffering(mp, 20f)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isBuffering()).toBe(true)
+                    for (tickMs in longArrayOf(876L, 915L, 916L, 955L)) {
+                        adapter.timeChanged(mp, tickMs)
+                    }
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isBuffering()).toBe(false)
+
+                    // Unexpected mid-stream STOPPED emits error + playing(false).
+                    adapter.stopped(mp)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isPlaying()).toBe(false)
+                    expect(synchronized(errorEvents) { errorEvents.toList() }).toEqual(listOf("libvlc playback stopped unexpectedly"))
+                    expect(synchronized(playingEvents) { playingEvents.toList() }).toEqual(listOf(true, false))
+
+                    // Near native EOF STOPPED with mismatched durationOverride emits ended BEFORE playing(false) and zero errors.
+                    synchronized(errorEvents) { errorEvents.clear() }
+                    video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0, durationOverrideSeconds = 30.0))
+                    video.play()
+                    video.flushCommandQueueForTest()
+                    adapter.lengthChanged(mp, 10_000L)
+                    adapter.timeChanged(mp, 9_000L)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    synchronized(endedOrder) { endedOrder.clear() }
+                    adapter.stopped(mp)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(synchronized(errorEvents) { errorEvents.isEmpty() }).toBe(true)
+                    expect(synchronized(endedOrder) { endedOrder.toList() }).toEqual(listOf("ended", "playing:false"))
+                }
+            } finally {
+                video.dispose()
+            }
         }
     }
 }

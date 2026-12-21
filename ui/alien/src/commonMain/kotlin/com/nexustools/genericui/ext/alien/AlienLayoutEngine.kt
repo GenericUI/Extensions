@@ -164,10 +164,11 @@ class AlienLayoutEngine {
         }
 
         val explicitPref = node.preferredSize
+        val prefIsContentBox = isContentBox && isReplacedElement(node)
         val cssW = outerDimFromCss(effectiveWidthCss, availableWidth, padBorderH)
-            ?: explicitPref?.width?.takeIf { it > 0 }
+            ?: explicitPref?.width?.takeIf { it > 0 }?.let { if (prefIsContentBox) it + padBorderH else it }
         val cssH = outerDimFromCss(effectiveHeightCss, availableHeight, padBorderV)
-            ?: explicitPref?.height?.takeIf { it > 0 }
+            ?: explicitPref?.height?.takeIf { it > 0 }?.let { if (prefIsContentBox) it + padBorderV else it }
         val minW = outerDimFromCss(effectiveMinWidthCss, availableWidth, padBorderH) ?: 0
         val minH = outerDimFromCss(effectiveMinHeightCss, availableHeight, padBorderV) ?: 0
         val maxW = outerDimFromCss(effectiveMaxWidthCss, availableWidth, padBorderH)
@@ -225,7 +226,8 @@ class AlienLayoutEngine {
                     trimmedWidthCss != "auto" &&
                     trimmedWidthCss != "fit-content" &&
                     trimmedWidthCss != "max-content" &&
-                    trimmedWidthCss != "min-content"
+                    trimmedWidthCss != "min-content" &&
+                    !(!childHasDefiniteWidth && isPercentageDimension(trimmedWidthCss))
                 val rawBasis = childStyle.flexBasisCss?.trim()?.lowercase()
                 val explicitBasisPx = if (isFlexRow && !isPositioned &&
                     rawBasis != null && rawBasis != "auto" && rawBasis != "content"
@@ -1211,10 +1213,26 @@ class AlienLayoutEngine {
                 }
             }
 
+        val parentHasDefiniteHeight = contentH > 0 && (
+            (style.heightCss != null && !style.heightCss.trim().equals("auto", ignoreCase = true)) ||
+                style.aspectRatio != null ||
+                ((style.position == "absolute" || style.position == "fixed") && style.topCss != null && style.bottomCss != null) ||
+                node.layoutKind.isRootOrPage
+            )
             var childH = if (totalFlexGrow > 0f && childStyle.flexGrow > 0f) {
                 ((remainingFlexH * (childStyle.flexGrow / totalFlexGrow)).roundToInt()).coerceAtLeast(child.measuredSize.height)
             } else if (childStyle.aspectRatio != null && childStyle.aspectRatio > 0f && childStyle.heightCss == null) {
                 (childW / childStyle.aspectRatio).roundToInt().coerceAtLeast(1)
+            } else if (childStyle.heightCss != null &&
+                !childStyle.heightCss.trim().equals("auto", ignoreCase = true) &&
+                ('%' !in childStyle.heightCss || parentHasDefiniteHeight)
+            ) {
+                val rawH = resolveCssDimensionPx(childStyle.heightCss, contentH, childStyle.fontSizePx)
+                if (rawH != null) {
+                    (if (cIsContentBox) rawH + cPadBorderV else rawH).coerceAtLeast(0)
+                } else {
+                    child.measuredSize.height.coerceAtLeast(0)
+                }
             } else {
                 child.measuredSize.height.coerceAtLeast(0)
             }
@@ -1353,9 +1371,10 @@ class AlienLayoutEngine {
             return if (isContentBox) rawPx + padBorder else rawPx
         }
 
+        val prefIsContentBox = isContentBox && isReplacedElement(child)
         var absW = outerPosDim(childStyle.widthCss, availW, padBorderH)
             ?: if (leftPx != null && rightPx != null) (availW - leftPx - rightPx).coerceAtLeast(1) else null
-            ?: child.preferredSize?.width?.takeIf { it > 0 }
+            ?: child.preferredSize?.width?.takeIf { it > 0 }?.let { if (prefIsContentBox) it + padBorderH else it }
             ?: child.measuredSize.width.coerceAtLeast(0)
         outerPosDim(childStyle.maxWidthCss, availW, padBorderH)?.let { maxW ->
             absW = absW.coerceAtMost(maxW)
@@ -1364,15 +1383,25 @@ class AlienLayoutEngine {
             absW = absW.coerceAtLeast(minW)
         }
 
-        // Re-measure child against its constrained `absW` if its measured width changed
-        if (absW != child.measuredSize.width) {
-            measureNode(child, absW, availH)
-        }
-
-        var absH = outerPosDim(childStyle.heightCss, availH, padBorderV)
+        val explicitAbsH = outerPosDim(childStyle.heightCss, availH, padBorderV)
             ?: if (topPx != null && bottomPx != null) (availH - topPx - bottomPx).coerceAtLeast(1) else null
-            ?: child.preferredSize?.height?.takeIf { it > 0 }
-            ?: child.measuredSize.height.coerceAtLeast(0)
+            ?: child.preferredSize?.height?.takeIf { it > 0 }?.let { if (prefIsContentBox) it + padBorderV else it }
+        var absH = explicitAbsH ?: child.measuredSize.height.coerceAtLeast(0)
+
+        // Re-measure child against its constrained `absW` / definite `absH` if dimensions changed
+        if (absW != child.measuredSize.width || (explicitAbsH != null && explicitAbsH > 0 && explicitAbsH != child.measuredSize.height)) {
+            measureNode(
+                node = child,
+                availableWidth = absW,
+                availableHeight = if (explicitAbsH != null && explicitAbsH > 0) explicitAbsH else availH,
+                hasDefiniteParentHeight = explicitAbsH != null && explicitAbsH > 0,
+                hasDefiniteParentWidth = absW > 0,
+                shrinkToFitWidth = false
+            )
+            if (explicitAbsH == null) {
+                absH = child.measuredSize.height.coerceAtLeast(0)
+            }
+        }
         outerPosDim(childStyle.maxHeightCss, availH, padBorderV)?.let { maxH ->
             absH = absH.coerceAtMost(maxH)
         }

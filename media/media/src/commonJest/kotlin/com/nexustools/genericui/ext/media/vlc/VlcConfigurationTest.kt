@@ -185,45 +185,121 @@ val vlcConfigurationSuite: JestSuiteNode = jestSuite("VlcConfigurationTest") {
             networkCachingMs = 2200,
             fileCachingMs = 150
         )
-        val merged = VlcPlatformCapabilities.mergeLibVlcArgs(
+        val mergedNonMac = VlcPlatformCapabilities.mergeLibVlcArgs(
             baseArgs = listOf("--no-video-title-show", "--no-spdif", "--avcodec-hw=any", "--network-caching=1500", "--quiet"),
             config = config,
             includeVideoOptions = true,
-            allowWindowVoutFlag = true
+            allowWindowVoutFlag = true,
+            isMacOs = false
         )
-        expect("--no-video-title-show" in merged).toBe(true)
-        expect("--quiet" in merged).toBe(true)
-        expect("--no-spdif" in merged).toBe(false)
-        expect("--avcodec-hw=any" in merged).toBe(false)
-        expect("--network-caching=1500" in merged).toBe(false)
-        expect("--spdif" in merged).toBe(true)
-        expect("--avcodec-hw=videotoolbox" in merged).toBe(true)
-        expect("--network-caching=2200" in merged).toBe(true)
-        expect("--file-caching=150" in merged).toBe(true)
-        expect("--aout=auhal" in merged).toBe(true)
-        expect("--vout=gl" in merged).toBe(true)
-        expect("--deinterlace=-1" in merged).toBe(true)
-        expect("--deinterlace=1" in merged).toBe(false)
-        expect("--deinterlace-mode=yadif2x" in merged).toBe(true)
+        expect("--no-video-title-show" in mergedNonMac).toBe(true)
+        expect("--quiet" in mergedNonMac).toBe(true)
+        expect("--no-spdif" in mergedNonMac).toBe(false)
+        expect("--avcodec-hw=any" in mergedNonMac).toBe(false)
+        expect("--network-caching=1500" in mergedNonMac).toBe(false)
+        expect("--spdif" in mergedNonMac).toBe(true)
+        expect("--avcodec-hw=videotoolbox" in mergedNonMac).toBe(true)
+        expect("--network-caching=2200" in mergedNonMac).toBe(true)
+        expect("--file-caching=150" in mergedNonMac).toBe(true)
+        expect("--aout=auhal" in mergedNonMac).toBe(true)
+        expect("--vout=gl" in mergedNonMac).toBe(true)
+        expect("--deinterlace=-1" in mergedNonMac).toBe(true)
+        expect("--deinterlace=1" in mergedNonMac).toBe(false)
+        expect("--deinterlace-mode=yadif2x" in mergedNonMac).toBe(true)
+
+        val macVt = VlcPlatformCapabilities.mergeLibVlcArgs(
+            baseArgs = listOf("--no-videotoolbox", "--avcodec-hw=none", "--quiet"),
+            config = config,
+            includeVideoOptions = true,
+            allowWindowVoutFlag = true,
+            isMacOs = true
+        )
+        expect("--avcodec-hw=any" in macVt).toBe(true)
+        expect("--videotoolbox" in macVt).toBe(true)
+        expect("--no-videotoolbox" in macVt).toBe(false)
+        expect("--avcodec-hw=videotoolbox" in macVt).toBe(false)
+
+        val macNone = VlcPlatformCapabilities.mergeLibVlcArgs(
+            baseArgs = listOf("--videotoolbox", "--avcodec-hw=any"),
+            config = config.copy(hardwareDecode = VlcHardwareDecodeMode.NONE),
+            includeVideoOptions = true,
+            allowWindowVoutFlag = true,
+            isMacOs = true
+        )
+        expect("--avcodec-hw=none" in macNone).toBe(true)
+        expect("--no-videotoolbox" in macNone).toBe(true)
+        expect("--videotoolbox" in macNone).toBe(false)
+        expect("--avcodec-hw=videotoolbox" in macNone).toBe(false)
+
+        val macAny = VlcPlatformCapabilities.mergeLibVlcArgs(
+            baseArgs = listOf("--videotoolbox", "--no-videotoolbox"),
+            config = config.copy(hardwareDecode = VlcHardwareDecodeMode.ANY),
+            includeVideoOptions = true,
+            allowWindowVoutFlag = true,
+            isMacOs = true
+        )
+        expect("--avcodec-hw=any" in macAny).toBe(true)
+        expect("--videotoolbox" in macAny).toBe(false)
+        expect("--no-videotoolbox" in macAny).toBe(false)
+        expect("--avcodec-hw=videotoolbox" in macAny).toBe(false)
 
         val mediaOptions = VlcPlatformCapabilities.buildMediaOptions(
             config = config,
             seekOffsetSeconds = 12.5,
             includeVideoOptions = true,
             allowWindowVoutOption = true,
-            includeHttpReconnect = true
+            includeHttpReconnect = true,
+            isMacOs = true
         )
-        expect(":start-time=12.5" in mediaOptions).toBe(true)
-        expect(":http-reconnect" in mediaOptions).toBe(true)
-        expect(":network-caching=2200" in mediaOptions).toBe(true)
-        expect(":file-caching=150" in mediaOptions).toBe(true)
-        expect(":spdif" in mediaOptions).toBe(true)
-        expect(":aout=auhal" in mediaOptions).toBe(true)
-        expect(":avcodec-hw=videotoolbox" in mediaOptions).toBe(true)
-        expect(":vout=gl" in mediaOptions).toBe(true)
+        expect(mediaOptions).toEqual(listOf(":start-time=12.5"))
+        expect(":http-reconnect" in mediaOptions).toBe(false)
+        expect(":network-caching=2200" in mediaOptions).toBe(false)
+        expect(":file-caching=150" in mediaOptions).toBe(false)
+        expect(":spdif" in mediaOptions).toBe(false)
+        expect(":aout=auhal" in mediaOptions).toBe(false)
+        expect(":avcodec-hw=videotoolbox" in mediaOptions).toBe(false)
+        expect(":vout=gl" in mediaOptions).toBe(false)
         expect(":deinterlace=1" in mediaOptions).toBe(false)
         expect(":deinterlace=-1" in mediaOptions).toBe(false)
         expect(":deinterlace-mode=yadif2x" in mediaOptions).toBe(false)
 
+        val zeroSeekOptions = VlcPlatformCapabilities.buildMediaOptions(
+            config = config,
+            seekOffsetSeconds = 0.0,
+            includeVideoOptions = true,
+            allowWindowVoutOption = true,
+            includeHttpReconnect = true,
+            isMacOs = true
+        )
+        expect(zeroSeekOptions).toEqual(emptyList<String>())
+    }
+
+    it("testApplyAudioConfigurationPassesNullModuleToDeviceSet", timeoutMs = 10_000L) {
+        val outputCalls = mutableListOf<String>()
+        val deviceCalls = mutableListOf<Pair<String?, String>>()
+
+        val firstPair = VlcPlatformCapabilities.applyAudioConfiguration(
+            config = VlcConfiguration(audioOutputModule = "auhal", audioOutputDeviceId = "BuiltInSpeakerDevice"),
+            previousModule = "",
+            previousDeviceId = "",
+            setOutput = { outputCalls.add(it) },
+            setOutputDevice = { module, deviceId -> deviceCalls.add(module to deviceId) }
+        )
+        expect(firstPair).toEqual("auhal" to "BuiltInSpeakerDevice")
+        expect(outputCalls).toEqual(listOf("auhal"))
+        expect(deviceCalls).toEqual(listOf(null to "BuiltInSpeakerDevice"))
+
+        outputCalls.clear()
+        deviceCalls.clear()
+        val resetPair = VlcPlatformCapabilities.applyAudioConfiguration(
+            config = VlcConfiguration(audioOutputModule = "", audioOutputDeviceId = ""),
+            previousModule = firstPair.first,
+            previousDeviceId = firstPair.second,
+            setOutput = { outputCalls.add(it) },
+            setOutputDevice = { module, deviceId -> deviceCalls.add(module to deviceId) }
+        )
+        expect(resetPair).toEqual("" to "")
+        expect(outputCalls).toEqual(listOf("any"))
+        expect(deviceCalls).toEqual(listOf(null to ""))
     }
 }

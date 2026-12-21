@@ -1209,6 +1209,33 @@ class WebAlienDocumentEngine(
         return x to y
     }
 
+    fun loadStylesheetForLinkElement(el: WebDomElement, resolvedHref: String): Boolean {
+        val existing = loadedStylesheetNodes[el]
+        if (existing != null && existing.href == resolvedHref) {
+            return true
+        }
+        val docBaseUrl = resolveDocumentBaseUrl()
+        if (resourceLoader.isAbortedProvider?.invoke() == true) return false
+        val res = resourceLoader.loadSubresourceSync(resolvedHref, docBaseUrl)
+        if (!res.ok) {
+            onDiagnosticMessage?.invoke("warn", "Skipping stylesheet '$resolvedHref': ${res.status} ${res.statusText}")
+            return false
+        }
+        val css = res.decodeUtf8Text()
+        WebCssStyleSheetModel(
+            ownerNode = el,
+            href = res.url,
+            initialCss = css,
+            etag = res.headers["etag"],
+            lastModified = res.headers["last-modified"]
+        ).also { m ->
+            m.onModified = { markStyleAndDomDirty() }
+            loadedStylesheetNodes[el] = m
+        }
+        markStyleAndDomDirty()
+        return true
+    }
+
     private fun syncStylesheetsFromDom() {
         val activeModels = ArrayList<WebCssStyleSheetModel>()
         val seenSheets = HashSet<WebCssStyleSheetModel>()
@@ -1612,8 +1639,11 @@ class WebAlienDocumentEngine(
                     parentWhiteSpace == CssWhiteSpace.PRE_WRAP ||
                     parentEl?.lowerTagName == "pre"
                 val normalized = if (preserveWhitespace) txt else txt.replace(WHITESPACE_REGEX, " ")
-                if (normalized.isBlank() && parentWhiteSpace != CssWhiteSpace.PRE) {
-                    if (!preserveWhitespace && normalized.isNotEmpty()) {
+                val parentDisp = parentAlien.resolveVisualStyle().display
+                val parentIsFlexOrGrid = parentDisp == "flex" || parentDisp == "inline-flex" ||
+                    parentDisp == "grid" || parentDisp == "inline-grid"
+                if (normalized.isBlank() && (parentWhiteSpace != CssWhiteSpace.PRE || parentIsFlexOrGrid)) {
+                    if (!preserveWhitespace && !parentIsFlexOrGrid && normalized.isNotEmpty()) {
                         val prevChild = parentAlien.children.lastOrNull()
                         if (prevChild != null) {
                             val prevDisp = prevChild.resolveVisualStyle().display
@@ -2139,8 +2169,8 @@ class WebAlienDocumentEngine(
                                     session.viewportHeight,
                                     pseudoElement = "placeholder"
                                 )
-                                val phColor = phResolved.mergedStyle.color ?: RgbaColor(118, 118, 118, 255)
-                                val phOpacity = phResolved.mergedStyle.opacity ?: 1f
+                                val phColor = phResolved.authorStyle.color ?: RgbaColor(117, 117, 117, 255)
+                                val phOpacity = phResolved.authorStyle.opacity ?: 1f
                                 style.copy(textColor = phColor, opacity = (style.opacity * phOpacity).coerceIn(0f, 1f))
                             } else {
                                 style
@@ -2319,7 +2349,7 @@ class WebAlienDocumentEngine(
         }
         iframeSubEngines.clear()
         val plugins = WebViewFeaturePluginRegistry.all()
-        for ((element, impl) in domToAlienImpl) {
+        for ((element, impl) in domToAlienImpl.toList()) {
             val handledByPlugin = plugins.any { it.disposeElementBacking(element, impl) }
             if (!handledByPlugin) {
                 if (impl is ImageAlienImpl) {

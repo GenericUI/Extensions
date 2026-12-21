@@ -2909,6 +2909,42 @@ class NjsNetworkAndHostBridge(
         subWin.setHidden("globalThis", subWin)
         subWin.setHidden("parent", windowObj)
         subWin.setHidden("top", windowObj)
+        subWin.setHidden("postMessage", object : AbstractFunction(subGlobal) {
+            override fun call(_this: BaseObject, vararg params: BaseObject): BaseObject {
+                val message = if (params.isNotEmpty()) params[0] else Undefined
+                val targetOrigin = if (params.size > 1 && params[1] !== Undefined) params[1].toString() else "*"
+                val targetUrl = docUrl
+                val targetOriginResolved = if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
+                    val schemeEnd = targetUrl.indexOf("://")
+                    val pathStart = targetUrl.indexOf('/', schemeEnd + 3)
+                    if (pathStart >= 0) targetUrl.substring(0, pathStart) else targetUrl
+                } else {
+                    "null"
+                }
+                if (targetOrigin != "*" && targetOrigin != "/" && targetOrigin != targetOriginResolved) {
+                    return Undefined
+                }
+                val sourceOrigin = run {
+                    val u = engine.document.url
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        val schemeEnd = u.indexOf("://")
+                        val pathStart = u.indexOf('/', schemeEnd + 3)
+                        if (pathStart >= 0) u.substring(0, pathStart) else u
+                    } else {
+                        "null"
+                    }
+                }
+                subScheduler.queueMicrotask {
+                    val evt = subEvents.createSimpleEvent("message", bubbles = false, cancelable = false)
+                    evt.set("data", message)
+                    evt.set("origin", subGlobal.wrap(sourceOrigin))
+                    evt.set("source", windowObj)
+                    subEvents.dispatchEventObject(subWin, evt)
+                }
+                return Undefined
+            }
+            override fun name(): String = "Window_postMessage"
+        })
 
         val attrW = parseIframePixelAttr(iframeEl.getAttribute("width"))
         val attrH = parseIframePixelAttr(iframeEl.getAttribute("height"))

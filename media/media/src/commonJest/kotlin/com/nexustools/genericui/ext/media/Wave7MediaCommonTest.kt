@@ -204,7 +204,7 @@ private class W7CallbackVideoNativeImpl : VideoPlayerNativeImpl<Any?> {
     var onBeforeFramePresentCb: ((Long, Double) -> Unit)? = null
     var authoritativeBufferingFlag = false
 
-    override fun setSource(url: String, options: MediaSourceOptions) {}
+    override fun setSource(url: String, options: MediaSourceOptions) { authoritativeBufferingFlag = false }
     override fun play() { playingFlag = true }
     override fun pause() { playingFlag = false }
     override fun stop() { playingFlag = false; timeSec = 0.0; authoritativeBufferingFlag = false }
@@ -587,6 +587,7 @@ val wave7MediaCommonSuite: JestSuiteNode = jestSuite("Wave7MediaCommonTest") {
             expect(vp.isBuffering).toBe(false)
 
             // stop() resets lastNativeBufferingState and notifies false if buffering was active
+            nativeVideo.authoritativeBufferingFlag = true
             nativeVideo.onBufferingChangedCb?.invoke(true)
             expect(bufEvents).toEqual(listOf(true))
             expect(bufStateEvents).toEqual(listOf(true))
@@ -595,12 +596,14 @@ val wave7MediaCommonSuite: JestSuiteNode = jestSuite("Wave7MediaCommonTest") {
             expect(bufStateEvents).toEqual(listOf(true, false))
 
             // New buffering=true after stop() is NOT suppressed by stale lastNativeBufferingState
+            nativeVideo.authoritativeBufferingFlag = true
             nativeVideo.onBufferingChangedCb?.invoke(true)
             expect(bufEvents).toEqual(listOf(true, false, true))
 
             // setSource(url) resets buffering and emits false when transitioning sources
             vp.setSource("https://example.com/a.mp4")
             expect(bufEvents).toEqual(listOf(true, false, true, false))
+            nativeVideo.authoritativeBufferingFlag = true
             nativeVideo.onBufferingChangedCb?.invoke(true)
             expect(bufEvents.last()).toBe(true)
 
@@ -614,6 +617,7 @@ val wave7MediaCommonSuite: JestSuiteNode = jestSuite("Wave7MediaCommonTest") {
                 )
             )
             expect(bufEvents.last()).toBe(false)
+            nativeVideo.authoritativeBufferingFlag = true
             nativeVideo.onBufferingChangedCb?.invoke(true)
             expect(bufEvents.last()).toBe(true)
 
@@ -623,6 +627,7 @@ val wave7MediaCommonSuite: JestSuiteNode = jestSuite("Wave7MediaCommonTest") {
             expect(bufEvents.last()).toBe(false)
 
             // dispose() resets cleanly without firing callbacks after disposal
+            nativeVideo.authoritativeBufferingFlag = true
             nativeVideo.onBufferingChangedCb?.invoke(true)
             val countBeforeDispose = bufEvents.size
             vp.dispose()

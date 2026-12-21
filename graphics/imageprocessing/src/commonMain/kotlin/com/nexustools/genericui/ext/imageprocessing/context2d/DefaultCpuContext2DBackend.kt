@@ -737,24 +737,56 @@ class DefaultCpuContext2DBackend(
         val cMaxY = min(height, clipBoundsMaxY)
         if (cMaxX <= cMinX || cMaxY <= cMinY) return
         val rgba = image.asRgba8888()
-        val startX = floor(dx).toInt().coerceIn(cMinX, cMaxX)
-        val startY = floor(dy).toInt().coerceIn(cMinY, cMaxY)
-        val endX = ceil(dx + dWidth).toInt().coerceIn(cMinX, cMaxX)
-        val endY = ceil(dy + dHeight).toInt().coerceIn(cMinY, cMaxY)
-        if (endX <= startX || endY <= startY) return
+        if (currentMatrix.isIdentity) {
+            val startX = floor(dx).toInt().coerceIn(cMinX, cMaxX)
+            val startY = floor(dy).toInt().coerceIn(cMinY, cMaxY)
+            val endX = ceil(dx + dWidth).toInt().coerceIn(cMinX, cMaxX)
+            val endY = ceil(dy + dHeight).toInt().coerceIn(cMinY, cMaxY)
+            if (endX <= startX || endY <= startY) return
 
-        for (py in startY until endY) {
-            val v = (py + 0.5f - dy) / dHeight
-            val srcY = (sy + v * sHeight).toInt().coerceIn(0, rgba.height - 1)
-            for (px in startX until endX) {
-                val u = (px + 0.5f - dx) / dWidth
-                val srcX = (sx + u * sWidth).toInt().coerceIn(0, rgba.width - 1)
-                val c = rgba.getPixel(srcX, srcY)
-                val scaledAlpha = (c.a * globalAlpha).roundToInt().coerceIn(0, 255)
-                blendPixel(px, py, RgbaColor(c.r, c.g, c.b, scaledAlpha))
+            for (py in startY until endY) {
+                val v = (py + 0.5f - dy) / dHeight
+                val srcY = (sy + v * sHeight).toInt().coerceIn(0, rgba.height - 1)
+                for (px in startX until endX) {
+                    val u = (px + 0.5f - dx) / dWidth
+                    val srcX = (sx + u * sWidth).toInt().coerceIn(0, rgba.width - 1)
+                    val c = rgba.getPixel(srcX, srcY)
+                    val scaledAlpha = (c.a * globalAlpha).roundToInt().coerceIn(0, 255)
+                    blendPixel(px, py, RgbaColor(c.r, c.g, c.b, scaledAlpha))
+                }
             }
+            imageBuffer.markDirty(startX, startY, endX - startX, endY - startY)
+        } else {
+            val (x0, y0) = currentMatrix.transformPoint(dx, dy)
+            val (x1, y1) = currentMatrix.transformPoint(dx + dWidth, dy)
+            val (x2, y2) = currentMatrix.transformPoint(dx, dy + dHeight)
+            val (x3, y3) = currentMatrix.transformPoint(dx + dWidth, dy + dHeight)
+            val minX = min(min(x0, x1), min(x2, x3))
+            val maxX = max(max(x0, x1), max(x2, x3))
+            val minY = min(min(y0, y1), min(y2, y3))
+            val maxY = max(max(y0, y1), max(y2, y3))
+            val startX = floor(minX).toInt().coerceIn(cMinX, cMaxX)
+            val startY = floor(minY).toInt().coerceIn(cMinY, cMaxY)
+            val endX = ceil(maxX).toInt().coerceIn(cMinX, cMaxX)
+            val endY = ceil(maxY).toInt().coerceIn(cMinY, cMaxY)
+            if (endX <= startX || endY <= startY) return
+            val inv = currentMatrix.invert() ?: return
+
+            for (py in startY until endY) {
+                for (px in startX until endX) {
+                    val (lx, ly) = inv.transformPoint(px + 0.5f, py + 0.5f)
+                    val u = (lx - dx) / dWidth
+                    val v = (ly - dy) / dHeight
+                    if (u < 0f || u >= 1f || v < 0f || v >= 1f) continue
+                    val srcX = (sx + u * sWidth).toInt().coerceIn(0, rgba.width - 1)
+                    val srcY = (sy + v * sHeight).toInt().coerceIn(0, rgba.height - 1)
+                    val c = rgba.getPixel(srcX, srcY)
+                    val scaledAlpha = (c.a * globalAlpha).roundToInt().coerceIn(0, 255)
+                    blendPixel(px, py, RgbaColor(c.r, c.g, c.b, scaledAlpha))
+                }
+            }
+            imageBuffer.markDirty(startX, startY, endX - startX, endY - startY)
         }
-        imageBuffer.markDirty(startX, startY, endX - startX, endY - startY)
     }
 
     override fun createImageData(width: Int, height: Int): com.nexustools.genericui.image.ImageBuffer =

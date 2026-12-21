@@ -56,7 +56,7 @@ class NjsMediaAndAudioBridge(
 
     fun pumpAsyncMediaReadiness() {
         if (pendingAsyncReadyMedia.isEmpty()) return
-        for ((el, impl) in pendingAsyncReadyMedia.entries.toList()) {
+        for ((el, impl) in pendingAsyncReadyMedia.toList()) {
             if (!el.isConnected || impl.isDisposed) {
                 pendingAsyncReadyMedia.remove(el)
                 continue
@@ -65,7 +65,7 @@ class NjsMediaAndAudioBridge(
             val ready = impl.isMediaReady() &&
                 (!isVideo || (impl.getNaturalVideoWidth() > 0 &&
                     impl.getDurationSeconds() > 0.0 &&
-                    impl.videoFrameVersion > 0L))
+                    (impl.videoFrameVersion > 0L || !impl.isPlaying())))
             if (!ready) continue
             pendingAsyncReadyMedia.remove(el)
             readyStateByMedia[el] = 4
@@ -247,13 +247,16 @@ class NjsMediaAndAudioBridge(
                 currentSrcByMedia[el] = resolved
                 decodedAudioByMedia[el] = decodedWav
                 endedByMedia[el] = false
+                if (el.hasAttribute("autoplay") && playerImpl != null && !playerImpl.isPlaying()) {
+                    playerImpl.play()
+                }
                 val isVideo = el.lowerTagName == "video"
                 val readyNow = decodedWav != null ||
                     playerImpl == null ||
                     (playerImpl.isMediaReady() &&
                         (!isVideo || (playerImpl.getNaturalVideoWidth() > 0 &&
                             playerImpl.getDurationSeconds() > 0.0 &&
-                            playerImpl.videoFrameVersion > 0L)))
+                            (playerImpl.videoFrameVersion > 0L || !playerImpl.isPlaying()))))
                 if (readyNow) {
                     pendingAsyncReadyMedia.remove(el)
                     readyStateByMedia[el] = 4
@@ -347,19 +350,21 @@ class NjsMediaAndAudioBridge(
             "duration",
             fn("get_duration") { _, _ ->
                 ensureSourceSynced()
-                val d = mediaSourceBridge.getMediaSourceDuration(el)
-                    ?: playerImpl?.getDurationSeconds()?.takeIf { it > 0.0 }
-                    ?: decodedAudioByMedia[el]?.durationSeconds?.takeIf { it > 0.0 }
-                    ?: if (currentSrcByMedia[el] != null) 1.0 else Double.NaN
+                val d = if (mediaSourceBridge.hasAttachedMediaSource(el)) {
+                    mediaSourceBridge.getMediaSourceDuration(el) ?: Double.NaN
+                } else {
+                    playerImpl?.getDurationSeconds()?.takeIf { it > 0.0 }
+                        ?: decodedAudioByMedia[el]?.durationSeconds?.takeIf { it > 0.0 }
+                        ?: if (currentSrcByMedia[el] != null) 1.0 else Double.NaN
+                }
                 jsGlobal.wrap(d)
             },
             jsGlobal.NOOP
         )
         val bufferedObj = mediaSourceBridge.createTimeRangesObject {
             ensureSourceSynced()
-            val mseRanges = mediaSourceBridge.getMediaSourceBufferedRanges(el)
-            if (mseRanges.isNotEmpty()) {
-                mseRanges
+            if (mediaSourceBridge.hasAttachedMediaSource(el)) {
+                mediaSourceBridge.getMediaSourceBufferedRanges(el)
             } else {
                 val playerRanges = playerImpl?.getBufferedRanges().orEmpty()
                 if (playerRanges.isNotEmpty()) {

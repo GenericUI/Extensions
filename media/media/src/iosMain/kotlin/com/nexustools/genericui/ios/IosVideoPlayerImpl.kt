@@ -43,6 +43,11 @@ import platform.AVFoundation.AVMediaSelectionOption
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
+import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemPlaybackStalledNotification
+import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 import platform.AVFoundation.AVPlayerItemVideoOutput
 import platform.AVFoundation.AVPlayerLayer
 import platform.AVFoundation.AVURLAsset
@@ -133,6 +138,12 @@ internal class IosVideoPlayerImpl private constructor(
 
     private var timeObserverToken: Any? = null
     private var endedNotificationObserver: Any? = null
+    private var stalledNotificationObserver: Any? = null
+    private var failedToEndNotificationObserver: Any? = null
+    private var lastSourceUrl: String? = null
+    private var lastSourceOptions: MediaSourceOptions = MediaSourceOptions()
+    private var itemFailed: Boolean = false
+    private var lastReportedBuffering: Boolean = false
     private var activeResourceLoaderDelegate: IosKNodeReadableResourceLoaderDelegate? = null
     private var sourceGeneration: Long = 0L
 
@@ -210,6 +221,24 @@ internal class IosVideoPlayerImpl private constructor(
             timeObserverToken = avPlayer.addPeriodicTimeObserverForInterval(interval, queue = null) { cmTime ->
                 if (nativePlayerDisposed) return@addPeriodicTimeObserverForInterval
                 val sec = CMTimeGetSeconds(cmTime)
+                val curItem = avPlayer.currentItem
+                if (curItem != null) {
+                    if (curItem.status == AVPlayerItemStatusFailed && !itemFailed) {
+                        itemFailed = true
+                        playing = false
+                        val errMsg = curItem.error?.localizedDescription ?: "AVPlayerItem failed"
+                        logger.warn("AVPlayerItem entered failed state:", errMsg)
+                        syncWakeLockState()
+                        onPlayingStateChangedListener?.invoke(false)
+                        onErrorListener?.invoke(errMsg)
+                    }
+                    val isWaiting = playing && avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
+                    if (isWaiting != lastReportedBuffering) {
+                        lastReportedBuffering = isWaiting
+                        onBufferingChangedListener?.invoke(isWaiting)
+                        onBufferingStateChangedListener?.invoke(isWaiting)
+                    }
+                }
                 if (!sec.isNaN() && !sec.isInfinite() && sec >= 0.0) {
                     val effectiveSec = timelineBaseOffsetSec + sec
                     currentTimeSec = effectiveSec
@@ -396,6 +425,26 @@ internal class IosVideoPlayerImpl private constructor(
             }
             endedNotificationObserver = null
         }
+        stalledNotificationObserver?.let { obs ->
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing stalled observer:", t.message ?: t)
+            }
+            stalledNotificationObserver = null
+        }
+        failedToEndNotificationObserver?.let { obs ->
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing failed-to-end observer:", t.message ?: t)
+            }
+            failedToEndNotificationObserver = null
+        }
+        itemFailed = false
+        if (lastReportedBuffering) {
+            lastReportedBuffering = false
+            onBufferingChangedListener?.invoke(false)
+            onBufferingStateChangedListener?.invoke(false)
+        }
         if (item != null) {
             try {
                 avPlayer.replaceCurrentItemWithPlayerItem(item)
@@ -422,6 +471,32 @@ internal class IosVideoPlayerImpl private constructor(
                     syncWakeLockState()
                     onPlayingStateChangedListener?.invoke(false)
                     onEndedListener?.invoke()
+                }
+                stalledNotificationObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+                    name = AVPlayerItemPlaybackStalledNotification,
+                    `object` = item,
+                    queue = NSOperationQueue.mainQueue
+                ) { _ ->
+                    if (nativePlayerDisposed) return@addObserverForName
+                    if (!lastReportedBuffering) {
+                        lastReportedBuffering = true
+                        onBufferingChangedListener?.invoke(true)
+                        onBufferingStateChangedListener?.invoke(true)
+                    }
+                }
+                failedToEndNotificationObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+                    name = AVPlayerItemFailedToPlayToEndTimeNotification,
+                    `object` = item,
+                    queue = NSOperationQueue.mainQueue
+                ) { note ->
+                    if (nativePlayerDisposed) return@addObserverForName
+                    val err = note?.userInfo?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? platform.Foundation.NSError
+                    val errMsg = err?.localizedDescription ?: item.error?.localizedDescription ?: "AVPlayerItem failed to play to end"
+                    itemFailed = true
+                    playing = false
+                    syncWakeLockState()
+                    onPlayingStateChangedListener?.invoke(false)
+                    onErrorListener?.invoke(errMsg)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException || t is Error) throw t
@@ -450,6 +525,9 @@ internal class IosVideoPlayerImpl private constructor(
         val resolved = MediaExtension.resolveMediaSource(url, options)
         val effectiveUrl = resolved.resolvedUrl.orEmpty()
         val effectiveOptions = resolved.options
+        lastSourceUrl = url
+        lastSourceOptions = effectiveOptions
+        itemFailed = false
         try { avPlayer.replaceCurrentItemWithPlayerItem(null) } catch (t: Throwable) {
             if (t is CancellationException || t is Error) throw t
             logger.warn("Failed clearing AVPlayerItem before setSource:", t.message ?: t)
@@ -538,6 +616,12 @@ internal class IosVideoPlayerImpl private constructor(
 
     override fun play() {
         configurePlaybackAudioSession()
+        val failedUrl = lastSourceUrl
+        if (itemFailed && !failedUrl.isNullOrBlank()) {
+            val savedPos = currentTimeSec.coerceAtLeast(0.0)
+            itemFailed = false
+            setSource(failedUrl, lastSourceOptions.copy(seekOffsetSeconds = savedPos))
+        }
         playing = true
         try {
             avPlayer.play()
@@ -772,6 +856,20 @@ internal class IosVideoPlayerImpl private constructor(
                 logger.warn("Failed removing iOS ended observer:", t.message ?: t)
             }
             endedNotificationObserver = null
+        }
+        stalledNotificationObserver?.let { obs ->
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing iOS stalled observer:", t.message ?: t)
+            }
+            stalledNotificationObserver = null
+        }
+        failedToEndNotificationObserver?.let { obs ->
+            try { NSNotificationCenter.defaultCenter.removeObserver(obs) } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                logger.warn("Failed removing iOS failed-to-end observer:", t.message ?: t)
+            }
+            failedToEndNotificationObserver = null
         }
         try {
             videoOutput?.let { out -> avPlayer.currentItem?.removeOutput(out) }

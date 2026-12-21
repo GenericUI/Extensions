@@ -341,6 +341,7 @@ class VideoPlayerAlienImpl(
         delegate.enableOffscreenFrameCapture(true)
         delegate.setSource(url, options)
         syncNaturalDimensionsIfChanged()
+        node.hasContinuousAnimation = delegate.isPlaying()
         node.invalidateBounds()
     }
 
@@ -348,9 +349,27 @@ class VideoPlayerAlienImpl(
         delegate.updateDurationOverride(durationSeconds)
     }
 
+    fun hasUnpaintedVideoFrame(): Boolean =
+        !disposedFlag && delegate.videoFrameVersion != lastPaintedFrameVersion
+
+    fun syncOffscreenFrameIfNeeded(): Boolean {
+        if (disposedFlag) return false
+        syncNaturalDimensionsIfChanged()
+        val playing = delegate.isPlaying()
+        if (node.hasContinuousAnimation != playing) {
+            node.hasContinuousAnimation = playing
+        }
+        val curVer = delegate.videoFrameVersion
+        if (curVer != lastPaintedFrameVersion) {
+            node.invalidateBounds()
+            return true
+        }
+        return false
+    }
+
     override fun play() {
         delegate.play()
-        node.hasContinuousAnimation = delegate.isPlaying()
+        node.hasContinuousAnimation = true
         node.invalidateBounds()
     }
 

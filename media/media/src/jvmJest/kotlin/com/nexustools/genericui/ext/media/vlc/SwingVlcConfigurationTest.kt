@@ -5,6 +5,7 @@ import com.nexustools.genericui.enums.media.AudioCodec
 import com.nexustools.genericui.enums.media.VideoCodec
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.swing.SwingMediaExtensionProvider
+import com.nexustools.genericui.swing.SwingVideoPlayerImpl
 import com.sun.jna.Platform
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -132,5 +133,25 @@ val swingVlcConfigurationSuite: JestSuiteNode = jestSuite("SwingVlcConfiguration
 
         expect(VlcConfiguration().deinterlaceMode).toEqual(VlcDeinterlaceMode.AUTO)
         expect(VlcConfiguration().deinterlaceMode.vlcState).toEqual(-1)
+
+        if (SwingMediaExtensionProvider.isLibVlcRuntimeAvailable()) {
+            val probe = SwingVideoPlayerImpl()
+            try {
+                probe.setSource("", MediaSourceOptions())
+                probe.flushCommandQueueForTest()
+                val mp = probe.mediaPlayerForTest()
+                if (mp != null) {
+                    val applied = SwingMediaExtensionProvider.applyAudioConfiguration(
+                        mediaPlayer = mp,
+                        config = VlcConfiguration(audioOutputModule = "any", audioOutputDeviceId = "default"),
+                        previousModule = "",
+                        previousDeviceId = ""
+                    )
+                    expect(applied).toEqual("any" to "default")
+                }
+            } finally {
+                probe.dispose()
+            }
+        }
     }
 }

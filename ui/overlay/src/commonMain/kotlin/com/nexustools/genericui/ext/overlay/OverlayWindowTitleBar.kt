@@ -109,6 +109,8 @@ open class OverlayWindowTitleBar(
     private var lastConfiguredHeightPx: Int = 0
     private var appliedMaximizedState: Boolean? = null
     private var nativeTitleBarHoverActive: Boolean = false
+    private var lastHudVisible: Boolean = true
+    private var lastHudAlpha: Float = 1f
     private var controlsContainerHovered: Boolean = false
     private val hoveredControlButtons = linkedSetOf<StyledButton>()
     private var childButtonPointerActive: Boolean = false
@@ -363,6 +365,7 @@ open class OverlayWindowTitleBar(
             return
         }
         val win = resolveAttachedWindow() ?: return
+        if (win.performTitleBarDoubleClick()) return
         if (!config.showMaximizeButton || !win.isMaximizable) return
         if (win.isFullscreen() || win.getWindowState() == WindowState.FULLSCREEN) {
             win.setFullscreen(false)
@@ -467,6 +470,7 @@ open class OverlayWindowTitleBar(
             val placement = resolvePlacement(resolved)
             val prefersBlur = caps?.prefersTranslucentCustomTitleBarBackdrop == true
             val usesNativeControls = caps?.usesNativeClientTitleBarControls == true
+            val usesNativeTitle = caps?.usesNativeClientTitleBarTitle == true
             val styleModeChanged = appliedBlurredStyle != prefersBlur || appliedEffectiveTheme != effectiveTheme
             val barHeight = resolveBarHeightPx(resolved)
             val isMaximized = resolved?.getWindowState() == WindowState.MAXIMIZED
@@ -505,7 +509,8 @@ open class OverlayWindowTitleBar(
                 if (closeButton.isVisible) closeButton.isVisible = false
                 if (minimizeButton.isVisible) minimizeButton.isVisible = false
                 if (maximizeButton.isVisible) maximizeButton.isVisible = false
-                if (titleLabel.isVisible) titleLabel.isVisible = false
+                val showTitleLabel = showTitle && !usesNativeTitle
+                if (titleLabel.isVisible != showTitleLabel) titleLabel.isVisible = showTitleLabel
             } else {
                 if (!controlsContainer.isVisible) controlsContainer.isVisible = true
                 if (titleLabel.isVisible != showTitle) titleLabel.isVisible = showTitle
@@ -552,6 +557,23 @@ open class OverlayWindowTitleBar(
             }
 
             appliedDisabledInactiveState = !config.enabled && !active
+            val isFs = resolved?.let { it.isFullscreen() || it.getWindowState() == WindowState.FULLSCREEN } == true
+            resolved?.setOnNativeTitleBarHoverChanged { hovered ->
+                if (!isDisposed) setNativeTitleBarHoverActive(hovered)
+            }
+            resolved?.syncOverlayTitleBarChrome(
+                com.nexustools.genericui.window.OverlayTitleBarChromeState(
+                    visible = active && lastHudVisible,
+                    alpha = if (active) lastHudAlpha else 0f,
+                    transitionDurationMs = 0,
+                    heightPx = barHeight,
+                    showClose = showClose,
+                    showMinimize = showMinimize,
+                    showMaximize = showMaximize,
+                    titleText = resolvedTitle,
+                    isFullscreen = isFs
+                )
+            )
             val newEffectiveH = if (active) barHeight else 0
             if (prevActive != active || prevEffectiveH != newEffectiveH) {
                 onVisibilityOrHeightChanged?.invoke(active, newEffectiveH)
@@ -572,6 +594,38 @@ open class OverlayWindowTitleBar(
         syncFromWindow()
     }
 
+    internal fun syncHudVisibilityToNativeChrome(
+        visible: Boolean,
+        alpha: Float,
+        transitionDurationMs: Int
+    ) {
+        if (isDisposed) return
+        val clampedAlpha = alpha.coerceIn(0f, 1f)
+        lastHudVisible = visible
+        lastHudAlpha = clampedAlpha
+        val resolved = lastSyncedWindow ?: resolveAttachedWindow() ?: return
+        val active = evaluateWindowedTitleBarActive(resolved)
+        val caps = resolved.titleCapabilities
+        val resolvedTitle = config.title ?: resolved.getTitle()
+        val showClose = config.showCloseButton && resolved.isClosable && caps.supportsCloseButton
+        val showMinimize = config.showMinimizeButton && resolved.isMinimizable && caps.supportsMinimizeButton
+        val showMaximize = config.showMaximizeButton && resolved.isMaximizable && caps.supportsMaximizeButton
+        val isFs = resolved.isFullscreen() || resolved.getWindowState() == WindowState.FULLSCREEN
+        resolved.syncOverlayTitleBarChrome(
+            com.nexustools.genericui.window.OverlayTitleBarChromeState(
+                visible = active && visible,
+                alpha = if (active) clampedAlpha else 0f,
+                transitionDurationMs = transitionDurationMs,
+                heightPx = resolveBarHeightPx(resolved),
+                showClose = showClose,
+                showMinimize = showMinimize,
+                showMaximize = showMaximize,
+                titleText = resolvedTitle,
+                isFullscreen = isFs
+            )
+        )
+    }
+
     override fun dispose() {
         if (nativeTitleBarHoverActive) {
             nativeTitleBarHoverActive = false
@@ -581,6 +635,10 @@ open class OverlayWindowTitleBar(
         detachFullscreenObserver()
         detachTitleObserver()
         detachFocusObserver()
+        (lastSyncedWindow ?: explicitBoundWindow)?.let { win ->
+            win.setOnNativeTitleBarHoverChanged(null)
+            win.syncOverlayTitleBarChrome(null)
+        }
         childButtonPointerActive = false
         onVisibilityOrHeightChanged = null
         inputRouter = null
@@ -641,7 +699,12 @@ open class OverlayWindowTitleBar(
     }
 
     private fun resolveBarHeightPx(window: IWindow?): Int {
-        val usesNative = window?.titleCapabilities?.usesNativeClientTitleBarControls == true
+        val caps = window?.titleCapabilities
+        val preferred = caps?.preferredOverlayTitleBarHeightPx
+        if (preferred != null && window?.isFullscreen() != true && config.heightPx == OverlayWindowTitleBarConfig.DEFAULT_HEIGHT_PX) {
+            return preferred.coerceAtLeast(1)
+        }
+        val usesNative = caps?.usesNativeClientTitleBarControls == true
         return if (usesNative && config.heightPx == OverlayWindowTitleBarConfig.DEFAULT_HEIGHT_PX) {
             MACOS_NATIVE_HEIGHT_PX
         } else {

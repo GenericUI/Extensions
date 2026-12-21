@@ -77,6 +77,9 @@ open class PipWindowTitleBar(
     private var observedFullscreenDisposable: Disposable? = null
     private var lastSyncedActive: Boolean? = null
     private var lastSyncedHeightPx: Int? = null
+    private var lastSyncedWindow: IWindow? = null
+    private var lastHudVisible: Boolean = true
+    private var lastHudAlpha: Float = 1f
     private var childButtonPressed: Boolean = false
 
     val attachedWindow: IWindow?
@@ -250,6 +253,7 @@ open class PipWindowTitleBar(
 
     fun syncFromWindow(window: IWindow? = null) {
         val resolvedWin = window ?: resolveAttachedWindow()
+        lastSyncedWindow = resolvedWin
         attachFullscreenObserverIfNeeded(resolvedWin)
 
         val caps = resolveCapabilities(resolvedWin)
@@ -281,7 +285,7 @@ open class PipWindowTitleBar(
             if (titleLabel.text != resolvedTitle) {
                 titleLabel.text = resolvedTitle
             }
-            titleLabel.isVisible = !caps.usesNativeClientTitleBarControls && resolvedTitle.isNotBlank()
+            titleLabel.isVisible = !caps.usesNativeClientTitleBarTitle && resolvedTitle.isNotBlank()
             closeButton.isVisible = !caps.usesNativeClientTitleBarControls
             controlsContainer.isVisible = !caps.usesNativeClientTitleBarControls
 
@@ -305,6 +309,52 @@ open class PipWindowTitleBar(
             lastSyncedHeightPx = effectiveHeight
             onVisibilityOrHeightChanged?.invoke(active, effectiveHeight)
         }
+        val isFs = resolvedWin?.let { it.isFullscreen() || it.getWindowState() == WindowState.FULLSCREEN } == true
+        resolvedWin?.setOnNativeTitleBarHoverChanged { hovered ->
+            if (!isDisposed) {
+                onHoverPinnedChanged?.invoke(hovered)
+            }
+        }
+        resolvedWin?.syncOverlayTitleBarChrome(
+            com.nexustools.genericui.window.OverlayTitleBarChromeState(
+                visible = active && lastHudVisible,
+                alpha = if (active) lastHudAlpha else 0f,
+                transitionDurationMs = 0,
+                heightPx = effectiveHeight,
+                showClose = true,
+                showMinimize = false,
+                showMaximize = false,
+                titleText = titleLabel.text,
+                isFullscreen = isFs
+            )
+        )
+    }
+
+    internal fun syncHudVisibilityToNativeChrome(
+        visible: Boolean,
+        alpha: Float,
+        transitionDurationMs: Int
+    ) {
+        if (isDisposed) return
+        val clampedAlpha = alpha.coerceIn(0f, 1f)
+        lastHudVisible = visible
+        lastHudAlpha = clampedAlpha
+        val resolvedWin = lastSyncedWindow ?: resolveAttachedWindow() ?: return
+        val active = evaluateWindowedTitleBarActive(resolvedWin)
+        val isFs = resolvedWin.isFullscreen() || resolvedWin.getWindowState() == WindowState.FULLSCREEN
+        resolvedWin.syncOverlayTitleBarChrome(
+            com.nexustools.genericui.window.OverlayTitleBarChromeState(
+                visible = active && visible,
+                alpha = if (active) clampedAlpha else 0f,
+                transitionDurationMs = transitionDurationMs,
+                heightPx = if (active) resolveBarHeightPx() else 0,
+                showClose = true,
+                showMinimize = false,
+                showMaximize = false,
+                titleText = titleLabel.text,
+                isFullscreen = isFs
+            )
+        )
     }
 
     override fun onAttachNative(impl: NativeImpl<*>) {
@@ -321,6 +371,11 @@ open class PipWindowTitleBar(
         observedFullscreenDisposable?.dispose()
         observedFullscreenDisposable = null
         observedFullscreenComponent = null
+        (lastSyncedWindow ?: explicitBoundWindow)?.let { win ->
+            win.setOnNativeTitleBarHoverChanged(null)
+            win.syncOverlayTitleBarChrome(null)
+        }
+        lastSyncedWindow = null
         super.dispose()
     }
 
@@ -343,7 +398,15 @@ open class PipWindowTitleBar(
             else -> TitleBarControlsPlacement.TRAILING
         }
 
-    private fun resolveBarHeightPx(): Int = heightPx.coerceAtLeast(24)
+    private fun resolveBarHeightPx(): Int {
+        val win = resolveAttachedWindow()
+        val preferred = win?.titleCapabilities?.preferredOverlayTitleBarHeightPx
+        return if (preferred != null && win.isFullscreen() != true && heightPx == DEFAULT_HEIGHT_PX) {
+            preferred.coerceAtLeast(24)
+        } else {
+            heightPx.coerceAtLeast(24)
+        }
+    }
 
     private fun arrangePlacement(placement: TitleBarControlsPlacement) {
         leadingSlot.clearChildren()

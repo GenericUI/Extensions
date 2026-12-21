@@ -25,6 +25,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.io.KNodeReadable
 import com.nexustools.knode.modules.stream.KNodeStream
 import com.sun.jna.Pointer
+import uk.co.caprica.vlcj.binding.lib.LibVlc
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.media.MediaSlaveType
 import uk.co.caprica.vlcj.media.TrackType
@@ -147,7 +148,9 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     }
     private val sessionGeneration = AtomicLong(0L)
     @Volatile private var workerArmedGeneration: Long = 0L
+    @Volatile private var workerPlaybackStartedGeneration: Long = 0L
     private val resourceResolveGeneration = AtomicLong(0L)
+    private val bufferingOverrideEpoch = AtomicLong(0L)
     private val disposedFlag = AtomicBoolean(false)
 
     internal fun armedGenerationForTest(): Long = workerArmedGeneration
@@ -195,6 +198,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         get() = currentTimelineOriginIsSeekOffset || !currentByteRangeSeekable
     @Volatile private var currentTimeSecState: Double = 0.0
     @Volatile private var durationSecState: Double = 0.0
+    @Volatile private var nativeLengthSecState: Double = 0.0
     @Volatile private var durationSecOverride: Double? = null
     @Volatile private var seekableFlag: Boolean = true
     @Volatile private var speedVal: Float = 1.0f
@@ -206,7 +210,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     @Volatile private var naturalVideoHeightCached: Int = 0
     @Volatile private var cachedAudioTracks: List<MediaTrackInfo> = emptyList()
     @Volatile private var cachedSubtitleTracks: List<SubtitleTrackInfo> = emptyList()
-    @Volatile private var pendingAudioTrackId: String? = null
+    @Volatile private var desiredAudioTrackId: String? = null
     @Volatile private var pendingSubtitleTrackId: String? = null
     private val externalSubtitles = mutableListOf<SubtitleTrackInfo>()
 
@@ -215,20 +219,61 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     private var workerLastAppliedInstanceArgs: List<String> = emptyList()
     internal val appliedInstanceArgsForTest: List<String> get() = workerLastAppliedInstanceArgs
     internal fun audioMutedForTest(): Boolean? =
-        nativeResources.vlcjComponent?.mediaPlayer()?.audio()?.isMute
+        nativeResources.vlcjComponent?.mediaPlayer()?.let { player ->
+            when (LibVlc.libvlc_audio_get_mute(player.mediaPlayerInstance())) {
+                0 -> false
+                1 -> true
+                else -> null
+            }
+        }
     private var workerLastAppliedAudioOutputModule: String = ""
     private var workerLastAppliedAudioDeviceId: String = ""
     private var workerMediaHasStartPaused: Boolean = false
     private var workerStartPausedFramePrimed: Boolean = false
+    private var workerPendingPauseOnPausable: Boolean = false
+    private var workerRequestedAudioTrackId: Int? = null
     private var workerAwaitingSeekTargetMs: Long = -1L
     private var workerAwaitingSeekStartMark: TimeSource.Monotonic.ValueTimeMark? = null
     @Volatile private var pendingSeekBarrierTargetSec: Double = -1.0
     @Volatile private var lastDispatchedTimeSec: Double = -1.0
     @Volatile private var lastConfirmedPlaybackTimeSec: Double = -1.0
     @Volatile private var workerNetworkInterrupted: Boolean = false
+    @Volatile private var workerResumeOnReconnect: Boolean = false
+    @Volatile private var activeHttpCallbackMedia: uk.co.caprica.vlcj.media.callback.CallbackMedia? = null
+
+    private fun closeActiveHttpCallbackMedia() {
+        val prev = activeHttpCallbackMedia
+        if (prev != null) {
+            activeHttpCallbackMedia = null
+            try {
+                prev.javaClass.getMethod("onClose").invoke(prev)
+            } catch (_: ReflectiveOperationException) {
+                // Non-callback or already closed; vlcj releases on stop/switch.
+            }
+        }
+    }
+
+    private fun playUrlOrHttpCallbackOnWorker(
+        player: MediaPlayer,
+        url: String,
+        options: Array<String>,
+        autoPlay: Boolean
+    ): Boolean {
+        closeActiveHttpCallbackMedia()
+        val cb = if (SwingVlcHttpCallbackMedia.shouldUseCallbackMedia(url)) {
+            SwingVlcHttpCallbackMedia.open(url)
+        } else {
+            null
+        }
+        return if (cb != null) {
+            activeHttpCallbackMedia = cb
+            if (autoPlay) player.media().play(cb, *options) else player.media().prepare(cb, *options)
+        } else {
+            if (autoPlay) player.media().play(url, *options) else player.media().prepare(url, *options)
+        }
+    }
     @Volatile private var workerNeedsReopenOnResume: Boolean = false
     @Volatile private var workerMediaStartOffsetSec: Double = 0.0
-    @Volatile private var workerPendingInitialSeekMs: Long = -1L
     private var networkListenerUnsubscribe: (() -> Unit)? = null
     @Volatile internal var lastCreatedMediaOptionsForTest: List<String> = emptyList()
     private var analyzerLoadedUrl: String? = null
@@ -251,6 +296,14 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     @Volatile private var bufferingListener: ((Boolean) -> Unit)? = null
     @Volatile private var errorListener: ((String) -> Unit)? = null
     @Volatile private var playingStateChangedListener: ((Boolean) -> Unit)? = null
+    private val lastEmittedPlayingState = AtomicInteger(0)
+
+    private fun emitPlayingStateIfChanged(playing: Boolean) {
+        val target = if (playing) 1 else -1
+        if (lastEmittedPlayingState.getAndSet(target) != target) {
+            playingStateChangedListener?.invoke(playing)
+        }
+    }
     @Volatile private var bufferingStateChangedListener: ((Boolean) -> Unit)? = null
     @Volatile private var bufferedRangesChangedListener: ((List<Pair<Double, Double>>) -> Unit)? = null
     @Volatile private var tracksChangedListener: (() -> Unit)? = null
@@ -431,7 +484,8 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             ),
             config = config,
             includeVideoOptions = true,
-            allowWindowVoutFlag = false
+            allowWindowVoutFlag = false,
+            isMacOs = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
         )
 
     private fun ensureVlcjComponentOnWorker(config: VlcConfiguration): MediaPlayer? {
@@ -507,12 +561,32 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     }
 
     private fun setBufferingOnWorker(gen: Long, nextBuffering: Boolean) {
+        if (nextBuffering && (!playingIntent || stoppedIntent)) return
+        val overrideEpoch = bufferingOverrideEpoch.get()
         val prevBuffering = bufferingFlag
+        if (nextBuffering && !prevBuffering) {
+            lastConfirmedPlaybackTimeSec = currentTimeSecState.takeIf { it >= 0.0 } ?: -1.0
+        }
         if (prevBuffering == nextBuffering) return
         bufferingFlag = nextBuffering
+        if (nextBuffering && (bufferingOverrideEpoch.get() != overrideEpoch || !playingIntent || stoppedIntent)) {
+            bufferingFlag = false
+            return
+        }
         dispatchLogic(gen) {
+            if (bufferingOverrideEpoch.get() != overrideEpoch) return@dispatchLogic
             bufferingListener?.invoke(nextBuffering)
             bufferingStateChangedListener?.invoke(nextBuffering)
+        }
+    }
+
+    private fun handlePlayFailureOnWorker(gen: Long) {
+        setBufferingOnWorker(gen, false)
+        workerPlaybackStartedGeneration = 0L
+        playingIntent = false
+        dispatchLogic(gen) {
+            emitPlayingStateIfChanged(false)
+            errorListener?.invoke("vlcj playback error")
         }
     }
 
@@ -557,37 +631,42 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 mediaReadyFlag = true
                 seekableFlag = !usesOffsetOrUnseekableStream && mediaPlayer.status().isSeekable
                 if (!seekableFlag) {
-                    workerPendingInitialSeekMs = -1L
                     clearSeekBarrierOnWorker()
                 }
                 val shouldEmitPlaying = playingIntent
-                val deferringForStartPaused = !shouldEmitPlaying && workerMediaHasStartPaused
-                if (!deferringForStartPaused && workerPendingInitialSeekMs >= 0L) {
-                    val pendingSeekMs = workerPendingInitialSeekMs
-                    workerPendingInitialSeekMs = -1L
-                    if (pendingSeekMs > 0L && !usesOffsetOrUnseekableStream) {
-                        workerAwaitingSeekTargetMs = pendingSeekMs
-                        workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
-                        pendingSeekBarrierTargetSec = pendingSeekMs / 1000.0
-                        mediaPlayer.controls().setTime(pendingSeekMs)
-                    }
-                }
                 mediaPlayer.controls().setRate(speedVal)
                 mediaPlayer.audio().setVolume((volumeVal * 100f).toInt())
-                mediaPlayer.audio().isMute = mutedFlag || workerPendingInitialSeekMs >= 0L
+                mediaPlayer.audio().isMute = mutedFlag
                 if (!internalSubtitlesEnabledState) {
                     mediaPlayer.subpictures().setTrack(-1)
                 }
+                refreshTracksOnWorker(mediaPlayer)
                 if (!shouldEmitPlaying && !workerMediaHasStartPaused) {
-                    mediaPlayer.controls().setPause(true)
+                    if (mediaPlayer.status().canPause()) {
+                        workerPendingPauseOnPausable = false
+                        mediaPlayer.controls().setPause(true)
+                    } else {
+                        workerPendingPauseOnPausable = true
+                    }
+                } else {
+                    workerPendingPauseOnPausable = false
                 }
                 dispatchLogic(gen) {
                     if (becameReady) {
                         onMediaReadyListener?.invoke()
                     }
                     if (shouldEmitPlaying) {
-                        playingStateChangedListener?.invoke(true)
+                        emitPlayingStateIfChanged(true)
                     }
+                }
+            }
+        }
+
+        override fun pausableChanged(mediaPlayer: MediaPlayer, newPausable: Int) {
+            enqueueArmedEvent { _ ->
+                if (newPausable != 0 && workerPendingPauseOnPausable && !playingIntent) {
+                    workerPendingPauseOnPausable = false
+                    mediaPlayer.controls().setPause(true)
                 }
             }
         }
@@ -602,33 +681,15 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 if (!internalSubtitlesEnabledState) {
                     mediaPlayer.subpictures().setTrack(-1)
                 }
-                val stillWantsPlay = playingIntent
-                if (stillWantsPlay && workerMediaHasStartPaused) {
-                    if (!isSingleUseReadableStream && currentSourceUrl.isNotBlank()) {
-                        reopenUrlMediaOnWorker(
-                            gen = gen,
-                            url = currentSourceUrl,
-                            resumeOffsetSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
-                        )
-                    } else {
-                        workerMediaHasStartPaused = false
-                        workerStartPausedFramePrimed = true
-                        mediaPlayer.controls().setPause(false)
-                    }
-                } else if (!stillWantsPlay && workerMediaHasStartPaused && workerPendingInitialSeekMs > 0L) {
+                val stillWantsPlay = playingIntent && !stoppedIntent
+                if (stillWantsPlay) {
+                    workerMediaHasStartPaused = false
                     workerStartPausedFramePrimed = true
-                    val pendingSeekMs = workerPendingInitialSeekMs
-                    workerPendingInitialSeekMs = -1L
-                    if (!usesOffsetOrUnseekableStream &&
-                        !isSingleUseReadableStream &&
-                        mediaPlayer.status().isSeekable
-                    ) {
-                        workerAwaitingSeekTargetMs = pendingSeekMs
-                        workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
-                        pendingSeekBarrierTargetSec = pendingSeekMs / 1000.0
-                        mediaPlayer.controls().setTime(pendingSeekMs)
-                    }
-                } else if (!stillWantsPlay && workerMediaHasStartPaused && !workerStartPausedFramePrimed) {
+                    workerPendingPauseOnPausable = false
+                    workerArmedGeneration = gen
+                    workerPlaybackStartedGeneration = gen
+                    mediaPlayer.controls().setPause(false)
+                } else if (workerMediaHasStartPaused && !workerStartPausedFramePrimed) {
                     workerStartPausedFramePrimed = true
                     if (!usesOffsetOrUnseekableStream &&
                         !isSingleUseReadableStream &&
@@ -648,7 +709,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                         onMediaReadyListener?.invoke()
                     }
                     if (!stillWantsPlay) {
-                        playingStateChangedListener?.invoke(false)
+                        emitPlayingStateIfChanged(false)
                     }
                 }
             }
@@ -656,12 +717,32 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
         override fun stopped(mediaPlayer: MediaPlayer) {
             enqueueArmedEvent { gen ->
+                workerPlaybackStartedGeneration = 0L
+                workerPendingPauseOnPausable = false
                 vlcActuallyPlaying = false
                 setBufferingOnWorker(gen, false)
-                val emitStopped = !playingIntent
-                if (emitStopped) {
+                if (playingIntent && !stoppedIntent && workerArmedGeneration == gen) {
+                    playingIntent = false
+                    clearSeekBarrierOnWorker()
+                    val refDur = nativeLengthSecState
+                    val eofTolerance = if (refDur > 0.0) minOf(15.0, maxOf(5.0, refDur * 0.05)) else 0.0
+                    val nearEof = refDur > 0.0 && currentTimeSecState >= refDur - eofTolerance
+                    if (nearEof) {
+                        val terminalSec = maxOf(currentTimeSecState, getDurationSeconds())
+                        currentTimeSecState = terminalSec
+                        dispatchLogic(gen) {
+                            endedListener?.invoke()
+                            emitPlayingStateIfChanged(false)
+                        }
+                    } else {
+                        dispatchLogic(gen) {
+                            emitPlayingStateIfChanged(false)
+                            errorListener?.invoke("libvlc playback stopped unexpectedly")
+                        }
+                    }
+                } else if (!playingIntent) {
                     dispatchLogic(gen) {
-                        playingStateChangedListener?.invoke(false)
+                        emitPlayingStateIfChanged(false)
                     }
                 }
             }
@@ -692,6 +773,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 refreshVideoDimensionsOnWorker(mediaPlayer)
                 if (newLength > 0L) {
                     val durSec = newLength / 1000.0
+                    nativeLengthSecState = durSec
                     durationSecState = durSec
                     val becameReady = !mediaReadyFlag
                     mediaReadyFlag = true
@@ -727,7 +809,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             enqueueArmedEvent { gen ->
                 if (type == TrackType.AUDIO) {
                     mediaPlayer.audio().setVolume((volumeVal * 100f).toInt())
-                    mediaPlayer.audio().isMute = mutedFlag || workerPendingInitialSeekMs >= 0L
+                    mediaPlayer.audio().isMute = mutedFlag
                 }
                 refreshTracksOnWorker(mediaPlayer)
                 dispatchLogic(gen) { tracksChangedListener?.invoke() }
@@ -762,6 +844,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
         override fun finished(mediaPlayer: MediaPlayer) {
             enqueueArmedEvent { gen ->
+                workerPlaybackStartedGeneration = 0L
                 vlcActuallyPlaying = false
                 val url = currentSourceUrl
                 if (loopEnabled && !isSingleUseReadableStream && url.isNotBlank()) {
@@ -771,12 +854,26 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                     currentTimeSecState = 0.0
                     reopenUrlMediaOnWorker(gen = gen, url = url, resumeOffsetSec = 0.0)
                 } else {
+                    val refDur = nativeLengthSecState.takeIf { it > 0.0 } ?: durationSecState
+                    if (refDur > 0.0) {
+                        val eofTolerance = minOf(15.0, maxOf(5.0, refDur * 0.05))
+                        if (currentTimeSecState >= refDur - eofTolerance) {
+                            val terminalSec = maxOf(currentTimeSecState, getDurationSeconds())
+                            currentTimeSecState = terminalSec
+                        }
+                    }
                     clearSeekBarrierOnWorker()
-                    playingIntent = false
-                    setBufferingOnWorker(gen, false)
-                    dispatchLogic(gen) {
-                        playingStateChangedListener?.invoke(false)
-                        endedListener?.invoke()
+                    if (!playingIntent && !stoppedIntent && isRemoteUrl(url)) {
+                        workerNeedsReopenOnResume = true
+                        setBufferingOnWorker(gen, false)
+                    } else {
+                        playingIntent = false
+                        workerResumeOnReconnect = false
+                        setBufferingOnWorker(gen, false)
+                        dispatchLogic(gen) {
+                            endedListener?.invoke()
+                            emitPlayingStateIfChanged(false)
+                        }
                     }
                 }
             }
@@ -784,13 +881,21 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
         override fun error(mediaPlayer: MediaPlayer) {
             enqueueArmedEvent { gen ->
+                workerPlaybackStartedGeneration = 0L
                 clearSeekBarrierOnWorker()
-                playingIntent = false
+                val wasPlaying = playingIntent
+                val isRemote = isRemoteUrl(currentSourceUrl)
                 vlcActuallyPlaying = false
                 setBufferingOnWorker(gen, false)
-                dispatchLogic(gen) {
-                    playingStateChangedListener?.invoke(false)
-                    errorListener?.invoke("vlcj playback error")
+                if (!wasPlaying && !stoppedIntent && isRemote) {
+                    workerNeedsReopenOnResume = true
+                } else {
+                    workerResumeOnReconnect = wasPlaying && !stoppedIntent && isRemote
+                    playingIntent = false
+                    dispatchLogic(gen) {
+                        emitPlayingStateIfChanged(false)
+                        errorListener?.invoke("vlcj playback error")
+                    }
                 }
             }
         }
@@ -820,14 +925,19 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         pendingSeekBarrierTargetSec = -1.0
         if (forceEmit) {
             val prevConfirmedSec = lastConfirmedPlaybackTimeSec
-            if (vlcActuallyPlaying && playingIntent && !stoppedIntent && bufferingFlag) {
+            var clearedViaProgress = false
+            if (playingIntent && !stoppedIntent) {
                 val hasForwardProgress = (prevConfirmedSec >= 0.0 && sec > prevConfirmedSec + 0.05) ||
                     (prevConfirmedSec < 0.0 && sec > 0.1)
                 if (hasForwardProgress) {
+                    vlcActuallyPlaying = true
                     setBufferingOnWorker(gen, false)
+                    clearedViaProgress = true
                 }
             }
-            lastConfirmedPlaybackTimeSec = sec
+            if (!bufferingFlag || clearedViaProgress || prevConfirmedSec < 0.0 || sec < prevConfirmedSec) {
+                lastConfirmedPlaybackTimeSec = sec
+            }
         }
         currentTimeSecState = sec
         if (forceEmit || lastDispatchedTimeSec < 0.0 || abs(sec - lastDispatchedTimeSec) >= 0.10) {
@@ -866,6 +976,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     internal fun handleVlcjLengthChanged(newLength: Long) {
         if (newLength > 0L) {
             val durSec = newLength / 1000.0
+            nativeLengthSecState = durSec
             durationSecState = durSec
             val becameReady = !mediaReadyFlag
             mediaReadyFlag = true
@@ -932,7 +1043,24 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
     private fun refreshTracksOnWorker(player: MediaPlayer) {
         val audioDescs = player.audio().trackDescriptions()?.filter { it.id() != -1 }.orEmpty()
-        val curAudio = player.audio().track()
+        var curAudio = player.audio().track()
+        val wantedAudio = desiredAudioTrackId
+        if (wantedAudio != null && audioDescs.isNotEmpty() && (vlcActuallyPlaying || curAudio != -1)) {
+            val resolved = resolveVlcjTrackId(audioDescs.map { it.id() }, wantedAudio)
+            if (resolved != null && resolved != curAudio && resolved != workerRequestedAudioTrackId) {
+                val rc = player.audio().setTrack(resolved)
+                if (rc == 0) {
+                    workerRequestedAudioTrackId = resolved
+                }
+                val refreshedCur = player.audio().track()
+                curAudio = when {
+                    refreshedCur == resolved -> resolved
+                    rc == 0 && (refreshedCur == -1 || refreshedCur == curAudio) -> resolved
+                    audioDescs.any { it.id() == refreshedCur } -> refreshedCur
+                    else -> curAudio
+                }
+            }
+        }
         cachedAudioTracks = audioDescs.map { desc ->
             MediaTrackInfo(
                 id = desc.id().toString(),
@@ -940,16 +1068,6 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 language = "und",
                 isSelected = desc.id() == curAudio
             )
-        }
-        val wantedAudio = pendingAudioTrackId
-        if (wantedAudio != null && audioDescs.isNotEmpty()) {
-            val resolved = resolveVlcjTrackId(audioDescs.map { it.id() }, wantedAudio)
-            if (resolved != null) {
-                pendingAudioTrackId = null
-                if (resolved != curAudio) {
-                    player.audio().setTrack(resolved)
-                }
-            }
         }
 
         val spuDescs = player.subpictures().trackDescriptions()?.filter { it.id() != -1 }.orEmpty()
@@ -991,7 +1109,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             val id = trackId.toIntOrNull()
             when {
                 id != null && id in ids -> id
-                id != null -> ids.getOrNull(id) ?: id
+                id != null -> ids.getOrNull(id)
                 else -> null
             }
         }
@@ -1004,16 +1122,18 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     ): Array<String> {
         val remote = isRemoteUrl(url)
         val vlcSeek = if (usesOffsetOrUnseekableStream) 0.0 else seekOffsetSeconds.coerceAtLeast(0.0)
-        val deferStartSeek = vlcSeek > 0.0 && VlcPlatformCapabilities.isRemoteMatroskaUrl(url)
         workerMediaStartOffsetSec = vlcSeek
-        workerPendingInitialSeekMs = if (deferStartSeek) (vlcSeek * 1000.0).toLong() else -1L
         val base = VlcPlatformCapabilities.buildMediaOptions(
             config = config,
-            seekOffsetSeconds = if (deferStartSeek) 0.0 else vlcSeek,
+            seekOffsetSeconds = vlcSeek,
             includeVideoOptions = true,
             allowWindowVoutOption = false,
-            includeHttpReconnect = remote
+            includeHttpReconnect = remote,
+            isMacOs = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
         ).toMutableList()
+        if (!internalSubtitlesEnabledState) {
+            base.add(":no-spu")
+        }
         if (startPaused) {
             base.add(":start-paused")
         }
@@ -1045,7 +1165,6 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         workerArmedGeneration = 0L
         try { nativeResources.vlcjComponent?.mediaPlayer()?.controls()?.stop() } catch (caughtEx10: Throwable) { if (caughtEx10 is CancellationException) throw caughtEx10; if (caughtEx10 is Error) throw caughtEx10; catchLogger.debug("Recovered exception: ${caughtEx10.message ?: caughtEx10}") }
         nativeResources.activeCallbackMedia = null
-        workerPendingInitialSeekMs = -1L
         prev.closeStream()
     }
 
@@ -1073,7 +1192,6 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         nativeResources.vlcjFactory = null
         try { factory?.release() } catch (caughtEx16: Throwable) { if (caughtEx16 is CancellationException) throw caughtEx16; if (caughtEx16 is Error) throw caughtEx16; catchLogger.debug("Recovered exception: ${caughtEx16.message ?: caughtEx16}") }
         clearSeekBarrierOnWorker()
-        workerPendingInitialSeekMs = -1L
         workerLastAppliedInstanceArgs = emptyList()
     }
 
@@ -1099,26 +1217,33 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val savedUrl = currentSourceUrl
         val isStream = isSingleUseReadableStream
         val savedSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
-        val wasPlaying = playingIntent
         enqueueCommand(gen) {
             val desiredArgs = buildDesiredInstanceArgs(config)
             val existing = nativeResources.vlcjComponent?.mediaPlayer()
             if (existing != null && desiredArgs == workerLastAppliedInstanceArgs) {
                 applyConfigurationOnWorker(existing, config)
             } else if (!isStream) {
+                val shouldPlayNow = playingIntent && !stoppedIntent
                 workerArmedGeneration = 0L
+                workerPlaybackStartedGeneration = 0L
+                workerRequestedAudioTrackId = null
+                workerPendingPauseOnPausable = false
                 val rebuilt = ensureVlcjComponentOnWorker(config) ?: return@enqueueCommand
                 if (savedUrl.isNotBlank()) {
-                    val startPaused = !wasPlaying && preloadModeState != MediaPreloadMode.NONE
+                    val startPaused = !shouldPlayNow && preloadModeState != MediaPreloadMode.NONE
                     armSeekBarrierOnWorker(savedSec)
                     val options = buildMediaOptions(config, savedUrl, savedSec, startPaused)
                     workerMediaHasStartPaused = startPaused
                     workerStartPausedFramePrimed = false
                     rebuilt.audio().setVolume((volumeVal * 100f).toInt())
-                    rebuilt.audio().isMute = mutedFlag || workerPendingInitialSeekMs >= 0L
+                    rebuilt.audio().isMute = mutedFlag
                     workerArmedGeneration = gen
-                    if (wasPlaying || startPaused) {
-                        rebuilt.media().play(savedUrl, *options)
+                    if (shouldPlayNow || startPaused) {
+                        if (rebuilt.media().play(savedUrl, *options)) {
+                            workerPlaybackStartedGeneration = gen
+                        } else {
+                            handlePlayFailureOnWorker(gen)
+                        }
                     } else {
                         rebuilt.media().prepare(savedUrl, *options)
                     }
@@ -1189,9 +1314,16 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 }
                 return@enqueueCommand
             }
+            val existingState = nativeResources.vlcjComponent?.mediaPlayer()?.status()?.state()
+            val needsRecovery = workerNetworkInterrupted ||
+                existingState == State.STOPPED ||
+                existingState == State.ENDED ||
+                existingState == State.ERROR
             workerNetworkInterrupted = false
-            if (stoppedIntent) return@enqueueCommand
-            if (playingIntent) {
+            if (!needsRecovery || stoppedIntent) return@enqueueCommand
+            if (workerResumeOnReconnect || playingIntent) {
+                workerResumeOnReconnect = false
+                playingIntent = true
                 val resumeSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
                 reopenUrlMediaOnWorker(gen = gen, url = url, resumeOffsetSec = resumeSec)
             } else {
@@ -1208,17 +1340,24 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val player = ensureVlcjComponentOnWorker(workerVlcConfig) ?: return
         workerMediaHasStartPaused = false
         workerStartPausedFramePrimed = true
+        workerPendingPauseOnPausable = false
+        workerRequestedAudioTrackId = null
         workerNeedsReopenOnResume = false
         workerArmedGeneration = 0L
+        workerPlaybackStartedGeneration = 0L
         player.controls().stop()
         vlcActuallyPlaying = false
         lastConfirmedPlaybackTimeSec = -1.0
         armSeekBarrierOnWorker(resumeOffsetSec)
         val options = buildMediaOptions(workerVlcConfig, url, resumeOffsetSec, startPaused = false)
         player.audio().setVolume((volumeVal * 100f).toInt())
-        player.audio().isMute = mutedFlag || workerPendingInitialSeekMs >= 0L
+        player.audio().isMute = mutedFlag
         workerArmedGeneration = gen
-        player.media().play(url, *options)
+        if (playUrlOrHttpCallbackOnWorker(player, url, options, autoPlay = true)) {
+            workerPlaybackStartedGeneration = gen
+        } else {
+            handlePlayFailureOnWorker(gen)
+        }
         if (attachedAnalyzer != null && !isSingleUseReadableStream && url.isNotBlank()) {
             syncAnalyzerTapMediaOnWorker(url, resumeOffsetSec)
             nativeResources.analyzerTapPlayer?.controls()?.play()
@@ -1243,18 +1382,21 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
         workerMediaStartOffsetSec = if (usesOffsetOrUnseekableStream) 0.0 else initialSeek
-        workerPendingInitialSeekMs = -1L
         pendingSeekBarrierTargetSec = if (initialSeek > 0.0 && !usesOffsetOrUnseekableStream) initialSeek else -1.0
         durationSecState = effectiveDur ?: 0.0
+        nativeLengthSecState = 0.0
         durationSecOverride = effectiveDur
         mediaReadyFlag = false
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndGet()
         seekableFlag = options.byteRangeSeekable
         naturalVideoWidthCached = 0
         naturalVideoHeightCached = 0
         cachedAudioTracks = emptyList()
         cachedSubtitleTracks = emptyList()
+        desiredAudioTrackId = null
+        pendingSubtitleTrackId = null
         externalSubtitles.clear()
         if (wasBuffering) {
             bufferingListener?.invoke(false)
@@ -1330,6 +1472,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
         enqueueCommand(gen) {
             workerArmedGeneration = 0L
+            workerPlaybackStartedGeneration = 0L
             releasePinnedCallbackMediaOnWorker()
             val player = ensureVlcjComponentOnWorker(config)
             if (player == null) {
@@ -1338,8 +1481,11 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 }
                 return@enqueueCommand
             }
-            workerArmedGeneration = 0L
-            player.controls().stop()
+            if (player.status().state() != State.NOTHING_SPECIAL) {
+                player.controls().stop()
+            }
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
             val startPausedNow = startPaused && !playingIntent
             val autoPlayNow = effectiveUrl.isNotBlank() && (playingIntent || startPausedNow)
             workerMediaHasStartPaused = startPausedNow
@@ -1348,13 +1494,17 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             if (effectiveUrl.isNotBlank()) {
                 val mediaOpts = buildMediaOptions(config, effectiveUrl, initialSeek, startPausedNow)
                 player.audio().setVolume((volumeVal * 100f).toInt())
-                player.audio().isMute = mutedFlag || workerPendingInitialSeekMs >= 0L
+                player.audio().isMute = mutedFlag
                 applyConfigurationOnWorker(player, config)
                 workerArmedGeneration = gen
                 if (autoPlayNow) {
-                    player.media().play(effectiveUrl, *mediaOpts)
+                    if (playUrlOrHttpCallbackOnWorker(player, effectiveUrl, mediaOpts, autoPlay = true)) {
+                        workerPlaybackStartedGeneration = gen
+                    } else {
+                        handlePlayFailureOnWorker(gen)
+                    }
                 } else {
-                    player.media().prepare(effectiveUrl, *mediaOpts)
+                    playUrlOrHttpCallbackOnWorker(player, effectiveUrl, mediaOpts, autoPlay = false)
                 }
                 if (hasAnalyzer) {
                     syncAnalyzerTapMediaOnWorker(effectiveUrl, initialSeek)
@@ -1363,6 +1513,8 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                     }
                 }
             } else {
+                workerArmedGeneration = 0L
+                player.controls().stop()
                 player.audio().setVolume((volumeVal * 100f).toInt())
                 player.audio().isMute = mutedFlag
             }
@@ -1489,8 +1641,12 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 }
                 return@enqueueCommand
             }
-            workerArmedGeneration = 0L
-            player.controls().stop()
+            workerPlaybackStartedGeneration = 0L
+            if (player.status().state() != State.NOTHING_SPECIAL) {
+                player.controls().stop()
+            }
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
             val startPausedNow = startPaused && !playingIntent
             val autoPlayNow = playingIntent || startPausedNow
             workerMediaHasStartPaused = startPausedNow
@@ -1501,26 +1657,30 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
 
             val vlcSeek = if (usesOffsetOrUnseekableStream) 0.0 else effectiveSeek
             workerMediaStartOffsetSec = vlcSeek
-            workerPendingInitialSeekMs = -1L
             val mediaOpts = VlcPlatformCapabilities.buildMediaOptions(
                 config = config,
                 seekOffsetSeconds = vlcSeek,
                 includeVideoOptions = true,
                 allowWindowVoutOption = false,
-                includeHttpReconnect = false
+                includeHttpReconnect = false,
+                isMacOs = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
             ).toMutableList().apply {
+                if (!internalSubtitlesEnabledState) add(":no-spu")
                 if (startPausedNow) add(":start-paused")
             }.toTypedArray()
             lastCreatedMediaOptionsForTest = mediaOpts.toList()
             applyConfigurationOnWorker(player, config)
             nativeResources.activeCallbackMedia = callbackMedia
             workerArmedGeneration = gen
-            val ok = if (autoPlayNow) {
-                player.media().play(callbackMedia, *mediaOpts)
-            } else {
-                player.media().prepare(callbackMedia, *mediaOpts)
-            }
-            if (!ok) {
+            if (autoPlayNow) {
+                if (player.media().play(callbackMedia, *mediaOpts)) {
+                    workerPlaybackStartedGeneration = gen
+                } else {
+                    workerArmedGeneration = 0L
+                    releasePinnedCallbackMediaOnWorker()
+                    handlePlayFailureOnWorker(gen)
+                }
+            } else if (!player.media().prepare(callbackMedia, *mediaOpts)) {
                 workerArmedGeneration = 0L
                 releasePinnedCallbackMediaOnWorker()
                 dispatchLogic(gen) { errorListener?.invoke("vlcj failed to prepare callback media stream") }
@@ -1547,7 +1707,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         stoppedIntent = false
         playingIntent = true
         if (!wasPlaying) {
-            playingStateChangedListener?.invoke(true)
+            emitPlayingStateIfChanged(true)
         }
 
         val url = currentSourceUrl
@@ -1559,6 +1719,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val hasAnalyzer = attachedAnalyzer != null
 
         enqueueCommand(gen) {
+            workerPendingPauseOnPausable = false
             val player = ensureVlcjComponentOnWorker(config) ?: return@enqueueCommand
             val state = player.status().state()
             val needsStartTimeReopen = state == State.NOTHING_SPECIAL && !usesOffsetOrUnseekableStream &&
@@ -1566,7 +1727,6 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             if (!isStream && url.isNotBlank() && (
                     workerNeedsReopenOnResume ||
                         needsStartTimeReopen ||
-                        workerMediaHasStartPaused ||
                         state == State.STOPPED ||
                         state == State.ENDED ||
                         state == State.ERROR
@@ -1582,13 +1742,16 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                 player.audio().setVolume((volumeVal * 100f).toInt())
                 player.audio().isMute = mutedFlag
                 workerArmedGeneration = gen
+                workerPlaybackStartedGeneration = gen
                 player.controls().setPause(false)
-            } else if (!isStream && (workerMediaHasStartPaused || state == State.STOPPED || state == State.ENDED || state == State.ERROR)) {
+            } else if (!isStream && (state == State.STOPPED || state == State.ENDED || state == State.ERROR)) {
                 val activeCb = nativeResources.activeCallbackMedia
                 if (activeCb != null) {
                     workerMediaHasStartPaused = false
                     workerStartPausedFramePrimed = true
                     workerArmedGeneration = 0L
+                    workerPlaybackStartedGeneration = 0L
+                    workerRequestedAudioTrackId = null
                     player.controls().stop()
                     armSeekBarrierOnWorker(resumeOffset)
                     player.audio().setVolume((volumeVal * 100f).toInt())
@@ -1600,20 +1763,31 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
                         seekOffsetSeconds = vlcSeek,
                         includeVideoOptions = true,
                         allowWindowVoutOption = false,
-                        includeHttpReconnect = false
-                    ).toTypedArray()
+                        includeHttpReconnect = false,
+                        isMacOs = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+                    ).toMutableList().apply {
+                        if (!internalSubtitlesEnabledState) add(":no-spu")
+                    }.toTypedArray()
                     lastCreatedMediaOptionsForTest = options.toList()
                     workerArmedGeneration = gen
-                    player.media().play(activeCb, *options)
+                    if (player.media().play(activeCb, *options)) {
+                        workerPlaybackStartedGeneration = gen
+                    } else {
+                        handlePlayFailureOnWorker(gen)
+                    }
                 }
             } else {
-                workerMediaHasStartPaused = false
                 workerStartPausedFramePrimed = true
                 if (workerAwaitingSeekTargetMs >= 0L) {
                     workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
                 }
                 workerArmedGeneration = gen
-                player.controls().play()
+                val alreadyPlayingCurrentGen =
+                    state == State.PLAYING && vlcActuallyPlaying && workerPlaybackStartedGeneration == gen
+                if (!alreadyPlayingCurrentGen) {
+                    player.controls().play()
+                    workerPlaybackStartedGeneration = gen
+                }
             }
             if (hasAnalyzer && !isStream && url.isNotBlank()) {
                 if (analyzerLoadedUrl != url || nativeResources.analyzerTapPlayer == null) {
@@ -1630,13 +1804,14 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val wasBuffering = bufferingFlag
         playingIntent = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndGet()
         lastConfirmedPlaybackTimeSec = -1.0
         if (wasBuffering) {
             bufferingListener?.invoke(false)
             bufferingStateChangedListener?.invoke(false)
         }
         if (wasPlaying) {
-            playingStateChangedListener?.invoke(false)
+            emitPlayingStateIfChanged(false)
         }
         val gen = sessionGeneration.get()
         enqueueCommand(gen) {
@@ -1653,11 +1828,11 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         stoppedIntent = true
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndGet()
         lastConfirmedPlaybackTimeSec = -1.0
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
         workerMediaStartOffsetSec = 0.0
-        workerPendingInitialSeekMs = -1L
         currentTimeSecState = 0.0
         lastDispatchedTimeSec = 0.0
         pendingSeekBarrierTargetSec = -1.0
@@ -1666,13 +1841,15 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
             bufferingStateChangedListener?.invoke(false)
         }
         if (wasPlaying) {
-            playingStateChangedListener?.invoke(false)
+            emitPlayingStateIfChanged(false)
         }
         timeUpdateListener?.invoke(0.0)
         val gen = sessionGeneration.get()
         enqueueCommand(gen) {
             workerArmedGeneration = 0L
-            workerPendingInitialSeekMs = -1L
+            workerPlaybackStartedGeneration = 0L
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
             clearSeekBarrierOnWorker()
             nativeResources.vlcjComponent?.mediaPlayer()?.controls()?.stop()
             nativeResources.analyzerTapPlayer?.controls()?.stop()
@@ -1697,23 +1874,46 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val targetMs = (clamped * 1000.0).toLong()
         enqueueCommand(gen) {
             val player = nativeResources.vlcjComponent?.mediaPlayer()
-            if (workerPendingInitialSeekMs >= 0L) {
-                workerPendingInitialSeekMs = -1L
-                player?.audio()?.isMute = mutedFlag
-            }
             val vlcState = player?.status()?.state()
             val liveSeekable = !usesOffsetOrUnseekableStream && player != null && player.status().isSeekable
             seekableFlag = liveSeekable
-            if (player == null || vlcState == null || vlcState == State.NOTHING_SPECIAL || vlcState == State.STOPPED || vlcState == State.ENDED || vlcState == State.ERROR) {
-                workerAwaitingSeekTargetMs = -1L
-                workerAwaitingSeekStartMark = null
-                if (targetMs <= 0L) {
-                    pendingSeekBarrierTargetSec = -1.0
-                }
-            } else {
+            val canSeekInCurrentInput = player != null && (
+                vlcState == State.OPENING ||
+                    vlcState == State.BUFFERING ||
+                    vlcState == State.PLAYING ||
+                    vlcState == State.PAUSED
+                )
+            val shouldReopenTerminalOnSeek = player != null &&
+                (vlcState == State.STOPPED || vlcState == State.ENDED || vlcState == State.ERROR) &&
+                playingIntent &&
+                !stoppedIntent &&
+                !isSingleUseReadableStream &&
+                currentSourceUrl.isNotBlank() &&
+                !usesOffsetOrUnseekableStream
+            if (canSeekInCurrentInput) {
                 workerAwaitingSeekTargetMs = targetMs
                 workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
                 player.controls().setTime(targetMs)
+            } else if (shouldReopenTerminalOnSeek) {
+                reopenUrlMediaOnWorker(
+                    gen = gen,
+                    url = currentSourceUrl,
+                    resumeOffsetSec = clamped
+                )
+            } else {
+                workerAwaitingSeekTargetMs = -1L
+                workerAwaitingSeekStartMark = null
+                if (vlcState == State.NOTHING_SPECIAL) {
+                    pendingSeekBarrierTargetSec = -1.0
+                    if (!usesOffsetOrUnseekableStream &&
+                        currentSourceUrl.isNotBlank() &&
+                        abs(clamped - workerMediaStartOffsetSec) > 0.5
+                    ) {
+                        workerNeedsReopenOnResume = true
+                    }
+                } else if (targetMs <= 0L) {
+                    pendingSeekBarrierTargetSec = -1.0
+                }
             }
             nativeResources.analyzerTapPlayer?.controls()?.setTime(targetMs)
         }
@@ -1758,7 +1958,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         mutedFlag = muted
         val gen = sessionGeneration.get()
         enqueueCommand(gen) {
-            nativeResources.vlcjComponent?.mediaPlayer()?.audio()?.isMute = muted || workerPendingInitialSeekMs >= 0L
+            nativeResources.vlcjComponent?.mediaPlayer()?.audio()?.isMute = muted
         }
     }
 
@@ -1774,19 +1974,11 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
     override fun getAudioTracks(): List<MediaTrackInfo> = cachedAudioTracks
 
     override fun selectAudioTrack(trackId: String): Boolean {
-        pendingAudioTrackId = trackId
+        desiredAudioTrackId = trackId
         val gen = sessionGeneration.get()
         enqueueCommand(gen) {
+            workerRequestedAudioTrackId = null
             val player = nativeResources.vlcjComponent?.mediaPlayer() ?: return@enqueueCommand
-            val descriptions = player.audio().trackDescriptions()?.filter { it.id() != -1 }.orEmpty()
-            val curAudio = player.audio().track()
-            val resolved = resolveVlcjTrackId(descriptions.map { it.id() }, trackId)
-            if (resolved != null) {
-                pendingAudioTrackId = null
-                if (resolved != curAudio) {
-                    player.audio().setTrack(resolved)
-                }
-            }
             refreshTracksOnWorker(player)
             dispatchLogic(gen) { tracksChangedListener?.invoke() }
         }
@@ -2000,12 +2192,14 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         playingIntent = false
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndGet()
         lastConfirmedPlaybackTimeSec = -1.0
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
         networkListenerUnsubscribe?.invoke()
         networkListenerUnsubscribe = null
 
+        lastEmittedPlayingState.set(0)
         onMediaReadyListener = null
         onBeforeFramePresentListener = null
         timeUpdateListener = null

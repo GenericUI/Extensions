@@ -13,6 +13,7 @@ import com.nexustools.njs.runtime.GenericArray
 import com.nexustools.njs.runtime.GenericObject
 import com.nexustools.njs.runtime.JSError
 import com.nexustools.njs.runtime.JSPromise
+import com.nexustools.njs.runtime.JSString
 import com.nexustools.njs.runtime.Null
 import com.nexustools.njs.runtime.Scopable
 import com.nexustools.njs.runtime.Uint8Array
@@ -221,10 +222,28 @@ internal class NjsServiceWorkerBridge(
             val exec = ctrl?.executor
             if (exec != null && exec.hasFetchHandler()) {
                 val reqCtor = jsGlobal.get("Request", Scopable.OR_NULL) as? BaseFunction
-                val reqObj = reqCtor?.construct(
-                    params.getOrNull(0) ?: jsGlobal.wrap(""),
-                    params.getOrNull(1) ?: Undefined
-                )
+                val firstArg = params.getOrNull(0)
+                val secondArg = params.getOrNull(1)
+                val reqObj = if (reqCtor != null && firstArg != null) {
+                    val cloneFn = if (firstArg !is JSString.Instance && firstArg !== Undefined && firstArg !== Null) {
+                        val hasUrl = firstArg.get("url", Scopable.OR_NULL) is JSString.Instance
+                        if (hasUrl) firstArg.get("clone", Scopable.OR_NULL) as? BaseFunction else null
+                    } else {
+                        null
+                    }
+                    if (cloneFn != null) {
+                        val clonedReq = cloneFn.call(firstArg)
+                        if (secondArg != null && secondArg !== Undefined && secondArg !== Null) {
+                            reqCtor.construct(clonedReq, secondArg)
+                        } else {
+                            clonedReq
+                        }
+                    } else {
+                        reqCtor.construct(firstArg, secondArg ?: Undefined)
+                    }
+                } else {
+                    null
+                }
                 if (reqObj != null) {
                     val intercepted = exec.tryInterceptFetch(reqObj)
                     if (intercepted != null) {

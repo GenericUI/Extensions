@@ -35,8 +35,6 @@ import platform.posix.close
 import platform.posix.errno
 import platform.posix.memset
 import platform.posix.recv
-import platform.posix.sockaddr_in
-import platform.posix.sockaddr_in6
 import platform.posix.socket
 
 internal actual object DesktopVlcNetworkMonitor {
@@ -48,14 +46,33 @@ internal actual object DesktopVlcNetworkMonitor {
     private val lock = KNodePlatformLock()
     private var started = false
     private var lastOnline = false
-    private var lastInterfaceSignature = ""
 
-    private fun inspectInterfaceState(): Pair<Boolean, String> = memScoped {
+    private fun isVirtualInterfaceName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower == "lo" ||
+            lower.startsWith("docker") ||
+            lower.startsWith("orb") ||
+            lower.startsWith("br-") ||
+            lower.startsWith("veth") ||
+            lower.startsWith("tun") ||
+            lower.startsWith("tap") ||
+            lower.startsWith("utun") ||
+            lower.startsWith("wg") ||
+            lower.startsWith("virbr") ||
+            lower.startsWith("vmnet") ||
+            lower.startsWith("vboxnet") ||
+            lower.startsWith("flannel") ||
+            lower.startsWith("cni") ||
+            lower.startsWith("calico") ||
+            lower.startsWith("tailscale") ||
+            lower.startsWith("zt")
+    }
+
+    private fun inspectOnlineState(): Boolean = memScoped {
         val ifap = alloc<CPointerVar<ifaddrs>>()
         if (getifaddrs(ifap.ptr) != 0) {
-            return@memScoped true to ""
+            return@memScoped true
         }
-        val active = mutableListOf<String>()
         var online = false
         try {
             var cur = ifap.value
@@ -65,18 +82,13 @@ internal actual object DesktopVlcNetworkMonitor {
                 val flags = cur.pointed.ifa_flags
                 val isUpRunning = (flags and requiredFlags) == requiredFlags
                 val isLoopback = (flags and loopbackFlag) != 0u
+                val name = cur.pointed.ifa_name?.toKString().orEmpty()
                 val addr = cur.pointed.ifa_addr
-                if (isUpRunning && !isLoopback && addr != null) {
+                if (isUpRunning && !isLoopback && !isVirtualInterfaceName(name) && addr != null) {
                     val family = addr.pointed.sa_family.toInt()
-                    val name = cur.pointed.ifa_name?.toKString().orEmpty()
-                    if (family == AF_INET) {
+                    if (family == AF_INET || family == AF_INET6) {
                         online = true
-                        val ipv4 = addr.reinterpret<sockaddr_in>().pointed.sin_addr.s_addr
-                        active.add("$name:4:$ipv4")
-                    } else if (family == AF_INET6) {
-                        online = true
-                        val words = addr.reinterpret<sockaddr_in6>().pointed.sin6_addr.ptr.reinterpret<UIntVar>()
-                        active.add("$name:6:${words[0]}:${words[1]}:${words[2]}:${words[3]}")
+                        break
                     }
                 }
                 cur = cur.pointed.ifa_next
@@ -84,7 +96,7 @@ internal actual object DesktopVlcNetworkMonitor {
         } finally {
             freeifaddrs(ifap.value)
         }
-        online to active.sorted().joinToString(",")
+        online
     }
 
     private fun dispatchConnectivity(isOnline: Boolean) {
@@ -104,10 +116,9 @@ internal actual object DesktopVlcNetworkMonitor {
             }
             if (bound < 0) return
 
-            val (initialOnline, initialSig) = inspectInterfaceState()
+            val initialOnline = inspectOnlineState()
             lock.withLock {
                 lastOnline = initialOnline
-                lastInterfaceSignature = initialSig
             }
 
             memScoped {
@@ -120,11 +131,10 @@ internal actual object DesktopVlcNetworkMonitor {
                     }
                     if (n == 0L) break
 
-                    val (online, sig) = inspectInterfaceState()
+                    val online = inspectOnlineState()
                     val changed = lock.withLock {
-                        val diff = (online != lastOnline) || (online && sig != lastInterfaceSignature)
+                        val diff = online != lastOnline
                         lastOnline = online
-                        lastInterfaceSignature = sig
                         diff
                     }
                     if (changed) {

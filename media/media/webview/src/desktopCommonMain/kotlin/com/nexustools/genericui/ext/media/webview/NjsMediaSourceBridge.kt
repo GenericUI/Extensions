@@ -186,8 +186,16 @@ class NjsMediaSourceBridge(
                 other.attachedElement = null
                 other.playerImpl = null
                 other.onElementMediaLoaded = null
+                if (other.readyState != "closed") other.readyState = "closed"
+                other.hasFedMediaToPlayer = false
             }
         }
+        if (!ms.hasFedMediaToPlayer) {
+            playerImpl?.stop()
+        }
+        ms.hasFedMediaToPlayer = false
+        ms.fedTimelineOffsetSec = 0.0
+        ms.playerReportsAbsoluteSliceTimecodes = false
         ms.attachedElement = el
         ms.playerImpl = playerImpl
         ms.onElementMediaLoaded = onElementMediaLoaded
@@ -292,8 +300,12 @@ class NjsMediaSourceBridge(
         }
     }
 
+    fun hasAttachedMediaSource(el: WebDomElement): Boolean =
+        activeMediaSources.any { it.attachedElement === el }
+
     fun getMediaSourceCurrentTimeSeconds(el: WebDomElement, fallbackPlayerSec: Double): Double {
         val ms = activeMediaSources.firstOrNull { it.attachedElement === el } ?: return fallbackPlayerSec
+        if (!ms.hasFedMediaToPlayer) return 0.0
         return resolveEffectiveTimelineSeconds(ms, fallbackPlayerSec)
     }
 

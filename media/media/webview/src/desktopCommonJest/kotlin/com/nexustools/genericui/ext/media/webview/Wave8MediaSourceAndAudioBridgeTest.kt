@@ -106,9 +106,9 @@ private fun w8BuildWebmWithInfoAndClusters(use8ByteDuration: Boolean): ByteArray
     val ebmlHeader = w8EbmlElement(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
     val timecodeScale = w8EbmlElement(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), byteArrayOf(0x0F, 0x42, 0x40)) // 1_000_000 ns = 1ms
     val durPayload = if (use8ByteDuration) {
-        ByteArray(8).also { w8WriteBe64(it, 0, java.lang.Double.doubleToRawLongBits(4000.0)) }
+        ByteArray(8).also { w8WriteBe64(it, 0, 4000.0.toRawBits()) }
     } else {
-        ByteArray(4).also { w8WriteBe32(it, 0, java.lang.Float.floatToRawIntBits(2500f)) }
+        ByteArray(4).also { w8WriteBe32(it, 0, 2500f.toRawBits()) }
     }
     val durElem = w8EbmlElement(byteArrayOf(0x44, 0x89.toByte()), durPayload)
     val infoElem = w8EbmlElement(byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66), w8Concat(timecodeScale, durElem))

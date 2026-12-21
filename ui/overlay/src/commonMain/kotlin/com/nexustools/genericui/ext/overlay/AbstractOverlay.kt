@@ -740,6 +740,7 @@ abstract class AbstractOverlay(
         }
         setAttribute("hudVisible", visible.toString())
         setAttribute("data-hud-opacity", opacityAttr)
+        windowTitleBar.syncHudVisibilityToNativeChrome(visible, clamped, autoHideController.lastTransitionDurationMs)
     }
 
     protected open fun syncTopBarWindowTitleBarOffset() {

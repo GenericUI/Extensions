@@ -157,6 +157,16 @@ class NjsEventScheduler(private val isolatedMicrotasks: Boolean = false) {
         return timers.any { it.dueAtMs <= cutoff }
     }
 
+    fun nextTimerDelayMs(): Long? {
+        if (timers.isEmpty()) return null
+        val now = nowMs()
+        var minDue = Double.POSITIVE_INFINITY
+        for (timer in timers) {
+            if (timer.dueAtMs < minDue) minDue = timer.dueAtMs
+        }
+        return (minDue - now).coerceAtLeast(0.0).toLong()
+    }
+
     fun stepAnimationFrames() {
         stepAnimationFramesInternal(shouldYield = { false })
     }

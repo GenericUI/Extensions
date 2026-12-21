@@ -113,6 +113,12 @@ internal open class DesktopLibVlcAudioPlayerImpl : AudioPlayerNativeImpl {
     @Volatile
     private var stoppedIntent: Boolean = false
     @Volatile
+    private var workerHttpMediaSource: VlcHttpMediaSource? = null
+    @Volatile
+    private var workerResumeOnReconnect: Boolean = false
+    @Volatile
+    private var workerNeedsReopenOnResume: Boolean = false
+    @Volatile
     private var volumeLevel: Float = 1.0f
     @Volatile
     private var keepScreenOnState: Boolean = true
@@ -294,18 +300,40 @@ internal open class DesktopLibVlcAudioPlayerImpl : AudioPlayerNativeImpl {
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_END_REACHED -> {
-                playingIntent = false
-                dispatchLogic(gen) {
-                    emitPlayingStateIfChanged(false)
-                    onEndedListener?.invoke()
+                val httpFailed = workerHttpMediaSource?.failedWithError == true ||
+                    workerHttpMediaSource?.eofTruncated == true
+                val isRemote = VlcPlatformCapabilities.isRemoteUrl(currentSourceUrl)
+                if (!playingIntent && !stoppedIntent && isRemote) {
+                    workerNeedsReopenOnResume = true
+                } else if (httpFailed && !stoppedIntent && isRemote) {
+                    workerResumeOnReconnect = true
+                    playingIntent = false
+                    dispatchLogic(gen) {
+                        emitPlayingStateIfChanged(false)
+                        onErrorListener?.invoke("HTTP audio stream truncated before end of media")
+                    }
+                } else {
+                    workerResumeOnReconnect = false
+                    playingIntent = false
+                    dispatchLogic(gen) {
+                        emitPlayingStateIfChanged(false)
+                        onEndedListener?.invoke()
+                    }
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_ENCOUNTERED_ERROR -> {
-                playingIntent = false
-                val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc audio playback error"
-                dispatchLogic(gen) {
-                    emitPlayingStateIfChanged(false)
-                    onErrorListener?.invoke(err)
+                val wasPlaying = playingIntent
+                val isRemote = VlcPlatformCapabilities.isRemoteUrl(currentSourceUrl)
+                if (!wasPlaying && !stoppedIntent && isRemote) {
+                    workerNeedsReopenOnResume = true
+                } else {
+                    workerResumeOnReconnect = wasPlaying && !stoppedIntent && isRemote
+                    playingIntent = false
+                    val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc audio playback error"
+                    dispatchLogic(gen) {
+                        emitPlayingStateIfChanged(false)
+                        onErrorListener?.invoke(err)
+                    }
                 }
             }
         }
@@ -391,15 +419,15 @@ internal open class DesktopLibVlcAudioPlayerImpl : AudioPlayerNativeImpl {
 
     private fun releaseActiveReadableBridgeOnWorker(player: COpaquePointer? = initializedVlcMediaPlayer) {
         val bridge = workerActiveReadableBridge
-        bridge?.markClosing()
-        if (player != null && LibVlcBindings.isAvailable) {
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
-            LibVlcBindings.libvlc_media_player_set_media(player, null)
-        }
-        LibVlcBindings.libvlc_media_release(currentVlcMedia)
-        currentVlcMedia = null
         if (bridge != null) {
+            bridge.markClosing()
+            if (player != null && LibVlcBindings.isAvailable) {
+                workerArmedGeneration = 0L
+                LibVlcBindings.libvlc_media_player_stop(player)
+                LibVlcBindings.libvlc_media_player_set_media(player, null)
+            }
+            LibVlcBindings.libvlc_media_release(currentVlcMedia)
+            currentVlcMedia = null
             workerActiveReadableBridge = null
             bridge.dispose()
         }
@@ -444,20 +472,47 @@ internal open class DesktopLibVlcAudioPlayerImpl : AudioPlayerNativeImpl {
             releaseActiveReadableBridgeOnWorker(initializedVlcMediaPlayer)
             if (effectiveUrl.isBlank()) {
                 workerArmedGeneration = 0L
-                initializedVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
+                initializedVlcMediaPlayer?.let {
+                    LibVlcBindings.libvlc_media_player_stop(it)
+                    LibVlcBindings.libvlc_media_player_set_media(it, null)
+                }
+                LibVlcBindings.libvlc_media_release(currentVlcMedia)
+                currentVlcMedia = null
                 analyzerVlcMediaPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
                 return@enqueueCommand
             }
             val player = ensureVlcPlayerOnWorker(config) ?: return@enqueueCommand
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
             LibVlcBindings.libvlc_media_release(currentVlcMedia)
             currentVlcMedia = null
             val inst = initializedVlcInstance ?: return@enqueueCommand
-            val media = if (effectiveUrl.contains("://")) {
-                LibVlcBindings.libvlc_media_new_location(inst, effectiveUrl)
+            val prevHttp = workerHttpMediaSource
+            if (prevHttp != null) {
+                prevHttp.markClosing()
+                initializedVlcMediaPlayer?.let {
+                    LibVlcBindings.libvlc_media_player_stop(it)
+                    LibVlcBindings.libvlc_media_player_set_media(it, null)
+                }
+                LibVlcBindings.libvlc_media_release(currentVlcMedia)
+                currentVlcMedia = null
+                workerHttpMediaSource = null
+                prevHttp.dispose()
+            }
+            val httpSource = if (VlcHttpMediaSource.shouldUseCallbackMedia(effectiveUrl)) {
+                VlcHttpMediaSource.create(effectiveUrl)
             } else {
-                LibVlcBindings.libvlc_media_new_path(inst, effectiveUrl)
+                null
+            }
+            val httpMedia = httpSource?.createVlcMedia(inst)
+            val media = if (httpMedia != null) {
+                workerHttpMediaSource = httpSource
+                httpMedia
+            } else {
+                httpSource?.dispose()
+                if (effectiveUrl.contains("://")) {
+                    LibVlcBindings.libvlc_media_new_location(inst, effectiveUrl)
+                } else {
+                    LibVlcBindings.libvlc_media_new_path(inst, effectiveUrl)
+                }
             }
             for (option in VlcPlatformCapabilities.buildMediaOptions(
                 config = config,
@@ -604,8 +659,6 @@ internal open class DesktopLibVlcAudioPlayerImpl : AudioPlayerNativeImpl {
                 bridge.dispose()
                 return@enqueueCommand
             }
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
             workerActiveReadableBridge = bridge
             val media = bridge.createVlcMedia(inst)
             for (option in VlcPlatformCapabilities.buildMediaOptions(

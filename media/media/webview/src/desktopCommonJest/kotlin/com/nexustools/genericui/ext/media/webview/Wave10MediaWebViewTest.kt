@@ -12,7 +12,8 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.expect
 import com.nexustools.knode.jest.dsl.jestSuite
-import java.util.Base64
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 private class TrackingWave10VideoPlayer : MediaHeadlessBufferPlayer() {
     val setSourceCalls = ArrayList<String>()
@@ -142,7 +143,9 @@ private fun w10BuildWavDataUrl(): String {
     header[34] = 16
     "data".encodeToByteArray().copyInto(header, 36)
     header[40] = pcmBytes.toByte()
-    return "data:audio/wav;base64," + Base64.getEncoder().encodeToString(header)
+    @OptIn(ExperimentalEncodingApi::class)
+    val b64 = Base64.encode(header)
+    return "data:audio/wav;base64,$b64"
 }
 
 private fun w10BuildWebmInit(knownSegSize: Boolean = false): Pair<ByteArray, ByteArray> {

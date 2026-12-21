@@ -1175,9 +1175,13 @@ object WebCssStylesheetCompiler {
                     }
 
                     if (doubleColon || pseudoName == "before" || pseudoName == "after" || pseudoName == "placeholder" ||
+                        pseudoName == "-webkit-input-placeholder" || pseudoName == "-moz-placeholder" || pseudoName == "-ms-input-placeholder" ||
                         pseudoName == "first-line" || pseudoName == "first-letter" || pseudoName == "selection"
                     ) {
-                        pseudoElement = pseudoName
+                        pseudoElement = when (pseudoName) {
+                            "-webkit-input-placeholder", "-moz-placeholder", "-ms-input-placeholder" -> "placeholder"
+                            else -> pseudoName
+                        }
                         specTypes += 1
                         continue
                     }
@@ -1623,10 +1627,21 @@ object WebCssStylesheetCompiler {
             "accent-color" -> parseCssColor(value)?.let { applyBlock { accentColor = it } } ?: run { appliedToTyped = false }
             "opacity" -> parseOpacityFloat(value)?.let { applyBlock { opacity = it } } ?: run { appliedToTyped = false }
             "display" -> {
+                val lowerDisp = value.lowercase()
                 val disp = parseDisplayValue(value)
-                if (disp != null) applyBlock { display = disp }
-                if (disp == null || value.lowercase() != disp.cssValue) {
-                    recordExtra("display", value.lowercase())
+                if (disp != null) {
+                    applyBlock { display = disp }
+                    if (lowerDisp == "list-item" || lowerDisp == "flow-root" ||
+                        lowerDisp == "table-header-group" || lowerDisp == "table-row-group" ||
+                        lowerDisp == "table-footer-group" || lowerDisp == "table-caption"
+                    ) {
+                        recordExtra("display", lowerDisp)
+                    } else {
+                        extraDecls.remove("display")
+                        extraImportant.remove("display")
+                    }
+                } else {
+                    recordExtra("display", lowerDisp)
                 }
             }
             "visibility" -> CssVisibility.fromCss(value)?.let { applyBlock { visibility = it } } ?: run { appliedToTyped = false }
@@ -3115,9 +3130,9 @@ object WebCssStylesheetCompiler {
         val lower = value.trim().lowercase()
         CssDisplay.fromCss(lower)?.let { return it }
         return when (lower) {
-            "inline-flex" -> CssDisplay.FLEX
-            "inline-grid" -> CssDisplay.GRID
-            "list-item" -> CssDisplay.BLOCK
+            "-webkit-flex", "-ms-flexbox", "-moz-box", "-webkit-box", "box" -> CssDisplay.FLEX
+            "-webkit-inline-flex", "-ms-inline-flexbox", "-webkit-inline-box" -> CssDisplay.INLINE_FLEX
+            "list-item", "flow-root" -> CssDisplay.BLOCK
             else -> null
         }
     }

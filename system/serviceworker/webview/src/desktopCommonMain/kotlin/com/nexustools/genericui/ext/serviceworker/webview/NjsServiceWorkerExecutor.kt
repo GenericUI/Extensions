@@ -225,13 +225,49 @@ internal class NjsServiceWorkerExecutor(
         if (!hasFetchHandler()) return null
         val url = requestInClientGlobal.get("url", Scopable.OR_NULL)?.toString().orEmpty()
         val method = requestInClientGlobal.get("method", Scopable.OR_NULL)?.toString() ?: "GET"
+        val headersObj = requestInClientGlobal.get("headers", Scopable.OR_NULL)
+        val swHeaders = GenericObject(subGlobal)
+        var hasHeaders = false
+        val forEachFn = headersObj?.get("forEach", Scopable.OR_NULL) as? BaseFunction
+        if (forEachFn != null) {
+            forEachFn.call(
+                headersObj,
+                fn("copySwHeader") { _, args ->
+                    val value = args.getOrNull(0)?.toString().orEmpty()
+                    val key = args.getOrNull(1)?.toString().orEmpty()
+                    if (key.isNotEmpty()) {
+                        swHeaders.set(key, subGlobal.wrap(value))
+                        hasHeaders = true
+                    }
+                    Undefined
+                }
+            )
+        }
+        val rawBody = requestInClientGlobal.get("body", Scopable.OR_NULL)
+        val hasBody = rawBody != null && rawBody !== Undefined && rawBody !== Null &&
+            !method.equals("GET", ignoreCase = true) && !method.equals("HEAD", ignoreCase = true)
+        val initObj = GenericObject(subGlobal).apply {
+            set("method", subGlobal.wrap(method))
+            if (hasHeaders) {
+                set("headers", swHeaders)
+            }
+            if (hasBody) {
+                set("body", marshalBetweenGlobals(rawBody!!, subGlobal))
+            }
+        }
         val reqCtor = subGlobal.get("Request", Scopable.OR_NULL) as? BaseFunction
         val swReq = reqCtor?.construct(
             subGlobal.wrap(url),
-            GenericObject(subGlobal).apply { set("method", subGlobal.wrap(method)) }
+            initObj
         ) ?: GenericObject(subGlobal).apply {
             set("url", subGlobal.wrap(url))
             set("method", subGlobal.wrap(method))
+            if (hasHeaders) {
+                set("headers", swHeaders)
+            }
+            if (hasBody) {
+                set("body", marshalBetweenGlobals(rawBody!!, subGlobal))
+            }
         }
 
         var respondedValue: BaseObject? = null

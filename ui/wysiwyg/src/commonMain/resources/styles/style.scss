@@ -45,7 +45,18 @@
     background-color: transparent;
     border-width: 0px;
     border-style: none;
+    border-radius: 0px;
+    box-shadow: none;
     outline: none;
+
+    &:focus,
+    &:focus-visible {
+        border-width: 0px;
+        border-style: none;
+        border-radius: 0px;
+        box-shadow: none;
+        outline: none;
+    }
 }
 
 .wysiwyg-field-input.wysiwyg-overlay-transparent {

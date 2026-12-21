@@ -289,7 +289,7 @@ class PipControlOverlay(
     fun hideChromeImmediately() {
         if (isDisposed) return
         cancelAutoHideTimer()
-        applyChromeVisibility(false)
+        applyChromeVisibility(false, instant = true)
     }
 
     fun syncWindowChrome(window: IWindow? = null) {
@@ -421,7 +421,7 @@ class PipControlOverlay(
         )
     }
 
-    private fun applyChromeVisibility(visible: Boolean) {
+    private fun applyChromeVisibility(visible: Boolean, instant: Boolean = false) {
         isChromeVisible = visible
         chromeContainer.isVisible = true
         chromeContainer.removeClass(INSTANT_FADE_CLASS)
@@ -431,6 +431,11 @@ class PipControlOverlay(
             chromeContainer.addClass(HIDDEN_CLASS)
         }
         chromeContainer.setAttribute("data-hud-opacity", if (visible) "1.0" else "0.0")
+        windowTitleBar.syncHudVisibilityToNativeChrome(
+            visible = visible,
+            alpha = if (visible) 1f else 0f,
+            transitionDurationMs = if (instant) 0 else 180
+        )
         val windowedActive = windowTitleBar.isWindowedTitleBarActive
         val wmManagesChrome = !windowedActive && isWmManagingWindowChrome()
         updateTopFallbackChromeVisibility(

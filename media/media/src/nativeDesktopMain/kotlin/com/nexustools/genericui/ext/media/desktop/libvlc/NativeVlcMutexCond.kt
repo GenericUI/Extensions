@@ -8,6 +8,6 @@ internal expect class NativeVlcMutexCond() {
     fun lock()
     fun unlock()
     fun wait()
+    fun waitTimed(timeoutMs: Long): Boolean
     fun broadcast()
-    fun dispose()
 }

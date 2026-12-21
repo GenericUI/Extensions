@@ -223,9 +223,23 @@ object WebViewWorkerMain {
                             emitPageFinishedEvent(commandId = 0L, rt = rt, finished = pendingNav)
                         }
                     } else {
-                        val received = inboundCommands.receiveCatching().getOrNull() ?: break
-                        queuedCommandCount.fetchAndAdd(-1)
-                        handleCommandPacket(received)
+                        val timerDelayMs = rt?.nextTimerDelayMs()
+                        if (timerDelayMs != null) {
+                            val waitMs = timerDelayMs.coerceIn(1L, 5_000L)
+                            val nextCmd = select<IpcPacket?> {
+                                inboundCommands.onReceiveCatching { res ->
+                                    res.getOrNull()?.also { queuedCommandCount.fetchAndAdd(-1) }
+                                }
+                                onTimeout(waitMs) { null }
+                            }
+                            if (nextCmd != null) {
+                                handleCommandPacket(nextCmd)
+                            }
+                        } else {
+                            val received = inboundCommands.receiveCatching().getOrNull() ?: break
+                            queuedCommandCount.fetchAndAdd(-1)
+                            handleCommandPacket(received)
+                        }
                     }
                 }
             } finally {

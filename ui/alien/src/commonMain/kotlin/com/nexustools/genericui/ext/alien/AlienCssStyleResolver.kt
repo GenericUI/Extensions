@@ -518,10 +518,18 @@ object AlienCssStyleResolver {
         var padRightPct: Float? = null
         var padBottomPct: Float? = null
         var padLeftPct: Float? = null
+        var padTopCalc: CssLength? = null
+        var padRightCalc: CssLength? = null
+        var padBottomCalc: CssLength? = null
+        var padLeftCalc: CssLength? = null
         var marTopPct: Float? = null
         var marRightPct: Float? = null
         var marBottomPct: Float? = null
         var marLeftPct: Float? = null
+        var marTopCalc: CssLength? = null
+        var marRightCalc: CssLength? = null
+        var marBottomCalc: CssLength? = null
+        var marLeftCalc: CssLength? = null
 
         if (stateComputed != null) {
             stateComputed.padding?.let { padEdges ->
@@ -529,29 +537,37 @@ object AlienCssStyleResolver {
                 padRightPct = if (padEdges.right.unit == CssUnit.PERCENT) padEdges.right.value else null
                 padBottomPct = if (padEdges.bottom.unit == CssUnit.PERCENT) padEdges.bottom.value else null
                 padLeftPct = if (padEdges.left.unit == CssUnit.PERCENT) padEdges.left.value else null
+                padTopCalc = padEdges.top.takeIf { it.calc != null && it.dependsOnPercent() }
+                padRightCalc = padEdges.right.takeIf { it.calc != null && it.dependsOnPercent() }
+                padBottomCalc = padEdges.bottom.takeIf { it.calc != null && it.dependsOnPercent() }
+                padLeftCalc = padEdges.left.takeIf { it.calc != null && it.dependsOnPercent() }
                 resolvedPadding = EdgeInsets(
-                    top = if (padTopPct != null) 0 else (padEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.top),
-                    right = if (padRightPct != null) 0 else (padEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.right),
-                    bottom = if (padBottomPct != null) 0 else (padEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.bottom),
-                    left = if (padLeftPct != null) 0 else (padEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedPadding.left)
+                    top = if (padTopPct != null || padTopCalc != null) 0 else (padEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedPadding.top),
+                    right = if (padRightPct != null || padRightCalc != null) 0 else (padEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedPadding.right),
+                    bottom = if (padBottomPct != null || padBottomCalc != null) 0 else (padEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedPadding.bottom),
+                    left = if (padLeftPct != null || padLeftCalc != null) 0 else (padEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedPadding.left)
                 )
             }
             stateComputed.paddingTop?.let { pt ->
                 padTopPct = if (pt.unit == CssUnit.PERCENT) pt.value else null
+                padTopCalc = pt.takeIf { it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.paddingRight?.let { pr ->
                 padRightPct = if (pr.unit == CssUnit.PERCENT) pr.value else null
+                padRightCalc = pr.takeIf { it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.paddingBottom?.let { pb ->
                 padBottomPct = if (pb.unit == CssUnit.PERCENT) pb.value else null
+                padBottomCalc = pb.takeIf { it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.paddingLeft?.let { pl ->
                 padLeftPct = if (pl.unit == CssUnit.PERCENT) pl.value else null
+                padLeftCalc = pl.takeIf { it.calc != null && it.dependsOnPercent() }
             }
-            val padTop = stateComputed.paddingTop?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val padRight = stateComputed.paddingRight?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val padBottom = stateComputed.paddingBottom?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val padLeft = stateComputed.paddingLeft?.takeIf { it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val padTop = stateComputed.paddingTop?.takeIf { it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val padRight = stateComputed.paddingRight?.takeIf { it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val padBottom = stateComputed.paddingBottom?.takeIf { it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val padLeft = stateComputed.paddingLeft?.takeIf { it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
             if (padTop != null || padRight != null || padBottom != null || padLeft != null) {
                 resolvedPadding = EdgeInsets(
                     top = padTop ?: resolvedPadding.top,
@@ -570,29 +586,37 @@ object AlienCssStyleResolver {
                 marRightPct = if (!marEdges.right.isAuto && marEdges.right.unit == CssUnit.PERCENT) marEdges.right.value else null
                 marBottomPct = if (!marEdges.bottom.isAuto && marEdges.bottom.unit == CssUnit.PERCENT) marEdges.bottom.value else null
                 marLeftPct = if (!marEdges.left.isAuto && marEdges.left.unit == CssUnit.PERCENT) marEdges.left.value else null
+                marTopCalc = marEdges.top.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
+                marRightCalc = marEdges.right.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
+                marBottomCalc = marEdges.bottom.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
+                marLeftCalc = marEdges.left.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
                 resolvedMargin = EdgeInsets(
-                    top = if (marEdges.top.isAuto || marTopPct != null) 0 else (marEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.top),
-                    right = if (marEdges.right.isAuto || marRightPct != null) 0 else (marEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.right),
-                    bottom = if (marEdges.bottom.isAuto || marBottomPct != null) 0 else (marEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.bottom),
-                    left = if (marEdges.left.isAuto || marLeftPct != null) 0 else (marEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt() ?: resolvedMargin.left)
+                    top = if (marEdges.top.isAuto || marTopPct != null || marTopCalc != null) 0 else (marEdges.top.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedMargin.top),
+                    right = if (marEdges.right.isAuto || marRightPct != null || marRightCalc != null) 0 else (marEdges.right.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedMargin.right),
+                    bottom = if (marEdges.bottom.isAuto || marBottomPct != null || marBottomCalc != null) 0 else (marEdges.bottom.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedMargin.bottom),
+                    left = if (marEdges.left.isAuto || marLeftPct != null || marLeftCalc != null) 0 else (marEdges.left.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt() ?: resolvedMargin.left)
                 )
             }
             stateComputed.marginTop?.let { mt ->
                 marTopPct = if (!mt.isAuto && mt.unit == CssUnit.PERCENT) mt.value else null
+                marTopCalc = mt.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.marginRight?.let { mr ->
                 marRightPct = if (!mr.isAuto && mr.unit == CssUnit.PERCENT) mr.value else null
+                marRightCalc = mr.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.marginBottom?.let { mb ->
                 marBottomPct = if (!mb.isAuto && mb.unit == CssUnit.PERCENT) mb.value else null
+                marBottomCalc = mb.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
             }
             stateComputed.marginLeft?.let { ml ->
                 marLeftPct = if (!ml.isAuto && ml.unit == CssUnit.PERCENT) ml.value else null
+                marLeftCalc = ml.takeIf { !it.isAuto && it.calc != null && it.dependsOnPercent() }
             }
-            val marTop = stateComputed.marginTop?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val marRight = stateComputed.marginRight?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val marBottom = stateComputed.marginBottom?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
-            val marLeft = stateComputed.marginLeft?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx)?.roundToInt()
+            val marTop = stateComputed.marginTop?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val marRight = stateComputed.marginRight?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val marBottom = stateComputed.marginBottom?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
+            val marLeft = stateComputed.marginLeft?.takeIf { !it.isAuto && it.unit != CssUnit.PERCENT && !(it.calc != null && it.dependsOnPercent()) }?.resolvePx(0f, effectiveRootFontSizePx, fontSizePx, viewportWidthPx.toFloat(), viewportHeightPx.toFloat())?.roundToInt()
             if (stateComputed.marginLeft?.isAuto == true) marginLeftAuto = true
             if (stateComputed.marginRight?.isAuto == true) marginRightAuto = true
             if (stateComputed.marginTop?.isAuto == true) marginTopAuto = true
@@ -1145,10 +1169,19 @@ object AlienCssStyleResolver {
             paddingRightPercent = padRightPct,
             paddingBottomPercent = padBottomPct,
             paddingLeftPercent = padLeftPct,
+            paddingTopCalc = padTopCalc,
+            paddingRightCalc = padRightCalc,
+            paddingBottomCalc = padBottomCalc,
+            paddingLeftCalc = padLeftCalc,
             marginTopPercent = marTopPct,
             marginRightPercent = marRightPct,
             marginBottomPercent = marBottomPct,
             marginLeftPercent = marLeftPct,
+            marginTopCalc = marTopCalc,
+            marginRightCalc = marRightCalc,
+            marginBottomCalc = marBottomCalc,
+            marginLeftCalc = marLeftCalc,
+            rootFontSizePx = effectiveRootFontSizePx,
             wordSpacingPx = parseLengthPx(mergedVars["--word-spacing"] ?: node.attributes["data-word-spacing"], fontSizePx, null) ?: 0f,
             lineClamp = (mergedVars["--webkit-line-clamp"] ?: node.attributes["data-line-clamp"])?.trim()?.toIntOrNull()?.takeIf { it > 0 },
             mixBlendMode = parseMixBlendMode(mergedVars["--mix-blend-mode"] ?: node.attributes["data-mix-blend-mode"]),

@@ -26,6 +26,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.io.KNodeReadable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
 
 /**
@@ -304,6 +305,8 @@ open class VideoPlayer(
 
     private var bufferingFallbackState: Boolean = false
     private var lastNativeBufferingState: Boolean? = null
+    @Volatile
+    private var sourceEpoch: Long = 0L
 
     override val isBuffering: Boolean
         get() = typedNative<VideoPlayerNativeImpl<*>>()?.isBuffering() ?: bufferingFallbackState
@@ -387,6 +390,7 @@ open class VideoPlayer(
     override fun setSource(url: String, options: MediaSourceOptions) {
         val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
         val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        sourceEpoch++
         this.sourceUrl = url
         this.sourceResourceId = null
         this.pendingReadableSource = null
@@ -418,6 +422,7 @@ open class VideoPlayer(
     override fun setSource(resId: ResourceID, options: MediaSourceOptions) {
         val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
         val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        sourceEpoch++
         this.sourceResourceId = resId
         this.pendingReadableSource = null
         this.sourceUrl = ResourceResolver.getUrl(resId).ifBlank { resId.canonicalRelativePath }
@@ -452,6 +457,7 @@ open class VideoPlayer(
     ) {
         val coercedSeek = options.seekOffsetSeconds.coerceAtLeast(0.0)
         val normalizedOptions = options.copy(seekOffsetSeconds = coercedSeek)
+        sourceEpoch++
         this.sourceResourceId = null
         this.sourceUrl = null
         this.pendingReadableSource = PendingReadableSource(readable, mimeType, contentLength)
@@ -499,6 +505,7 @@ open class VideoPlayer(
         } else {
             onPlayingStateChanged?.invoke(false)
         }
+        resetBufferingState(notifyIfWasBuffering = true)
         syncScreenWakeLockState()
         notifyStateChangeObservers()
     }
@@ -514,6 +521,7 @@ open class VideoPlayer(
     override fun stop() {
         playingFallbackState = false
         seekOffsetSeconds = 0.0
+        sourceEpoch++
         resetBufferingState(notifyIfWasBuffering = true)
         val impl = typedNative<VideoPlayerNativeImpl<*>>()
         if (impl != null) {
@@ -746,17 +754,17 @@ open class VideoPlayer(
         (factory.createExtensionNativeImpl(this) as? VideoPlayerNativeImpl<*>)
             ?: MediaExtension.createVideoPlayerNativeOrFallback()
 
-    private inline fun runOnLogicIfActive(crossinline block: () -> Unit) {
+    private inline fun runOnLogicIfActive(expectedEpoch: Long = sourceEpoch, crossinline block: () -> Unit) {
         if (GenericUI.activeFactory != null &&
             GenericUiThreading.isSplitThreadingEnabled &&
             !GenericUiThreading.isOnLogicThread()
         ) {
             GenericUiThreading.runOnLogic {
-                if (!isDisposed) {
+                if (!isDisposed && expectedEpoch == sourceEpoch) {
                     block()
                 }
             }
-        } else if (!isDisposed) {
+        } else if (!isDisposed && expectedEpoch == sourceEpoch) {
             block()
         }
     }
@@ -777,28 +785,25 @@ open class VideoPlayer(
         impl.setLoop(loop)
         explicitOffscreenFrameCaptureState?.let { impl.enableOffscreenFrameCapture(it) }
         impl.setOnMediaReady {
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 notifyMediaReady()
             }
         }
         impl.setOnBeforeFramePresent { frameIdx, tsMs ->
             notifyBeforeFramePresent(frameIdx, tsMs)
         }
-        selectedAudioTrackIdState?.let { impl.selectAudioTrack(it) }
-        if (subtitlesExplicitlyDisabled) {
-            impl.selectSubtitleTrack(null)
-        } else {
-            selectedSubtitleTrackIdState?.let { impl.selectSubtitleTrack(it) }
-        }
         impl.setOnTimeUpdate { timeSec ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 seekOffsetSeconds = timeSec
                 onTimeUpdate?.invoke(timeSec)
                 notifyStateChangeObservers()
             }
         }
         impl.setOnDurationChanged { durSec ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 nativeReportedDurationSeconds = durSec
                 if (durSec > 0.0 && !mediaReadyFallbackState) {
                     notifyMediaReady()
@@ -808,17 +813,19 @@ open class VideoPlayer(
             }
         }
         impl.setOnEnded {
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 playingFallbackState = false
-                resetBufferingState(notifyIfWasBuffering = true)
+                resetBufferingState(notifyIfWasBuffering = false)
                 syncScreenWakeLockState()
-                onPlayingStateChanged?.invoke(false)
                 onEnded?.invoke()
+                onPlayingStateChanged?.invoke(false)
                 notifyStateChangeObservers()
             }
         }
         lastNativeBufferingState = null
         fun dispatchNativeBuffering(buffering: Boolean) {
+            if (buffering && impl.isBuffering() == false) return
             if (lastNativeBufferingState == buffering) return
             lastNativeBufferingState = buffering
             bufferingFallbackState = buffering
@@ -827,17 +834,20 @@ open class VideoPlayer(
             notifyStateChangeObservers()
         }
         impl.setOnBufferingChanged { buffering ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 dispatchNativeBuffering(buffering)
             }
         }
         impl.setOnBufferingStateChanged { buffering ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 dispatchNativeBuffering(buffering)
             }
         }
         impl.setOnPlayingStateChanged { playing ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 playingFallbackState = playing
                 syncScreenWakeLockState()
                 onPlayingStateChanged?.invoke(playing)
@@ -845,21 +855,24 @@ open class VideoPlayer(
             }
         }
         impl.setOnBufferedRangesChanged { ranges ->
+            val epoch = sourceEpoch
             val rangesSnapshot = ranges.toList()
-            runOnLogicIfActive {
+            runOnLogicIfActive(epoch) {
                 bufferedRanges = rangesSnapshot
                 onBufferedRangesChanged?.invoke(bufferedRanges)
                 notifyStateChangeObservers()
             }
         }
         impl.setOnTracksChanged {
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 onTracksChanged?.invoke()
                 notifyStateChangeObservers()
             }
         }
         impl.setOnError { err ->
-            runOnLogicIfActive {
+            val epoch = sourceEpoch
+            runOnLogicIfActive(epoch) {
                 playingFallbackState = false
                 resetBufferingState(notifyIfWasBuffering = true)
                 syncScreenWakeLockState()
@@ -883,6 +896,12 @@ open class VideoPlayer(
             )
         } else {
             sourceUrl?.let { impl.setSource(it, mountedOptions) }
+        }
+        selectedAudioTrackIdState?.let { impl.selectAudioTrack(it) }
+        if (subtitlesExplicitlyDisabled) {
+            impl.selectSubtitleTrack(null)
+        } else {
+            selectedSubtitleTrackIdState?.let { impl.selectSubtitleTrack(it) }
         }
         if (shouldPlayAfterMount && !impl.isPlaying()) {
             impl.play()
@@ -1037,17 +1056,12 @@ open class VideoPlayer(
     }
 
     override fun dispose() {
-        val wasBuffering = bufferingFallbackState || lastNativeBufferingState == true || isBuffering
+        sourceEpoch++
+        resetBufferingState(notifyIfWasBuffering = false)
         playerDisposed = true
         shortcutHandler = null
         builtInShortcutsSuppressionProvider = null
         playingFallbackState = false
-        bufferingFallbackState = false
-        lastNativeBufferingState = null
-        if (wasBuffering && !isDisposed) {
-            onBufferingChanged?.invoke(false)
-            onBufferingStateChanged?.invoke(false)
-        }
         pendingReadableSource = null
         wakeLockHandle?.dispose()
         wakeLockHandle = null

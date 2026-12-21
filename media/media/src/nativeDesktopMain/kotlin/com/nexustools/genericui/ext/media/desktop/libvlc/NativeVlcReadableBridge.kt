@@ -285,8 +285,6 @@ internal class NativeVlcReadableBridge private constructor(
 
         selfStableRef?.dispose()
         selfStableRef = null
-
-        lockCond.dispose()
     }
 
     companion object {

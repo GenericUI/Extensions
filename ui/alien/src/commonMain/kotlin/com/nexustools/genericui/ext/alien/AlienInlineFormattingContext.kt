@@ -1,5 +1,6 @@
 package com.nexustools.genericui.ext.alien
 
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssBoxSizing
 import com.nexustools.genericui.enums.css.CssVerticalAlign
 import com.nexustools.genericui.enums.css.CssWordBreak
@@ -442,9 +443,13 @@ internal object AlienInlineFormattingContext {
                     cs.borderTopWidthPx.roundToInt() + cs.borderBottomWidthPx.roundToInt()
                 val isContentBox = cs.boxSizing == CssBoxSizing.CONTENT_BOX
                 val resolvedWidth = if (cs.widthCss != null) {
-                    engine.resolveCssDimensionPx(cs.widthCss, bandRightDelta, cs.fontSizePx)?.let { w ->
-                        if (isContentBox) w + padBorderH else w
-                    } ?: c.measuredSize.width
+                    if ('%' in cs.widthCss && bandRightDelta <= 0) {
+                        c.measuredSize.width
+                    } else {
+                        engine.resolveCssDimensionPx(cs.widthCss, bandRightDelta, cs.fontSizePx)?.let { w ->
+                            if (isContentBox) w + padBorderH else w
+                        } ?: c.measuredSize.width
+                    }
                 } else {
                     c.measuredSize.width
                 }
@@ -607,10 +612,16 @@ internal object AlienInlineFormattingContext {
                 c.tagName == "#text" ||
                 c.tagName == "::before" ||
                 c.tagName == "::after"
-            val isReplacedOrBlock = cs.display == "inline-block" ||
-                cs.display == "inline-flex" ||
-                cs.display == "inline-grid" ||
-                (!isTextRun && c.children.isEmpty())
+            val isInlineBlockWithTextBaseline = cs.display == "inline-block" &&
+                cs.overflowX == OverflowBehavior.VISIBLE &&
+                cs.overflowY == OverflowBehavior.VISIBLE &&
+                hasInFlowTextDescendant(c)
+            val isReplacedOrBlock = !isInlineBlockWithTextBaseline && (
+                cs.display == "inline-block" ||
+                    cs.display == "inline-flex" ||
+                    cs.display == "inline-grid" ||
+                    (!isTextRun && c.children.isEmpty())
+                )
             val itemAscent = if (isReplacedOrBlock && !isTextRun) {
                 // CSS2.1 §10.8.1: inline-block / replaced element without baseline sits on its bottom margin edge
                 measured.height.toFloat()
@@ -642,6 +653,20 @@ internal object AlienInlineFormattingContext {
             lines.add(current)
         }
         return lines
+    }
+
+    private fun hasInFlowTextDescendant(node: AlienWidgetNode): Boolean {
+        for (child in node.children) {
+            val cs = child.resolveVisualStyle()
+            if (cs.position == "absolute" || cs.position == "fixed" || cs.display == "none") continue
+            if (child.tagName == "#text" || child.ownerImpl is TextNativeImpl<*>) {
+                val txt = child.inlineFlowText
+                if (txt == null || txt.isNotBlank()) return true
+            } else if (child.children.isNotEmpty() && hasInFlowTextDescendant(child)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun measureTextAdvancePx(

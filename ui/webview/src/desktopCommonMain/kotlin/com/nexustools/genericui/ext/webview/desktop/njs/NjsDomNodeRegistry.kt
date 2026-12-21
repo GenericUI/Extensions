@@ -499,6 +499,21 @@ class NjsDomNodeRegistry(
         })
         js.defineProperty("baseURI", fn("get_baseURI") { _, _ -> jsGlobal.wrap(engine.resolveDocumentBaseUrl(doc.url)) }, jsGlobal.NOOP)
         js.defineProperty("currentScript", fn("get_currentScript") { _, _ -> wrapNodeOrNull(doc.currentScript) }, jsGlobal.NOOP)
+        js.defineProperty("scripts", fn("get_scripts") { _, _ ->
+            wrapElementList(doc.getElementsByTagName("script"))
+        }, jsGlobal.NOOP)
+        js.defineProperty("images", fn("get_images") { _, _ ->
+            wrapElementList(doc.getElementsByTagName("img"))
+        }, jsGlobal.NOOP)
+        js.defineProperty("forms", fn("get_forms") { _, _ ->
+            wrapElementList(doc.getElementsByTagName("form"))
+        }, jsGlobal.NOOP)
+        js.defineProperty("links", fn("get_links") { _, _ ->
+            val matched = doc.getElementsByTagName("*").filter { el ->
+                (el.lowerTagName == "a" || el.lowerTagName == "area") && el.hasAttribute("href")
+            }
+            wrapElementList(matched)
+        }, jsGlobal.NOOP)
         js.defineProperty("domain", fn("get_domain") { _, _ -> jsGlobal.wrap(doc.getDomain()) }, jsGlobal.NOOP)
         js.defineProperty("referrer", fn("get_referrer") { _, _ -> jsGlobal.wrap(documentReferrer) }, jsGlobal.NOOP)
         js.defineProperty("characterSet", fn("get_charset") { _, _ -> jsGlobal.wrap(doc.characterSet) }, jsGlobal.NOOP)
@@ -946,6 +961,20 @@ class NjsDomNodeRegistry(
         defineStringAttrProp(el, js, "crossOrigin", "crossorigin")
         defineStringAttrProp(el, js, "integrity")
         defineBoolAttrProp(el, js, "disabled")
+        js.defineProperty("sheet", fn("get_sheet") { _, _ ->
+            engine.ensureStylesheetsSynced()
+            val model = el.ownerDocument?.styleSheets?.firstOrNull { it.ownerNode === el }
+            if (model != null) {
+                val docJs = el.ownerDocument?.let { domToJs[it] }
+                val sheets = docJs?.get("styleSheets", Scopable.OR_NULL)
+                val len = sheets?.get("length")?.toInt() ?: 0
+                for (i in 0 until len) {
+                    val s = sheets?.get(i)
+                    if (s?.get("ownerNode", Scopable.OR_NULL) === js) return@fn s
+                }
+            }
+            Null
+        }, fn("set_sheet") { _, _ -> Undefined })
         linkBindHook?.invoke(el, js)
     }
 

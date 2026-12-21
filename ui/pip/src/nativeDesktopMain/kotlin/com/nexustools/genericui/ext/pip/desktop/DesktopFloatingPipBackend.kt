@@ -28,6 +28,7 @@ import com.nexustools.genericui.ext.pip.PipWindowTransitionAnimator
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.window.IWindow
 import com.nexustools.genericui.window.TitleCapabilities
+import com.nexustools.genericui.window.WindowChromePreference
 import kotlin.math.roundToInt
 
 /**
@@ -155,7 +156,9 @@ class DesktopFloatingPipBackend : PipBackend {
 
         val factory = resolveHostFactory()
         val targetCaps = factory?.defaultTitleCapabilities ?: hostWindow?.titleCapabilities
-        val supportsCustomChrome = targetCaps?.let { !it.isTitleBarRequired || it.supportsCustomTitleBar } ?: true
+        val supportsCustomChrome = targetCaps?.let {
+            !it.isTitleBarRequired || (it.supportsCustomTitleBar && it.canEmbedComponentsInTitleBar)
+        } ?: true
 
         val windowTitle = config.title.ifBlank { DEFAULT_PIP_TITLE }
         val createdWindow = FloatingDesktopPipWindow(
@@ -163,7 +166,11 @@ class DesktopFloatingPipBackend : PipBackend {
             initialSize = Size(startRect.width, startRect.height),
             explicitHostFactory = factory
         ).apply {
-            setUndecorated(supportsCustomChrome)
+            if (supportsCustomChrome) {
+                applyChromePreference(WindowChromePreference.CUSTOM_OVERLAY_CHROME)
+            } else {
+                applyChromePreference(WindowChromePreference.SYSTEM_DEFAULT)
+            }
             setAlwaysOnTop(true)
             setAspectRatio(num, den)
             setMinWindowSize(Size(MIN_PIP_WIDTH_PX, computeMinHeight(num, den)))
@@ -213,9 +220,12 @@ class DesktopFloatingPipBackend : PipBackend {
         createdWindow.show(factory)
 
         val runtimeCaps = createdWindow.titleCapabilities
-        val runtimeSupportsCustomChrome = !runtimeCaps.isTitleBarRequired || runtimeCaps.supportsCustomTitleBar
-        if (createdWindow.isUndecorated != runtimeSupportsCustomChrome) {
-            createdWindow.setUndecorated(runtimeSupportsCustomChrome)
+        val runtimeSupportsCustomChrome = !runtimeCaps.isTitleBarRequired ||
+            (runtimeCaps.supportsCustomTitleBar && runtimeCaps.canEmbedComponentsInTitleBar)
+        if (runtimeSupportsCustomChrome) {
+            createdWindow.applyChromePreference(WindowChromePreference.CUSTOM_OVERLAY_CHROME)
+        } else {
+            createdWindow.applyChromePreference(WindowChromePreference.SYSTEM_DEFAULT)
         }
         if (overlay.customTitleBarEnabled != runtimeSupportsCustomChrome) {
             overlay.customTitleBarEnabled = runtimeSupportsCustomChrome

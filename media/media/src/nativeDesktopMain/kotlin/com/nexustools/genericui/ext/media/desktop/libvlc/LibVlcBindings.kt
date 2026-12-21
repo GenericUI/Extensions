@@ -5,6 +5,7 @@ package com.nexustools.genericui.ext.media.desktop.libvlc
 import com.nexustools.genericui.ext.media.vlc.VlcAudioOutputDevice
 import com.nexustools.genericui.ext.media.vlc.VlcAudioOutputModule
 import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
+import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -64,9 +65,9 @@ object LibVlcBindings {
     const val EVENT_MEDIA_PLAYER_ES_ADDED: Int = 0x114
     const val EVENT_MEDIA_PLAYER_ES_DELETED: Int = 0x115
     const val EVENT_MEDIA_PLAYER_ES_SELECTED: Int = 0x116
-    const val EVENT_MEDIA_PLAYER_MUTED: Int = 0x118
-    const val EVENT_MEDIA_PLAYER_UNMUTED: Int = 0x119
-    const val EVENT_MEDIA_PLAYER_AUDIO_VOLUME: Int = 0x11A
+    const val EVENT_MEDIA_PLAYER_MUTED: Int = 0x119
+    const val EVENT_MEDIA_PLAYER_UNMUTED: Int = 0x11A
+    const val EVENT_MEDIA_PLAYER_AUDIO_VOLUME: Int = 0x11B
 
     // libvlc_track_type_t values (used in ESAdded / ESDeleted / ESSelected events)
     const val TRACK_TYPE_UNKNOWN: Int = -1
@@ -523,33 +524,16 @@ object LibVlcBindings {
         forceReapply: Boolean = false
     ): Pair<String, String> {
         if (player == null || !isAvailable) return previousModule to previousDeviceId
-        val nextModule = config.audioOutputModule
-        val moduleChanged = forceReapply || nextModule != previousModule
-        if (moduleChanged) {
-            if (nextModule.isNotBlank()) {
-                libvlc_audio_output_set(player, nextModule)
-            } else if (previousModule.isNotBlank()) {
-                libvlc_audio_output_set(player, "any")
+        return VlcPlatformCapabilities.applyAudioConfiguration(
+            config = config,
+            previousModule = previousModule,
+            previousDeviceId = previousDeviceId,
+            forceReapply = forceReapply,
+            setOutput = { moduleName -> libvlc_audio_output_set(player, moduleName) },
+            setOutputDevice = { module, deviceId ->
+                libvlc_audio_output_device_set(player = player, module = module, deviceId = deviceId)
             }
-        }
-        val nextDeviceId = config.audioOutputDeviceId
-        val deviceChanged = forceReapply || nextDeviceId != previousDeviceId || moduleChanged
-        if (deviceChanged) {
-            if (nextDeviceId.isNotBlank()) {
-                libvlc_audio_output_device_set(
-                    player = player,
-                    module = nextModule.ifBlank { null },
-                    deviceId = nextDeviceId
-                )
-            } else if (previousDeviceId.isNotBlank()) {
-                libvlc_audio_output_device_set(
-                    player = player,
-                    module = nextModule.ifBlank { null },
-                    deviceId = ""
-                )
-            }
-        }
-        return nextModule to nextDeviceId
+        )
     }
 
     fun readAudioOutputModules(instance: COpaquePointer?): List<VlcAudioOutputModule> {

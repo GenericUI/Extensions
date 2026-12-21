@@ -567,12 +567,12 @@ val overlayWindowTitleBarSystemStyleSuite: JestSuiteNode = jestSuite("OverlayWin
         expect(bar.getAttribute("data-titlebar-show-title")).toEqual("true")
         expect(bar.getAttribute("data-titlebar-title")).toEqual("Native Chrome Stage")
 
-        // GenericUI emulated controls & title label are hidden while native host controls render
+        // GenericUI emulated controls are hidden while native host controls render; titleLabel remains visible when usesNativeClientTitleBarTitle == false
         expect(bar.controlsContainer.isVisible).toBe(false)
         expect(bar.closeButton.isVisible).toBe(false)
         expect(bar.minimizeButton.isVisible).toBe(false)
         expect(bar.maximizeButton.isVisible).toBe(false)
-        expect(bar.titleLabel.isVisible).toBe(false)
+        expect(bar.titleLabel.isVisible).toBe(true)
 
         // Default height adopts native 28px metrics (and topBar offset matches 28px)
         expect(bar.effectiveHeightPx).toEqual(28)
@@ -588,7 +588,7 @@ val overlayWindowTitleBarSystemStyleSuite: JestSuiteNode = jestSuite("OverlayWin
         )
         expect(bar.getAttribute("data-titlebar-show-maximize")).toEqual("false")
         expect(bar.getAttribute("data-titlebar-title")).toEqual("Custom Native Title")
-        expect(bar.titleLabel.isVisible).toBe(false)
+        expect(bar.titleLabel.isVisible).toBe(true)
         expect(bar.controlsContainer.isVisible).toBe(false)
 
         // Switching back to emulated controls restores GenericUI buttons, titleLabel, and 32px height

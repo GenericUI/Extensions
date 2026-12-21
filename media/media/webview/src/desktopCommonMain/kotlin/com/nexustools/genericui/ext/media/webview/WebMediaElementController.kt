@@ -40,6 +40,7 @@ object WebMediaElementController {
     private val audioEnginesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<WebAudioEngine>>()
     private val mediaSourceBridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<NjsMediaSourceBridge>>()
     private val mediaAudioBridgesByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<NjsMediaAndAudioBridge>>()
+    private val videoPlayersByEngine = LinkedHashMap<WebAlienDocumentEngine, MutableList<VideoPlayerAlienImpl>>()
 
     private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
@@ -106,6 +107,7 @@ object WebMediaElementController {
 
     fun unregisterWorkerBridges(engine: WebAlienDocumentEngine) {
         val (sourceBridges, audioBridges, audioEngines) = withLock {
+            videoPlayersByEngine.remove(engine)
             Triple(
                 mediaSourceBridgesByEngine.remove(engine)?.toList().orEmpty(),
                 mediaAudioBridgesByEngine.remove(engine)?.toList().orEmpty(),
@@ -160,6 +162,10 @@ object WebMediaElementController {
         val existing = (engine.getPluginAlienImpl(mediaEl) as? VideoPlayerAlienImpl)
             ?: getAttachedVideoPlayerImpl(mediaEl)
         if (existing != null && !existing.isDisposed) {
+            withLock {
+                val list = videoPlayersByEngine.getOrPut(engine) { ArrayList() }
+                if (existing !in list) list.add(existing)
+            }
             mediaEl.setPluginAttachment(KEY_VIDEO_PLAYER_IMPL, existing)
             syncVideoPoster(mediaEl, engine, existing)
             return existing
@@ -173,6 +179,10 @@ object WebMediaElementController {
         impl.setLoop(mediaEl.hasAttribute("loop"))
         val node = engine.attachPluginAlienImpl(mediaEl, impl)
         engine.bindAlienNodeToElement(mediaEl, node)
+        withLock {
+            val list = videoPlayersByEngine.getOrPut(engine) { ArrayList() }
+            if (impl !in list) list.add(impl)
+        }
         mediaEl.setPluginAttachment(KEY_VIDEO_PLAYER_IMPL, impl)
         syncVideoPoster(mediaEl, engine, impl)
         engine.markDomTreeDirty()
@@ -417,9 +427,42 @@ object WebMediaElementController {
     fun canPlayMimeType(rawMime: String): String =
         WebMediaCodecCapabilities.canPlayType(rawMime)
 
+    fun pumpVideoFrameUpdates(engine: WebAlienDocumentEngine): Boolean {
+        val snapshot = withLock {
+            val list = videoPlayersByEngine[engine] ?: return false
+            list.removeAll { it.isDisposed }
+            list.toList()
+        }
+        var anyDirty = false
+        for (impl in snapshot) {
+            if (impl.syncOffscreenFrameIfNeeded()) {
+                anyDirty = true
+            }
+        }
+        return anyDirty
+    }
+
+    fun hasActiveVideoPlaybackOrFrames(engine: WebAlienDocumentEngine): Boolean {
+        val snapshot = withLock {
+            val list = videoPlayersByEngine[engine] ?: return false
+            list.removeAll { it.isDisposed }
+            list.toList()
+        }
+        return snapshot.any { it.isPlaying() || it.hasUnpaintedVideoFrame() }
+    }
+
+    fun clearVideoPlayers(engine: WebAlienDocumentEngine) {
+        withLock {
+            videoPlayersByEngine.remove(engine)
+        }
+    }
+
     fun disposeMediaElement(mediaEl: WebDomElement, impl: VideoPlayerAlienImpl) {
         impl.dispose()
         withLock {
+            for (list in videoPlayersByEngine.values) {
+                list.remove(impl)
+            }
             mediaEl.removePluginAttachment(KEY_VIDEO_PLAYER_IMPL)
             mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_SRC)
             mediaEl.removePluginAttachment(KEY_LOADED_MEDIA_URL)

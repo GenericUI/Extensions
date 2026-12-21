@@ -211,10 +211,11 @@ class NjsCspAndSriSecurityEngine(
         targetUrl: String?,
         inlineText: String? = null,
         nonce: String? = null,
-        documentUrl: String = currentDocumentUrl
+        documentUrl: String = currentDocumentUrl,
+        parserInserted: Boolean = true
     ): Boolean {
         if (!targetUrl.isNullOrBlank()) {
-            return allowsResource("script-src", targetUrl, documentUrl)
+            return allowsExternalScriptOrStyle("script-src", targetUrl, nonce, documentUrl, parserInserted)
         }
         return allowsInlineScript(inlineText.orEmpty(), nonce, documentUrl)
     }
@@ -223,12 +224,59 @@ class NjsCspAndSriSecurityEngine(
         targetUrl: String?,
         inlineText: String? = null,
         nonce: String? = null,
-        documentUrl: String = currentDocumentUrl
+        documentUrl: String = currentDocumentUrl,
+        parserInserted: Boolean = true
     ): Boolean {
         if (!targetUrl.isNullOrBlank()) {
-            return allowsResource("style-src", targetUrl, documentUrl)
+            return allowsExternalScriptOrStyle("style-src", targetUrl, nonce, documentUrl, parserInserted)
         }
         return allowsInlineStyle(inlineText.orEmpty(), nonce, documentUrl)
+    }
+
+    private fun allowsExternalScriptOrStyle(
+        directiveName: String,
+        targetUrl: String,
+        nonce: String?,
+        documentUrl: String,
+        parserInserted: Boolean
+    ): Boolean {
+        if (policies.isEmpty()) return true
+        val trimmedNonce = nonce?.trim().orEmpty()
+        for (policy in policies) {
+            val (effectiveDir, sourceList) = resolveEffectiveDirective(policy, directiveName) ?: continue
+            val hasStrictDynamic = directiveName == "script-src" &&
+                sourceListContainsKeyword(sourceList, "'strict-dynamic'")
+            val matchedNonce = trimmedNonce.isNotEmpty() && sourceList.any { raw ->
+                val expr = raw.trim()
+                expr.startsWith("'nonce-", ignoreCase = true) &&
+                    expr.endsWith("'") &&
+                    expr.length > 8 &&
+                    expr.substring(7, expr.length - 1) == trimmedNonce
+            }
+            if (matchedNonce) continue
+            if (hasStrictDynamic) {
+                if (!parserInserted) continue
+                emitViolation(
+                    documentUri = documentUrl,
+                    blockedUri = targetUrl,
+                    violatedDirective = effectiveDir,
+                    effectiveDirective = directiveName,
+                    originalPolicy = policy.rawPolicy
+                )
+                return false
+            }
+            if (!sourceListMatchesUrl(sourceList, targetUrl, documentUrl)) {
+                emitViolation(
+                    documentUri = documentUrl,
+                    blockedUri = targetUrl,
+                    violatedDirective = effectiveDir,
+                    effectiveDirective = directiveName,
+                    originalPolicy = policy.rawPolicy
+                )
+                return false
+            }
+        }
+        return true
     }
 
     fun allowsEval(documentUrl: String = currentDocumentUrl): Boolean {

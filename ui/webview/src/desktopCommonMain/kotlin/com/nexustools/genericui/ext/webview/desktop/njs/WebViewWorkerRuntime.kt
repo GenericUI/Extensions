@@ -83,9 +83,9 @@ class WebViewWorkerRuntime(
         private const val DYNAMIC_SCRIPT_EXEC_BUDGET_MS: Long = 90_000L
         private const val DYNAMIC_SCRIPT_POST_LOAD_BUDGET_MS: Long = 90_000L
         private const val PRE_TIMERS_RESERVE_MS: Long = 14_000L
-        private const val PRE_TIMERS_PER_ROUND_HARD_BUDGET_MS: Long = 25_000L
+        private const val PRE_TIMERS_PER_ROUND_HARD_BUDGET_MS: Long = 60_000L
         private const val ONLOAD_GRACE_BUDGET_MS: Long = 18_000L
-        private const val POST_TIMERS_GRACE_BUDGET_MS: Long = 25_000L
+        private const val POST_TIMERS_GRACE_BUDGET_MS: Long = 60_000L
         private const val EVAL_POST_PUMP_BUDGET_MS: Long = 500L
         private const val LOAD_PHASE_WARN_THRESHOLD_MS: Long = 2_000L
         private const val LOAD_TOTAL_WARN_THRESHOLD_MS: Long = 5_000L
@@ -112,6 +112,7 @@ class WebViewWorkerRuntime(
         compiler.compilationCache = activeNjsCompilationCache
     }
     private val preprocessedScriptCache = LinkedHashMap<String, String>(32)
+    private val loadedStylesheetLinkHrefs = LinkedHashMap<WebDomElement, String>()
     private val global: Global = Global(runtimeCompiler).apply { initStandards() }
     private var pageScriptScope: Scope = Scope(global)
     private val scheduler: NjsEventScheduler = NjsEventScheduler()
@@ -569,7 +570,7 @@ class WebViewWorkerRuntime(
 
     private fun reportAsyncJsError(phase: String, t: Throwable) {
         if (isBudgetExceededThrowable(t)) {
-            onConsoleMessage("warn", "Script execution budget exceeded during $phase", engine.document.url, 0)
+            emitConsoleMessage("warn", "Script execution budget exceeded during $phase", engine.document.url, 0)
             return
         }
         val formatted = formatJsThrowable(t)
@@ -697,6 +698,7 @@ class WebViewWorkerRuntime(
             loadHtmlDocument(html, finalUrl, recordHistory = recordHistory, emitFinished = true, responseHeaders = res.headers)
         } catch (t: Throwable) {
             val detail = t.message ?: t::class.simpleName ?: "Document Render Error"
+            emitConsoleMessage("error", "Failed rendering '$finalUrl': $detail\n${t.stackTraceToString().take(1500)}", finalUrl, 0)
             onJavaScriptError("Failed rendering '$finalUrl': $detail")
             buildAndLoadFallbackErrorPage(finalUrl, "Page Load Error", detail, recordHistory = recordHistory)
         }
@@ -1097,6 +1099,8 @@ class WebViewWorkerRuntime(
             sseAndBeaconBridge.activeEventSourceCount() > 0 ||
             WebViewFeaturePluginRegistry.all().any { it.hasPendingAsyncWork(this) }
 
+    fun nextTimerDelayMs(): Long? = scheduler.nextTimerDelayMs()
+
     private fun consumeElapsedMs(): Float {
         val measured = lastTickMark.elapsedNow().inWholeMicroseconds / 1000f
         lastTickMark = TimeSource.Monotonic.markNow()
@@ -1136,7 +1140,26 @@ class WebViewWorkerRuntime(
         return tiles
     }
 
+    private fun scheduleStylesheetLinkLoadIfNeeded(el: WebDomElement, expectedDoc: WebDomDocument) {
+        if (el.lowerTagName != "link" || !el.isConnected || engine.document !== expectedDoc || stopRequested.load()) return
+        val relTokens = el.getAttribute("rel")?.trim()?.lowercase()?.split(Regex("\\s+")).orEmpty()
+        if ("stylesheet" !in relTokens || "alternate" in relTokens) return
+        val href = el.getAttribute("href")?.trim().orEmpty()
+        if (href.isEmpty()) return
+        val resolvedHref = engine.resourceLoader.resolveUrl(href, engine.resolveDocumentBaseUrl())
+        if (loadedStylesheetLinkHrefs[el] == resolvedHref) return
+        loadedStylesheetLinkHrefs[el] = resolvedHref
+        scheduler.setTimeout(0.0, "linkStylesheet:${resolvedHref.takeLast(48)}") {
+            if (!el.isConnected || engine.document !== expectedDoc || stopRequested.load()) return@setTimeout
+            val ok = engine.loadStylesheetForLinkElement(el, resolvedHref)
+            if (el.isConnected && engine.document === expectedDoc && !stopRequested.load()) {
+                events.dispatchSimpleEvent(el, if (ok) "load" else "error", bubbles = false, cancelable = false)
+            }
+        }
+    }
+
     fun dispose() {
+        loadedStylesheetLinkHrefs.clear()
         scheduler.clearAll()
         bom.clearTransientState()
         imageAndElement.clearTransientState()
@@ -1219,6 +1242,7 @@ class WebViewWorkerRuntime(
 
         val initLayoutStart = TimeSource.Monotonic.markNow()
         parsedDoc.readyState = "loading"
+        loadedStylesheetLinkHrefs.clear()
         engine.replaceDocument(parsedDoc)
         cspSecurityEngine.applyFromDocumentAndHeaders(parsedDoc, responseHeaders)
         devToolsAgent.onDocumentPrepared(parsedDoc)
@@ -1227,6 +1251,9 @@ class WebViewWorkerRuntime(
             val tag = el.lowerTagName
             if (tag == "img" && !el.imageLoadedComplete) {
                 imageAndElement.scheduleImageLoadIfNeeded(el)
+            }
+            if (tag == "link") {
+                scheduleStylesheetLinkLoadIfNeeded(el, parsedDoc)
             }
             if (tag == "link" || tag == "base" || tag == "head") {
                 faviconCheckNeeded = true
@@ -1253,6 +1280,8 @@ class WebViewWorkerRuntime(
                     imageAndElement.onSourceMutation(el)
                 } else if (tag == "script" && attrName == "src" && !newVal.isNullOrBlank() && el.isConnected) {
                     parsedDoc.onDynamicScriptInserted?.invoke(el)
+                } else if (tag == "link" && (attrName == "href" || attrName == "rel") && el.isConnected) {
+                    scheduleStylesheetLinkLoadIfNeeded(el, parsedDoc)
                 }
             }
             if ((tag == "link" || tag == "base") && (attrName == "href" || attrName == "rel")) {
@@ -1637,7 +1666,7 @@ class WebViewWorkerRuntime(
                     budgetMs = postTimersBudgetMs,
                     shouldYield = { stopRequested.load() },
                     hardAbortOnBudget = false,
-                    hardBudgetMsOverride = 25_000L
+                    hardBudgetMsOverride = 60_000L
                 )
                 timersMs += postTimersStart.elapsedNow().inWholeMilliseconds
             }

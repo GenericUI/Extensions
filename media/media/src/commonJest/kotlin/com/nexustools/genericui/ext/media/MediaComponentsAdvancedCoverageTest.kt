@@ -702,8 +702,7 @@ val mediaComponentsAdvancedCoverageSuite: JestSuiteNode = jestSuite("MediaCompon
             allowWindowVoutOption = true,
             includeHttpReconnect = true
         )
-        expect(mediaOpts.contains(":start-time=12.0")).toBe(true)
-        expect(mediaOpts.contains(":http-reconnect")).toBe(true)
+        expect(mediaOpts).toEqual(listOf(":start-time=12.0"))
 
         // VideoCodec, AudioCodec, MediaContainer companions
         expect(VideoCodec.fromWireName("")).toBeNull()

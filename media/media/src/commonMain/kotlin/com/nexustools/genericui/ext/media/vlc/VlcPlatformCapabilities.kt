@@ -150,9 +150,22 @@ internal object VlcPlatformCapabilities {
             merged.add("--aout=${config.audioOutputModule}")
         }
         if (includeVideoOptions) {
-            merged.add("--avcodec-hw=${config.hardwareDecode.cliValue}")
-            if (isMacOs && config.hardwareDecode == VlcHardwareDecodeMode.NONE) {
-                merged.add("--no-videotoolbox")
+            if (isMacOs) {
+                when (config.hardwareDecode) {
+                    VlcHardwareDecodeMode.NONE -> {
+                        merged.add("--avcodec-hw=none")
+                        merged.add("--no-videotoolbox")
+                    }
+                    VlcHardwareDecodeMode.VIDEOTOOLBOX -> {
+                        merged.add("--avcodec-hw=any")
+                        merged.add("--videotoolbox")
+                    }
+                    else -> {
+                        merged.add("--avcodec-hw=any")
+                    }
+                }
+            } else {
+                merged.add("--avcodec-hw=${config.hardwareDecode.cliValue}")
             }
             if (allowWindowVoutFlag && isWindowVoutMode(config.videoRenderer)) {
                 merged.add("--vout=${config.videoRenderer.id}")
@@ -174,17 +187,7 @@ internal object VlcPlatformCapabilities {
             lower.startsWith("rtmp://")
     }
 
-    internal fun isRemoteMatroskaUrl(url: String): Boolean {
-        if (!isRemoteUrl(url)) return false
-        val lower = url.trim().lowercase()
-        return lower.contains(".mkv") ||
-            lower.contains(".webm") ||
-            lower.contains(".mka") ||
-            lower.contains("%2emkv") ||
-            lower.contains("%2ewebm") ||
-            lower.contains("%2emka")
-    }
-
+    @Suppress("UNUSED_PARAMETER")
     fun buildMediaOptions(
         config: VlcConfiguration,
         seekOffsetSeconds: Double,
@@ -197,24 +200,41 @@ internal object VlcPlatformCapabilities {
         if (seekOffsetSeconds > 0.0) {
             options.add(":start-time=$seekOffsetSeconds")
         }
-        if (includeHttpReconnect) {
-            options.add(":http-reconnect")
-        }
-        options.add(":network-caching=${config.networkCachingMs.coerceAtLeast(0)}")
-        options.add(":file-caching=${config.fileCachingMs.coerceAtLeast(0)}")
-        options.add(if (config.spdifPassthrough) ":spdif" else ":no-spdif")
-        if (config.audioOutputModule.isNotBlank()) {
-            options.add(":aout=${config.audioOutputModule}")
-        }
-        if (includeVideoOptions) {
-            options.add(":avcodec-hw=${config.hardwareDecode.cliValue}")
-            if (isMacOs && config.hardwareDecode == VlcHardwareDecodeMode.NONE) {
+        if (includeVideoOptions && config.hardwareDecode == VlcHardwareDecodeMode.NONE) {
+            options.add(":avcodec-hw=none")
+            if (isMacOs) {
                 options.add(":no-videotoolbox")
-            }
-            if (allowWindowVoutOption && isWindowVoutMode(config.videoRenderer)) {
-                options.add(":vout=${config.videoRenderer.id}")
             }
         }
         return options
+    }
+
+    inline fun applyAudioConfiguration(
+        config: VlcConfiguration,
+        previousModule: String,
+        previousDeviceId: String,
+        forceReapply: Boolean = false,
+        setOutput: (String) -> Unit,
+        setOutputDevice: (module: String?, deviceId: String) -> Unit
+    ): Pair<String, String> {
+        val nextModule = config.audioOutputModule
+        val moduleChanged = forceReapply || nextModule != previousModule
+        if (moduleChanged) {
+            if (nextModule.isNotBlank()) {
+                setOutput(nextModule)
+            } else if (previousModule.isNotBlank()) {
+                setOutput("any")
+            }
+        }
+        val nextDeviceId = config.audioOutputDeviceId
+        val deviceChanged = forceReapply || nextDeviceId != previousDeviceId || moduleChanged
+        if (deviceChanged) {
+            if (nextDeviceId.isNotBlank()) {
+                setOutputDevice(null, nextDeviceId)
+            } else if (previousDeviceId.isNotBlank()) {
+                setOutputDevice(null, "")
+            }
+        }
+        return nextModule to nextDeviceId
     }
 }

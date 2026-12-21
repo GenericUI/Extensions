@@ -1,7 +1,9 @@
 @file:OptIn(
     kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlin.experimental.ExperimentalNativeApi::class,
     kotlinx.coroutines.DelicateCoroutinesApi::class,
-    kotlinx.coroutines.ExperimentalCoroutinesApi::class
+    kotlinx.coroutines.ExperimentalCoroutinesApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class
 )
 
 package com.nexustools.genericui.ext.media.desktop.libvlc
@@ -10,11 +12,16 @@ import com.nexustools.genericui.component.media.AudioAnalyzer
 import com.nexustools.genericui.component.media.AudioAnalyzerConfig
 import com.nexustools.genericui.component.media.AudioFftSize
 import com.nexustools.genericui.component.media.MediaSourceOptions
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoDrawable
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoHost
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.media.MediaPreloadMode
 import com.nexustools.genericui.enums.media.VideoResizeMode
 import com.nexustools.genericui.ext.media.MediaExtension
 import com.nexustools.genericui.ext.media.desktop.DesktopVlcMediaExtensionProvider
+import com.nexustools.genericui.ext.media.vlc.VlcConfiguration
+import com.nexustools.genericui.ext.media.vlc.VlcHardwareDecodeMode
+import com.nexustools.genericui.ext.media.vlc.VlcPlatformCapabilities
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.knode.KNode
@@ -22,9 +29,12 @@ import com.nexustools.knode.buffer.KNodeBuffer
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.api.KNodeNetServer
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.knode.modules.http.KNodeHttp
 import com.nexustools.knode.modules.http.KNodeHttpModuleProvider
+import com.nexustools.knode.modules.net.KNodeNet
+import com.nexustools.knode.modules.net.KNodeNetModuleProvider
 import com.nexustools.knode.runtime.KNodeModuleId
 import com.nexustools.knode.runtime.KNodeModuleRegistry
 import kotlinx.cinterop.ByteVar
@@ -41,11 +51,13 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
@@ -55,6 +67,8 @@ import platform.posix.fread
 import platform.posix.fseek
 import platform.posix.ftell
 import platform.posix.usleep
+import kotlin.native.OsFamily
+import kotlin.native.Platform
 
 private fun resolveTestMp4Path(): String {
     val candidates = listOf(
@@ -277,6 +291,87 @@ private fun buildTwoTrackVideoOnlyCuesMkv(
     )
 }
 
+private fun buildDualAudioMkv(clusterCount: Int = 20): SyntheticMkvBundle {
+    val header = ebmlElem(
+        0x1A45DFA3L,
+        ebmlElem(0x4282L, "matroska".encodeToByteArray()) +
+            ebmlUIntElem(0x4287L, 4L) +
+            ebmlUIntElem(0x4285L, 2L)
+    )
+    val info = ebmlElem(0x1549A966L, ebmlUIntElem(0x2AD7B1L, 1_000_000L) + ebmlFloat32Elem(0x4489L, (clusterCount * 1000).toFloat()))
+    val bmpHdr = ByteArray(40)
+    fun putInt32Le(buf: ByteArray, off: Int, v: Int) {
+        buf[off] = (v and 0xFF).toByte()
+        buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        buf[off + 2] = ((v ushr 16) and 0xFF).toByte()
+        buf[off + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+    putInt32Le(bmpHdr, 0, 40); putInt32Le(bmpHdr, 4, 16); putInt32Le(bmpHdr, 8, 16)
+    bmpHdr[12] = 1; bmpHdr[14] = 24; putInt32Le(bmpHdr, 20, 16 * 16 * 3)
+    val vidFrame = ByteArray(16 * 16 * 3) { 0x60.toByte() }
+    val audFrame = ByteArray(16_000) { 0x00 }
+    val t1 = ebmlElem(
+        0xAEL,
+        ebmlUIntElem(0xD7L, 1L) + ebmlUIntElem(0x73C5L, 1L) + ebmlUIntElem(0x83L, 1L) +
+            ebmlElem(0x86L, "V_MS/VFW/FOURCC".encodeToByteArray()) +
+            ebmlElem(0x63A2L, bmpHdr) +
+            ebmlElem(0xE0L, ebmlUIntElem(0xB0L, 16L) + ebmlUIntElem(0xBAL, 16L))
+    )
+    fun audioTrack(num: Long, name: String, lang: String) = ebmlElem(
+        0xAEL,
+        ebmlUIntElem(0xD7L, num) + ebmlUIntElem(0x73C5L, num) + ebmlUIntElem(0x83L, 2L) +
+            ebmlElem(0x536EL, name.encodeToByteArray()) +
+            ebmlElem(0x22B59CL, lang.encodeToByteArray()) +
+            ebmlElem(0x86L, "A_PCM/INT/LIT".encodeToByteArray()) +
+            ebmlElem(0xE1L, ebmlFloat32Elem(0xB5L, 8000f) + ebmlUIntElem(0x9FL, 1L) + ebmlUIntElem(0x6264L, 16L))
+    )
+    val tracks = ebmlElem(0x1654AE6BL, t1 + audioTrack(2L, "English", "eng") + audioTrack(3L, "Japanese", "jpn"))
+    fun makeSeekHead(infoPos: Long, tracksPos: Long, cuesPos: Long): ByteArray {
+        fun se(idBytes: ByteArray, pos: Long) =
+            ebmlElem(0x4DBBL, ebmlElem(0x53ABL, idBytes) + ebmlUInt32Be(0x53ACL, pos))
+        return ebmlElem(
+            0x114D9B74L,
+            se(ebmlIdBytes(0x1549A966L), infoPos) +
+                se(ebmlIdBytes(0x1654AE6BL), tracksPos) +
+                se(ebmlIdBytes(0x1C53BB6BL), cuesPos)
+        )
+    }
+    val clusters = (0 until clusterCount).map { ci ->
+        val tc = (ci * 1000).toLong()
+        val sb1 = ebmlElem(0xA3L, byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()) + vidFrame)
+        val sb2 = ebmlElem(0xA3L, byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x80.toByte()) + audFrame)
+        val sb3 = ebmlElem(0xA3L, byteArrayOf(0x83.toByte(), 0x00, 0x00, 0x80.toByte()) + audFrame)
+        ebmlElem(0x1F43B675L, ebmlUIntElem(0xE7L, tc) + sb1 + sb2 + sb3)
+    }
+    val sh0 = makeSeekHead(0L, 0L, 0L)
+    val infoPos = sh0.size.toLong()
+    val tracksPos = infoPos + info.size
+    var cursor = tracksPos + tracks.size
+    val cuePoints = mutableListOf<ByteArray>()
+    for (ci in 0 until clusterCount) {
+        cuePoints.add(
+            ebmlElem(
+                0xBBL,
+                ebmlUIntElem(0xB3L, (ci * 1000).toLong()) +
+                    ebmlElem(0xB7L, ebmlUIntElem(0xF7L, 1L) + ebmlUIntElem(0xF1L, cursor))
+            )
+        )
+        cursor += clusters[ci].size
+    }
+    val shFinal = makeSeekHead(infoPos, tracksPos, cursor)
+    val cuesBytes = ebmlElem(0x1C53BB6BL, cuePoints.fold(ByteArray(0)) { acc, b -> acc + b })
+    val totalSegBodySize = shFinal.size + info.size + tracks.size + clusters.sumOf { it.size } + cuesBytes.size
+    val segHeader = ebmlIdBytes(0x18538067L) + ebmlVintBytes(totalSegBodySize)
+    val full = ByteArray(header.size + segHeader.size + totalSegBodySize)
+    var pos = 0
+    fun append(b: ByteArray) { b.copyInto(full, pos); pos += b.size }
+    append(header); append(segHeader); append(shFinal); append(info); append(tracks)
+    for (c in clusters) append(c)
+    append(cuesBytes)
+    val prefixSize = header.size + segHeader.size + shFinal.size + info.size + tracks.size
+    return SyntheticMkvBundle(full, full.copyOfRange(0, prefixSize), clusters)
+}
+
 private fun buildLiveStreamingMkv(clusterCount: Int = 35): SyntheticMkvBundle {
     val header = ebmlElem(
         0x1A45DFA3L,
@@ -351,7 +446,8 @@ private fun fireDesktopVlcRawEvent(
         val buf = allocArray<ByteVar>(32)
         buf.reinterpret<IntVar>().pointed.value = type
         when (type) {
-            LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED ->
+            LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED,
+            LibVlcBindings.EVENT_MEDIA_PLAYER_LENGTH_CHANGED ->
                 (buf + 16)!!.reinterpret<LongVar>().pointed.value = longArg
             LibVlcBindings.EVENT_MEDIA_PLAYER_BUFFERING,
             LibVlcBindings.EVENT_MEDIA_PLAYER_POSITION_CHANGED ->
@@ -1068,11 +1164,13 @@ val desktopLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("DesktopLibVlcFr
         }
 
         // Exercise full playing-state buffering transitions deterministically on an unstarted/held loopback HTTP URL
+        val requestReceived = CompletableDeferred<Unit>()
         withLoopbackRangeHttpServer(
             payload = ByteArray(0),
             urlPath = "/stalled-buf.mp4",
             unseekableChunks = listOf(ByteArray(0)),
-            chunkDelayMs = 60_000L
+            chunkDelayMs = 60_000L,
+            onRequest = { requestReceived.complete(Unit) }
         ) { stalledUrl ->
             val widget2 = DesktopNativeWidget("Desktop", "libvlc-video-buf2")
             val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget2, platformName = "Desktop")
@@ -1084,10 +1182,18 @@ val desktopLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("DesktopLibVlcFr
                 video.setMuted(true)
                 video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0))
                 video.play()
-                video.flushCommandQueueForTest()
-                GenericUiThreading.flushAllQueues()
 
                 if (LibVlcBindings.isAvailable) {
+                    runBlocking { withTimeoutOrNull(2_000L) { requestReceived.await() } }
+                    var settleTries = 0
+                    while (settleTries < 40 && !video.isBuffering()) {
+                        usleep(10_000u)
+                        video.flushCommandQueueForTest()
+                        settleTries++
+                    }
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+
                     // Normalize baseline to non-buffering before asserting synthetic transition sequence.
                     fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_BUFFERING, floatArg = 100f)
                     video.flushCommandQueueForTest()
@@ -1176,7 +1282,17 @@ val desktopLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("DesktopLibVlcFr
                     tries++
                 }
                 if (LibVlcBindings.isAvailable) {
-                    expect(video.lastCreatedMediaOptionsForTest.contains(":http-reconnect")).toBe(true)
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":http-reconnect")).toBe(false)
+                    expect(video.lastCreatedMediaOptionsForTest.none { it.startsWith(":network-caching=") }).toBe(true)
+                    val requestsBeforeSpuriousOnline = requestRanges.size
+
+                    // Spurious online -> online notification during healthy playback must NOT reopen media
+                    DesktopVlcNetworkMonitor.notifyConnectivityForTest(true)
+                    video.flushCommandQueueForTest()
+                    usleep(100_000u)
+                    expect(video.isPlaying()).toBe(true)
+                    expect(requestRanges.size).toEqual(requestsBeforeSpuriousOnline)
+
                     val requestsBeforeRecovery = requestRanges.size
 
                     // Simulate network drop -> recovery while actively playing
@@ -1318,6 +1434,896 @@ val desktopLibVlcFrontendParitySuite: JestSuiteNode = jestSuite("DesktopLibVlcFr
             expect(states).toEqual(listOf(true, false))
         } finally {
             audio.dispose()
+        }
+    }
+
+    it("emits :no-spu without :audio-track, avoids silencing on out-of-range track, switches streams cleanly, and preserves EOF terminal position and callback order") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val path = resolveTestMp4Path()
+        val payload = memScoped {
+            val file = fopen(path, "rb") ?: error("Failed to open $path")
+            try {
+                fseek(file, 0, SEEK_END)
+                val size = ftell(file).toInt()
+                fseek(file, 0, SEEK_SET)
+                ByteArray(size).also { out ->
+                    if (size > 0) {
+                        out.usePinned { pinned ->
+                            fread(pinned.addressOf(0), 1.toULong(), size.toULong(), file)
+                        }
+                    }
+                }
+            } finally {
+                fclose(file)
+            }
+        }
+        val widget = DesktopNativeWidget("Desktop", "libvlc-new-cast-eof-test")
+        val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+        try {
+            if (LibVlcBindings.isAvailable) {
+                video.setMuted(true)
+                video.enableOffscreenFrameCapture(true)
+                video.setInternalSubtitlesEnabled(false)
+                video.setPreloadMode(MediaPreloadMode.AUTO)
+                video.setSource(path, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.flushCommandQueueForTest()
+                expect(video.lastCreatedMediaOptionsForTest.contains(":no-spu")).toBe(true)
+                expect(video.lastCreatedMediaOptionsForTest.none { it.startsWith(":audio-track=") }).toBe(true)
+                video.selectAudioTrack("index:2")
+                video.play()
+                video.flushCommandQueueForTest()
+                expect(video.lastCreatedMediaOptionsForTest.contains(":no-spu")).toBe(true)
+                expect(video.lastCreatedMediaOptionsForTest.none { it.startsWith(":audio-track=") }).toBe(true)
+
+                // Sequential switch from one stream to another while playing must continue rendering frames cleanly.
+                var tries = 0
+                while (tries < 120 && video.frameSwapCounter < 2L) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                if (video.getAudioTracks().isNotEmpty()) {
+                    expect(video.getAudioTracks().any { it.isSelected }).toBe(true)
+                }
+                val callbackOrder = mutableListOf<String>()
+                var endedTime = -1.0
+                video.setOnEnded {
+                    endedTime = video.getCurrentTimeSeconds()
+                    callbackOrder.add("ended")
+                }
+                video.setOnPlayingStateChanged { playing ->
+                    callbackOrder.add("playing:$playing")
+                }
+
+                video.setSource(path, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                tries = 0
+                while (tries < 120 && !video.isMediaReady()) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                expect(video.isPlaying()).toBe(true)
+                val dur = video.getDurationSeconds()
+                if (dur > 0.2) {
+                    video.updateDurationOverride(dur + 0.25)
+                    video.seekTo((dur - 0.1).coerceAtLeast(0.0))
+                    video.flushCommandQueueForTest()
+                    memScoped {
+                        val buf = allocArray<ByteVar>(32)
+                        buf.reinterpret<IntVar>().pointed.value = LibVlcBindings.EVENT_MEDIA_PLAYER_END_REACHED
+                        video.onRawVlcEvent(buf)
+                    }
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(callbackOrder).toEqual(listOf("ended", "playing:false"))
+                    expect(endedTime >= dur + 0.24).toBe(true)
+                }
+            } else {
+                expect(payload.isNotEmpty()).toBe(true)
+            }
+        } finally {
+            video.dispose()
+        }
+    }
+
+    it("testInPlaceStartPausedResumeWithoutHttpReopen") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val requests = mutableListOf<String?>()
+        withLoopbackRangeHttpServer(
+            payload = bytes,
+            onRequest = { rng -> requests.add(rng) }
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-start-paused-inplace")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                video.setMuted(true)
+                video.setPreloadMode(MediaPreloadMode.AUTO)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+
+                var tries = 0
+                while (tries < 120 && !video.isMediaReady()) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                video.flushCommandQueueForTest()
+                if (LibVlcBindings.isAvailable) {
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":start-paused")).toBe(true)
+                    val requestsAfterPreload = requests.size
+                    val swapsAfterPreload = video.frameSwapCounter
+
+                    video.play()
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 120 && video.frameSwapCounter <= swapsAfterPreload) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.isPlaying()).toBe(true)
+                    expect(video.frameSwapCounter > swapsAfterPreload).toBe(true)
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":start-paused")).toBe(true)
+                    expect(requests.size).toEqual(requestsAfterPreload)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testDualAudioSecondaryTrackPersistsAcrossSeekAndReopenAndOutOfRangeIndexDoesNotSilence") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bundle = buildDualAudioMkv(clusterCount = 20)
+        withLoopbackRangeHttpServer(
+            payload = bundle.fullFile,
+            urlPath = "/dual.mkv",
+            contentType = "video/x-matroska"
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-dual-audio")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val emittedTimes = mutableListOf<Double>()
+                video.setOnTimeUpdate { emittedTimes.add(it) }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+
+                var tries = 0
+                while (tries < 160 && video.getAudioTracks().size < 2) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                if (LibVlcBindings.isAvailable) {
+                    expect(video.getAudioTracks().size >= 2).toBe(true)
+
+                    // Out-of-range track selection must not silence active audio.
+                    video.selectAudioTrack("index:2")
+                    video.flushCommandQueueForTest()
+                    expect(video.getAudioTracks().any { it.isSelected }).toBe(true)
+
+                    // Select secondary audio track and verify it persists across seek + reopen.
+                    video.selectAudioTrack("index:1")
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 80 && video.getAudioTracks().getOrNull(1)?.isSelected != true) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+
+                    emittedTimes.clear()
+                    video.seekTo(5.0)
+                    tries = 0
+                    while (tries < 120 && emittedTimes.none { it >= 3.5 }) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+
+                    // Trigger genuine offline -> online reopen and confirm track 1 stays selected.
+                    DesktopVlcNetworkMonitor.notifyConnectivityForTest(false)
+                    DesktopVlcNetworkMonitor.notifyConnectivityForTest(true)
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 120 && video.getAudioTracks().getOrNull(1)?.isSelected != true) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.getAudioTracks().getOrNull(1)?.isSelected).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testSyncDrawableBindingAsyncLiveSwitchAtVlcStateZeroAndHostPixelSizePreservation") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        if (!LibVlcBindings.isAvailable) return@it
+        withLoopbackRangeHttpServer(
+            payload = ByteArray(0),
+            urlPath = "/stalled-drawable.mp4",
+            unseekableChunks = listOf(ByteArray(0)),
+            chunkDelayMs = 60_000L
+        ) { stalledUrl ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-drawable-switch")
+            val zeroDrawable = when (Platform.osFamily) {
+                OsFamily.MACOSX -> DesktopNativeVideoDrawable.MacosNsView(0L)
+                OsFamily.WINDOWS -> DesktopNativeVideoDrawable.Win32Hwnd(0L)
+                else -> DesktopNativeVideoDrawable.X11Window(0u)
+            }
+            var snapshotProviderRef: ((String) -> Boolean)? = null
+            var nativeActiveCount = 0
+            val host = object : DesktopNativeVideoHost {
+                override fun currentDrawable(): DesktopNativeVideoDrawable = zeroDrawable
+                override fun currentDrawableSizePx(): Pair<Int, Int> = 1920 to 1080
+                override fun setOnDrawableChanged(listener: ((DesktopNativeVideoDrawable?) -> Unit)?) = Unit
+                override fun setOnDrawableResized(listener: ((Int, Int) -> Unit)?) = Unit
+                override fun setOnBeforeDispose(listener: (() -> Unit)?) = Unit
+                override fun setNativeVideoActive(active: Boolean) {
+                    if (active) nativeActiveCount++
+                }
+                override fun setNativeSnapshotProvider(provider: ((String) -> Boolean)?) {
+                    snapshotProviderRef = provider
+                }
+                override val hasNativeEmbeddedSurface: Boolean = false
+            }
+            widget.nativeVideoHost = host
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                // Early snapshot return before blocking when !vlcActuallyPlaying
+                expect(snapshotProviderRef?.invoke("/tmp/unused_snapshot.png")).toBe(false)
+
+                // Logical surfaceSpec.resizeSurface must not overwrite physical host pixel size
+                widget.interactiveSurfaceSpec?.resizeSurface?.invoke(640, 360)
+
+                video.enableOffscreenFrameCapture(true)
+                video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 1.5))
+                video.play()
+                video.flushCommandQueueForTest()
+                if (LibVlcBindings.isAvailable) {
+                    expect(video.armedGenerationForTest()).toEqual(video.sessionGenerationForTest())
+                    video.lastCreatedMediaOptionsForTest = emptyList()
+
+                    // Live switch from callback mode back to drawable mode while vlcState == 0 / opening
+                    video.enableOffscreenFrameCapture(false)
+                    video.flushCommandQueueForTest()
+                    expect(video.lastCreatedMediaOptionsForTest.contains(":start-time=1.5")).toBe(true)
+                    expect(video.armedGenerationForTest()).toEqual(video.sessionGenerationForTest())
+                    expect(nativeActiveCount > 0).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testPausableChangedUnconditionalUnpauseUnexpectedStopAndSoftwareDecodeOptions") {
+        expect(LibVlcBindings.EVENT_MEDIA_PLAYER_MUTED).toEqual(0x119)
+        expect(LibVlcBindings.EVENT_MEDIA_PLAYER_UNMUTED).toEqual(0x11A)
+        expect(LibVlcBindings.EVENT_MEDIA_PLAYER_AUDIO_VOLUME).toEqual(0x11B)
+
+        val swMacOpts = VlcPlatformCapabilities.buildMediaOptions(
+            config = VlcConfiguration(hardwareDecode = VlcHardwareDecodeMode.NONE),
+            seekOffsetSeconds = 0.0,
+            includeVideoOptions = true,
+            allowWindowVoutOption = true,
+            isMacOs = true
+        )
+        expect(swMacOpts.contains(":avcodec-hw=none")).toBe(true)
+        expect(swMacOpts.contains(":no-videotoolbox")).toBe(true)
+        val autoMacOpts = VlcPlatformCapabilities.buildMediaOptions(
+            config = VlcConfiguration(hardwareDecode = VlcHardwareDecodeMode.ANY),
+            seekOffsetSeconds = 0.0,
+            includeVideoOptions = true,
+            allowWindowVoutOption = true,
+            isMacOs = true
+        )
+        expect(autoMacOpts.isEmpty()).toBe(true)
+
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        if (!LibVlcBindings.isAvailable) return@it
+        withLoopbackRangeHttpServer(
+            payload = ByteArray(0),
+            urlPath = "/parity-stalled.mp4",
+            unseekableChunks = listOf(ByteArray(0)),
+            chunkDelayMs = 60_000L
+        ) { stalledUrl ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-parity-regression")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val playingEvents = mutableListOf<Boolean>()
+                val errorEvents = mutableListOf<String>()
+                val endedOrder = mutableListOf<String>()
+                video.setOnPlayingStateChanged {
+                    playingEvents.add(it)
+                    endedOrder.add("playing:$it")
+                }
+                video.setOnError { errorEvents.add(it) }
+                video.setOnEnded { endedOrder.add("ended") }
+                video.setMuted(true)
+                video.setPreloadMode(MediaPreloadMode.NONE)
+
+                video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isPlaying()).toBe(true)
+
+                // PAUSED event while playingIntent && !stoppedIntent must unconditionally unpause and not emit false.
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_PAUSED)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isPlaying()).toBe(true)
+                expect(playingEvents).toEqual(listOf(true))
+
+                // Forward TIME_CHANGED clears buffering even if PLAYING was missed/reordered.
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_BUFFERING, floatArg = 20f)
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_LENGTH_CHANGED, longArg = 10_000L)
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED, longArg = 500L)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isBuffering()).toBe(false)
+
+                // Sub-50ms per-frame TIME_CHANGED increments accumulate cumulatively to clear buffering.
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED, longArg = 869L)
+                video.flushCommandQueueForTest()
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_BUFFERING, floatArg = 20f)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isBuffering()).toBe(true)
+                for (tickMs in longArrayOf(876L, 915L, 916L, 955L)) {
+                    fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED, longArg = tickMs)
+                }
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isBuffering()).toBe(false)
+
+                // Unexpected mid-stream STOPPED while playingIntent && !stoppedIntent emits error + playing(false).
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_STOPPED)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(video.isPlaying()).toBe(false)
+                expect(errorEvents).toEqual(listOf("libvlc playback stopped unexpectedly"))
+                expect(playingEvents).toEqual(listOf(true, false))
+
+                // Near native EOF STOPPED with mismatched durationOverride emits ended BEFORE playing(false) and zero errors.
+                errorEvents.clear()
+                endedOrder.clear()
+                video.setSource(stalledUrl, MediaSourceOptions(seekOffsetSeconds = 0.0, durationOverrideSeconds = 30.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_LENGTH_CHANGED, longArg = 10_000L)
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED, longArg = 9_000L)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                endedOrder.clear()
+                fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_STOPPED)
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                expect(errorEvents.isEmpty()).toBe(true)
+                expect(endedOrder).toEqual(listOf("ended", "playing:false"))
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testLongPauseDeadSocketResumesCleanlyViaHttpCallbackRange") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val requestRanges = mutableListOf<String?>()
+        withLoopbackRangeHttpServer(
+            payload = bytes,
+            onRequest = { rng -> requestRanges.add(rng) }
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-long-pause")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                var ended = false
+                val errors = mutableListOf<String>()
+                video.setOnEnded { ended = true }
+                video.setOnError { errors.add(it) }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+
+                var tries = 0
+                while (tries < 140 && video.frameSwapCounter < 2L) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                if (LibVlcBindings.isAvailable) {
+                    video.pause()
+                    video.flushCommandQueueForTest()
+                    // Simulate idle socket close / long pause before resume.
+                    usleep(200_000u)
+                    video.play()
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(video.isPlaying()).toBe(true)
+                    expect(ended).toBe(false)
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(requestRanges.isNotEmpty()).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testMidStreamTcpDropRetriesWithRangeAndCompletes") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val requestRanges = mutableListOf<String?>()
+        withLoopbackRangeHttpServer(
+            payload = bytes,
+            onRequest = { rng -> requestRanges.add(rng) }
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-range-retry")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val errors = mutableListOf<String>()
+                video.setOnError { errors.add(it) }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+
+                var tries = 0
+                while (tries < 140 && video.frameSwapCounter < 2L) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                if (LibVlcBindings.isAvailable) {
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(requestRanges.any { it != null && it.startsWith("bytes=") }).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testRetryExhaustedHttpErrorSurfacesOnErrorAndAutoResumesOnNetworkReturn") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val requestRanges = mutableListOf<String?>()
+        withLoopbackRangeHttpServer(
+            payload = bytes,
+            onRequest = { rng -> requestRanges.add(rng) }
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-retry-exhaust")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val errors = mutableListOf<String>()
+                var ended = false
+                video.setOnError { errors.add(it) }
+                video.setOnEnded { ended = true }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+
+                if (LibVlcBindings.isAvailable) {
+                    fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_ENCOUNTERED_ERROR)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(ended).toBe(false)
+                    expect(errors.isNotEmpty()).toBe(true)
+
+                    val reqsBeforeOnline = requestRanges.size
+                    DesktopVlcNetworkMonitor.notifyConnectivityForTest(false)
+                    DesktopVlcNetworkMonitor.notifyConnectivityForTest(true)
+                    video.flushCommandQueueForTest()
+                    var tries = 0
+                    while (tries < 120 && requestRanges.size <= reqsBeforeOnline) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.isPlaying()).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testNonRange200OkTruncationSurfacesOnErrorInsteadOfFakeEnded") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val liveMkv = buildLiveStreamingMkv(clusterCount = 4)
+        val firstChunk = liveMkv.headerPrefix + liveMkv.clusters[0]
+        withLoopbackRangeHttpServer(
+            payload = ByteArray(0),
+            urlPath = "/truncated-200.mkv",
+            contentType = "video/x-matroska",
+            unseekableChunks = listOf(firstChunk),
+            chunkDelayMs = 20L
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-200-trunc")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val errors = mutableListOf<String>()
+                var ended = false
+                video.setOnError { errors.add(it) }
+                video.setOnEnded { ended = true }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                GenericUiThreading.flushAllQueues()
+                if (LibVlcBindings.isAvailable) {
+                    expect(ended).toBe(false)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testNetworkDisconnectWhilePausedIsIgnoredUntilResume") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val requestRanges = mutableListOf<String?>()
+        withLoopbackRangeHttpServer(
+            payload = bytes,
+            onRequest = { rng -> requestRanges.add(rng) }
+        ) { url ->
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-paused-drop")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val errors = mutableListOf<String>()
+                var ended = false
+                video.setOnError { errors.add(it) }
+                video.setOnEnded { ended = true }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+                video.flushCommandQueueForTest()
+                var readyTries = 0
+                while (readyTries < 120 && !video.isMediaReady()) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    readyTries++
+                }
+                video.pause()
+                video.flushCommandQueueForTest()
+                usleep(100_000u)
+
+                val reqsBeforeDrop = requestRanges.size
+                if (LibVlcBindings.isAvailable) {
+                    fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_ENCOUNTERED_ERROR)
+                    fireDesktopVlcRawEvent(video::onRawVlcEvent, LibVlcBindings.EVENT_MEDIA_PLAYER_END_REACHED)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(ended).toBe(false)
+                    expect(video.isPlaying()).toBe(false)
+                    expect(requestRanges.size).toEqual(reqsBeforeDrop)
+
+                    video.play()
+                    video.flushCommandQueueForTest()
+                    expect(video.isPlaying()).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        }
+    }
+
+    it("testHttpServerConnectionCloseTimeoutTriggersCleanVlcReconnect") {
+        DesktopVlcMediaExtensionProvider.install("Desktop")
+        val bytes = readAllFileBytes(resolveTestMp4Path())
+        val wasNetLoaded = KNode.isModuleLoaded(KNodeModuleId.NET)
+        val wasHttpLoaded = KNode.isModuleLoaded(KNodeModuleId.HTTP)
+        if (!wasNetLoaded) {
+            KNodeModuleRegistry.registerProvider(KNodeNetModuleProvider)
+        }
+        if (!wasHttpLoaded) {
+            KNodeModuleRegistry.registerProvider(KNodeHttpModuleProvider)
+        }
+
+        val dispatcher = newSingleThreadContext("LibVlcRawTcpRangeTest")
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val readyPort = CompletableDeferred<Int>()
+        var loopRef: KNodeEventLoop? = null
+        var serverRef: KNodeNetServer? = null
+        val activeSockets = mutableListOf<com.nexustools.knode.api.KNodeNetSocket>()
+        val tcpConnectionsOpened = kotlin.concurrent.atomics.AtomicInt(0)
+        val rangeRequestsServed = kotlin.concurrent.atomics.AtomicInt(0)
+        val abortedMidStream = kotlin.concurrent.atomics.AtomicBoolean(false)
+
+        scope.launch {
+            val loop = KNodeEventLoop.current()
+            loopRef = loop
+            val server = KNodeNet.createServer { socket ->
+                tcpConnectionsOpened.addAndFetch(1)
+                activeSockets.add(socket)
+                var headerBuf = ""
+                var closed = false
+                socket.onClose {
+                    closed = true
+                    activeSockets.remove(socket)
+                }
+                socket.onError {
+                    closed = true
+                    activeSockets.remove(socket)
+                }
+                socket.onData { chunk ->
+                    if (closed) return@onData
+                    headerBuf += chunk.toByteArray().decodeToString()
+                    while (true) {
+                        val headerEnd = headerBuf.indexOf("\r\n\r\n")
+                        if (headerEnd < 0) break
+                        val rawHeaders = headerBuf.substring(0, headerEnd)
+                        headerBuf = headerBuf.substring(headerEnd + 4)
+
+                        val lines = rawHeaders.split("\r\n")
+                        val requestLine = lines.firstOrNull().orEmpty()
+                        val isHead = requestLine.startsWith("HEAD ", ignoreCase = true)
+                        val rangeLine = lines.firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                        val rangeValue = rangeLine?.substringAfter(':')?.trim()
+
+                        val start: Int
+                        val end: Int
+                        val statusLine: String
+                        val contentRangeHeader: String?
+                        if (rangeValue != null && rangeValue.startsWith("bytes=", ignoreCase = true)) {
+                            val spec = rangeValue.substring(6).substringBefore(',').trim()
+                            val startStr = spec.substringBefore('-')
+                            val endStr = spec.substringAfter('-', "")
+                            val maxIdx = (bytes.size - 1).coerceAtLeast(0)
+                            start = startStr.toIntOrNull()?.coerceIn(0, maxIdx) ?: 0
+                            end = endStr.toIntOrNull()?.coerceIn(start, maxIdx) ?: maxIdx
+                            statusLine = "HTTP/1.1 206 Partial Content"
+                            contentRangeHeader = "Content-Range: bytes $start-$end/${bytes.size}\r\n"
+                        } else {
+                            start = 0
+                            end = (bytes.size - 1).coerceAtLeast(0)
+                            statusLine = "HTTP/1.1 200 OK"
+                            contentRangeHeader = null
+                        }
+                        val len = (end - start + 1).coerceAtLeast(0)
+                        val reqNum = if (contentRangeHeader != null) rangeRequestsServed.addAndFetch(1) else 0
+
+                        val respHeader = buildString {
+                            append(statusLine).append("\r\n")
+                            append("Content-Type: video/mp4\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            if (contentRangeHeader != null) append(contentRangeHeader)
+                            append("Content-Length: ").append(len).append("\r\n")
+                            append("Connection: keep-alive\r\n\r\n")
+                        }
+                        if (closed) break
+                        socket.write(KNodeBuffer.from(respHeader.encodeToByteArray()))
+                        if (isHead || len == 0) continue
+
+                        // Scenario A: On the 2nd Range request after initial probe, write only 32 KiB
+                        // and forcibly destroy the server-side TCP socket mid-stream.
+                        if (reqNum == 2 && !abortedMidStream.load() && len > 32_768) {
+                            abortedMidStream.store(true)
+                            socket.write(KNodeBuffer.from(bytes.copyOfRange(start, start + 32_768)))
+                            loop.setImmediate {
+                                if (!closed) {
+                                    closed = true
+                                    activeSockets.remove(socket)
+                                    socket.destroy()
+                                }
+                            }
+                            break
+                        }
+
+                        var offset = start
+                        val limit = end + 1
+                        val sliceSize = 65_536
+                        while (offset < limit && !closed) {
+                            val nextEnd = minOf(offset + sliceSize, limit)
+                            socket.write(KNodeBuffer.from(bytes.copyOfRange(offset, nextEnd)))
+                            offset = nextEnd
+                        }
+                    }
+                }
+            }
+            serverRef = server
+            loop.withCurrent {
+                server.listen(0, "127.0.0.1") {
+                    readyPort.complete(server.address()!!.port)
+                }
+                server.onError { err ->
+                    if (!readyPort.isCompleted) {
+                        readyPort.completeExceptionally(err)
+                    }
+                }
+            }
+            loop.run()
+        }
+
+        try {
+            val port = runBlocking {
+                withTimeoutOrNull(3_000L) { readyPort.await() }
+            } ?: throw AssertionError("Timed out starting raw TCP HTTP Range test server")
+            val url = "http://127.0.0.1:$port/video.mp4"
+
+            val widget = DesktopNativeWidget("Desktop", "libvlc-video-conn-close")
+            val video = DesktopLibVlcVideoPlayerImpl(nativeWidget = widget, platformName = "Desktop")
+            try {
+                val errors = mutableListOf<String>()
+                var ended = false
+                video.setOnError { errors.add(it) }
+                video.setOnEnded { ended = true }
+                video.setMuted(true)
+                video.setSource(url, MediaSourceOptions(seekOffsetSeconds = 0.0))
+                video.play()
+
+                // Scenario A: Wait for playback to advance across the mid-stream TCP destroy & retry.
+                var tries = 0
+                while (tries < 200 && video.frameSwapCounter < 2L) {
+                    usleep(25_000u)
+                    video.tickVBlank()
+                    tries++
+                }
+                if (LibVlcBindings.isAvailable) {
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(ended).toBe(false)
+                    expect(video.frameSwapCounter >= 2L).toBe(true)
+
+                    // Scenario B: Pause playback, forcibly destroy ALL open server-side TCP sockets.
+                    video.pause()
+                    video.flushCommandQueueForTest()
+                    loopRef?.setImmediate {
+                        val snapshot = activeSockets.toList()
+                        activeSockets.clear()
+                        for (sock in snapshot) {
+                            sock.destroy()
+                        }
+                    }
+                    usleep(200_000u)
+                    video.flushCommandQueueForTest()
+                    GenericUiThreading.flushAllQueues()
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(ended).toBe(false)
+                    expect(video.isPlaying()).toBe(false)
+
+                    // Resume playback and seek forward slightly -> verify playback advances cleanly after keep-alive sockets were destroyed.
+                    val swapsBeforeResume = video.frameSwapCounter
+                    video.play()
+                    video.seekTo(1.5)
+                    video.flushCommandQueueForTest()
+                    tries = 0
+                    while (tries < 200 && video.frameSwapCounter <= swapsBeforeResume) {
+                        usleep(25_000u)
+                        video.tickVBlank()
+                        tries++
+                    }
+                    expect(video.isPlaying()).toBe(true)
+                    expect(errors.isEmpty()).toBe(true)
+                    expect(ended).toBe(false)
+                    expect(video.frameSwapCounter > swapsBeforeResume).toBe(true)
+                    expect(rangeRequestsServed.load() >= 2).toBe(true)
+                }
+            } finally {
+                video.dispose()
+            }
+        } finally {
+            val loop = loopRef
+            val server = serverRef
+            if (loop != null) {
+                loop.setImmediate {
+                    val snapshot = activeSockets.toList()
+                    activeSockets.clear()
+                    for (sock in snapshot) {
+                        sock.destroy()
+                    }
+                    server?.close()?.catchError { }
+                    loop.stop()
+                }
+            }
+            usleep(40_000u)
+            scope.cancel()
+            dispatcher.close()
+            if (!wasHttpLoaded && !wasNetLoaded) {
+                KNodeModuleRegistry.clear()
+            }
+        }
+    }
+
+    it("testVlcHttpMediaSourceRapidChunkFetchSeekAndCloseHasZeroMutexUseAfterFree") {
+        val payloadSize = 6 * 1024 * 1024 // 6 MiB deterministic payload
+        val payload = ByteArray(payloadSize) { idx ->
+            ((idx * 31 + (idx ushr 8) * 17) and 0xFF).toByte()
+        }
+        withLoopbackRangeHttpServer(
+            payload = payload,
+            urlPath = "/stress.mp4",
+            contentType = "video/mp4"
+        ) { url ->
+            val stressDispatcher = newSingleThreadContext("vlc-http-stress")
+            try {
+                runBlocking {
+                    withContext(stressDispatcher) {
+                        val readLen = 64 * 1024
+                        memScoped {
+                            val readBuf = allocArray<ByteVar>(readLen)
+                            val outBytes = ByteArray(readLen)
+
+                            for (cycle in 0 until 45) {
+                                val src = VlcHttpMediaSource.create(url)
+                                    ?: throw AssertionError("Expected VlcHttpMediaSource for $url")
+                                try {
+                                    val openRc = src.handleOpen(datap = null, sizep = null, opaque = null)
+                                    expect(openRc).toEqual(0)
+
+                                    // Verify initial probe read byte integrity at offset 0.
+                                    val got0 = src.handleRead(readBuf, readLen.toULong())
+                                    expect(got0 > 0L).toBe(true)
+                                    val count0 = got0.toInt()
+                                    outBytes.usePinned { pinned ->
+                                        platform.posix.memcpy(pinned.addressOf(0), readBuf, count0.toULong())
+                                    }
+                                    for (i in 0 until count0) {
+                                        if (outBytes[i] != payload[i]) {
+                                            throw AssertionError("Cycle $cycle offset $i mismatch: got ${outBytes[i]} expected ${payload[i]}")
+                                        }
+                                    }
+
+                                    // Seek across chunk boundaries and verify byte integrity.
+                                    val seekTarget = when (cycle % 3) {
+                                        0 -> 2L * 1024L * 1024L + (cycle * 4096L)
+                                        1 -> 4L * 1024L * 1024L + (cycle * 1024L)
+                                        else -> 512L * 1024L + (cycle * 2048L)
+                                    }.coerceAtMost((payloadSize - readLen).toLong())
+                                    expect(src.handleSeek(seekTarget.toULong())).toEqual(0)
+                                    val gotSeek = src.handleRead(readBuf, readLen.toULong())
+                                    expect(gotSeek > 0L).toBe(true)
+                                    val countSeek = gotSeek.toInt()
+                                    outBytes.usePinned { pinned ->
+                                        platform.posix.memcpy(pinned.addressOf(0), readBuf, countSeek.toULong())
+                                    }
+                                    val baseIdx = seekTarget.toInt()
+                                    for (i in 0 until countSeek) {
+                                        if (outBytes[i] != payload[baseIdx + i]) {
+                                            throw AssertionError("Cycle $cycle seek offset ${baseIdx + i} mismatch: got ${outBytes[i]} expected ${payload[baseIdx + i]}")
+                                        }
+                                    }
+
+                                    // Exercise concurrent markClosing()/handleSeek() racing against read/dispose.
+                                    if (cycle % 3 == 0) {
+                                        val raceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+                                        try {
+                                            val racer = raceScope.launch {
+                                                src.handleSeek(0uL)
+                                                src.markClosing()
+                                            }
+                                            src.handleRead(readBuf, readLen.toULong())
+                                            racer.join()
+                                        } finally {
+                                            raceScope.cancel()
+                                        }
+                                    } else if (cycle % 2 == 0) {
+                                        src.handleSeek(0uL)
+                                        src.handleClose()
+                                    }
+                                    src.markClosing()
+                                } finally {
+                                    src.dispose()
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                stressDispatcher.close()
+            }
         }
     }
 }

@@ -175,43 +175,30 @@ object SwingMediaExtensionProvider {
         forceReapply: Boolean = false
     ): Pair<String, String> {
         val player = mediaPlayer ?: return previousModule to previousDeviceId
-        val nextModule = config.audioOutputModule
-        val moduleChanged = forceReapply || nextModule != previousModule
-        if (moduleChanged) {
-            if (nextModule.isNotBlank()) {
-                try { player.audio().setOutput(nextModule) } catch (caughtEx5: Throwable) { if (caughtEx5 is CancellationException) throw caughtEx5; if (caughtEx5 is Error) throw caughtEx5; catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}") }
-            } else if (previousModule.isNotBlank()) {
-                try { player.audio().setOutput("any") } catch (caughtEx6: Throwable) { if (caughtEx6 is CancellationException) throw caughtEx6; if (caughtEx6 is Error) throw caughtEx6; catchLogger.debug("Recovered exception: ${caughtEx6.message ?: caughtEx6}") }
-            }
-        }
-        val nextDeviceId = config.audioOutputDeviceId
-        val deviceChanged = forceReapply || nextDeviceId != previousDeviceId || moduleChanged
-        if (deviceChanged) {
-            if (nextDeviceId.isNotBlank()) {
+        return VlcPlatformCapabilities.applyAudioConfiguration(
+            config = config,
+            previousModule = previousModule,
+            previousDeviceId = previousDeviceId,
+            forceReapply = forceReapply,
+            setOutput = { moduleName ->
                 try {
-                    player.audio().setOutputDevice(
-                        nextModule.ifBlank { null },
-                        nextDeviceId
-                    )
+                    player.audio().setOutput(moduleName)
+                } catch (caughtEx5: Throwable) {
+                    if (caughtEx5 is CancellationException) throw caughtEx5
+                    if (caughtEx5 is Error) throw caughtEx5
+                    catchLogger.debug("Recovered exception: ${caughtEx5.message ?: caughtEx5}")
+                }
+            },
+            setOutputDevice = { module, deviceId ->
+                try {
+                    player.audio().setOutputDevice(module, deviceId)
                 } catch (caughtEx7: Throwable) {
                     if (caughtEx7 is CancellationException) throw caughtEx7
                     if (caughtEx7 is Error) throw caughtEx7
                     catchLogger.debug("Recovered exception: ${caughtEx7.message ?: caughtEx7}")
                 }
-            } else if (previousDeviceId.isNotBlank()) {
-                try {
-                    player.audio().setOutputDevice(
-                        nextModule.ifBlank { null },
-                        ""
-                    )
-                } catch (caughtEx8: Throwable) {
-                    if (caughtEx8 is CancellationException) throw caughtEx8
-                    if (caughtEx8 is Error) throw caughtEx8
-                    catchLogger.debug("Recovered exception: ${caughtEx8.message ?: caughtEx8}")
-                }
             }
-        }
-        return nextModule to nextDeviceId
+        )
     }
 
     internal fun registerVideoPlayer(player: SwingVideoPlayerImpl) {

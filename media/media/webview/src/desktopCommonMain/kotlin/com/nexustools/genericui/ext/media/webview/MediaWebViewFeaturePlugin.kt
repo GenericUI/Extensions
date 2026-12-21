@@ -65,11 +65,13 @@ object MediaWebViewFeaturePlugin : WebViewFeaturePlugin {
     }
 
     override fun hasPendingAsyncWork(runtime: WebViewWorkerRuntime): Boolean =
-        WebMediaElementController.hasPendingMediaAudioReadiness(runtime.engine)
+        WebMediaElementController.hasPendingMediaAudioReadiness(runtime.engine) ||
+            WebMediaElementController.hasActiveVideoPlaybackOrFrames(runtime.engine)
 
     override fun pumpAsyncWork(runtime: WebViewWorkerRuntime) {
         WebMediaElementController.pumpMediaSourceBridges(runtime.engine)
         WebMediaElementController.pumpMediaAudioBridges(runtime.engine)
+        WebMediaElementController.pumpVideoFrameUpdates(runtime.engine)
     }
 
     override fun disposeElementBacking(element: WebDomElement, backingImpl: Any): Boolean {
@@ -84,6 +86,7 @@ object MediaWebViewFeaturePlugin : WebViewFeaturePlugin {
         WebMediaElementController.disposeAudioEngines(engine)
         WebMediaElementController.disposeMediaSourceBridges(engine)
         WebMediaElementController.disposeMediaAudioBridges(engine)
+        WebMediaElementController.clearVideoPlayers(engine)
     }
 
     override fun onWorkerDisposed(runtime: WebViewWorkerRuntime) {

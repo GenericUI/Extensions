@@ -8,9 +8,9 @@ Its companion module `:extensions:media:media:dsl` (`com.nexustools.genericui.ex
 
 > [!IMPORTANT]
 > **Platform Playback Engines**:
-> - **Native Desktop (`:windows`, `:macos`, `:gtk`, `:kde`)**: Uses native `libvlc` (`LibVlcBindings`, `DesktopLibVlcVideoPlayerImpl`, `DesktopLibVlcAudioPlayerImpl`, `DesktopLibVlcAudioAnalyzerImpl`) inside `nativeDesktopMain`.
-> - **JVM Desktop (`:swing`)**: Uses `libvlcj` (`uk.co.caprica:vlcj` via `SwingVideoPlayerImpl`, `SwingAudioPlayerImpl`, `SwingAudioAnalyzerImpl`) inside `jvmMain`.
-> - **Mobile (`:android`, `:ios`)**: Uses native OS media engines (`MediaPlayer` / `MediaCodec` + `Visualizer` on Android, `AVPlayer` + `vDSP` on iOS / iPadOS).
+> - **Native Desktop (`:windows`, `:macos`, `:gtk`, `:kde`)**: Uses native `libvlc` (`LibVlcBindings`, `DesktopLibVlcVideoPlayerImpl`, `DesktopLibVlcAudioPlayerImpl`, `DesktopLibVlcAudioAnalyzerImpl`) inside `nativeDesktopMain`, backed by range-seeking/timeout-bounded `VlcHttpMediaSource` callback transport for full behavioral parity with Android (`Media3`/ExoPlayer) and iOS (`AVPlayer`) without hacky stall-recovery watchdogs.
+> - **JVM Desktop (`:swing`)**: Uses `libvlcj` (`uk.co.caprica:vlcj` via `SwingVideoPlayerImpl`, `SwingAudioPlayerImpl`, `SwingAudioAnalyzerImpl`) inside `jvmMain`, sharing the same `VlcHttpMediaSource` range-seeking/timeout-bounded transport and state-machine parity with Android and iOS without stall-recovery watchdogs.
+> - **Mobile (`:android`, `:ios`)**: Uses native OS media engines (`Media3`/ExoPlayer + `MediaCodec` / `Visualizer` on Android, `AVPlayer` + `vDSP` on iOS / iPadOS).
 > - **Web (`:js`, `:wasmJs`)**: Uses native HTML5 `<video>`, `<audio>`, and Web Audio API `AnalyserNode` components inside `webMain`.
 
 ---

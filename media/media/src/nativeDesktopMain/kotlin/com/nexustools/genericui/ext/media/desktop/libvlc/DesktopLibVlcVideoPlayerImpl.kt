@@ -106,11 +106,17 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     // Serial worker owns all blocking/mutating LibVLC calls and native VLC handles.
     private val commandDispatcher = newSingleThreadContext("LibVlcVideoPlayer-$platformName")
+    private val commandLifecycleLock = KNodePlatformLock()
+    @Volatile
+    private var commandDispatcherClosed: Boolean = false
     private val commandScope = CoroutineScope(commandDispatcher + SupervisorJob())
     private val sessionGeneration = AtomicLong(0L)
     @Volatile
     private var workerArmedGeneration: Long = 0L
+    @Volatile
+    private var workerPlaybackStartedGeneration: Long = 0L
     private val resourceResolveGeneration = AtomicLong(0L)
+    private val bufferingOverrideEpoch = AtomicLong(0L)
     private val disposedFlag = AtomicInt(0)
 
     internal fun armedGenerationForTest(): Long = workerArmedGeneration
@@ -141,6 +147,8 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private var workerEventManager: COpaquePointer? = null
     private var workerVideoCallbacksAttached: Boolean = false
     private var workerMediaHasStartPaused: Boolean = false
+    private var workerPendingPauseOnPausable: Boolean = false
+    private var workerRequestedAudioTrackId: Int? = null
     @Volatile
     private var workerAwaitingSeekTargetMs: Long = -1L
     private var workerAwaitingSeekStartMark: TimeSource.Monotonic.ValueTimeMark? = null
@@ -156,16 +164,19 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private var lastConfirmedPlaybackTimeSec: Double = -1.0
     @Volatile
     private var workerNetworkInterrupted: Boolean = false
+    private var workerResumeOnReconnect: Boolean = false
+    private var workerPausedAtMark: TimeSource.Monotonic.ValueTimeMark? = null
+    private var workerHttpMediaSource: VlcHttpMediaSource? = null
+    private var workerLocalMkvMediaSource: VlcLocalMkvMediaSource? = null
     @Volatile
     private var workerNeedsReopenOnResume: Boolean = false
     @Volatile
     private var workerMediaStartOffsetSec: Double = 0.0
-    @Volatile
-    private var workerPendingInitialSeekMs: Long = -1L
     private var networkListenerUnsubscribe: (() -> Unit)? = null
     @Volatile
     internal var lastCreatedMediaOptionsForTest: List<String> = emptyList()
     private var workerLastAppliedInstanceArgs: List<String> = emptyList()
+    private var workerLastAppliedResizeKey: Triple<VideoResizeMode, String?, String?>? = null
     internal val appliedInstanceArgsForTest: List<String> get() = workerLastAppliedInstanceArgs
     internal fun audioMutedForTest(): Boolean? =
         workerVlcPlayer?.let { player ->
@@ -177,6 +188,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
     private var workerLastAppliedAudioModule: String = ""
     private var workerLastAppliedAudioDeviceId: String = ""
+    @Volatile
     private var workerBoundDrawable: DesktopNativeVideoDrawable? = null
     private var workerAnalyzerPlayer: COpaquePointer? = null
     private var workerAnalyzerMedia: COpaquePointer? = null
@@ -211,7 +223,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     internal var frameSwapCounter: Long = 0L
 
     // Drawable host & explicit override handles
+    @Volatile
     private var observedVideoHost: DesktopNativeVideoHost? = null
+    @Volatile
     private var explicitDrawableOverride: DesktopNativeVideoDrawable? = null
     @Volatile
     private var hostDrawableSizePx: Pair<Int, Int> = 0 to 0
@@ -243,6 +257,8 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private var currentTimeSecState: Double = 0.0
     @Volatile
     private var durationSecState: Double = 0.0
+    @Volatile
+    private var nativeLengthSecState: Double = 0.0
     @Volatile
     private var seekableFlag: Boolean = true
     @Volatile
@@ -282,7 +298,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     @Volatile
     private var cachedSubtitleTracks: List<SubtitleTrackInfo> = emptyList()
     @Volatile
-    private var pendingAudioTrackId: String? = null
+    private var desiredAudioTrackId: String? = null
     @Volatile
     private var pendingSubtitleTrackId: String? = null
     @Volatile
@@ -303,7 +319,8 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     private fun emitPlayingStateIfChanged(playing: Boolean) {
         val next = if (playing) 1 else 0
-        if (lastEmittedPlayingState.exchange(next) != next) {
+        val prev = lastEmittedPlayingState.exchange(next)
+        if (prev != next) {
             onPlayingStateChangedListener?.invoke(playing)
         }
     }
@@ -337,7 +354,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             ByteArray(0)
         },
         resizeSurface = { w, h ->
-            hostDrawableSizePx = w to h
+            if (observedVideoHost == null) {
+                hostDrawableSizePx = w to h
+            }
             val gen = sessionGeneration.load()
             enqueueCommand(gen) {
                 workerVlcPlayer?.let { applyResizeModeOnWorker(it) }
@@ -463,28 +482,41 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     }
 
     private fun syncDrawableBindingAsync() {
-        val useNative = isNativeDrawableActive()
-        observedVideoHost?.setNativeVideoActive(shouldActivateNativeVideoHost(useNative))
-        val targetDrawable = if (useNative) resolveTargetDrawable() else null
-        val hostSnapshot = observedVideoHost
+        val initialUseNative = isNativeDrawableActive()
+        observedVideoHost?.setNativeVideoActive(shouldActivateNativeVideoHost(initialUseNative))
         val gen = sessionGeneration.load()
         enqueueCommand(gen) {
             val existing = workerVlcPlayer ?: return@enqueueCommand
+            val useNative = isNativeDrawableActive()
+            val targetDrawable = if (useNative) resolveTargetDrawable() else null
+            val hostSnapshot = observedVideoHost
+            hostSnapshot?.setNativeVideoActive(shouldActivateNativeVideoHost(useNative))
             val desiredArgs = buildDesiredInstanceArgs(activeVlcConfig, useNative)
             val argsChanged = desiredArgs != workerLastAppliedInstanceArgs
             val modeChanged = useNative == workerVideoCallbacksAttached
-            if (argsChanged || modeChanged) {
+            val vlcState = LibVlcBindings.libvlc_media_player_get_state(existing)
+            val liveDrawableChanged = targetDrawable != null && targetDrawable != workerBoundDrawable && vlcState in 1..4
+            if (argsChanged || modeChanged || liveDrawableChanged) {
                 val url = currentSourceUrl
-                val vlcState = LibVlcBindings.libvlc_media_player_get_state(existing)
-                val wasActiveInPipeline = !callbackStreamActiveFlag && url.isNotBlank() && vlcState in 1..4
-                if (wasActiveInPipeline) {
+                val wasActiveInPipeline = !callbackStreamActiveFlag && url.isNotBlank() &&
+                    (vlcState in 1..4 || (vlcState == 0 && workerPlaybackStartedGeneration == gen))
+                if (wasActiveInPipeline || vlcState in 1..4) {
                     workerArmedGeneration = 0L
+                    workerPlaybackStartedGeneration = 0L
+                    markActiveHttpSourceClosingOnWorker()
                     LibVlcBindings.libvlc_media_player_stop(existing)
+                    vlcActuallyPlaying = false
+                    clockAnchorMark = null
                 }
-                val activePlayer = if (argsChanged) {
+                workerLastAppliedResizeKey = null
+                workerRequestedAudioTrackId = null
+                workerPendingPauseOnPausable = false
+                val activePlayer = if (argsChanged || modeChanged) {
                     ensureWorkerVlcPlayer(activeVlcConfig) ?: return@enqueueCommand
                 } else {
-                    ensureOutputModeOnWorker(existing, useNative)
+                    bindDrawableOnWorker(existing, targetDrawable!!, hostSnapshot)
+                    applyConfigurationOnWorker(existing, activeVlcConfig, forceReapply = true)
+                    applyResizeModeOnWorker(existing)
                     existing
                 }
                 if (wasActiveInPipeline) {
@@ -492,7 +524,10 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     val resumeSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
                     val startPausedNow = !playingIntent && preloadModeState != MediaPreloadMode.NONE
                     armSeekBarrierOnWorker(resumeSec)
+                    LibVlcBindings.libvlc_media_player_set_media(activePlayer, null)
                     LibVlcBindings.libvlc_media_release(workerCurrentMedia)
+                    workerCurrentMedia = null
+                    releaseActiveHttpSourceOnWorker()
                     val media = createMediaOnWorker(
                         instance = inst,
                         url = url,
@@ -502,12 +537,42 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     )
                     workerCurrentMedia = media
                     workerMediaHasStartPaused = startPausedNow
+                    workerPendingPauseOnPausable = false
                     LibVlcBindings.libvlc_audio_set_volume(activePlayer, (volumeVal * 100f).toInt())
                     LibVlcBindings.libvlc_audio_set_mute(activePlayer, if (mutedFlag) 1 else 0)
                     if (media != null) {
                         LibVlcBindings.libvlc_media_player_set_media(activePlayer, media)
                         workerArmedGeneration = gen
-                        LibVlcBindings.libvlc_media_player_play(activePlayer)
+                        val rc = LibVlcBindings.libvlc_media_player_play(activePlayer)
+                        if (rc < 0) {
+                            handlePlayFailureOnWorker(gen)
+                        } else {
+                            workerPlaybackStartedGeneration = gen
+                        }
+                    }
+                } else if ((argsChanged || workerCurrentMedia == null) &&
+                    !callbackStreamActiveFlag &&
+                    url.isNotBlank() &&
+                    !stoppedIntent
+                ) {
+                    val inst = workerVlcInstance ?: return@enqueueCommand
+                    val resumeSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
+                    val startPausedNow = !playingIntent && preloadModeState != MediaPreloadMode.NONE
+                    LibVlcBindings.libvlc_media_player_set_media(activePlayer, null)
+                    LibVlcBindings.libvlc_media_release(workerCurrentMedia)
+                    workerCurrentMedia = null
+                    releaseActiveHttpSourceOnWorker()
+                    val media = createMediaOnWorker(
+                        instance = inst,
+                        url = url,
+                        config = activeVlcConfig,
+                        seekOffsetSeconds = resumeSec,
+                        startPaused = startPausedNow
+                    )
+                    workerCurrentMedia = media
+                    workerMediaHasStartPaused = startPausedNow
+                    if (media != null) {
+                        LibVlcBindings.libvlc_media_player_set_media(activePlayer, media)
                     }
                 }
                 return@enqueueCommand
@@ -515,6 +580,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             if (targetDrawable != null) {
                 if (targetDrawable != workerBoundDrawable) {
                     bindDrawableOnWorker(existing, targetDrawable, hostSnapshot)
+                    applyConfigurationOnWorker(existing, activeVlcConfig, forceReapply = true)
                 }
                 applyResizeModeOnWorker(existing)
             } else if (workerBoundDrawable != null) {
@@ -539,10 +605,16 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         expectedGen: Long = sessionGeneration.load(),
         allowAfterDispose: Boolean = false,
         block: () -> Unit
-    ): Job = commandScope.launch {
-        if (!allowAfterDispose && disposedFlag.load() != 0) return@launch
-        if (expectedGen != sessionGeneration.load()) return@launch
-        block()
+    ): Job = commandLifecycleLock.withLock {
+        if (commandDispatcherClosed || (!allowAfterDispose && disposedFlag.load() != 0)) {
+            Job().apply { cancel() }
+        } else {
+            commandScope.launch {
+                if (!allowAfterDispose && disposedFlag.load() != 0) return@launch
+                if (expectedGen != sessionGeneration.load()) return@launch
+                block()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -588,6 +660,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val desiredArgs = buildDesiredInstanceArgs(config, useNativeDrawable)
         val existing = workerVlcPlayer
         if (existing != null && desiredArgs == workerLastAppliedInstanceArgs) {
+            val vlcState = LibVlcBindings.libvlc_media_player_get_state(existing)
+            val modeMismatch = workerVideoCallbacksAttached != !useNativeDrawable
+            if (modeMismatch && (workerVideoCallbacksAttached || vlcState in 1..4)) {
+                return recreateMediaPlayerOnExistingInstanceOnWorker(config, useNativeDrawable)
+            }
             ensureOutputModeOnWorker(existing, useNativeDrawable)
             return existing
         }
@@ -617,16 +694,53 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         return player
     }
 
+    private fun recreateMediaPlayerOnExistingInstanceOnWorker(
+        config: VlcConfiguration,
+        useNativeDrawable: Boolean
+    ): COpaquePointer? {
+        val inst = workerVlcInstance ?: return null
+        workerArmedGeneration = 0L
+        workerPlaybackStartedGeneration = 0L
+        val oldPlayer = workerVlcPlayer
+        workerVlcPlayer = null
+        detachEventsOnWorker()
+        if (oldPlayer != null) {
+            unbindDrawableOnWorker(oldPlayer)
+            LibVlcBindings.libvlc_media_player_stop(oldPlayer)
+            LibVlcBindings.libvlc_media_player_set_media(oldPlayer, null)
+            if (workerVideoCallbacksAttached) {
+                LibVlcBindings.libvlc_video_set_format_callbacks(oldPlayer, null, null)
+                LibVlcBindings.libvlc_video_set_callbacks(oldPlayer, null, null, null, null)
+                workerVideoCallbacksAttached = false
+            }
+            LibVlcBindings.libvlc_media_player_release(oldPlayer)
+        }
+        LibVlcBindings.libvlc_media_release(workerCurrentMedia)
+        workerCurrentMedia = null
+        workerMediaHasStartPaused = false
+        workerPendingPauseOnPausable = false
+        workerLastAppliedResizeKey = null
+        workerRequestedAudioTrackId = null
+
+        val newPlayer = LibVlcBindings.libvlc_media_player_new(inst) ?: return null
+        workerVlcPlayer = newPlayer
+        workerLastAppliedAudioModule = ""
+        workerLastAppliedAudioDeviceId = ""
+        attachEventsOnWorker(newPlayer)
+        ensureOutputModeOnWorker(newPlayer, useNativeDrawable)
+        applyConfigurationOnWorker(newPlayer, config)
+        LibVlcBindings.libvlc_audio_set_volume(newPlayer, (volumeVal * 100f).toInt())
+        LibVlcBindings.libvlc_audio_set_mute(newPlayer, if (mutedFlag) 1 else 0)
+        LibVlcBindings.libvlc_media_player_set_rate(newPlayer, speedVal)
+        return newPlayer
+    }
+
     private fun ensureOutputModeOnWorker(player: COpaquePointer, useNativeDrawable: Boolean) {
         if (useNativeDrawable) {
             val drawable = resolveTargetDrawable()
-            if (workerVideoCallbacksAttached) {
-                LibVlcBindings.libvlc_video_set_format_callbacks(player, null, null)
-                LibVlcBindings.libvlc_video_set_callbacks(player, null, null, null, null)
-                workerVideoCallbacksAttached = false
-            }
             if (drawable != null && drawable != workerBoundDrawable) {
                 bindDrawableOnWorker(player, drawable, observedVideoHost)
+                applyConfigurationOnWorker(player, activeVlcConfig, forceReapply = true)
             }
             applyResizeModeOnWorker(player)
         } else {
@@ -683,14 +797,20 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             null -> Unit
         }
         workerBoundDrawable = null
+        workerLastAppliedResizeKey = null
     }
 
-    private fun applyConfigurationOnWorker(player: COpaquePointer, config: VlcConfiguration) {
+    private fun applyConfigurationOnWorker(
+        player: COpaquePointer,
+        config: VlcConfiguration,
+        forceReapply: Boolean = false
+    ) {
         val (nextModule, nextDevice) = LibVlcBindings.applyAudioConfiguration(
             player = player,
             config = config,
             previousModule = workerLastAppliedAudioModule,
-            previousDeviceId = workerLastAppliedAudioDeviceId
+            previousDeviceId = workerLastAppliedAudioDeviceId,
+            forceReapply = forceReapply
         )
         workerLastAppliedAudioModule = nextModule
         workerLastAppliedAudioDeviceId = nextDevice
@@ -699,31 +819,28 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     private fun applyResizeModeOnWorker(player: COpaquePointer) {
         if (!isNativeDrawableActive()) return
         val (dw, dh) = hostDrawableSizePx
+        val cropGeometry: String?
+        val aspectRatio: String?
         when (resizeModeState) {
             VideoResizeMode.FIT -> {
-                LibVlcBindings.libvlc_video_set_crop_geometry(player, null)
-                LibVlcBindings.libvlc_video_set_aspect_ratio(player, null)
-                LibVlcBindings.libvlc_video_set_scale(player, 0f)
+                cropGeometry = null
+                aspectRatio = null
             }
             VideoResizeMode.FILL -> {
-                LibVlcBindings.libvlc_video_set_aspect_ratio(player, null)
-                if (dw > 0 && dh > 0) {
-                    LibVlcBindings.libvlc_video_set_crop_geometry(player, "$dw:$dh")
-                } else {
-                    LibVlcBindings.libvlc_video_set_crop_geometry(player, null)
-                }
-                LibVlcBindings.libvlc_video_set_scale(player, 0f)
+                cropGeometry = if (dw > 0 && dh > 0) "$dw:$dh" else null
+                aspectRatio = null
             }
             VideoResizeMode.STRETCH -> {
-                LibVlcBindings.libvlc_video_set_crop_geometry(player, null)
-                if (dw > 0 && dh > 0) {
-                    LibVlcBindings.libvlc_video_set_aspect_ratio(player, "$dw:$dh")
-                } else {
-                    LibVlcBindings.libvlc_video_set_aspect_ratio(player, null)
-                }
-                LibVlcBindings.libvlc_video_set_scale(player, 0f)
+                cropGeometry = null
+                aspectRatio = if (dw > 0 && dh > 0) "$dw:$dh" else null
             }
         }
+        val nextKey = Triple(resizeModeState, cropGeometry, aspectRatio)
+        if (nextKey == workerLastAppliedResizeKey) return
+        workerLastAppliedResizeKey = nextKey
+        LibVlcBindings.libvlc_video_set_crop_geometry(player, cropGeometry)
+        LibVlcBindings.libvlc_video_set_aspect_ratio(player, aspectRatio)
+        LibVlcBindings.libvlc_video_set_scale(player, 0f)
     }
 
     private fun normalizeLocalMediaPath(resolvedUri: String): String {
@@ -754,24 +871,48 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         startPaused: Boolean
     ): COpaquePointer? {
         val isRemote = isRemoteUrl(url)
-        val media = if (url.contains("://")) {
-            LibVlcBindings.libvlc_media_new_location(instance, url)
+        workerHttpMediaSource?.markClosing()
+        workerLocalMkvMediaSource?.markClosing()
+        val httpSource = if (VlcHttpMediaSource.shouldUseCallbackMedia(url)) {
+            VlcHttpMediaSource.create(url)
         } else {
-            LibVlcBindings.libvlc_media_new_path(instance, normalizeLocalMediaPath(url))
+            null
+        }
+        val httpMedia = httpSource?.createVlcMedia(instance)
+        val media = if (httpMedia != null) {
+            workerHttpMediaSource = httpSource
+            httpMedia
+        } else {
+            httpSource?.dispose()
+            if (url.contains("://") && !url.startsWith("file://", ignoreCase = true)) {
+                LibVlcBindings.libvlc_media_new_location(instance, url)
+            } else {
+                val localPath = normalizeLocalMediaPath(url)
+                val localMkvSource = VlcLocalMkvMediaSource.tryCreate(localPath)
+                val localMkvMedia = localMkvSource?.createVlcMedia(instance)
+                if (localMkvMedia != null) {
+                    workerLocalMkvMediaSource = localMkvSource
+                    localMkvMedia
+                } else {
+                    localMkvSource?.dispose()
+                    LibVlcBindings.libvlc_media_new_path(instance, localPath)
+                }
+            }
         } ?: return null
 
         val vlcSeek = if (usesOffsetOrUnseekableStream) 0.0 else seekOffsetSeconds.coerceAtLeast(0.0)
-        val deferStartSeek = vlcSeek > 0.0 && VlcPlatformCapabilities.isRemoteMatroskaUrl(url)
         workerMediaStartOffsetSec = vlcSeek
-        workerPendingInitialSeekMs = if (deferStartSeek) (vlcSeek * 1000.0).toLong() else -1L
         val options = VlcPlatformCapabilities.buildMediaOptions(
             config = config,
-            seekOffsetSeconds = if (deferStartSeek) 0.0 else vlcSeek,
+            seekOffsetSeconds = vlcSeek,
             includeVideoOptions = true,
             allowWindowVoutOption = isNativeDrawableActive(),
             includeHttpReconnect = isRemote,
             isMacOs = Platform.osFamily == OsFamily.MACOSX
         ).toMutableList()
+        if (!internalSubtitlesEnabledState) {
+            options.add(":no-spu")
+        }
         if (startPaused) {
             options.add(":start-paused")
         }
@@ -792,7 +933,6 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val media = bridge.createVlcMedia(instance) ?: return null
         val vlcSeek = if (usesOffsetOrUnseekableStream || !bridge.isSeekable) 0.0 else seekOffsetSeconds.coerceAtLeast(0.0)
         workerMediaStartOffsetSec = vlcSeek
-        workerPendingInitialSeekMs = -1L
         val options = VlcPlatformCapabilities.buildMediaOptions(
             config = config,
             seekOffsetSeconds = vlcSeek,
@@ -801,6 +941,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             includeHttpReconnect = false,
             isMacOs = Platform.osFamily == OsFamily.MACOSX
         ).toMutableList()
+        if (!internalSubtitlesEnabledState) {
+            options.add(":no-spu")
+        }
         if (startPaused) {
             options.add(":start-paused")
         }
@@ -818,21 +961,44 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         stale.dispose()
     }
 
+    private fun markActiveHttpSourceClosingOnWorker() {
+        workerHttpMediaSource?.markClosing()
+        workerLocalMkvMediaSource?.markClosing()
+    }
+
+    private fun releaseActiveHttpSourceOnWorker() {
+        val httpSrc = workerHttpMediaSource
+        if (httpSrc != null) {
+            workerHttpMediaSource = null
+            httpSrc.dispose()
+        }
+        val localMkvSrc = workerLocalMkvMediaSource
+        if (localMkvSrc != null) {
+            workerLocalMkvMediaSource = null
+            localMkvSrc.dispose()
+        }
+    }
+
     private fun releaseActiveReadableBridgeOnWorker(player: COpaquePointer? = workerVlcPlayer) {
         val bridge = workerActiveReadableBridge
-        bridge?.markClosing()
-        if (player != null && LibVlcBindings.isAvailable) {
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
-            LibVlcBindings.libvlc_media_player_set_media(player, null)
-        }
-        LibVlcBindings.libvlc_media_release(workerCurrentMedia)
-        workerCurrentMedia = null
-        workerMediaHasStartPaused = false
-        workerPendingInitialSeekMs = -1L
-        if (bridge != null) {
-            workerActiveReadableBridge = null
-            bridge.dispose()
+        val httpSrc = workerHttpMediaSource
+        if (bridge != null || httpSrc != null) {
+            bridge?.markClosing()
+            httpSrc?.markClosing()
+            if (player != null && LibVlcBindings.isAvailable) {
+                workerArmedGeneration = 0L
+                workerPlaybackStartedGeneration = 0L
+                LibVlcBindings.libvlc_media_player_stop(player)
+                LibVlcBindings.libvlc_media_player_set_media(player, null)
+            }
+            LibVlcBindings.libvlc_media_release(workerCurrentMedia)
+            workerCurrentMedia = null
+            workerMediaHasStartPaused = false
+            if (bridge != null) {
+                workerActiveReadableBridge = null
+                bridge.dispose()
+            }
+            releaseActiveHttpSourceOnWorker()
         }
     }
 
@@ -847,10 +1013,12 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     private fun releaseWorkerVlcPlayer() {
         workerArmedGeneration = 0L
+        workerPlaybackStartedGeneration = 0L
         val player = workerVlcPlayer
         workerVlcPlayer = null
         detachEventsOnWorker()
         workerActiveReadableBridge?.markClosing()
+        markActiveHttpSourceClosingOnWorker()
         if (player != null) {
             // Clear drawable pointer before stop/release to eliminate caopengllayer Close() races.
             unbindDrawableOnWorker(player)
@@ -867,9 +1035,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         LibVlcBindings.libvlc_media_release(workerCurrentMedia)
         workerCurrentMedia = null
         workerMediaHasStartPaused = false
-        workerPendingInitialSeekMs = -1L
         workerActiveReadableBridge?.dispose()
         workerActiveReadableBridge = null
+        releaseActiveHttpSourceOnWorker()
 
         val analyzerPlayer = workerAnalyzerPlayer
         workerAnalyzerPlayer = null
@@ -888,6 +1056,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
         clearSeekBarrierOnWorker()
         workerLastAppliedInstanceArgs = emptyList()
+        workerLastAppliedResizeKey = null
+        workerRequestedAudioTrackId = null
+        workerPendingPauseOnPausable = false
         retainedDrawableHost = null
     }
 
@@ -917,6 +1088,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         LibVlcBindings.EVENT_MEDIA_PLAYER_TIME_CHANGED,
         LibVlcBindings.EVENT_MEDIA_PLAYER_POSITION_CHANGED,
         LibVlcBindings.EVENT_MEDIA_PLAYER_SEEKABLE_CHANGED,
+        LibVlcBindings.EVENT_MEDIA_PLAYER_PAUSABLE_CHANGED,
         LibVlcBindings.EVENT_MEDIA_PLAYER_LENGTH_CHANGED,
         LibVlcBindings.EVENT_MEDIA_PLAYER_VOUT,
         LibVlcBindings.EVENT_MEDIA_PLAYER_ES_ADDED,
@@ -952,8 +1124,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     internal fun onRawVlcEvent(eventPtr: COpaquePointer?) {
         if (eventPtr == null || disposedFlag.load() != 0) return
         val armedGen = workerArmedGeneration
-        if (armedGen == 0L || armedGen != sessionGeneration.load()) return
+        val curGen = sessionGeneration.load()
         val type = LibVlcBindings.readEventType(eventPtr)
+        if (armedGen == 0L || armedGen != curGen) {
+            return
+        }
         val floatArg = when (type) {
             LibVlcBindings.EVENT_MEDIA_PLAYER_BUFFERING -> LibVlcBindings.readEventBufferingCache(eventPtr)
             LibVlcBindings.EVENT_MEDIA_PLAYER_POSITION_CHANGED -> LibVlcBindings.readEventPositionChanged(eventPtr)
@@ -967,6 +1142,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val intArg1 = when (type) {
             LibVlcBindings.EVENT_MEDIA_PLAYER_VOUT -> LibVlcBindings.readEventVoutCount(eventPtr)
             LibVlcBindings.EVENT_MEDIA_PLAYER_SEEKABLE_CHANGED -> if (LibVlcBindings.readEventSeekableChanged(eventPtr)) 1 else 0
+            LibVlcBindings.EVENT_MEDIA_PLAYER_PAUSABLE_CHANGED -> if (LibVlcBindings.readEventPausableChanged(eventPtr)) 1 else 0
             LibVlcBindings.EVENT_MEDIA_PLAYER_ES_ADDED,
             LibVlcBindings.EVENT_MEDIA_PLAYER_ES_DELETED,
             LibVlcBindings.EVENT_MEDIA_PLAYER_ES_SELECTED -> LibVlcBindings.readEventEsType(eventPtr)
@@ -980,15 +1156,24 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
 
         commandScope.launch {
-            if (disposedFlag.load() != 0 || armedGen != sessionGeneration.load() || armedGen != workerArmedGeneration) return@launch
+            if (disposedFlag.load() != 0 || armedGen != sessionGeneration.load() || armedGen != workerArmedGeneration) {
+                return@launch
+            }
             handleVlcEventOnWorker(armedGen, type, floatArg, longArg, intArg1, intArg2)
         }
     }
 
     private fun setBufferingOnWorker(gen: Long, nextBuffering: Boolean) {
+        if (nextBuffering && (!playingIntent || stoppedIntent)) {
+            return
+        }
+        val overrideEpoch = bufferingOverrideEpoch.load()
         val prevBuffering = bufferingFlag
         if (nextBuffering) {
             clockAnchorMark = null
+            if (!prevBuffering) {
+                lastConfirmedPlaybackTimeSec = currentTimeSecState.takeIf { it >= 0.0 } ?: -1.0
+            }
         } else if (vlcActuallyPlaying && playingIntent && !stoppedIntent &&
             workerAwaitingSeekTargetMs < 0L && pendingSeekBarrierTargetSec < 0.0
         ) {
@@ -997,9 +1182,27 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         }
         if (prevBuffering == nextBuffering) return
         bufferingFlag = nextBuffering
+        if (nextBuffering && (bufferingOverrideEpoch.load() != overrideEpoch || !playingIntent || stoppedIntent)) {
+            bufferingFlag = false
+            return
+        }
         dispatchLogic(gen) {
+            if (bufferingOverrideEpoch.load() != overrideEpoch) {
+                return@dispatchLogic
+            }
             onBufferingChangedListener?.invoke(nextBuffering)
             onBufferingStateChangedListener?.invoke(nextBuffering)
+        }
+    }
+
+    private fun handlePlayFailureOnWorker(gen: Long) {
+        setBufferingOnWorker(gen, false)
+        workerPlaybackStartedGeneration = 0L
+        playingIntent = false
+        val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc_media_player_play failed"
+        dispatchLogic(gen) {
+            emitPlayingStateIfChanged(false)
+            onErrorListener?.invoke(err)
         }
     }
 
@@ -1042,21 +1245,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 mediaReadyFlag = true
                 seekableFlag = !usesOffsetOrUnseekableStream && LibVlcBindings.libvlc_media_player_is_seekable(player)
                 if (!seekableFlag) {
-                    workerPendingInitialSeekMs = -1L
                     clearSeekBarrierOnWorker()
                 }
                 val shouldEmitPlaying = playingIntent
-                val deferringForStartPaused = !shouldEmitPlaying && workerMediaHasStartPaused
-                if (!deferringForStartPaused && workerPendingInitialSeekMs >= 0L) {
-                    val pendingSeekMs = workerPendingInitialSeekMs
-                    workerPendingInitialSeekMs = -1L
-                    if (pendingSeekMs > 0L && !usesOffsetOrUnseekableStream) {
-                        workerAwaitingSeekTargetMs = pendingSeekMs
-                        workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
-                        pendingSeekBarrierTargetSec = pendingSeekMs / 1000.0
-                        LibVlcBindings.libvlc_media_player_set_time(player, pendingSeekMs)
-                    }
-                }
                 if (playingIntent && workerAwaitingSeekTargetMs < 0L && pendingSeekBarrierTargetSec < 0.0) {
                     clockAnchorSec = currentTimeSecState
                     clockAnchorMark = TimeSource.Monotonic.markNow()
@@ -1067,14 +1258,22 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 LibVlcBindings.libvlc_video_set_key_input(player, 0u)
                 LibVlcBindings.libvlc_media_player_set_rate(player, speedVal)
                 LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
-                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag || workerPendingInitialSeekMs >= 0L) 1 else 0)
+                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
                 applyResizeModeOnWorker(player)
                 if (!internalSubtitlesEnabledState) {
                     LibVlcBindings.libvlc_video_set_spu(player, -1)
                 }
+                refreshTracksOnWorker(player)
                 updateNaturalSizeAndAspectOnWorker(player)
                 if (!shouldEmitPlaying && !workerMediaHasStartPaused) {
-                    LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                    if (LibVlcBindings.libvlc_media_player_can_pause(player)) {
+                        workerPendingPauseOnPausable = false
+                        LibVlcBindings.libvlc_media_player_set_pause(player, 1)
+                    } else {
+                        workerPendingPauseOnPausable = true
+                    }
+                } else {
+                    workerPendingPauseOnPausable = false
                 }
                 dispatchLogic(gen) {
                     if (becameReady) {
@@ -1083,6 +1282,12 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     if (shouldEmitPlaying) {
                         emitPlayingStateIfChanged(true)
                     }
+                }
+            }
+            LibVlcBindings.EVENT_MEDIA_PLAYER_PAUSABLE_CHANGED -> {
+                if (intArg1 != 0 && workerPendingPauseOnPausable && !playingIntent) {
+                    workerPendingPauseOnPausable = false
+                    LibVlcBindings.libvlc_media_player_set_pause(player, 1)
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_PAUSED -> {
@@ -1095,27 +1300,13 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     LibVlcBindings.libvlc_video_set_spu(player, -1)
                 }
                 updateNaturalSizeAndAspectOnWorker(player)
-                val stillWantsPlay = playingIntent
-                if (stillWantsPlay && workerMediaHasStartPaused) {
-                    if (workerActiveReadableBridge == null && currentSourceUrl.isNotBlank()) {
-                        reopenUrlMediaOnWorker(
-                            gen = gen,
-                            url = currentSourceUrl,
-                            resumeOffsetSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
-                        )
-                    } else {
-                        workerMediaHasStartPaused = false
-                        LibVlcBindings.libvlc_media_player_set_pause(player, 0)
-                    }
-                } else if (!stillWantsPlay && workerMediaHasStartPaused && workerPendingInitialSeekMs > 0L) {
-                    val pendingSeekMs = workerPendingInitialSeekMs
-                    workerPendingInitialSeekMs = -1L
-                    if (!usesOffsetOrUnseekableStream && LibVlcBindings.libvlc_media_player_is_seekable(player)) {
-                        workerAwaitingSeekTargetMs = pendingSeekMs
-                        workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
-                        pendingSeekBarrierTargetSec = pendingSeekMs / 1000.0
-                        LibVlcBindings.libvlc_media_player_set_time(player, pendingSeekMs)
-                    }
+                val stillWantsPlay = playingIntent && !stoppedIntent
+                if (stillWantsPlay) {
+                    workerMediaHasStartPaused = false
+                    workerPendingPauseOnPausable = false
+                    workerArmedGeneration = gen
+                    workerPlaybackStartedGeneration = gen
+                    LibVlcBindings.libvlc_media_player_set_pause(player, 0)
                 }
                 dispatchLogic(gen) {
                     if (becameReady) {
@@ -1127,11 +1318,32 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_STOPPED -> {
+                workerPlaybackStartedGeneration = 0L
+                workerPendingPauseOnPausable = false
                 vlcActuallyPlaying = false
                 clockAnchorMark = null
                 setBufferingOnWorker(gen, false)
-                val emitStopped = !playingIntent
-                if (emitStopped) {
+                if (playingIntent && !stoppedIntent && workerArmedGeneration == gen) {
+                    playingIntent = false
+                    clearSeekBarrierOnWorker()
+                    val refDur = nativeLengthSecState
+                    val eofTolerance = if (refDur > 0.0) minOf(15.0, maxOf(5.0, refDur * 0.05)) else 0.0
+                    val nearEof = refDur > 0.0 && currentTimeSecState >= refDur - eofTolerance
+                    if (nearEof) {
+                        val terminalSec = maxOf(currentTimeSecState, getDurationSeconds())
+                        currentTimeSecState = terminalSec
+                        clockAnchorSec = terminalSec
+                        dispatchLogic(gen) {
+                            onEndedListener?.invoke()
+                            emitPlayingStateIfChanged(false)
+                        }
+                    } else {
+                        dispatchLogic(gen) {
+                            emitPlayingStateIfChanged(false)
+                            onErrorListener?.invoke("libvlc playback stopped unexpectedly")
+                        }
+                    }
+                } else if (!playingIntent) {
                     dispatchLogic(gen) {
                         emitPlayingStateIfChanged(false)
                     }
@@ -1154,6 +1366,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             LibVlcBindings.EVENT_MEDIA_PLAYER_LENGTH_CHANGED -> {
                 if (longArg > 0L) {
                     val durSec = longArg / 1000.0
+                    nativeLengthSecState = durSec
                     durationSecState = durSec
                     val becameReady = !mediaReadyFlag
                     if (becameReady) {
@@ -1200,7 +1413,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 }
                 if (type == LibVlcBindings.EVENT_MEDIA_PLAYER_ES_ADDED && intArg1 == LibVlcBindings.TRACK_TYPE_AUDIO) {
                     LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
-                    LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag || workerPendingInitialSeekMs >= 0L) 1 else 0)
+                    LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
                 }
                 refreshTracksOnWorker(player)
                 updateNaturalSizeAndAspectOnWorker(player)
@@ -1215,6 +1428,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_END_REACHED -> {
+                workerPlaybackStartedGeneration = 0L
                 vlcActuallyPlaying = false
                 clockAnchorMark = null
                 val url = currentSourceUrl
@@ -1226,25 +1440,65 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     currentTimeSecState = 0.0
                     reopenUrlMediaOnWorker(gen = gen, url = url, resumeOffsetSec = 0.0)
                 } else {
+                    val refDur = nativeLengthSecState.takeIf { it > 0.0 } ?: durationSecState
+                    if (refDur > 0.0) {
+                        val eofTolerance = minOf(15.0, maxOf(5.0, refDur * 0.05))
+                        if (currentTimeSecState >= refDur - eofTolerance) {
+                            val terminalSec = maxOf(currentTimeSecState, getDurationSeconds())
+                            currentTimeSecState = terminalSec
+                            clockAnchorSec = terminalSec
+                        }
+                    }
                     clearSeekBarrierOnWorker()
-                    playingIntent = false
-                    setBufferingOnWorker(gen, false)
-                    dispatchLogic(gen) {
-                        emitPlayingStateIfChanged(false)
-                        onEndedListener?.invoke()
+                    val httpFailed = workerHttpMediaSource?.failedWithError == true ||
+                        workerHttpMediaSource?.eofTruncated == true
+                    if (!playingIntent && !stoppedIntent && isRemoteUrl(url)) {
+                        // Paused when the remote stream ended/dropped: preserve position and reopen lazily on resume.
+                        workerNeedsReopenOnResume = true
+                        setBufferingOnWorker(gen, false)
+                    } else if (httpFailed && !stoppedIntent && isRemoteUrl(url)) {
+                        // Truncated or errored HTTP callback stream: never emit fake onEnded.
+                        workerResumeOnReconnect = true
+                        playingIntent = false
+                        setBufferingOnWorker(gen, false)
+                        dispatchLogic(gen) {
+                            emitPlayingStateIfChanged(false)
+                            onErrorListener?.invoke("HTTP stream truncated before end of media")
+                        }
+                    } else {
+                        playingIntent = false
+                        workerResumeOnReconnect = false
+                        setBufferingOnWorker(gen, false)
+                        dispatchLogic(gen) {
+                            onEndedListener?.invoke()
+                            emitPlayingStateIfChanged(false)
+                        }
                     }
                 }
             }
             LibVlcBindings.EVENT_MEDIA_PLAYER_ENCOUNTERED_ERROR -> {
+                workerPlaybackStartedGeneration = 0L
                 clearSeekBarrierOnWorker()
                 clockAnchorMark = null
-                playingIntent = false
+                val wasPlaying = playingIntent
+                val isRemote = isRemoteUrl(currentSourceUrl)
                 vlcActuallyPlaying = false
                 setBufferingOnWorker(gen, false)
-                val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc playback error"
-                dispatchLogic(gen) {
-                    emitPlayingStateIfChanged(false)
-                    onErrorListener?.invoke(err)
+                if (!wasPlaying && !stoppedIntent && isRemote) {
+                    // Paused when remote connection errored: do not emit onError; reopen on play().
+                    workerNeedsReopenOnResume = true
+                } else {
+                    if (wasPlaying && !stoppedIntent && isRemote) {
+                        workerResumeOnReconnect = true
+                    } else {
+                        workerResumeOnReconnect = false
+                    }
+                    playingIntent = false
+                    val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc playback error"
+                    dispatchLogic(gen) {
+                        emitPlayingStateIfChanged(false)
+                        onErrorListener?.invoke(err)
+                    }
                 }
             }
         }
@@ -1269,14 +1523,19 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         pendingSeekBarrierTargetSec = -1.0
         if (forceEmit) {
             val prevConfirmedSec = lastConfirmedPlaybackTimeSec
-            if (vlcActuallyPlaying && playingIntent && !stoppedIntent && bufferingFlag) {
+            var clearedViaProgress = false
+            if (playingIntent && !stoppedIntent) {
                 val hasForwardProgress = (prevConfirmedSec >= 0.0 && sec > prevConfirmedSec + 0.05) ||
                     (prevConfirmedSec < 0.0 && sec > 0.1)
                 if (hasForwardProgress) {
+                    vlcActuallyPlaying = true
                     setBufferingOnWorker(gen, false)
+                    clearedViaProgress = true
                 }
             }
-            lastConfirmedPlaybackTimeSec = sec
+            if (!bufferingFlag || clearedViaProgress || prevConfirmedSec < 0.0 || sec < prevConfirmedSec) {
+                lastConfirmedPlaybackTimeSec = sec
+            }
         }
         currentTimeSecState = sec
         clockAnchorSec = sec
@@ -1322,7 +1581,24 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
 
     private fun refreshTracksOnWorker(player: COpaquePointer) {
         val rawAudio = LibVlcBindings.readAudioTrackDescriptions(player).filter { it.first != -1 }
-        val curAudio = LibVlcBindings.libvlc_audio_get_track(player)
+        var curAudio = LibVlcBindings.libvlc_audio_get_track(player)
+        val wantedAudio = desiredAudioTrackId
+        if (wantedAudio != null && rawAudio.isNotEmpty() && (vlcActuallyPlaying || curAudio != -1)) {
+            val resolved = resolveTrackId(rawAudio, wantedAudio)
+            if (resolved != null && resolved != curAudio && resolved != workerRequestedAudioTrackId) {
+                val rc = LibVlcBindings.libvlc_audio_set_track(player, resolved)
+                if (rc == 0) {
+                    workerRequestedAudioTrackId = resolved
+                }
+                val refreshedCur = LibVlcBindings.libvlc_audio_get_track(player)
+                curAudio = when {
+                    refreshedCur == resolved -> resolved
+                    rc == 0 && (refreshedCur == -1 || refreshedCur == curAudio) -> resolved
+                    rawAudio.any { it.first == refreshedCur } -> refreshedCur
+                    else -> curAudio
+                }
+            }
+        }
         cachedAudioTracks = rawAudio.map { (id, desc) ->
             MediaTrackInfo(
                 id = id.toString(),
@@ -1330,15 +1606,6 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 language = "und",
                 isSelected = id == curAudio
             )
-        }
-        val wantedAudio = pendingAudioTrackId
-        if (wantedAudio != null && rawAudio.isNotEmpty()) {
-            resolveTrackId(rawAudio, wantedAudio)?.let { resolved ->
-                pendingAudioTrackId = null
-                if (resolved != curAudio) {
-                    LibVlcBindings.libvlc_audio_set_track(player, resolved)
-                }
-            }
         }
 
         val rawSubs = LibVlcBindings.readSubtitleTrackDescriptions(player).filter { it.first != -1 }
@@ -1379,7 +1646,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             val id = trackId.toIntOrNull()
             when {
                 id != null && descriptions.any { it.first == id } -> id
-                id != null -> descriptions.getOrNull(id)?.first ?: id
+                id != null -> descriptions.getOrNull(id)?.first
                 else -> null
             }
         }
@@ -1415,9 +1682,13 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 }
                 return@enqueueCommand
             }
+            val vlcState = workerVlcPlayer?.let { LibVlcBindings.libvlc_media_player_get_state(it) } ?: 0
+            val needsRecovery = workerNetworkInterrupted || vlcState in 5..7
             workerNetworkInterrupted = false
-            if (stoppedIntent) return@enqueueCommand
-            if (playingIntent) {
+            if (!needsRecovery || stoppedIntent) return@enqueueCommand
+            if (workerResumeOnReconnect || playingIntent) {
+                workerResumeOnReconnect = false
+                playingIntent = true
                 val resumeSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
                 reopenUrlMediaOnWorker(gen = gen, url = url, resumeOffsetSec = resumeSec)
             } else {
@@ -1437,17 +1708,29 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             resolveTargetDrawable()?.let { drawable ->
                 if (drawable != workerBoundDrawable) {
                     bindDrawableOnWorker(player, drawable, observedVideoHost)
+                    applyConfigurationOnWorker(player, activeVlcConfig, forceReapply = true)
                 }
             }
         }
-        workerArmedGeneration = 0L
-        LibVlcBindings.libvlc_media_player_stop(player)
+        markActiveHttpSourceClosingOnWorker()
+        if (workerCurrentMedia != null || LibVlcBindings.libvlc_media_player_get_state(player) != 0) {
+            workerArmedGeneration = 0L
+            workerPlaybackStartedGeneration = 0L
+            LibVlcBindings.libvlc_media_player_stop(player)
+        } else {
+            workerPlaybackStartedGeneration = 0L
+        }
         vlcActuallyPlaying = false
         clockAnchorMark = null
         lastConfirmedPlaybackTimeSec = -1.0
+        LibVlcBindings.libvlc_media_player_set_media(player, null)
         LibVlcBindings.libvlc_media_release(workerCurrentMedia)
         workerCurrentMedia = null
+        releaseActiveHttpSourceOnWorker()
         workerMediaHasStartPaused = false
+        workerPendingPauseOnPausable = false
+        workerLastAppliedResizeKey = null
+        workerRequestedAudioTrackId = null
         workerNeedsReopenOnResume = false
         armSeekBarrierOnWorker(resumeOffsetSec)
         val fresh = createMediaOnWorker(
@@ -1459,18 +1742,15 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         )
         workerCurrentMedia = fresh
         LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
-        LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag || workerPendingInitialSeekMs >= 0L) 1 else 0)
+        LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
         if (fresh != null) {
             LibVlcBindings.libvlc_media_player_set_media(player, fresh)
             workerArmedGeneration = gen
             val rc = LibVlcBindings.libvlc_media_player_play(player)
             if (rc < 0) {
-                val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc_media_player_play failed"
-                playingIntent = false
-                dispatchLogic(gen) {
-                    emitPlayingStateIfChanged(false)
-                    onErrorListener?.invoke(err)
-                }
+                handlePlayFailureOnWorker(gen)
+            } else {
+                workerPlaybackStartedGeneration = gen
             }
         }
         if (attachedAnalyzer != null && !callbackStreamActiveFlag && url.isNotBlank()) {
@@ -1503,12 +1783,13 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
         workerMediaStartOffsetSec = if (usesOffsetOrUnseekableStream) 0.0 else initialSeekSec
-        workerPendingInitialSeekMs = -1L
         pendingSeekBarrierTargetSec = if (initialSeekSec > 0.0 && !usesOffsetOrUnseekableStream) initialSeekSec else -1.0
         durationSecState = durationOverrideSeconds ?: 0.0
+        nativeLengthSecState = 0.0
         mediaReadyFlag = false
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndFetch()
         seekableFlag = currentByteRangeSeekable
         frameSwapCounter = 0L
         lastVBlankObservedSwapCount = -1L
@@ -1517,6 +1798,8 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         detectedVideoAspectRatio = null
         cachedAudioTracks = emptyList()
         cachedSubtitleTracks = emptyList()
+        desiredAudioTrackId = null
+        pendingSubtitleTrackId = null
         externalSubtitles.clear()
         DesktopNativeWidget.notifyInteractiveSurfaceReset(nativeWidget)
         nativeWidget.attributes["videoSource"] = rawUrl
@@ -1582,15 +1865,24 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         enqueueCommand(gen) {
             releaseActiveReadableBridgeOnWorker(workerVlcPlayer)
             val player = ensureWorkerVlcPlayer(config) ?: return@enqueueCommand
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
-            if (targetDrawable != null) {
+            val preStopState = LibVlcBindings.libvlc_media_player_get_state(player)
+            if (workerCurrentMedia != null || preStopState != 0) {
+                workerArmedGeneration = 0L
+                workerPlaybackStartedGeneration = 0L
+                LibVlcBindings.libvlc_media_player_stop(player)
+            } else {
+                workerPlaybackStartedGeneration = 0L
+            }
+            workerLastAppliedResizeKey = null
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
+            if (targetDrawable != null && targetDrawable != workerBoundDrawable) {
                 bindDrawableOnWorker(player, targetDrawable, hostSnapshot)
+                applyConfigurationOnWorker(player, config, forceReapply = true)
             }
             LibVlcBindings.libvlc_media_release(workerCurrentMedia)
             workerCurrentMedia = null
             workerMediaHasStartPaused = false
-            workerPendingInitialSeekMs = -1L
             armSeekBarrierOnWorker(initialSeekSec)
             if (effectiveUrl.isNotBlank()) {
                 val inst = workerVlcInstance ?: return@enqueueCommand
@@ -1606,19 +1898,16 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 workerCurrentMedia = media
                 workerMediaHasStartPaused = startPausedNow
                 LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
-                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag || workerPendingInitialSeekMs >= 0L) 1 else 0)
+                LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
                 if (media != null) {
                     LibVlcBindings.libvlc_media_player_set_media(player, media)
                     workerArmedGeneration = gen
                     if (autoPlayNow) {
                         val rc = LibVlcBindings.libvlc_media_player_play(player)
                         if (rc < 0) {
-                            val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc_media_player_play failed"
-                            playingIntent = false
-                            dispatchLogic(gen) {
-                                emitPlayingStateIfChanged(false)
-                                onErrorListener?.invoke(err)
-                            }
+                            handlePlayFailureOnWorker(gen)
+                        } else {
+                            workerPlaybackStartedGeneration = gen
                         }
                     }
                 }
@@ -1629,6 +1918,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     }
                 }
             } else {
+                workerArmedGeneration = 0L
+                LibVlcBindings.libvlc_media_player_stop(player)
+                LibVlcBindings.libvlc_media_player_set_media(player, null)
                 LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
                 LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
             }
@@ -1771,11 +2063,23 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 bridge.dispose()
                 return@enqueueCommand
             }
-            workerArmedGeneration = 0L
-            LibVlcBindings.libvlc_media_player_stop(player)
+            if (workerCurrentMedia != null || LibVlcBindings.libvlc_media_player_get_state(player) != 0) {
+                workerArmedGeneration = 0L
+                workerPlaybackStartedGeneration = 0L
+                LibVlcBindings.libvlc_media_player_stop(player)
+            } else {
+                workerPlaybackStartedGeneration = 0L
+            }
+            LibVlcBindings.libvlc_media_release(workerCurrentMedia)
+            workerCurrentMedia = null
+            workerMediaHasStartPaused = false
+            workerLastAppliedResizeKey = null
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
             workerActiveReadableBridge = bridge
-            if (targetDrawable != null) {
+            if (targetDrawable != null && targetDrawable != workerBoundDrawable) {
                 bindDrawableOnWorker(player, targetDrawable, hostSnapshot)
+                applyConfigurationOnWorker(player, config, forceReapply = true)
             }
             armSeekBarrierOnWorker(initialSeekSec)
             LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
@@ -1806,12 +2110,9 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
             if (autoPlayNow) {
                 val rc = LibVlcBindings.libvlc_media_player_play(player)
                 if (rc < 0) {
-                    val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc_media_player_play failed"
-                    playingIntent = false
-                    dispatchLogic(gen) {
-                        emitPlayingStateIfChanged(false)
-                        onErrorListener?.invoke(err)
-                    }
+                    handlePlayFailureOnWorker(gen)
+                } else {
+                    workerPlaybackStartedGeneration = gen
                 }
             }
         }
@@ -1859,9 +2160,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val resumeOffsetSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
 
         enqueueCommand(gen) {
+            workerPendingPauseOnPausable = false
             val player = ensureWorkerVlcPlayer(config) ?: return@enqueueCommand
             if (targetDrawable != null && targetDrawable != workerBoundDrawable) {
                 bindDrawableOnWorker(player, targetDrawable, hostSnapshot)
+                applyConfigurationOnWorker(player, config, forceReapply = true)
             }
             val vlcState = LibVlcBindings.libvlc_media_player_get_state(player)
             val activeBridge = workerActiveReadableBridge
@@ -1871,7 +2174,6 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     workerNeedsReopenOnResume ||
                         needsStartTimeReopen ||
                         workerCurrentMedia == null ||
-                        workerMediaHasStartPaused ||
                         vlcState == 6 || vlcState == 7 || vlcState == 5
                     )
             ) {
@@ -1885,13 +2187,17 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 LibVlcBindings.libvlc_audio_set_volume(player, (volumeVal * 100f).toInt())
                 LibVlcBindings.libvlc_audio_set_mute(player, if (mutedFlag) 1 else 0)
                 workerArmedGeneration = gen
+                workerPlaybackStartedGeneration = gen
                 LibVlcBindings.libvlc_media_player_set_pause(player, 0)
             } else {
                 if (activeBridge != null) {
-                    if (activeBridge.isSeekable && (workerCurrentMedia == null || (workerMediaHasStartPaused && vlcState !in 1..4) || vlcState == 6 || vlcState == 7 || vlcState == 5)) {
+                    if (activeBridge.isSeekable && (workerCurrentMedia == null || (vlcState == 0 && workerPlaybackStartedGeneration != gen) || vlcState == 6 || vlcState == 7 || vlcState == 5)) {
                         val inst = workerVlcInstance ?: return@enqueueCommand
                         workerArmedGeneration = 0L
+                        workerPlaybackStartedGeneration = 0L
                         LibVlcBindings.libvlc_media_player_stop(player)
+                        workerLastAppliedResizeKey = null
+                        workerRequestedAudioTrackId = null
                         LibVlcBindings.libvlc_media_release(workerCurrentMedia)
                         armSeekBarrierOnWorker(resumeOffsetSec)
                         val fresh = createBridgeMediaOnWorker(
@@ -1916,13 +2222,14 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                 if (workerCurrentMedia != null) {
                     workerArmedGeneration = gen
                 }
-                val rc = LibVlcBindings.libvlc_media_player_play(player)
-                if (rc < 0) {
-                    val err = LibVlcBindings.libvlc_errmsg() ?: "libvlc_media_player_play failed"
-                    playingIntent = false
-                    dispatchLogic(gen) {
-                        emitPlayingStateIfChanged(false)
-                        onErrorListener?.invoke(err)
+                val alreadyPlayingCurrentGen =
+                    vlcState == 3 && vlcActuallyPlaying && workerPlaybackStartedGeneration == gen
+                if (!alreadyPlayingCurrentGen) {
+                    val rc = LibVlcBindings.libvlc_media_player_play(player)
+                    if (rc < 0) {
+                        handlePlayFailureOnWorker(gen)
+                    } else if (workerCurrentMedia != null) {
+                        workerPlaybackStartedGeneration = gen
                     }
                 }
             }
@@ -1944,6 +2251,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val wasBuffering = bufferingFlag
         playingIntent = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndFetch()
         lastConfirmedPlaybackTimeSec = -1.0
         clockAnchorMark = null
         if (wasBuffering) {
@@ -1974,11 +2282,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         stoppedIntent = true
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndFetch()
         lastConfirmedPlaybackTimeSec = -1.0
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
         workerMediaStartOffsetSec = 0.0
-        workerPendingInitialSeekMs = -1L
         currentTimeSecState = 0.0
         clockAnchorSec = 0.0
         clockAnchorMark = null
@@ -1997,9 +2305,13 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val gen = sessionGeneration.load()
         enqueueCommand(gen) {
             workerArmedGeneration = 0L
-            workerPendingInitialSeekMs = -1L
+            workerPlaybackStartedGeneration = 0L
+            workerRequestedAudioTrackId = null
+            workerPendingPauseOnPausable = false
             clearSeekBarrierOnWorker()
-            workerVlcPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
+            workerVlcPlayer?.let {
+                LibVlcBindings.libvlc_media_player_stop(it)
+            }
             workerAnalyzerPlayer?.let { LibVlcBindings.libvlc_media_player_stop(it) }
             if (stoppedIntent && !playingIntent) {
                 currentTimeSecState = 0.0
@@ -2026,23 +2338,41 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val targetMs = (clamped * 1000.0).toLong()
         enqueueCommand(gen) {
             val player = workerVlcPlayer
-            if (workerPendingInitialSeekMs >= 0L) {
-                workerPendingInitialSeekMs = -1L
-                player?.let { LibVlcBindings.libvlc_audio_set_mute(it, if (mutedFlag) 1 else 0) }
-            }
             val vlcState = if (player != null) LibVlcBindings.libvlc_media_player_get_state(player) else 0
             val liveSeekable = !usesOffsetOrUnseekableStream && player != null && LibVlcBindings.libvlc_media_player_is_seekable(player)
             seekableFlag = liveSeekable
-            if (player == null || vlcState == 0 || vlcState == 5 || vlcState == 6 || vlcState == 7) {
-                workerAwaitingSeekTargetMs = -1L
-                workerAwaitingSeekStartMark = null
-                if (targetMs <= 0L) {
-                    pendingSeekBarrierTargetSec = -1.0
-                }
-            } else {
+            val canSeekInCurrentInput = player != null && vlcState in 1..4
+            val shouldReopenTerminalOnSeek = player != null &&
+                vlcState in 5..7 &&
+                playingIntent &&
+                !stoppedIntent &&
+                workerActiveReadableBridge == null &&
+                currentSourceUrl.isNotBlank() &&
+                !usesOffsetOrUnseekableStream
+            if (canSeekInCurrentInput) {
                 workerAwaitingSeekTargetMs = targetMs
                 workerAwaitingSeekStartMark = TimeSource.Monotonic.markNow()
                 LibVlcBindings.libvlc_media_player_set_time(player, targetMs)
+            } else if (shouldReopenTerminalOnSeek) {
+                reopenUrlMediaOnWorker(
+                    gen = gen,
+                    url = currentSourceUrl,
+                    resumeOffsetSec = clamped
+                )
+            } else {
+                workerAwaitingSeekTargetMs = -1L
+                workerAwaitingSeekStartMark = null
+                if (vlcState == 0) {
+                    pendingSeekBarrierTargetSec = -1.0
+                    if (!usesOffsetOrUnseekableStream &&
+                        workerCurrentMedia != null &&
+                        abs(clamped - workerMediaStartOffsetSec) > 0.5
+                    ) {
+                        workerNeedsReopenOnResume = true
+                    }
+                } else if (targetMs <= 0L) {
+                    pendingSeekBarrierTargetSec = -1.0
+                }
             }
             workerAnalyzerPlayer?.let { tapPlayer ->
                 LibVlcBindings.libvlc_media_player_set_time(tapPlayer, targetMs)
@@ -2095,7 +2425,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         mutedFlag = muted
         val gen = sessionGeneration.load()
         enqueueCommand(gen) {
-            workerVlcPlayer?.let { LibVlcBindings.libvlc_audio_set_mute(it, if (muted || workerPendingInitialSeekMs >= 0L) 1 else 0) }
+            workerVlcPlayer?.let { LibVlcBindings.libvlc_audio_set_mute(it, if (muted) 1 else 0) }
         }
     }
 
@@ -2114,19 +2444,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     override fun getAudioTracks(): List<MediaTrackInfo> = cachedAudioTracks
 
     override fun selectAudioTrack(trackId: String): Boolean {
-        pendingAudioTrackId = trackId
+        desiredAudioTrackId = trackId
         val gen = sessionGeneration.load()
         enqueueCommand(gen) {
+            workerRequestedAudioTrackId = null
             val player = workerVlcPlayer ?: return@enqueueCommand
-            val raw = LibVlcBindings.readAudioTrackDescriptions(player).filter { it.first != -1 }
-            val curAudio = LibVlcBindings.libvlc_audio_get_track(player)
-            val resolved = resolveTrackId(raw, trackId)
-            if (resolved != null) {
-                pendingAudioTrackId = null
-                if (resolved != curAudio) {
-                    LibVlcBindings.libvlc_audio_set_track(player, resolved)
-                }
-            }
             refreshTracksOnWorker(player)
             dispatchLogic(gen) { onTracksChangedListener?.invoke() }
         }
@@ -2276,19 +2598,25 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         val savedUrl = currentSourceUrl
         val isStream = callbackStreamActiveFlag
         val savedSec = getCurrentTimeSeconds().coerceAtLeast(0.0)
-        val wasPlaying = playingIntent
 
         enqueueCommand(gen) {
             val player = workerVlcPlayer ?: return@enqueueCommand
-            if (desiredArgs == workerLastAppliedInstanceArgs) {
-                ensureOutputModeOnWorker(player, useNativeDrawable)
+            val effectiveUseNative = isNativeDrawableActive()
+            val modeMatches = workerVideoCallbacksAttached == !effectiveUseNative
+            if (desiredArgs == workerLastAppliedInstanceArgs && modeMatches) {
+                ensureOutputModeOnWorker(player, effectiveUseNative)
                 applyConfigurationOnWorker(player, configuration)
             } else if (!isStream) {
+                val shouldPlayNow = playingIntent && !stoppedIntent
                 workerArmedGeneration = 0L
+                workerPlaybackStartedGeneration = 0L
+                workerLastAppliedResizeKey = null
+                workerRequestedAudioTrackId = null
+                workerPendingPauseOnPausable = false
                 val rebuilt = ensureWorkerVlcPlayer(configuration) ?: return@enqueueCommand
                 if (savedUrl.isNotBlank()) {
                     val inst = workerVlcInstance ?: return@enqueueCommand
-                    val startPaused = !wasPlaying && preloadModeState != MediaPreloadMode.NONE
+                    val startPaused = !shouldPlayNow && preloadModeState != MediaPreloadMode.NONE
                     armSeekBarrierOnWorker(savedSec)
                     val media = createMediaOnWorker(
                         instance = inst,
@@ -2304,8 +2632,13 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     if (media != null) {
                         LibVlcBindings.libvlc_media_player_set_media(rebuilt, media)
                         workerArmedGeneration = gen
-                        if (wasPlaying || startPaused) {
-                            LibVlcBindings.libvlc_media_player_play(rebuilt)
+                        if (shouldPlayNow || startPaused) {
+                            val rc = LibVlcBindings.libvlc_media_player_play(rebuilt)
+                            if (rc < 0) {
+                                handlePlayFailureOnWorker(gen)
+                            } else {
+                                workerPlaybackStartedGeneration = gen
+                            }
                         }
                     }
                 }
@@ -2442,7 +2775,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         ) {
             val mark = clockAnchorMark
             if (mark != null) {
-                val elapsedSec = (mark.elapsedNow().inWholeNanoseconds / 1_000_000_000.0).coerceIn(0.0, 5.0)
+                val elapsedSec = (mark.elapsedNow().inWholeNanoseconds / 1_000_000_000.0).coerceIn(0.0, 0.5)
                 val raw = clockAnchorSec + elapsedSec * speedVal.toDouble().coerceAtLeast(0.0)
                 val dur = getDurationSeconds()
                 val interpolated = if (dur > 0.0) raw.coerceIn(0.0, dur) else raw.coerceAtLeast(0.0)
@@ -2469,7 +2802,12 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
     }
 
     private fun takeNativeSnapshotToPng(outputPngPath: String): Boolean {
-        if (disposedFlag.load() != 0 || !LibVlcBindings.isAvailable || !isNativeDrawableActive()) {
+        if (disposedFlag.load() != 0 ||
+            !LibVlcBindings.isAvailable ||
+            !isNativeDrawableActive() ||
+            !vlcActuallyPlaying ||
+            workerBoundDrawable == null
+        ) {
             return false
         }
         val deferred = CompletableDeferred<Boolean>()
@@ -2659,6 +2997,7 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         playingIntent = false
         vlcActuallyPlaying = false
         bufferingFlag = false
+        bufferingOverrideEpoch.incrementAndFetch()
         lastConfirmedPlaybackTimeSec = -1.0
         workerNetworkInterrupted = false
         workerNeedsReopenOnResume = false
@@ -2693,18 +3032,33 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
         attachedAnalyzer = null
 
         val runningOnAppleMain = isAppleMainThread()
-        val cleanupJob = commandScope.launch {
-            releaseWorkerVlcPlayer()
-            freeCallbackSlots()
-            selfStableRef?.dispose()
-            selfStableRef = null
+        val cleanupJob = commandLifecycleLock.withLock {
+            if (commandDispatcherClosed) {
+                null
+            } else {
+                commandScope.launch {
+                    releaseWorkerVlcPlayer()
+                    freeCallbackSlots()
+                    selfStableRef?.dispose()
+                    selfStableRef = null
+                }
+            }
         }
 
-        if (runningOnAppleMain) {
-            // Never block AppKit main thread: caopengllayer Open() uses dispatch_sync(main_queue).
-            cleanupJob.invokeOnCompletion {
+        if (cleanupJob == null) {
+            commandLifecycleLock.withLock {
+                commandDispatcherClosed = true
                 commandScope.cancel()
                 commandDispatcher.close()
+            }
+        } else if (runningOnAppleMain) {
+            // Never block AppKit main thread: caopengllayer Open() uses dispatch_sync(main_queue).
+            cleanupJob.invokeOnCompletion {
+                commandLifecycleLock.withLock {
+                    commandDispatcherClosed = true
+                    commandScope.cancel()
+                    commandDispatcher.close()
+                }
             }
         } else {
             runBlocking {
@@ -2712,8 +3066,11 @@ internal open class DesktopLibVlcVideoPlayerImpl<out W : DesktopNativeWidget>(
                     cleanupJob.join()
                 }
             }
-            commandScope.cancel()
-            commandDispatcher.close()
+            commandLifecycleLock.withLock {
+                commandDispatcherClosed = true
+                commandScope.cancel()
+                commandDispatcher.close()
+            }
         }
 
         super.dispose()

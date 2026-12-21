@@ -580,10 +580,10 @@ class AlienRepaintManager(
     ) {
         val blurRadius = style.filter?.blur?.resolvePx(style.fontSizePx, 16f, 0f) ?: 0f
         val blurPad = ceil(blurRadius * 2.5f).toInt().coerceIn(0, 64)
-        val rawX0 = max(clipRegion.x - blurPad, min(node.bounds.x, clipRegion.x) - blurPad).coerceIn(0, parentCtx.width - 1)
-        val rawY0 = max(clipRegion.y - blurPad, min(node.bounds.y, clipRegion.y) - blurPad).coerceIn(0, parentCtx.height - 1)
-        val rawX1 = min(clipRegion.right + blurPad, parentCtx.width).coerceAtLeast(rawX0 + 1)
-        val rawY1 = min(clipRegion.bottom + blurPad, parentCtx.height).coerceAtLeast(rawY0 + 1)
+        val rawX0 = max(0, max(clipRegion.x - blurPad, min(node.bounds.x, clipRegion.x) - blurPad))
+        val rawY0 = max(0, max(clipRegion.y - blurPad, min(node.bounds.y, clipRegion.y) - blurPad))
+        val rawX1 = max(rawX0 + 1, clipRegion.right + blurPad)
+        val rawY1 = max(rawY0 + 1, clipRegion.bottom + blurPad)
         val groupW = (rawX1 - rawX0).coerceIn(1, 2048)
         val groupH = (rawY1 - rawY0).coerceIn(1, 2048)
 

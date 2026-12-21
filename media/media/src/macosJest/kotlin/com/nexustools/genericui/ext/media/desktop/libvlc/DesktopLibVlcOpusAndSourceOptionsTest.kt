@@ -384,4 +384,28 @@ val desktopLibVlcOpusAndSourceOptionsSuite: JestSuiteNode = jestSuite("DesktopLi
             remove(mkvPath)
         }
     }
+
+    it("testMacosNetworkMonitorIgnoresOnlineToOnlineInterfaceTransitionsAndEmitsOfflineOnlineTransitions", timeoutMs = 10_000L) {
+        // Seed initial online state before attaching listener so order-independent transitions are verified.
+        DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(true)
+        val observed = mutableListOf<Boolean>()
+        val disposable = MediaExtension.addNetworkConnectivityListener { isOnline ->
+            observed.add(isOnline)
+        }
+        try {
+            // Repeated true (e.g. awdl0/llw0/utun auxiliary interface changes) must not emit.
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(true)
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(true)
+            expect(observed).toEqual(emptyList<Boolean>())
+
+            // Genuine offline -> online transition emits false then true; subsequent online stays quiet.
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(false)
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(false)
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(true)
+            DesktopVlcNetworkMonitor.onNativeConnectivityUpdate(true)
+            expect(observed).toEqual(listOf(false, true))
+        } finally {
+            disposable.dispose()
+        }
+    }
 }

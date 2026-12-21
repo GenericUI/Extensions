@@ -8,7 +8,14 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
+import com.nexustools.genericui.enums.css.CssBorderStyle
+import com.nexustools.genericui.enums.form.TextFieldClearButtonMode
+import com.nexustools.genericui.enums.form.TextInputType
+import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssShadowList
 
 /**
  * Single-line WYSIWYG / programmatically decorated input [Composite] (Omnibox URL fields, Regex/SQL
@@ -93,6 +100,23 @@ open class WysiwygField(
         }
 
     var selectAllOnFocus: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            inputField.selectAllOnFocus = value
+        }
+
+    var inputType: TextInputType
+        get() = inputField.inputType
+        set(value) {
+            inputField.inputType = value
+        }
+
+    var clearButtonMode: TextFieldClearButtonMode
+        get() = inputField.clearButtonMode
+        set(value) {
+            inputField.clearButtonMode = value
+        }
 
     var text: String
         get() = inputField.value
@@ -156,6 +180,9 @@ open class WysiwygField(
                     applyFocusState(focused = false, propagateToInput = true)
                 }
                 this@WysiwygField.onSubmit?.invoke(clean)
+            }
+            onFocusChanged = { focused ->
+                applyFocusState(focused, propagateToInput = false)
             }
         }
 
@@ -338,6 +365,19 @@ open class WysiwygField(
         multilineMode = false,
         styledClassPrefix = "wysiwyg-field-input"
     ) {
+        init {
+            style.update {
+                backgroundColor = RgbaColor.TRANSPARENT
+                borderWidth = CssEdgeLengths.ZERO
+                borderStyle = CssBorderStyle.NONE
+                borderRadius = CssCornerRadii.ZERO
+                outlineWidth = CssLength.ZERO
+                outlineStyle = CssBorderStyle.NONE
+                focusRingWidth = CssLength.ZERO
+                boxShadow = CssShadowList.NONE
+            }
+        }
+
         override var isFocused: Boolean
             get() = super.isFocused
             set(value) {

@@ -40,11 +40,21 @@ internal class DevToolsRuntimeDomain(
 
     private val startMark = TimeSource.Monotonic.markNow()
     private val consoleBuffer = ArrayList<BinaryValue>()
+    private val exceptionBuffer = ArrayList<BinaryValue>()
 
     fun handle(method: String, params: BinaryValue, selectedElement: WebDomElement?): BinaryValue = when (method) {
         "Runtime.enable" -> {
             enabled = true
-            BinaryValue.ofObject(mapOf("bufferedCount" to BinaryValue.ofInt(consoleBuffer.size)))
+            val bufferedExceptions = exceptionBuffer.toList()
+            for (ex in bufferedExceptions) {
+                emitEvent("Runtime.exceptionThrown", ex)
+            }
+            BinaryValue.ofObject(
+                mapOf(
+                    "bufferedCount" to BinaryValue.ofInt(consoleBuffer.size),
+                    "bufferedExceptionCount" to BinaryValue.ofInt(bufferedExceptions.size)
+                )
+            )
         }
         "Runtime.disable" -> {
             enabled = false
@@ -122,6 +132,10 @@ internal class DevToolsRuntimeDomain(
                 )
             )
         )
+        exceptionBuffer.add(payload)
+        while (exceptionBuffer.size > MAX_CONSOLE_ENTRIES) {
+            exceptionBuffer.removeAt(0)
+        }
         if (enabled) {
             emitEvent("Runtime.exceptionThrown", payload)
         }

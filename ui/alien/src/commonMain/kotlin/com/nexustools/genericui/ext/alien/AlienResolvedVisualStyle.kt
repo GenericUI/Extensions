@@ -71,10 +71,18 @@ data class AlienResolvedVisualStyle(
     val paddingRightPercent: Float? = null,
     val paddingBottomPercent: Float? = null,
     val paddingLeftPercent: Float? = null,
+    val paddingTopCalc: CssLength? = null,
+    val paddingRightCalc: CssLength? = null,
+    val paddingBottomCalc: CssLength? = null,
+    val paddingLeftCalc: CssLength? = null,
     val marginTopPercent: Float? = null,
     val marginRightPercent: Float? = null,
     val marginBottomPercent: Float? = null,
     val marginLeftPercent: Float? = null,
+    val marginTopCalc: CssLength? = null,
+    val marginRightCalc: CssLength? = null,
+    val marginBottomCalc: CssLength? = null,
+    val marginLeftCalc: CssLength? = null,
     val wordSpacingPx: Float = 0f,
     val lineClamp: Int? = null,
     val mixBlendMode: ImageBufferCompositeOperation = ImageBufferCompositeOperation.SOURCE_OVER,
@@ -166,39 +174,62 @@ data class AlienResolvedVisualStyle(
     val beforeStyle: AlienResolvedVisualStyle? = null,
     val afterStyle: AlienResolvedVisualStyle? = null,
     val viewportWidthPx: Float = 1280f,
-    val viewportHeightPx: Float = 800f
+    val viewportHeightPx: Float = 800f,
+    val rootFontSizePx: Float = 16f
 ) {
     fun hasPercentagePadding(): Boolean =
         paddingTopPercent != null ||
             paddingRightPercent != null ||
             paddingBottomPercent != null ||
-            paddingLeftPercent != null
+            paddingLeftPercent != null ||
+            paddingTopCalc != null ||
+            paddingRightCalc != null ||
+            paddingBottomCalc != null ||
+            paddingLeftCalc != null
 
     fun hasPercentageMargin(): Boolean =
         marginTopPercent != null ||
             marginRightPercent != null ||
             marginBottomPercent != null ||
-            marginLeftPercent != null
+            marginLeftPercent != null ||
+            marginTopCalc != null ||
+            marginRightCalc != null ||
+            marginBottomCalc != null ||
+            marginLeftCalc != null
 
     fun resolvePadding(containingBlockWidth: Int): EdgeInsets {
         if (!hasPercentagePadding()) return padding
         val cb = containingBlockWidth.coerceAtLeast(0)
+        fun resolveCalc(len: CssLength?): Int? = len?.resolvePx(
+            referencePx = cb.toFloat(),
+            rootFontSizePx = rootFontSizePx,
+            parentFontSizePx = fontSizePx,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx
+        )?.roundToInt()?.coerceAtLeast(0)
         return EdgeInsets(
-            top = paddingTopPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.top,
-            right = paddingRightPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.right,
-            bottom = paddingBottomPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.bottom,
-            left = paddingLeftPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.left
+            top = resolveCalc(paddingTopCalc) ?: paddingTopPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.top,
+            right = resolveCalc(paddingRightCalc) ?: paddingRightPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.right,
+            bottom = resolveCalc(paddingBottomCalc) ?: paddingBottomPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.bottom,
+            left = resolveCalc(paddingLeftCalc) ?: paddingLeftPercent?.let { (cb * it / 100f).roundToInt().coerceAtLeast(0) } ?: padding.left
         )
     }
 
     fun resolveMargin(containingBlockWidth: Int): EdgeInsets {
         if (!hasPercentageMargin()) return margin
         val cb = containingBlockWidth.coerceAtLeast(0)
+        fun resolveCalc(len: CssLength?): Int? = len?.resolvePx(
+            referencePx = cb.toFloat(),
+            rootFontSizePx = rootFontSizePx,
+            parentFontSizePx = fontSizePx,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx
+        )?.roundToInt()
         return EdgeInsets(
-            top = marginTopPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.top,
-            right = marginRightPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.right,
-            bottom = marginBottomPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.bottom,
-            left = marginLeftPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.left
+            top = resolveCalc(marginTopCalc) ?: marginTopPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.top,
+            right = resolveCalc(marginRightCalc) ?: marginRightPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.right,
+            bottom = resolveCalc(marginBottomCalc) ?: marginBottomPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.bottom,
+            left = resolveCalc(marginLeftCalc) ?: marginLeftPercent?.let { (cb * it / 100f).roundToInt() } ?: margin.left
         )
     }
 }
