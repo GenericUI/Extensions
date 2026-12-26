@@ -9,6 +9,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -77,6 +79,8 @@ internal object SwingVlcHttpCallbackMedia {
 
         if (status == 206) {
             val total = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+            val etag = conn.getHeaderField("ETag")
+            val lastModified = conn.getHeaderField("Last-Modified")
             if (total != null && total >= 0L) {
                 val initialBytes = try {
                     readUpTo(conn.inputStream, CHUNK_SIZE_BYTES.toInt())
@@ -90,7 +94,8 @@ internal object SwingVlcHttpCallbackMedia {
                         resolvedUrl = probe.finalUrl,
                         headers = headers,
                         totalLength = total,
-                        initialChunk = initialBytes
+                        initialChunk = initialBytes,
+                        sourceCacheKey = "${probe.finalUrl}:$total:${etag ?: lastModified ?: ""}"
                     )
                 }
             } else {
@@ -186,7 +191,8 @@ internal object SwingVlcHttpCallbackMedia {
         private val resolvedUrl: String,
         private val headers: Map<String, String>,
         private val totalLength: Long,
-        initialChunk: ByteArray
+        initialChunk: ByteArray,
+        sourceCacheKey: String
     ) : SeekableCallbackMedia() {
         private val closed = AtomicBoolean(false)
         private val seekGen = AtomicLong(0L)
@@ -200,6 +206,8 @@ internal object SwingVlcHttpCallbackMedia {
             }
             val byteSource = object : SeekableMediaByteSource {
                 override val totalLength: Long = this@SeekableRangeCallbackMedia.totalLength
+
+                override val cacheKey: String = sourceCacheKey
 
                 override fun readAt(offset: Long, maxBytes: Int): ByteArray? {
                     if (closed.get() || offset < 0L || offset >= totalLength || maxBytes <= 0) return null
@@ -222,6 +230,36 @@ internal object SwingVlcHttpCallbackMedia {
                     }
                     val endOffset = minOf(offset + maxBytes.toLong() - 1L, totalLength - 1L)
                     return fetchChunkWithRetry(offset, endOffset, seekGen.get())
+                }
+
+                override fun probeRanges(ranges: List<Pair<Long, Int>>): List<ByteArray?> {
+                    if (ranges.isEmpty()) return emptyList()
+                    val poolSize = minOf(8, ranges.size)
+                    val gen = seekGen.get()
+                    val pool = Executors.newFixedThreadPool(poolSize)
+                    return try {
+                        val tasks = ranges.map { (off, maxBytes) ->
+                            Callable<ByteArray?> {
+                                if (closed.get() || seekGen.get() != gen || off < 0L || off >= totalLength || maxBytes <= 0) {
+                                    null
+                                } else {
+                                    val alignedStart = alignChunkStart(off)
+                                    val cached = synchronized(chunkCache) { chunkCache[alignedStart] }
+                                    if (cached != null && (off - alignedStart) < cached.size) {
+                                        val localPos = (off - alignedStart).toInt()
+                                        val copyLen = minOf(maxBytes, cached.size - localPos)
+                                        cached.copyOfRange(localPos, localPos + copyLen)
+                                    } else {
+                                        val endOffset = minOf(off + maxBytes.toLong() - 1L, totalLength - 1L)
+                                        fetchChunkWithRetry(off, endOffset, gen)
+                                    }
+                                }
+                            }
+                        }
+                        pool.invokeAll(tasks).map { it.get() }
+                    } finally {
+                        pool.shutdownNow()
+                    }
                 }
 
                 override fun isCancelled(): Boolean = closed.get()

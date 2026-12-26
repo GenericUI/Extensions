@@ -79,6 +79,7 @@ open class OverlayWindowTitleBar(
     private var lastObservedCanEmbedComponents: Boolean? = null
     private var lastObservedPrefersBlur: Boolean? = null
     private var lastObservedUsesNativeControls: Boolean? = null
+    private var lastObservedUsesNativeTitle: Boolean? = null
     private var lastObservedControlsPlacement: TitleBarControlsPlacement? = null
     private var lastObservedConfigThemeMode: ThemeMode? = null
     private var lastObservedEffectiveTheme: ThemeMode? = null
@@ -88,7 +89,7 @@ open class OverlayWindowTitleBar(
     private var observedFocusWindow: IWindow? = null
     private var previousObservedFullscreenListener: ((Boolean) -> Unit)? = null
     private val observedFullscreenForwarder: (Boolean) -> Unit = { fs ->
-        setNativeTitleBarHoverActive(false)
+        clearAllTitleBarHoverPins()
         previousObservedFullscreenListener?.invoke(fs)
         syncFromWindow()
     }
@@ -109,6 +110,10 @@ open class OverlayWindowTitleBar(
     private var lastConfiguredHeightPx: Int = 0
     private var appliedMaximizedState: Boolean? = null
     private var nativeTitleBarHoverActive: Boolean = false
+    private var titleBarBodyHovered: Boolean = false
+    private var nativeControlsHovered: Boolean = false
+    private var lastSyncedChromeWindow: IWindow? = null
+    private var lastSyncedChromeState: com.nexustools.genericui.window.OverlayTitleBarChromeState? = null
     private var lastHudVisible: Boolean = true
     private var lastHudAlpha: Float = 1f
     private var controlsContainerHovered: Boolean = false
@@ -292,11 +297,13 @@ open class OverlayWindowTitleBar(
         }
         onPointerEnter = {
             if (isWindowedTitleBarActive) {
-                setNativeTitleBarHoverActive(true)
+                titleBarBodyHovered = true
+                reconcileTitleBarHoverPin()
             }
         }
         onPointerLeave = {
-            setNativeTitleBarHoverActive(false)
+            titleBarBodyHovered = false
+            reconcileTitleBarHoverPin()
         }
 
         syncFromWindow(attachedWindow)
@@ -308,12 +315,27 @@ open class OverlayWindowTitleBar(
      */
     fun setNativeTitleBarHoverActive(hovered: Boolean) {
         if (isDisposed) return
-        nativeTitleBarHoverActive = hovered
-        val expectedAttr = if (hovered) "true" else "false"
+        nativeControlsHovered = hovered
+        reconcileTitleBarHoverPin()
+        if (hovered) {
+            inputRouter?.autoHideController?.notifyUserActivity()
+        }
+    }
+
+    private fun reconcileTitleBarHoverPin() {
+        val combined = titleBarBodyHovered || nativeControlsHovered
+        nativeTitleBarHoverActive = combined
+        val expectedAttr = if (combined) "true" else "false"
         if (getAttribute("data-native-titlebar-hover-pinned") != expectedAttr) {
             setAttribute("data-native-titlebar-hover-pinned", expectedAttr)
         }
-        inputRouter?.autoHideController?.setPinned(NATIVE_TITLEBAR_HOVER_PIN_REASON, hovered)
+        inputRouter?.autoHideController?.setPinned(NATIVE_TITLEBAR_HOVER_PIN_REASON, combined)
+    }
+
+    private fun clearAllTitleBarHoverPins() {
+        titleBarBodyHovered = false
+        nativeControlsHovered = false
+        reconcileTitleBarHoverPin()
     }
 
     fun bindWindow(window: IWindow?) {
@@ -403,12 +425,13 @@ open class OverlayWindowTitleBar(
         val canEmbed = caps?.canEmbedComponentsInTitleBar
         val blur = caps?.prefersTranslucentCustomTitleBarBackdrop
         val usesNative = caps?.usesNativeClientTitleBarControls
+        val usesNativeTitle = caps?.usesNativeClientTitleBarTitle
         val defaultPlace = caps?.defaultControlsPlacement
         val cfgTheme = config.themeMode
         val effTheme = resolveEffectiveThemeMode()
         val expectedTitle = config.title ?: wt.orEmpty()
         val expectedShowTitle = config.showTitle && (caps?.supportsWindowTitle ?: true) && expectedTitle.isNotEmpty()
-        val expectedTitleLabelVisible = !(usesNative == true) && expectedShowTitle
+        val expectedTitleLabelVisible = !(usesNativeTitle == true) && expectedShowTitle
         if (
             w !== lastObservedWindowRef ||
             fs != lastObservedFullscreen ||
@@ -420,6 +443,7 @@ open class OverlayWindowTitleBar(
             canEmbed != lastObservedCanEmbedComponents ||
             blur != lastObservedPrefersBlur ||
             usesNative != lastObservedUsesNativeControls ||
+            usesNativeTitle != lastObservedUsesNativeTitle ||
             defaultPlace != lastObservedControlsPlacement ||
             cfgTheme != lastObservedConfigThemeMode ||
             effTheme != lastObservedEffectiveTheme ||
@@ -458,6 +482,7 @@ open class OverlayWindowTitleBar(
             lastObservedCanEmbedComponents = caps?.canEmbedComponentsInTitleBar
             lastObservedPrefersBlur = caps?.prefersTranslucentCustomTitleBarBackdrop
             lastObservedUsesNativeControls = caps?.usesNativeClientTitleBarControls
+            lastObservedUsesNativeTitle = caps?.usesNativeClientTitleBarTitle
             lastObservedControlsPlacement = caps?.defaultControlsPlacement
             lastObservedConfigThemeMode = config.themeMode
             lastObservedEffectiveTheme = effectiveTheme
@@ -544,7 +569,7 @@ open class OverlayWindowTitleBar(
                 }
                 setAttribute("data-height-px", barHeight.toString())
             } else {
-                setNativeTitleBarHoverActive(false)
+                clearAllTitleBarHoverPins()
                 addClass("gui-overlay-titlebar-inactive")
                 if (super.isVisible) {
                     super.isVisible = false
@@ -561,19 +586,22 @@ open class OverlayWindowTitleBar(
             resolved?.setOnNativeTitleBarHoverChanged { hovered ->
                 if (!isDisposed) setNativeTitleBarHoverActive(hovered)
             }
-            resolved?.syncOverlayTitleBarChrome(
-                com.nexustools.genericui.window.OverlayTitleBarChromeState(
-                    visible = active && lastHudVisible,
-                    alpha = if (active) lastHudAlpha else 0f,
-                    transitionDurationMs = 0,
-                    heightPx = barHeight,
-                    showClose = showClose,
-                    showMinimize = showMinimize,
-                    showMaximize = showMaximize,
-                    titleText = resolvedTitle,
-                    isFullscreen = isFs
-                )
+            val nextChromeState = com.nexustools.genericui.window.OverlayTitleBarChromeState(
+                visible = active && lastHudVisible,
+                alpha = if (active) lastHudAlpha else 0f,
+                transitionDurationMs = 0,
+                heightPx = barHeight,
+                showClose = showClose,
+                showMinimize = showMinimize,
+                showMaximize = showMaximize,
+                titleText = resolvedTitle,
+                isFullscreen = isFs
             )
+            if (resolved != null && (resolved !== lastSyncedChromeWindow || !sameOverlayChromeWithoutDuration(lastSyncedChromeState, nextChromeState))) {
+                lastSyncedChromeWindow = resolved
+                lastSyncedChromeState = nextChromeState
+                resolved.syncOverlayTitleBarChrome(nextChromeState)
+            }
             val newEffectiveH = if (active) barHeight else 0
             if (prevActive != active || prevEffectiveH != newEffectiveH) {
                 onVisibilityOrHeightChanged?.invoke(active, newEffectiveH)
@@ -611,27 +639,26 @@ open class OverlayWindowTitleBar(
         val showMinimize = config.showMinimizeButton && resolved.isMinimizable && caps.supportsMinimizeButton
         val showMaximize = config.showMaximizeButton && resolved.isMaximizable && caps.supportsMaximizeButton
         val isFs = resolved.isFullscreen() || resolved.getWindowState() == WindowState.FULLSCREEN
-        resolved.syncOverlayTitleBarChrome(
-            com.nexustools.genericui.window.OverlayTitleBarChromeState(
-                visible = active && visible,
-                alpha = if (active) clampedAlpha else 0f,
-                transitionDurationMs = transitionDurationMs,
-                heightPx = resolveBarHeightPx(resolved),
-                showClose = showClose,
-                showMinimize = showMinimize,
-                showMaximize = showMaximize,
-                titleText = resolvedTitle,
-                isFullscreen = isFs
-            )
+        val nextChromeState = com.nexustools.genericui.window.OverlayTitleBarChromeState(
+            visible = active && visible,
+            alpha = if (active) clampedAlpha else 0f,
+            transitionDurationMs = transitionDurationMs,
+            heightPx = resolveBarHeightPx(resolved),
+            showClose = showClose,
+            showMinimize = showMinimize,
+            showMaximize = showMaximize,
+            titleText = resolvedTitle,
+            isFullscreen = isFs
         )
+        lastSyncedChromeWindow = resolved
+        lastSyncedChromeState = nextChromeState
+        resolved.syncOverlayTitleBarChrome(nextChromeState)
     }
 
     override fun dispose() {
-        if (nativeTitleBarHoverActive) {
-            nativeTitleBarHoverActive = false
-            setAttribute("data-native-titlebar-hover-pinned", "false")
-            inputRouter?.autoHideController?.setPinned(NATIVE_TITLEBAR_HOVER_PIN_REASON, false)
-        }
+        clearAllTitleBarHoverPins()
+        lastSyncedChromeWindow = null
+        lastSyncedChromeState = null
         detachFullscreenObserver()
         detachTitleObserver()
         detachFocusObserver()
@@ -1050,6 +1077,21 @@ open class OverlayWindowTitleBar(
 
     private fun isolateInputFromOverlay(isDoubleClick: Boolean) {
         inputRouter?.notifyIsolatedInteraction(isDoubleClick = isDoubleClick, wakeHud = true)
+    }
+
+    private fun sameOverlayChromeWithoutDuration(
+        a: com.nexustools.genericui.window.OverlayTitleBarChromeState?,
+        b: com.nexustools.genericui.window.OverlayTitleBarChromeState
+    ): Boolean {
+        if (a == null) return false
+        return a.visible == b.visible &&
+            kotlin.math.abs(a.alpha - b.alpha) < 0.002f &&
+            a.heightPx == b.heightPx &&
+            a.showClose == b.showClose &&
+            a.showMinimize == b.showMinimize &&
+            a.showMaximize == b.showMaximize &&
+            a.titleText == b.titleText &&
+            a.isFullscreen == b.isFullscreen
     }
 
     companion object {

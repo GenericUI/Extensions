@@ -30,6 +30,7 @@ import platform.posix.fseek
 import platform.posix.ftell
 import platform.posix.memcpy
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicBoolean
 
 /**
  * Native desktop `libvlc_media_new_callbacks` wrapper for local non-interleaved MKV/WebM files.
@@ -38,7 +39,8 @@ import kotlin.concurrent.Volatile
  */
 internal class VlcLocalMkvMediaSource private constructor(
     private val file: CPointer<FILE>,
-    private val adapter: MatroskaInterleavingAdapter
+    private val adapter: MatroskaInterleavingAdapter,
+    private val cancelledFlag: AtomicBoolean
 ) {
     private val lockCond = NativeVlcMutexCond()
     private val readScratchBuf = ByteArray(MAX_READ_COPY_BYTES)
@@ -106,6 +108,7 @@ internal class VlcLocalMkvMediaSource private constructor(
     fun markClosing() {
         lockCond.lock()
         closing = true
+        cancelledFlag.store(true)
         lockCond.unlock()
     }
 
@@ -155,17 +158,20 @@ internal class VlcLocalMkvMediaSource private constructor(
 
                 val probeLen = minOf(OPEN_PROBE_BYTES.toLong(), total).toInt()
                 val probe = readExactAt(fp, 0L, probeLen) ?: return null
+                val cancelledFlag = AtomicBoolean(false)
                 val source = object : SeekableMediaByteSource {
                     override val totalLength: Long = total
+
+                    override val cacheKey: String = "$path:$total"
 
                     override fun readAt(offset: Long, maxBytes: Int): ByteArray? =
                         readExactAt(fp, offset, maxBytes)
 
-                    override fun isCancelled(): Boolean = false
+                    override fun isCancelled(): Boolean = cancelledFlag.load()
                 }
                 val adapter = MatroskaInterleavingAdapter.tryCreate(source, probe) ?: return null
                 kept = true
-                return VlcLocalMkvMediaSource(fp, adapter)
+                return VlcLocalMkvMediaSource(fp, adapter, cancelledFlag)
             } finally {
                 if (!kept) {
                     fclose(fp)

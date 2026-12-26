@@ -1,49 +1,41 @@
 package com.nexustools.genericui.ext.media.mkv
 
 /**
- * Virtual Matroska interleaver for non-interleaved MKV/WebM files (both Pattern 1 tail-block audio
- * and Pattern 2 multi-burst audio).
+ * Stateless, deterministic Matroska interleaver for non-interleaved and hybrid MKV/WebM files.
  *
- * When a file is properly interleaved (or not Matroska/WebM, or missing video/audio tracks/Cues),
- * [tryCreate] returns `null` with zero runtime overhead.
+ * Built on [MatroskaClusterIndex]:
+ * - Preserves `Info`, `Tracks`, `Chapters`, `Tags`, and zero-copy `Attachments` (ASS/SSA fonts)
+ *   verbatim with an exact fast-start `SeekHead` and separate per-track `CuePoint` entries.
+ * - Uses real-sized contiguous Cue slots padded with RFC 8794 `EbmlVoid` (`0xEC`) elements so
+ *   sequential playback and random seeks produce bit-for-bit identical bytes with zero 64 GiB
+ *   virtual offset collisions.
+ * - Returns `null` from [tryCreate] for non-MKV or properly interleaved files (zero overhead).
  */
 class MatroskaInterleavingAdapter private constructor(
     private val source: SeekableMediaByteSource,
-    private val headerBytes: ByteArray,
-    private val segmentDataOffset: Long,
-    private val timestampScale: Long,
-    private val audioTracks: Set<Int>,
-    private val cues: List<CuePoint>,
-    private val audioSpans: List<AudioSpan>
+    private val index: MatroskaClusterIndex
 ) {
-    /**
-     * Virtual stream length covering the synthetic header plus all cue buckets spaced at
-     * [CUE_STRIDE] so LibVLC's `libprefetch` ring buffer cannot swallow seek offsets.
-     */
-    val virtualLength: Long = CUE_BASE + cues.size.toLong() * CUE_STRIDE
+    /** Total real-sized virtual stream length covering header + all contiguous Cue slots. */
+    val virtualLength: Long
+        get() = index.totalStreamLength
+
+    internal val indexForTest: MatroskaClusterIndex
+        get() = index
+
+    internal val discoveredAudioSpansForTest: List<MatroskaClusterIndex.AudioSpan>
+        get() = index.audioSpans
+
+    internal fun slotOffsetForTest(cueIndex: Int): Long = index.slots[cueIndex].slotOffset
 
     private var virtualPos: Long = 0L
-    private var currentCluster: ByteArray = EMPTY_BYTES
-    private var currentClusterStart: Long = -1L
-    private var currentClusterEnd: Long = -1L
-    private var nextClusterPos: Long = CUE_BASE
 
-    private var videoCursor: ClusterBlockStream? = null
-    private var audioCursor: ClusterBlockStream? = null
-    private var pendingVideo: BlockItem? = null
-    private var pendingAudio: BlockItem? = null
-    private var streamEof: Boolean = false
+    // 2-slot LRU cache (current + previous slot) to avoid re-materializing across sequential reads.
+    private var slotCachePrimary: MaterializedSlot? = null
+    private var slotCacheSecondary: MaterializedSlot? = null
 
     fun seek(offset: Long): Boolean {
         if (source.isCancelled() || offset < 0L || offset > virtualLength) return false
         virtualPos = offset
-        if (offset < headerBytes.size.toLong()) {
-            return true
-        }
-        if (offset >= currentClusterStart && offset < currentClusterEnd) {
-            return true
-        }
-        resetCursorsForVirtualOffset(offset)
         return true
     }
 
@@ -51,395 +43,412 @@ class MatroskaInterleavingAdapter private constructor(
         if (source.isCancelled()) return -1
         if (maxLen <= 0) return 0
         if (virtualPos >= virtualLength) return 0
+        val n = readAt(virtualPos, dst, dstOffset, maxLen)
+        if (n > 0) {
+            virtualPos += n.toLong()
+        }
+        return n
+    }
 
-        if (virtualPos < headerBytes.size.toLong()) {
-            val local = virtualPos.toInt()
-            val toCopy = minOf(maxLen, headerBytes.size - local)
-            headerBytes.copyInto(dst, destinationOffset = dstOffset, startIndex = local, endIndex = local + toCopy)
-            virtualPos += toCopy.toLong()
+    /**
+     * Statelessly reads up to [maxLen] bytes at [offset] into [dst] starting at [dstOffset].
+     * Output depends strictly on [offset], guaranteeing bit-for-bit parity between sequential
+     * playback and random seeks.
+     */
+    fun readAt(offset: Long, dst: ByteArray, dstOffset: Int, maxLen: Int): Int {
+        if (source.isCancelled()) return -1
+        if (maxLen <= 0) return 0
+        if (offset < 0L || offset >= virtualLength) return 0
+
+        if (offset < index.headerTotalLength) {
+            return readHeaderAt(offset, dst, dstOffset, maxLen)
+        }
+
+        val slot = index.findSlotForOffset(offset) ?: return 0
+        val materialized = getOrMaterializeSlot(slot) ?: return -1
+        val localOffset = offset - slot.slotOffset
+        val slotEnd = slot.slotCapacity
+        val maxFromSlot = minOf(maxLen.toLong(), slotEnd - localOffset).toInt()
+        if (maxFromSlot <= 0) return 0
+
+        val clustersEnd = materialized.clustersBytes.size.toLong()
+        val voidHdrEnd = clustersEnd + materialized.voidHeader.size.toLong()
+
+        var written = 0
+        var cur = localOffset
+        while (written < maxFromSlot) {
+            val remaining = maxFromSlot - written
+            when {
+                cur < clustersEnd -> {
+                    val srcPos = cur.toInt()
+                    val toCopy = minOf(remaining, materialized.clustersBytes.size - srcPos)
+                    materialized.clustersBytes.copyInto(
+                        destination = dst,
+                        destinationOffset = dstOffset + written,
+                        startIndex = srcPos,
+                        endIndex = srcPos + toCopy
+                    )
+                    written += toCopy
+                    cur += toCopy.toLong()
+                }
+                cur < voidHdrEnd -> {
+                    val srcPos = (cur - clustersEnd).toInt()
+                    val toCopy = minOf(remaining, materialized.voidHeader.size - srcPos)
+                    materialized.voidHeader.copyInto(
+                        destination = dst,
+                        destinationOffset = dstOffset + written,
+                        startIndex = srcPos,
+                        endIndex = srcPos + toCopy
+                    )
+                    written += toCopy
+                    cur += toCopy.toLong()
+                }
+                else -> {
+                    val toZero = minOf(remaining.toLong(), slotEnd - cur).toInt()
+                    if (toZero <= 0) break
+                    dst.fill(0.toByte(), dstOffset + written, dstOffset + written + toZero)
+                    written += toZero
+                    cur += toZero.toLong()
+                }
+            }
+        }
+        return written
+    }
+
+    private fun readHeaderAt(offset: Long, dst: ByteArray, dstOffset: Int, maxLen: Int): Int {
+        val prefix = index.headerPrefixBytes
+        val prefixLen = prefix.size.toLong()
+        if (offset < prefixLen) {
+            val srcPos = offset.toInt()
+            val toCopy = minOf(maxLen, prefix.size - srcPos)
+            prefix.copyInto(dst, destinationOffset = dstOffset, startIndex = srcPos, endIndex = srcPos + toCopy)
             return toCopy
         }
 
-        // Between end of headerBytes and CUE_BASE, start emitting from the first cue bucket.
-        if (virtualPos < CUE_BASE) {
-            virtualPos = CUE_BASE
-            resetCursorsForVirtualOffset(CUE_BASE)
-        }
-
-        if (virtualPos < currentClusterStart || virtualPos >= currentClusterEnd) {
-            if (streamEof) return 0
-            val cluster = buildNextCluster() ?: return if (source.isCancelled()) -1 else 0
-            currentClusterStart = nextClusterPos
-            currentCluster = cluster
-            currentClusterEnd = currentClusterStart + cluster.size.toLong()
-            nextClusterPos = currentClusterEnd
-            if (virtualPos < currentClusterStart || virtualPos >= currentClusterEnd) {
-                virtualPos = currentClusterStart
+        // Zero-copy streaming for source-backed metadata (e.g., large Attachments / ASS fonts).
+        for (region in index.headerSourceRegions) {
+            val regionEnd = region.virtualOffset + region.length
+            if (offset >= region.virtualOffset && offset < regionEnd) {
+                val rel = offset - region.virtualOffset
+                val toRead = minOf(maxLen.toLong(), region.length - rel).toInt()
+                val bytes = source.readAt(region.sourceOffset + rel, toRead) ?: return -1
+                if (bytes.isEmpty()) return 0
+                val copyLen = minOf(toRead, bytes.size)
+                bytes.copyInto(dst, destinationOffset = dstOffset, startIndex = 0, endIndex = copyLen)
+                return copyLen
             }
         }
-
-        val local = (virtualPos - currentClusterStart).toInt()
-        val available = currentCluster.size - local
-        if (available <= 0) return 0
-        val toCopy = minOf(maxLen, available)
-        currentCluster.copyInto(dst, destinationOffset = dstOffset, startIndex = local, endIndex = local + toCopy)
-        virtualPos += toCopy.toLong()
-        return toCopy
+        return 0
     }
 
-    private fun resetCursorsForVirtualOffset(offset: Long) {
-        currentCluster = EMPTY_BYTES
-        currentClusterStart = -1L
-        currentClusterEnd = -1L
-        streamEof = false
-        pendingVideo = null
-        pendingAudio = null
-
-        val cueIdx = if (offset <= CUE_BASE || cues.isEmpty()) {
-            0
-        } else {
-            ((offset - CUE_BASE) / CUE_STRIDE).toInt().coerceIn(0, cues.lastIndex)
-        }
-        val cue = cues.getOrNull(cueIdx)
-        val bucketStart = CUE_BASE + cueIdx.toLong() * CUE_STRIDE
-        nextClusterPos = bucketStart
-        virtualPos = bucketStart
-
-        if (cue == null) {
-            streamEof = true
-            return
-        }
-
-        val videoFilePos = segmentDataOffset + cue.clusterPos
-        val audioStartPos = findAudioClusterPos(cue.timeUnits)
-
-        videoCursor = ClusterBlockStream(
-            source = source,
-            spans = listOf(ByteSpan(videoFilePos, source.totalLength)),
-            acceptTrack = { trackNum -> trackNum !in audioTracks },
-            emitNonAudio = true
-        )
-        audioCursor = if (audioStartPos != null) {
-            val activeSpans = buildAudioSpansFrom(audioStartPos)
-            ClusterBlockStream(
-                source = source,
-                spans = activeSpans,
-                acceptTrack = { trackNum -> trackNum in audioTracks },
-                emitNonAudio = false
-            )
-        } else {
-            null
-        }
-    }
-
-    private fun buildAudioSpansFrom(startPos: Long): List<ByteSpan> {
-        val result = ArrayList<ByteSpan>(audioSpans.size)
-        var started = false
-        for (span in audioSpans) {
-            if (!started) {
-                if (startPos in span.startPos until span.endPos) {
-                    result.add(ByteSpan(startPos, span.endPos))
-                    started = true
-                }
-            } else {
-                result.add(ByteSpan(span.startPos, span.endPos))
+    private fun getOrMaterializeSlot(slot: MatroskaClusterIndex.CueSlot): MaterializedSlot? {
+        slotCachePrimary?.let { if (it.slotIndex == slot.index) return it }
+        slotCacheSecondary?.let {
+            if (it.slotIndex == slot.index) {
+                slotCacheSecondary = slotCachePrimary
+                slotCachePrimary = it
+                return it
             }
         }
-        return result
+        val built = materializeSlot(slot) ?: return null
+        slotCacheSecondary = slotCachePrimary
+        slotCachePrimary = built
+        return built
     }
 
-    private fun buildNextCluster(): ByteArray? {
+    private fun materializeSlot(slot: MatroskaClusterIndex.CueSlot): MaterializedSlot? {
         if (source.isCancelled()) return null
-        val vCur = videoCursor
-        val aCur = audioCursor
-        if (pendingVideo == null && vCur != null) {
-            pendingVideo = vCur.nextBlock()
-        }
-        if (pendingAudio == null && aCur != null) {
-            pendingAudio = aCur.nextBlock()
-        }
+        val mainBlocks = ArrayList<BlockItem>(128)
+        val oobBlocks = ArrayList<BlockItem>(128)
+        val audioTracks = index.audioTracks
+        val videoTracks = index.videoTracks
 
-        val firstV = pendingVideo
-        val firstA = pendingAudio
-        if (firstV == null && firstA == null) {
-            streamEof = true
-            return null
-        }
-
-        val baseTs = when {
-            firstV != null && firstA != null -> minOf(firstV.absTimeUnits, firstA.absTimeUnits)
-            firstV != null -> firstV.absTimeUnits
-            else -> firstA!!.absTimeUnits
-        }
-        val maxClusterDurationUnits = maxOf(1L, 1_000_000_000L / timestampScale.coerceAtLeast(1L))
-        val clusterItems = ArrayList<ByteArray>(64)
-
-        while (true) {
+        // 1. Read main-timeline clusters in exact source decode order (DTS) — NEVER sort mainBlocks!
+        for (ref in slot.mainClusters) {
             if (source.isCancelled()) return null
-            if (pendingVideo == null && vCur != null) pendingVideo = vCur.nextBlock()
-            if (pendingAudio == null && aCur != null) pendingAudio = aCur.nextBlock()
-            val pv = pendingVideo
-            val pa = pendingAudio
-            if (pv == null && pa == null) break
-
-            val pickAudio = when {
-                pv == null -> true
-                pa == null -> false
-                else -> pa.absTimeUnits < pv.absTimeUnits
+            if (!readClusterBlocksInto(
+                    fileOffset = ref.fileOffset,
+                    totalBytes = ref.totalBytes,
+                    acceptBlock = { trackNum, absTs ->
+                        trackNum !in audioTracks || !index.isCoveredByOutOfBandAudio(trackNum, absTs)
+                    },
+                    trackOrderOf = { trackNum ->
+                        when (trackNum) {
+                            in videoTracks -> 0
+                            in audioTracks -> 1
+                            else -> 2
+                        }
+                    },
+                    out = mainBlocks
+                )
+            ) {
+                return null
             }
-            val item = if (pickAudio) pa!! else pv!!
-            val delta = item.absTimeUnits - baseTs
-            if (clusterItems.isNotEmpty() && (delta > maxClusterDurationUnits || delta > MAX_REL_TS)) {
-                break
-            }
-            if (pickAudio) pendingAudio = null else pendingVideo = null
-
-            val clampedRel = delta.coerceIn(Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong()).toInt()
-            clusterItems.add(rewriteBlockTimestamp(item, clampedRel))
         }
 
-        if (clusterItems.isEmpty()) {
-            streamEof = true
-            return null
+        // 2. Read out-of-band audio clusters overlapping [slot.startTimeUnits, slot.endTimeUnits).
+        for (ref in slot.oobAudioClusters) {
+            if (source.isCancelled()) return null
+            if (!readClusterBlocksInto(
+                    fileOffset = ref.fileOffset,
+                    totalBytes = ref.totalBytes,
+                    acceptBlock = { trackNum, absTs ->
+                        if (trackNum !in audioTracks) return@readClusterBlocksInto false
+                        if (slot.index == 0) {
+                            absTs < slot.endTimeUnits
+                        } else {
+                            absTs >= slot.startTimeUnits && absTs < slot.endTimeUnits
+                        }
+                    },
+                    trackOrderOf = { 1 },
+                    out = oobBlocks
+                )
+            ) {
+                return null
+            }
         }
 
+        // 3. Stably sort ONLY audio blocks (PTS == DTS), then do an order-preserving two-way merge
+        // so video/subtitle blocks retain 100% exact decode order (DTS) for B-frame codecs (HEVC/H.264/AV1).
+        oobBlocks.sortWith { a, b -> a.absTimeUnits.compareTo(b.absTimeUnits) }
+        val merged = ArrayList<BlockItem>(mainBlocks.size + oobBlocks.size)
+        var mi = 0
+        var ai = 0
+        while (mi < mainBlocks.size && ai < oobBlocks.size) {
+            if (mainBlocks[mi].absTimeUnits <= oobBlocks[ai].absTimeUnits) {
+                merged.add(mainBlocks[mi++])
+            } else {
+                merged.add(oobBlocks[ai++])
+            }
+        }
+        while (mi < mainBlocks.size) merged.add(mainBlocks[mi++])
+        while (ai < oobBlocks.size) merged.add(oobBlocks[ai++])
+
+        // 4. Pack into ~1-second B-frame-safe Cluster elements, preserving full SimpleBlock/BlockGroup bytes.
+        val maxClusterDurationUnits = maxOf(1L, 1_000_000_000L / index.timestampScale.coerceAtLeast(1L))
+        var packed = packClusters(merged, maxClusterDurationUnits)
+        if (packed.totalClustersBytes.toLong() > slot.slotCapacity && maxClusterDurationUnits < MAX_REL_TS) {
+            packed = packClusters(merged, MAX_REL_TS)
+        }
+
+        val clusterBuffers = packed.clusterBuffers
+        var totalClustersBytes = packed.totalClustersBytes
+
+        // 5. Eliminate invalid 1-byte gap by expanding the last Cluster's EBML size VINT via RFC 8794 non-shortest encoding.
+        var voidBytes = slot.slotCapacity - totalClustersBytes.toLong()
+        if (voidBytes == 1L && clusterBuffers.isNotEmpty()) {
+            val lastIdx = clusterBuffers.lastIndex
+            val lastFrom = packed.lastClusterFrom
+            val lastBaseTs = packed.lastClusterBaseTs
+            val prevBytes = clusterBuffers[lastIdx]
+            val cid = EbmlCodec.readId(prevBytes, 0, prevBytes.size)
+            val csz = if (cid != null) EbmlCodec.readSize(prevBytes, cid.nextPos, prevBytes.size) else null
+            if (cid != null && csz != null) {
+                val shortestSizeWidth = csz.nextPos - cid.nextPos
+                if (shortestSizeWidth < 8) {
+                    val widened = encodeCluster(
+                        baseTs = lastBaseTs,
+                        blocks = merged,
+                        from = lastFrom,
+                        to = merged.size,
+                        minSizeVintBytes = shortestSizeWidth + 1
+                    )
+                    totalClustersBytes = totalClustersBytes - prevBytes.size + widened.size
+                    clusterBuffers[lastIdx] = widened
+                    voidBytes = slot.slotCapacity - totalClustersBytes.toLong()
+                }
+            }
+        }
+
+        val clustersBytes = ByteArray(totalClustersBytes)
+        var wp = 0
+        for (c in clusterBuffers) {
+            c.copyInto(clustersBytes, wp)
+            wp += c.size
+        }
+
+        // 6. Pad slot tail with RFC 8794 EbmlVoid (0xEC) header + zero-allocation zero-fill.
+        val voidHeader = when {
+            voidBytes <= 1L -> EMPTY_BYTES
+            else -> EbmlCodec.encodeVoidHeader(voidBytes)
+        }
+        return MaterializedSlot(
+            slotIndex = slot.index,
+            clustersBytes = clustersBytes,
+            voidHeader = voidHeader,
+            slotCapacity = slot.slotCapacity
+        )
+    }
+
+    private data class PackedClusters(
+        val clusterBuffers: ArrayList<ByteArray>,
+        val totalClustersBytes: Int,
+        val lastClusterFrom: Int,
+        val lastClusterBaseTs: Long
+    )
+
+    private fun packClusters(merged: List<BlockItem>, targetClusterDurationUnits: Long): PackedClusters {
+        val clusterBuffers = ArrayList<ByteArray>(16)
+        var totalClustersBytes = 0
+        var lastFrom = 0
+        var lastBaseTs = 0L
+        var i = 0
+        while (i < merged.size) {
+            var minTs = merged[i].absTimeUnits
+            var maxTs = minTs
+            var end = i + 1
+            while (end < merged.size) {
+                val ts = merged[end].absTimeUnits
+                val candMin = minOf(minTs, ts)
+                val candMax = maxOf(maxTs, ts)
+                val candBase = candMin.coerceAtLeast(0L)
+                val candSpan = candMax - candBase
+                val minRel = candMin - candBase
+                val fitsRelTs = candSpan <= MAX_REL_TS && minRel >= Short.MIN_VALUE.toLong()
+                val inBFrameReorder = ts < maxTs
+                if (!fitsRelTs) break
+                if (!inBFrameReorder && (ts - candBase) > targetClusterDurationUnits) break
+                minTs = candMin
+                maxTs = candMax
+                end++
+            }
+            val baseTs = minTs.coerceAtLeast(0L)
+            val clusterBytes = encodeCluster(baseTs, merged, i, end, minSizeVintBytes = 1)
+            clusterBuffers.add(clusterBytes)
+            totalClustersBytes += clusterBytes.size
+            lastFrom = i
+            lastBaseTs = baseTs
+            i = end
+        }
+        return PackedClusters(clusterBuffers, totalClustersBytes, lastFrom, lastBaseTs)
+    }
+
+    private fun readClusterBlocksInto(
+        fileOffset: Long,
+        totalBytes: Long,
+        acceptBlock: (trackNum: Int, absTimeUnits: Long) -> Boolean,
+        trackOrderOf: (trackNum: Int) -> Int,
+        out: MutableList<BlockItem>
+    ): Boolean {
+        if (totalBytes <= 0L) return true
+        val clusterEnd = fileOffset + totalBytes
+        val buf = readExactRange(fileOffset, totalBytes.toInt()) ?: return false
+        val cid = EbmlCodec.readId(buf, 0, buf.size) ?: return true
+        if (cid.value != EbmlCodec.ID_CLUSTER) return true
+        val csz = EbmlCodec.readSize(buf, cid.nextPos, buf.size) ?: return true
+        val limit = if (csz.value >= 0L) minOf(buf.size.toLong(), csz.nextPos.toLong() + csz.value).toInt() else buf.size
+
+        var clusterTs = 0L
+        var p = csz.nextPos
+        while (p < limit) {
+            val idRes = EbmlCodec.readId(buf, p, limit) ?: break
+            val szRes = EbmlCodec.readSize(buf, idRes.nextPos, limit) ?: break
+            if (idRes.value == EbmlCodec.ID_CLUSTER) break
+            if (szRes.value < 0L) break
+            val elemEnd = szRes.nextPos + szRes.value.toInt()
+            if (elemEnd > limit) break
+
+            val id = idRes.value
+            val payloadStart = szRes.nextPos
+            val payloadLen = szRes.value.toInt()
+            when (id) {
+                EbmlCodec.ID_CLUSTER_TIMESTAMP -> {
+                    clusterTs = EbmlCodec.readUInt(buf, payloadStart, payloadLen)
+                }
+                EbmlCodec.ID_SIMPLE_BLOCK -> {
+                    val parsed = parseBlockHeader(buf, payloadStart, payloadLen)
+                    if (parsed != null) {
+                        val absTs = clusterTs + parsed.relTs
+                        if (acceptBlock(parsed.trackNumber, absTs)) {
+                            val raw = buf.copyOfRange(p, elemEnd)
+                            val relOff = (payloadStart - p) + parsed.relTsOffset
+                            out.add(BlockItem(absTs, raw, relOff, trackOrderOf(parsed.trackNumber)))
+                        }
+                    }
+                }
+                EbmlCodec.ID_BLOCK_GROUP -> {
+                    val inner = findBlockInsideGroup(buf, payloadStart, elemEnd)
+                    if (inner != null) {
+                        val absTs = clusterTs + inner.relTs
+                        if (acceptBlock(inner.trackNumber, absTs)) {
+                            val raw = buf.copyOfRange(p, elemEnd)
+                            val relOff = inner.relTsOffsetInBuf - p
+                            out.add(BlockItem(absTs, raw, relOff, trackOrderOf(inner.trackNumber)))
+                        }
+                    }
+                }
+            }
+            p = elemEnd
+        }
+        return fileOffset + buf.size.toLong() <= clusterEnd + 1L
+    }
+
+    private fun readExactRange(fileOffset: Long, length: Int): ByteArray? {
+        if (length <= 0) return EMPTY_BYTES
+        val out = ByteArray(length)
+        var filled = 0
+        while (filled < length && !source.isCancelled()) {
+            val chunk = source.readAt(fileOffset + filled.toLong(), length - filled) ?: return null
+            if (chunk.isEmpty()) break
+            val copyLen = minOf(chunk.size, length - filled)
+            chunk.copyInto(out, filled, 0, copyLen)
+            filled += copyLen
+        }
+        if (source.isCancelled()) return null
+        return if (filled == length) out else out.copyOf(filled)
+    }
+
+    private fun encodeCluster(
+        baseTs: Long,
+        blocks: List<BlockItem>,
+        from: Int,
+        to: Int,
+        minSizeVintBytes: Int = 1
+    ): ByteArray {
         val tsElem = EbmlCodec.encodeUInt(EbmlCodec.ID_CLUSTER_TIMESTAMP, baseTs)
         var bodyLen = tsElem.size
-        for (b in clusterItems) bodyLen += b.size
+        for (idx in from until to) {
+            bodyLen += blocks[idx].rawElement.size
+        }
         val idBytes = EbmlCodec.encodeId(EbmlCodec.ID_CLUSTER)
-        val sizeBytes = EbmlCodec.encodeSize(bodyLen.toLong())
+        val sizeBytes = EbmlCodec.encodeSizeWithMinLength(bodyLen.toLong(), minSizeVintBytes)
         val out = ByteArray(idBytes.size + sizeBytes.size + bodyLen)
         var p = 0
         idBytes.copyInto(out, p); p += idBytes.size
         sizeBytes.copyInto(out, p); p += sizeBytes.size
         tsElem.copyInto(out, p); p += tsElem.size
-        for (b in clusterItems) {
-            b.copyInto(out, p); p += b.size
-        }
-        return out
-    }
-
-    private fun rewriteBlockTimestamp(item: BlockItem, relTs: Int): ByteArray {
-        val raw = item.rawElement
-        val out = raw.copyOf()
-        if (item.relTsOffsetInElement >= 0 && item.relTsOffsetInElement + 2 <= out.size) {
-            EbmlCodec.writeInt16Be(out, item.relTsOffsetInElement, relTs)
-        }
-        return out
-    }
-
-    /**
-     * O(log N) binary search across [audioSpans] to locate a cluster offset whose timestamp is
-     * at or just before [targetTimeUnits] using lightweight [SeekableMediaByteSource.probeAt] calls.
-     */
-    internal fun findAudioClusterPos(targetTimeUnits: Long): Long? {
-        if (audioSpans.isEmpty()) return null
-        val span = audioSpans.firstOrNull { targetTimeUnits in it.firstTimeUnits..it.lastTimeUnits }
-            ?: audioSpans.lastOrNull { it.firstTimeUnits <= targetTimeUnits }
-            ?: audioSpans.first()
-
-        var lo = span.startPos
-        var hi = span.endPos
-        var best = span.startPos
-        var iterations = 0
-        while (hi - lo > 16_384L && iterations < 28 && !source.isCancelled()) {
-            iterations++
-            val mid = lo + (hi - lo) / 2L
-            val found = findNextClusterTimestamp(source, mid, hi, audioTracks) ?: break
-            if (found.timestamp <= targetTimeUnits) {
-                best = found.fileOffset
-                lo = found.fileOffset + 16L
-            } else {
-                hi = mid
+        for (idx in from until to) {
+            val item = blocks[idx]
+            val delta = (item.absTimeUnits - baseTs).coerceIn(Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong()).toInt()
+            val elemStart = p
+            item.rawElement.copyInto(out, p)
+            if (item.relTsOffsetInElement >= 0 && item.relTsOffsetInElement + 2 <= item.rawElement.size) {
+                EbmlCodec.writeInt16Be(out, elemStart + item.relTsOffsetInElement, delta)
             }
+            p += item.rawElement.size
         }
-        return best
+        return out
     }
 
-    internal data class CuePoint(val timeUnits: Long, val clusterPos: Long)
-    internal data class AudioSpan(
-        val startPos: Long,
-        val endPos: Long,
-        val firstTimeUnits: Long,
-        val lastTimeUnits: Long
-    )
-    private data class ByteSpan(val startPos: Long, val endPos: Long)
-    private data class ClusterTimestampHit(val fileOffset: Long, val timestamp: Long)
     private data class BlockItem(
         val absTimeUnits: Long,
         val rawElement: ByteArray,
-        val relTsOffsetInElement: Int
+        val relTsOffsetInElement: Int,
+        val trackSortOrder: Int
     )
 
-    private class ClusterBlockStream(
-        private val source: SeekableMediaByteSource,
-        private val spans: List<ByteSpan>,
-        private val acceptTrack: (Int) -> Boolean,
-        private val emitNonAudio: Boolean
-    ) {
-        private var spanIdx = 0
-        private var filePos = spans.firstOrNull()?.startPos ?: 0L
-        private var currentClusterTs = 0L
-        private var buffer = EMPTY_BYTES
-        private var bufPos = 0
-        private var bufEnd = 0
-        private var clusterRemaining = -1L
-
-        fun nextBlock(): BlockItem? {
-            while (!source.isCancelled()) {
-                if (spanIdx >= spans.size) return null
-                val span = spans[spanIdx]
-                if (filePos >= span.endPos && bufPos >= bufEnd) {
-                    spanIdx++
-                    if (spanIdx < spans.size) {
-                        filePos = spans[spanIdx].startPos
-                        bufPos = 0
-                        bufEnd = 0
-                        clusterRemaining = -1L
-                    }
-                    continue
-                }
-                if (!ensureBytes(16)) {
-                    spanIdx++
-                    if (spanIdx < spans.size) {
-                        filePos = spans[spanIdx].startPos
-                        bufPos = 0
-                        bufEnd = 0
-                        clusterRemaining = -1L
-                    }
-                    continue
-                }
-
-                val idRes = EbmlCodec.readId(buffer, bufPos, bufEnd)
-                if (idRes == null) {
-                    advanceBuffer(1)
-                    continue
-                }
-                val sizeRes = EbmlCodec.readSize(buffer, idRes.nextPos, bufEnd)
-                if (sizeRes == null) {
-                    if (!ensureBytes(32)) return null
-                    continue
-                }
-                val id = idRes.value
-                val dataSize = sizeRes.value
-                val headerLen = sizeRes.nextPos - bufPos
-
-                if (id == EbmlCodec.ID_CLUSTER) {
-                    clusterRemaining = dataSize
-                    advanceBuffer(headerLen)
-                    continue
-                }
-                if (id == EbmlCodec.ID_CUES || id == EbmlCodec.ID_SEEK_HEAD || id == EbmlCodec.ID_TAGS) {
-                    if (emitNonAudio) return null
-                    spanIdx++
-                    if (spanIdx < spans.size) {
-                        filePos = spans[spanIdx].startPos
-                        bufPos = 0
-                        bufEnd = 0
-                        clusterRemaining = -1L
-                    }
-                    continue
-                }
-
-                if (dataSize < 0L || dataSize > MAX_BLOCK_BYTES.toLong()) {
-                    advanceBuffer(headerLen)
-                    continue
-                }
-                val totalElemSize = headerLen + dataSize.toInt()
-                if (!ensureBytes(totalElemSize)) {
-                    spanIdx++
-                    if (spanIdx < spans.size) {
-                        filePos = spans[spanIdx].startPos
-                        bufPos = 0
-                        bufEnd = 0
-                        clusterRemaining = -1L
-                    }
-                    continue
-                }
-
-                val payloadStart = bufPos + headerLen
-                when (id) {
-                    EbmlCodec.ID_CLUSTER_TIMESTAMP -> {
-                        currentClusterTs = EbmlCodec.readUInt(buffer, payloadStart, dataSize.toInt())
-                        advanceBuffer(totalElemSize)
-                    }
-                    EbmlCodec.ID_SIMPLE_BLOCK -> {
-                        val parsed = parseBlockHeader(buffer, payloadStart, dataSize.toInt())
-                        if (parsed != null && acceptTrack(parsed.trackNumber)) {
-                            val raw = buffer.copyOfRange(bufPos, bufPos + totalElemSize)
-                            val relOffset = headerLen + parsed.relTsOffset
-                            advanceBuffer(totalElemSize)
-                            return BlockItem(currentClusterTs + parsed.relTs, raw, relOffset)
-                        }
-                        advanceBuffer(totalElemSize)
-                    }
-                    EbmlCodec.ID_BLOCK_GROUP -> {
-                        val inner = findBlockInsideGroup(buffer, payloadStart, payloadStart + dataSize.toInt())
-                        if (inner != null && acceptTrack(inner.trackNumber)) {
-                            val raw = buffer.copyOfRange(bufPos, bufPos + totalElemSize)
-                            val relOffset = inner.relTsOffsetInBuf - (payloadStart - headerLen)
-                            advanceBuffer(totalElemSize)
-                            return BlockItem(currentClusterTs + inner.relTs, raw, relOffset)
-                        }
-                        advanceBuffer(totalElemSize)
-                    }
-                    else -> {
-                        advanceBuffer(totalElemSize)
-                    }
-                }
-            }
-            return null
-        }
-
-        private fun ensureBytes(needed: Int): Boolean {
-            if (bufEnd - bufPos >= needed) return true
-            val span = spans.getOrNull(spanIdx) ?: return false
-            val remaining = bufEnd - bufPos
-            val targetSize = maxOf(STREAM_READ_BYTES, needed)
-            val newBuf = if (remaining > 0 && bufPos + targetSize <= buffer.size) {
-                buffer
-            } else {
-                val next = ByteArray(maxOf(STREAM_READ_BYTES, needed))
-                if (remaining > 0) {
-                    buffer.copyInto(next, 0, bufPos, bufEnd)
-                }
-                bufPos = 0
-                bufEnd = remaining
-                next
-            }
-            buffer = newBuf
-            while (bufEnd - bufPos < needed && filePos < span.endPos && !source.isCancelled()) {
-                val toRead = minOf(newBuf.size - bufEnd, (span.endPos - filePos).coerceAtMost(STREAM_READ_BYTES.toLong()).toInt())
-                if (toRead <= 0) break
-                val chunk = source.readAt(filePos, toRead) ?: return false
-                if (chunk.isEmpty()) break
-                val copyLen = minOf(chunk.size, newBuf.size - bufEnd)
-                chunk.copyInto(newBuf, bufEnd, 0, copyLen)
-                bufEnd += copyLen
-                filePos += copyLen.toLong()
-            }
-            return bufEnd - bufPos >= needed
-        }
-
-        private fun advanceBuffer(count: Int) {
-            bufPos = minOf(bufPos + count, bufEnd)
-            if (clusterRemaining > 0L) {
-                clusterRemaining = (clusterRemaining - count.toLong()).coerceAtLeast(0L)
-            }
-        }
-    }
+    private data class MaterializedSlot(
+        val slotIndex: Int,
+        val clustersBytes: ByteArray,
+        val voidHeader: ByteArray,
+        val slotCapacity: Long
+    )
 
     private data class ParsedBlock(val trackNumber: Int, val relTs: Int, val relTsOffset: Int)
     private data class GroupBlock(val trackNumber: Int, val relTs: Int, val relTsOffsetInBuf: Int)
 
     companion object {
-        const val CUE_BASE: Long = 64L * 1024L * 1024L * 1024L // 64 GiB
-        const val CUE_STRIDE: Long = 64L * 1024L * 1024L       // 64 MiB
         private const val MAX_REL_TS: Long = 30_000L
-        private const val PROBE_CLUSTER_BYTES: Int = 256 * 1024
-        private const val STREAM_READ_BYTES: Int = 256 * 1024
-        private const val MAX_BLOCK_BYTES: Int = 16 * 1024 * 1024
-        private const val CUES_MAX_READ_BYTES: Int = 4 * 1024 * 1024
         private val EMPTY_BYTES = ByteArray(0)
 
         /**
@@ -451,509 +460,8 @@ class MatroskaInterleavingAdapter private constructor(
             source: SeekableMediaByteSource,
             initialProbeBytes: ByteArray
         ): MatroskaInterleavingAdapter? {
-            if (source.isCancelled() || initialProbeBytes.size < 32) return null
-            val ebmlId = EbmlCodec.readId(initialProbeBytes, 0) ?: return null
-            if (ebmlId.value != EbmlCodec.ID_EBML) return null
-            val ebmlSize = EbmlCodec.readSize(initialProbeBytes, ebmlId.nextPos) ?: return null
-            if (ebmlSize.value < 0L) return null
-            val ebmlEnd = ebmlSize.nextPos + ebmlSize.value.toInt()
-            if (ebmlEnd > initialProbeBytes.size) return null
-
-            val docType = parseDocType(initialProbeBytes, ebmlSize.nextPos, ebmlEnd)
-            if (docType != "matroska" && docType != "webm") return null
-
-            val segId = EbmlCodec.readId(initialProbeBytes, ebmlEnd) ?: return null
-            if (segId.value != EbmlCodec.ID_SEGMENT) return null
-            val segSize = EbmlCodec.readSize(initialProbeBytes, segId.nextPos) ?: return null
-            val segDataOffset = segSize.nextPos.toLong()
-
-            val headerScan = parseTopLevelHeader(initialProbeBytes, segSize.nextPos, segDataOffset, source)
-                ?: return null
-            if (headerScan.videoTracks.isEmpty() || headerScan.audioTracks.isEmpty()) return null
-            val cuesPos = headerScan.cuesPos ?: return null
-
-            val cuesAbs = segDataOffset + cuesPos
-            if (cuesAbs < 0L || cuesAbs >= source.totalLength) return null
-            val cuesReadLen = minOf(CUES_MAX_READ_BYTES.toLong(), source.totalLength - cuesAbs).toInt()
-            val cuesBuf = source.probeAt(cuesAbs, cuesReadLen) ?: return null
-            val allCues = parseCues(cuesBuf)
-            val videoTrack = headerScan.videoTracks.first()
-            val videoCues = allCues.filter { it.track == videoTrack }.map { CuePoint(it.timeUnits, it.clusterPos) }
-            if (videoCues.size < 2) return null
-
-            // Probe 2 video cue clusters (~25% and ~50%, never Cluster 0). If both contain audio blocks, passthrough.
-            val probeIndices = listOf(
-                (videoCues.size / 4).coerceAtLeast(1),
-                (videoCues.size / 2).coerceAtLeast(1)
-            ).distinct()
-            var allHaveAudio = true
-            for (idx in probeIndices) {
-                val cue = videoCues[idx]
-                val absPos = segDataOffset + cue.clusterPos
-                val probe = source.probeAt(absPos, PROBE_CLUSTER_BYTES) ?: return null
-                if (!clusterContainsAudio(probe, headerScan.audioTracks)) {
-                    allHaveAudio = false
-                }
-            }
-            if (allHaveAudio) return null
-
-            val durationUnits = headerScan.durationUnits
-            val audioSpans = discoverAudioSpans(
-                source = source,
-                segDataOffset = segDataOffset,
-                cuesAbs = cuesAbs,
-                videoCues = videoCues,
-                audioTracks = headerScan.audioTracks,
-                durationUnits = durationUnits
-            )
-            if (audioSpans.isEmpty()) return null
-
-            val headerBytes = buildSyntheticHeader(
-                docType = docType,
-                infoRaw = headerScan.infoRaw,
-                tracksRaw = headerScan.tracksRaw,
-                videoTrack = videoTrack,
-                audioTracks = headerScan.audioTracks,
-                cues = videoCues
-            )
-            return MatroskaInterleavingAdapter(
-                source = source,
-                headerBytes = headerBytes,
-                segmentDataOffset = segDataOffset,
-                timestampScale = headerScan.timestampScale,
-                audioTracks = headerScan.audioTracks,
-                cues = videoCues,
-                audioSpans = audioSpans
-            )
-        }
-
-        private fun parseDocType(buf: ByteArray, start: Int, end: Int): String {
-            var p = start
-            while (p < end) {
-                val id = EbmlCodec.readId(buf, p, end) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos, end) ?: break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (next > end) break
-                if (id.value == EbmlCodec.ID_DOC_TYPE) {
-                    return EbmlCodec.readAscii(buf, sz.nextPos, sz.value.toInt()).lowercase()
-                }
-                p = next
-            }
-            return ""
-        }
-
-        private data class HeaderScanResult(
-            val infoRaw: ByteArray,
-            val tracksRaw: ByteArray,
-            val timestampScale: Long,
-            val durationUnits: Long,
-            val videoTracks: List<Int>,
-            val audioTracks: Set<Int>,
-            val cuesPos: Long?
-        )
-
-        private fun parseTopLevelHeader(
-            buf: ByteArray,
-            startOffset: Int,
-            segDataOffset: Long,
-            source: SeekableMediaByteSource
-        ): HeaderScanResult? {
-            var p = startOffset
-            var infoRaw: ByteArray? = null
-            var tracksRaw: ByteArray? = null
-            var timestampScale = 1_000_000L
-            var durationUnits = 0L
-            val videoTracks = ArrayList<Int>()
-            val audioTracks = LinkedHashSet<Int>()
-            var cuesPos: Long? = null
-
-            while (p < buf.size) {
-                val id = EbmlCodec.readId(buf, p) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos) ?: break
-                if (id.value == EbmlCodec.ID_CLUSTER) break
-                if (sz.value < 0L) break
-                val elemEnd = sz.nextPos + sz.value.toInt()
-                if (elemEnd > buf.size) break
-
-                when (id.value) {
-                    EbmlCodec.ID_SEEK_HEAD -> {
-                        val found = parseSeekHeadCuesPos(buf, sz.nextPos, elemEnd)
-                        if (found != null) cuesPos = found
-                    }
-                    EbmlCodec.ID_INFO -> {
-                        infoRaw = buf.copyOfRange(p, elemEnd)
-                        val infoMeta = parseInfo(buf, sz.nextPos, elemEnd)
-                        timestampScale = infoMeta.first
-                        durationUnits = infoMeta.second
-                    }
-                    EbmlCodec.ID_TRACKS -> {
-                        tracksRaw = buf.copyOfRange(p, elemEnd)
-                        parseTracks(buf, sz.nextPos, elemEnd, videoTracks, audioTracks)
-                    }
-                    EbmlCodec.ID_CUES -> {
-                        cuesPos = p.toLong() - segDataOffset
-                    }
-                }
-                p = elemEnd
-            }
-
-            if (infoRaw == null || tracksRaw == null) return null
-            if (cuesPos == null && source.totalLength > 0L) return null
-            return HeaderScanResult(
-                infoRaw = infoRaw,
-                tracksRaw = tracksRaw,
-                timestampScale = timestampScale,
-                durationUnits = durationUnits,
-                videoTracks = videoTracks,
-                audioTracks = audioTracks,
-                cuesPos = cuesPos
-            )
-        }
-
-        private fun parseSeekHeadCuesPos(buf: ByteArray, start: Int, end: Int): Long? {
-            var p = start
-            while (p < end) {
-                val id = EbmlCodec.readId(buf, p, end) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos, end) ?: break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (next > end) break
-                if (id.value == EbmlCodec.ID_SEEK) {
-                    var sp = sz.nextPos
-                    var seekId = 0L
-                    var seekPos = -1L
-                    while (sp < next) {
-                        val sid = EbmlCodec.readId(buf, sp, next) ?: break
-                        val ssz = EbmlCodec.readSize(buf, sid.nextPos, next) ?: break
-                        if (ssz.value < 0L) break
-                        val snext = ssz.nextPos + ssz.value.toInt()
-                        if (snext > next) break
-                        when (sid.value) {
-                            EbmlCodec.ID_SEEK_ID -> seekId = EbmlCodec.readUInt(buf, ssz.nextPos, ssz.value.toInt())
-                            EbmlCodec.ID_SEEK_POSITION -> seekPos = EbmlCodec.readUInt(buf, ssz.nextPos, ssz.value.toInt())
-                        }
-                        sp = snext
-                    }
-                    if (seekId == EbmlCodec.ID_CUES && seekPos >= 0L) return seekPos
-                }
-                p = next
-            }
-            return null
-        }
-
-        private fun parseInfo(buf: ByteArray, start: Int, end: Int): Pair<Long, Long> {
-            var scale = 1_000_000L
-            var duration = 0.0
-            var p = start
-            while (p < end) {
-                val id = EbmlCodec.readId(buf, p, end) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos, end) ?: break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (next > end) break
-                when (id.value) {
-                    EbmlCodec.ID_TIMESTAMP_SCALE -> scale = EbmlCodec.readUInt(buf, sz.nextPos, sz.value.toInt()).coerceAtLeast(1L)
-                    EbmlCodec.ID_DURATION -> duration = EbmlCodec.readFloat(buf, sz.nextPos, sz.value.toInt())
-                }
-                p = next
-            }
-            return scale to duration.toLong().coerceAtLeast(0L)
-        }
-
-        private fun parseTracks(
-            buf: ByteArray,
-            start: Int,
-            end: Int,
-            videoOut: MutableList<Int>,
-            audioOut: MutableSet<Int>
-        ) {
-            var p = start
-            while (p < end) {
-                val id = EbmlCodec.readId(buf, p, end) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos, end) ?: break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (next > end) break
-                if (id.value == EbmlCodec.ID_TRACK_ENTRY) {
-                    var tp = sz.nextPos
-                    var num = -1
-                    var type = -1
-                    while (tp < next) {
-                        val tid = EbmlCodec.readId(buf, tp, next) ?: break
-                        val tsz = EbmlCodec.readSize(buf, tid.nextPos, next) ?: break
-                        if (tsz.value < 0L) break
-                        val tnext = tsz.nextPos + tsz.value.toInt()
-                        if (tnext > next) break
-                        when (tid.value) {
-                            EbmlCodec.ID_TRACK_NUMBER -> num = EbmlCodec.readUInt(buf, tsz.nextPos, tsz.value.toInt()).toInt()
-                            EbmlCodec.ID_TRACK_TYPE -> type = EbmlCodec.readUInt(buf, tsz.nextPos, tsz.value.toInt()).toInt()
-                        }
-                        tp = tnext
-                    }
-                    if (num >= 0) {
-                        when (type) {
-                            EbmlCodec.TRACK_TYPE_VIDEO -> videoOut.add(num)
-                            EbmlCodec.TRACK_TYPE_AUDIO -> audioOut.add(num)
-                        }
-                    }
-                }
-                p = next
-            }
-        }
-
-        private data class RawCueEntry(val timeUnits: Long, val track: Int, val clusterPos: Long)
-
-        private fun parseCues(buf: ByteArray): List<RawCueEntry> {
-            val out = ArrayList<RawCueEntry>()
-            val id = EbmlCodec.readId(buf, 0) ?: return out
-            if (id.value != EbmlCodec.ID_CUES) return out
-            val sz = EbmlCodec.readSize(buf, id.nextPos) ?: return out
-            val end = if (sz.value < 0L) buf.size else minOf(buf.size, sz.nextPos + sz.value.toInt())
-            var p = sz.nextPos
-            while (p < end) {
-                val cid = EbmlCodec.readId(buf, p, end) ?: break
-                val csz = EbmlCodec.readSize(buf, cid.nextPos, end) ?: break
-                if (csz.value < 0L) break
-                val cnext = csz.nextPos + csz.value.toInt()
-                if (cnext > end) break
-                if (cid.value == EbmlCodec.ID_CUE_POINT) {
-                    var cp = csz.nextPos
-                    var time = 0L
-                    while (cp < cnext) {
-                        val pid = EbmlCodec.readId(buf, cp, cnext) ?: break
-                        val psz = EbmlCodec.readSize(buf, pid.nextPos, cnext) ?: break
-                        if (psz.value < 0L) break
-                        val pnext = psz.nextPos + psz.value.toInt()
-                        if (pnext > cnext) break
-                        when (pid.value) {
-                            EbmlCodec.ID_CUE_TIME -> time = EbmlCodec.readUInt(buf, psz.nextPos, psz.value.toInt())
-                            EbmlCodec.ID_CUE_TRACK_POSITIONS -> {
-                                var tp = psz.nextPos
-                                var track = -1
-                                var pos = -1L
-                                while (tp < pnext) {
-                                    val tid = EbmlCodec.readId(buf, tp, pnext) ?: break
-                                    val tsz = EbmlCodec.readSize(buf, tid.nextPos, pnext) ?: break
-                                    if (tsz.value < 0L) break
-                                    val tnext = tsz.nextPos + tsz.value.toInt()
-                                    if (tnext > pnext) break
-                                    when (tid.value) {
-                                        EbmlCodec.ID_CUE_TRACK -> track = EbmlCodec.readUInt(buf, tsz.nextPos, tsz.value.toInt()).toInt()
-                                        EbmlCodec.ID_CUE_CLUSTER_POSITION -> pos = EbmlCodec.readUInt(buf, tsz.nextPos, tsz.value.toInt())
-                                    }
-                                    tp = tnext
-                                }
-                                if (track >= 0 && pos >= 0L) {
-                                    out.add(RawCueEntry(time, track, pos))
-                                }
-                            }
-                        }
-                        cp = pnext
-                    }
-                }
-                p = cnext
-            }
-            return out
-        }
-
-        private fun clusterContainsAudio(buf: ByteArray, audioTracks: Set<Int>): Boolean {
-            var p = 0
-            val cid = EbmlCodec.readId(buf, p) ?: return false
-            if (cid.value != EbmlCodec.ID_CLUSTER) return false
-            val csz = EbmlCodec.readSize(buf, cid.nextPos) ?: return false
-            p = csz.nextPos
-            while (p < buf.size) {
-                val id = EbmlCodec.readId(buf, p) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos) ?: break
-                if (id.value == EbmlCodec.ID_CLUSTER) break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (id.value == EbmlCodec.ID_SIMPLE_BLOCK && sz.nextPos < buf.size) {
-                    val track = EbmlCodec.readSize(buf, sz.nextPos)?.value?.toInt()
-                    if (track != null && track in audioTracks) return true
-                } else if (id.value == EbmlCodec.ID_BLOCK_GROUP && next <= buf.size) {
-                    val inner = findBlockInsideGroup(buf, sz.nextPos, next)
-                    if (inner != null && inner.trackNumber in audioTracks) return true
-                }
-                if (next > buf.size) break
-                p = next
-            }
-            return false
-        }
-
-        private data class GapCandidate(val start: Long, val end: Long)
-
-        private fun discoverAudioSpans(
-            source: SeekableMediaByteSource,
-            segDataOffset: Long,
-            cuesAbs: Long,
-            videoCues: List<CuePoint>,
-            audioTracks: Set<Int>,
-            durationUnits: Long
-        ): List<AudioSpan> {
-            val candidates = ArrayList<GapCandidate>()
-            for (i in 0 until videoCues.lastIndex) {
-                val s = segDataOffset + videoCues[i].clusterPos
-                val e = segDataOffset + videoCues[i + 1].clusterPos
-                if (e - s > 16L) {
-                    candidates.add(GapCandidate(s, e))
-                }
-            }
-            val lastStart = segDataOffset + videoCues.last().clusterPos
-            if (cuesAbs > lastStart) {
-                candidates.add(GapCandidate(lastStart, cuesAbs))
-            }
-            candidates.sortByDescending { it.end - it.start }
-
-            val targetCoverage = if (durationUnits > 0L) (durationUnits * 9L) / 10L else Long.MAX_VALUE
-            var covered = 0L
-            val found = ArrayList<AudioSpan>()
-            var scannedGaps = 0
-            for (gap in candidates) {
-                if (source.isCancelled() || scannedGaps >= 24) break
-                scannedGaps++
-                val mid = gap.start + (gap.end - gap.start) / 2L
-                val probe = source.probeAt(mid, PROBE_CLUSTER_BYTES) ?: continue
-                val hit = findFirstAudioClusterInBuffer(probe, mid, audioTracks) ?: continue
-                val endHit = findLastClusterTimestampNear(source, gap.end, gap.start, audioTracks)
-                val firstHit = run {
-                    // O(1) skip past the starting video cluster if its EBML size is known.
-                    val startHdr = source.probeAt(gap.start, 32)
-                    var afterVideo = gap.start
-                    if (startHdr != null) {
-                        val cid = EbmlCodec.readId(startHdr, 0)
-                        if (cid != null && cid.value == EbmlCodec.ID_CLUSTER) {
-                            val csz = EbmlCodec.readSize(startHdr, cid.nextPos)
-                            if (csz != null && csz.value >= 0L) {
-                                val nextPos = gap.start + csz.nextPos.toLong() + csz.value
-                                if (nextPos in (gap.start + 1L) until gap.end) {
-                                    afterVideo = nextPos
-                                }
-                            }
-                        }
-                    }
-                    val directProbe = findNextClusterTimestamp(source, afterVideo, gap.end, audioTracks)
-                    if (directProbe != null && directProbe.fileOffset <= hit.fileOffset) {
-                        directProbe
-                    } else {
-                        findFirstAudioClusterForward(source, afterVideo, hit.fileOffset, audioTracks) ?: hit
-                    }
-                }
-                val lastTs = maxOf(firstHit.timestamp, hit.timestamp, endHit ?: firstHit.timestamp)
-                found.add(AudioSpan(firstHit.fileOffset, gap.end, firstHit.timestamp, lastTs))
-                covered += (lastTs - firstHit.timestamp).coerceAtLeast(0L)
-                if (covered >= targetCoverage) break
-            }
-            found.sortBy { it.firstTimeUnits }
-            return found
-        }
-
-        private fun findFirstAudioClusterInBuffer(
-            buf: ByteArray,
-            baseOffset: Long,
-            audioTracks: Set<Int>
-        ): ClusterTimestampHit? {
-            var i = 0
-            val limit = buf.size - 16
-            while (i < limit) {
-                if (buf[i] == 0x1F.toByte() &&
-                    buf[i + 1] == 0x43.toByte() &&
-                    buf[i + 2] == 0xB6.toByte() &&
-                    buf[i + 3] == 0x75.toByte()
-                ) {
-                    val slice = buf.copyOfRange(i, buf.size)
-                    if (clusterContainsAudio(slice, audioTracks)) {
-                        val ts = readClusterTimestamp(slice) ?: 0L
-                        return ClusterTimestampHit(baseOffset + i.toLong(), ts)
-                    }
-                    i += 4
-                } else {
-                    i++
-                }
-            }
-            return null
-        }
-
-        private fun findFirstAudioClusterForward(
-            source: SeekableMediaByteSource,
-            start: Long,
-            end: Long,
-            audioTracks: Set<Int>
-        ): ClusterTimestampHit? {
-            var pos = start
-            var probes = 0
-            while (pos < end && probes < 16 && !source.isCancelled()) {
-                probes++
-                val len = minOf(PROBE_CLUSTER_BYTES.toLong(), end - pos).toInt()
-                val buf = source.probeAt(pos, len) ?: return null
-                val hit = findFirstAudioClusterInBuffer(buf, pos, audioTracks)
-                if (hit != null) return hit
-                pos += (len - 16).coerceAtLeast(1)
-            }
-            return null
-        }
-
-        private fun findLastClusterTimestampNear(
-            source: SeekableMediaByteSource,
-            end: Long,
-            floor: Long,
-            audioTracks: Set<Int>
-        ): Long? {
-            val readLen = minOf(PROBE_CLUSTER_BYTES.toLong(), end - floor).toInt()
-            if (readLen <= 32) return null
-            val start = end - readLen.toLong()
-            val buf = source.probeAt(start, readLen) ?: return null
-            var lastTs: Long? = null
-            var i = 0
-            while (i < buf.size - 16) {
-                if (buf[i] == 0x1F.toByte() &&
-                    buf[i + 1] == 0x43.toByte() &&
-                    buf[i + 2] == 0xB6.toByte() &&
-                    buf[i + 3] == 0x75.toByte()
-                ) {
-                    val slice = buf.copyOfRange(i, buf.size)
-                    if (clusterContainsAudio(slice, audioTracks)) {
-                        readClusterTimestamp(slice)?.let { lastTs = it }
-                    }
-                    i += 4
-                } else {
-                    i++
-                }
-            }
-            return lastTs
-        }
-
-        private fun findNextClusterTimestamp(
-            source: SeekableMediaByteSource,
-            fromOffset: Long,
-            endOffset: Long,
-            audioTracks: Set<Int>
-        ): ClusterTimestampHit? {
-            val len = minOf(PROBE_CLUSTER_BYTES.toLong(), endOffset - fromOffset).toInt()
-            if (len <= 16) return null
-            val buf = source.probeAt(fromOffset, len) ?: return null
-            return findFirstAudioClusterInBuffer(buf, fromOffset, audioTracks)
-        }
-
-        private fun readClusterTimestamp(buf: ByteArray): Long? {
-            val cid = EbmlCodec.readId(buf, 0) ?: return null
-            if (cid.value != EbmlCodec.ID_CLUSTER) return null
-            val csz = EbmlCodec.readSize(buf, cid.nextPos) ?: return null
-            var p = csz.nextPos
-            while (p < buf.size) {
-                val id = EbmlCodec.readId(buf, p) ?: break
-                val sz = EbmlCodec.readSize(buf, id.nextPos) ?: break
-                if (sz.value < 0L) break
-                val next = sz.nextPos + sz.value.toInt()
-                if (id.value == EbmlCodec.ID_CLUSTER_TIMESTAMP && next <= buf.size) {
-                    return EbmlCodec.readUInt(buf, sz.nextPos, sz.value.toInt())
-                }
-                if (id.value == EbmlCodec.ID_SIMPLE_BLOCK || id.value == EbmlCodec.ID_BLOCK_GROUP) break
-                if (next > buf.size) break
-                p = next
-            }
-            return null
+            val index = MatroskaClusterIndex.tryBuild(source, initialProbeBytes) ?: return null
+            return MatroskaInterleavingAdapter(source, index)
         }
 
         private fun parseBlockHeader(buf: ByteArray, start: Int, len: Int): ParsedBlock? {
@@ -979,72 +487,6 @@ class MatroskaInterleavingAdapter private constructor(
                 p = next
             }
             return null
-        }
-
-        private fun buildSyntheticHeader(
-            docType: String,
-            infoRaw: ByteArray,
-            tracksRaw: ByteArray,
-            videoTrack: Int,
-            audioTracks: Set<Int>,
-            cues: List<CuePoint>
-        ): ByteArray {
-            val ebmlHeader = EbmlCodec.encodeElement(
-                EbmlCodec.ID_EBML,
-                EbmlCodec.encodeElement(EbmlCodec.ID_DOC_TYPE, docType.encodeToByteArray()) +
-                    EbmlCodec.encodeUInt(EbmlCodec.ID_DOC_TYPE_VERSION, 4L) +
-                    EbmlCodec.encodeUInt(EbmlCodec.ID_DOC_TYPE_READ_VERSION, 2L)
-            )
-            val segId = EbmlCodec.encodeId(EbmlCodec.ID_SEGMENT)
-            val virtualSegDataOffset = (ebmlHeader.size + segId.size + EbmlCodec.UNKNOWN_SIZE_8.size).toLong()
-            val cuesBody = ArrayList<Byte>(cues.size * 48)
-            for (idx in cues.indices) {
-                val virtualClusterPos = (CUE_BASE - virtualSegDataOffset) + idx.toLong() * CUE_STRIDE
-                val positions = ArrayList<Byte>()
-                val vidPos = EbmlCodec.encodeElement(
-                    EbmlCodec.ID_CUE_TRACK_POSITIONS,
-                    EbmlCodec.encodeUInt(EbmlCodec.ID_CUE_TRACK, videoTrack.toLong()) +
-                        EbmlCodec.encodeUInt64BeElement(EbmlCodec.ID_CUE_CLUSTER_POSITION, virtualClusterPos)
-                )
-                for (b in vidPos) positions.add(b)
-                for (audTrack in audioTracks) {
-                    val audPos = EbmlCodec.encodeElement(
-                        EbmlCodec.ID_CUE_TRACK_POSITIONS,
-                        EbmlCodec.encodeUInt(EbmlCodec.ID_CUE_TRACK, audTrack.toLong()) +
-                            EbmlCodec.encodeUInt64BeElement(EbmlCodec.ID_CUE_CLUSTER_POSITION, virtualClusterPos)
-                    )
-                    for (b in audPos) positions.add(b)
-                }
-                val cp = EbmlCodec.encodeElement(
-                    EbmlCodec.ID_CUE_POINT,
-                    EbmlCodec.encodeUInt(EbmlCodec.ID_CUE_TIME, cues[idx].timeUnits) + positions.toByteArray()
-                )
-                for (b in cp) cuesBody.add(b)
-            }
-            val cuesElem = EbmlCodec.encodeElement(EbmlCodec.ID_CUES, cuesBody.toByteArray())
-
-            fun makeSeekEntry(id: Long, pos: Long): ByteArray = EbmlCodec.encodeElement(
-                EbmlCodec.ID_SEEK,
-                EbmlCodec.encodeElement(EbmlCodec.ID_SEEK_ID, EbmlCodec.encodeId(id)) +
-                    EbmlCodec.encodeUInt64BeElement(EbmlCodec.ID_SEEK_POSITION, pos)
-            )
-
-            val dummySh = EbmlCodec.encodeElement(
-                EbmlCodec.ID_SEEK_HEAD,
-                makeSeekEntry(EbmlCodec.ID_INFO, 0L) +
-                    makeSeekEntry(EbmlCodec.ID_TRACKS, 0L) +
-                    makeSeekEntry(EbmlCodec.ID_CUES, 0L)
-            )
-            val infoPos = dummySh.size.toLong()
-            val tracksPos = infoPos + infoRaw.size.toLong()
-            val cuesPos = tracksPos + tracksRaw.size.toLong()
-            val realSh = EbmlCodec.encodeElement(
-                EbmlCodec.ID_SEEK_HEAD,
-                makeSeekEntry(EbmlCodec.ID_INFO, infoPos) +
-                    makeSeekEntry(EbmlCodec.ID_TRACKS, tracksPos) +
-                    makeSeekEntry(EbmlCodec.ID_CUES, cuesPos)
-            )
-            return ebmlHeader + segId + EbmlCodec.UNKNOWN_SIZE_8 + realSh + infoRaw + tracksRaw + cuesElem
         }
     }
 }

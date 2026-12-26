@@ -777,4 +777,102 @@ val overlayWindowTitleBarSuite: JestSuiteNode = jestSuite("OverlayWindowTitleBar
         window.dispose()
         host.dispose()
     }
+
+    it("testZero60FpsSyncChurnWithNativeControlsAndCustomTitle", timeoutMs = 10_000L) {
+        var syncCalls = 0
+        val window = object : Window(title = "No Churn Stage") {
+            override val titleCapabilities: TitleCapabilities = TitleCapabilities(
+                isTitleBarRequired = true,
+                defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
+                prefersTranslucentCustomTitleBarBackdrop = true,
+                usesNativeClientTitleBarControls = true,
+                usesNativeClientTitleBarTitle = false
+            )
+
+            override fun syncOverlayTitleBarChrome(state: com.nexustools.genericui.window.OverlayTitleBarChromeState?) {
+                syncCalls++
+                super.syncOverlayTitleBarChrome(state)
+            }
+        }
+        val overlay = YoutubePlayerOverlay().apply {
+            windowTitleBarEnabled = true
+        }
+        val host = OverlayHostBox(
+            content = Container("no-churn-stage").apply {
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
+            },
+            initialOverlay = overlay
+        )
+        window.setContent(host)
+
+        val bar = overlay.windowTitleBar
+        val callsAfterAttach = syncCalls
+        expect(callsAfterAttach >= 1).toBe(true)
+
+        repeat(60) {
+            bar.syncIfWindowStateChanged()
+        }
+        expect(syncCalls).toEqual(callsAfterAttach)
+
+        window.dispose()
+        host.dispose()
+    }
+
+    it("testIndependentBarBodyAndNativeControlsHoverPinning", timeoutMs = 10_000L) {
+        val window = createTestWindow(
+            title = "Independent Hover Stage",
+            capabilities = TitleCapabilities(
+                isTitleBarRequired = true,
+                defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
+                prefersTranslucentCustomTitleBarBackdrop = true,
+                usesNativeClientTitleBarControls = true,
+                usesNativeClientTitleBarTitle = false
+            )
+        )
+        val overlay = YoutubePlayerOverlay().apply {
+            windowTitleBarEnabled = true
+        }
+        val host = OverlayHostBox(
+            content = Container("independent-hover-stage").apply {
+                style.width = CssLength.px(1280)
+                style.height = CssLength.px(720)
+            },
+            initialOverlay = overlay
+        )
+        window.setContent(host)
+
+        val bar = overlay.windowTitleBar
+        val autoHide = overlay.autoHideController
+        expect(autoHide.isPinned).toBe(false)
+
+        // Enter bar + enter native controls + leave bar -> stays pinned
+        bar.dispatchPointerEnter(PointerEvent(x = 40f, y = 10f))
+        bar.setNativeTitleBarHoverActive(true)
+        bar.dispatchPointerLeave(PointerEvent(x = 40f, y = 40f))
+        expect(autoHide.isPinned).toBe(true)
+        autoHide.hideOverlay()
+        expect(autoHide.isOverlayVisible).toBe(true)
+
+        // Leave native controls -> unpins
+        bar.setNativeTitleBarHoverActive(false)
+        expect(autoHide.isPinned).toBe(false)
+
+        // Enter native controls directly while hidden -> wakes overlay and pins it
+        autoHide.hideOverlay(instant = true)
+        expect(autoHide.isOverlayVisible).toBe(false)
+        bar.setNativeTitleBarHoverActive(true)
+        expect(autoHide.isOverlayVisible).toBe(true)
+        expect(autoHide.isPinned).toBe(true)
+
+        // Enter bar then leave native controls -> stays pinned until leaving bar
+        bar.dispatchPointerEnter(PointerEvent(x = 40f, y = 10f))
+        bar.setNativeTitleBarHoverActive(false)
+        expect(autoHide.isPinned).toBe(true)
+        bar.dispatchPointerLeave(PointerEvent(x = 40f, y = 40f))
+        expect(autoHide.isPinned).toBe(false)
+
+        window.dispose()
+        host.dispose()
+    }
 }

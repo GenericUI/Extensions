@@ -1012,4 +1012,60 @@ val pipExtensionCommonSuite: JestSuiteNode = jestSuite("PipExtensionCommonTest")
             PipRegistry.resetForTest()
         }
     }
+
+    it("pipWindowTitleBarTracksIndependentHoverAndDeduplicatesChromeSync", timeoutMs = 10_000L) {
+        var syncCalls = 0
+        var nativeHoverListener: ((Boolean) -> Unit)? = null
+        val pipWindow = object : Window(title = "PiP Hover", initialSize = Size(360, 202)) {
+            override val isMinimizable: Boolean = false
+            override val isMaximizable: Boolean = false
+            override val isToolWindow: Boolean = true
+            override val titleCapabilities: TitleCapabilities = TitleCapabilities(
+                isTitleBarRequired = true,
+                defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
+                prefersTranslucentCustomTitleBarBackdrop = true,
+                usesNativeClientTitleBarControls = true,
+                usesNativeClientTitleBarTitle = false
+            )
+
+            override fun setOnNativeTitleBarHoverChanged(listener: ((Boolean) -> Unit)?) {
+                nativeHoverListener = listener
+            }
+
+            override fun syncOverlayTitleBarChrome(state: com.nexustools.genericui.window.OverlayTitleBarChromeState?) {
+                syncCalls++
+                super.syncOverlayTitleBarChrome(state)
+            }
+        }
+        val overlay = PipControlOverlay().apply {
+            customTitleBarEnabled = true
+            setOverlayTitle("PiP Hover Clip")
+        }
+        pipWindow.setContent(overlay)
+        overlay.syncWindowChrome(pipWindow)
+
+        val bar = overlay.windowTitleBar
+        val callsAfterInitialSync = syncCalls
+        expect(callsAfterInitialSync >= 1).toBe(true)
+
+        // Redundant syncFromWindow() calls with identical chrome state are deduplicated
+        bar.syncFromWindow(pipWindow)
+        bar.syncFromWindow(pipWindow)
+        expect(syncCalls).toEqual(callsAfterInitialSync)
+
+        // Leaving bar while native controls stay hovered keeps PipControlOverlay pinned
+        val pinnedHistory = mutableListOf<Boolean>()
+        bar.onHoverPinnedChanged = { pinnedHistory.add(it) }
+        bar.dispatchPointerEnter(PointerEvent(x = 20f, y = 10f))
+        nativeHoverListener?.invoke(true)
+        bar.dispatchPointerLeave(PointerEvent(x = 20f, y = 40f))
+        expect(pinnedHistory).toEqual(listOf(true))
+
+        // Leaving native controls unpins once
+        nativeHoverListener?.invoke(false)
+        expect(pinnedHistory).toEqual(listOf(true, false))
+
+        overlay.dispose()
+        pipWindow.close()
+    }
 }

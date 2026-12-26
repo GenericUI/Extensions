@@ -77,7 +77,7 @@ internal class AppleAudioOutputStream(
 
             val engine = AVAudioEngine()
             val channels = config.channels
-            val sourceNode = AVAudioSourceNode(format = format) { isSilence, _, frameCount, outputData ->
+            val sourceNode = AVAudioSourceNode(format = format, renderBlock = { isSilence, _, frameCount, outputData ->
                 val abl = outputData?.pointed ?: return@AVAudioSourceNode 0
                 val framesToRender = frameCount.toInt()
                 if (framesToRender <= 0) {
@@ -117,7 +117,7 @@ internal class AppleAudioOutputStream(
                 }
                 isSilence?.pointed?.value = (totalReadFromRing == 0)
                 0
-            }
+            })
 
             engine.attachNode(sourceNode)
             engine.connect(sourceNode, to = engine.mainMixerNode, format = format)

@@ -263,7 +263,7 @@ internal class SwingVideoPlayerImpl : SwingBaseNativeImpl(
         val cb = if (SwingVlcHttpCallbackMedia.shouldUseCallbackMedia(url)) {
             SwingVlcHttpCallbackMedia.open(url)
         } else {
-            null
+            SwingVlcLocalMkvCallbackMedia.tryOpen(url)
         }
         return if (cb != null) {
             activeHttpCallbackMedia = cb

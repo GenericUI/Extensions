@@ -176,7 +176,10 @@ internal class VlcHttpMediaSource private constructor(
                 chunkLruOrder.clear()
                 putCachedChunkLocked(0L, bytes)
                 lockCond.unlock()
-                val byteSource = createByteSource(total, openGen)
+                val etag = probe.header("etag")
+                val lastModified = probe.header("last-modified")
+                val cacheKey = "$resolvedUrl:$total:${etag ?: lastModified ?: ""}"
+                val byteSource = createByteSource(total, openGen, cacheKey)
                 val adapter = MatroskaInterleavingAdapter.tryCreate(byteSource, bytes)
                 if (closing || disposed) return -1
                 if (adapter != null) {
@@ -349,9 +352,11 @@ internal class VlcHttpMediaSource private constructor(
         }
     }
 
-    private fun createByteSource(total: Long, gen: Long): SeekableMediaByteSource =
+    private fun createByteSource(total: Long, gen: Long, sourceCacheKey: String): SeekableMediaByteSource =
         object : SeekableMediaByteSource {
             override val totalLength: Long = total
+
+            override val cacheKey: String = sourceCacheKey
 
             override fun readAt(offset: Long, maxBytes: Int): ByteArray? {
                 if (closing || disposed || offset < 0L || offset >= total || maxBytes <= 0) return null
@@ -384,8 +389,200 @@ internal class VlcHttpMediaSource private constructor(
                 return fetchRangeChunkWithRetry(offset, endOffset, gen)
             }
 
+            override fun probeRanges(ranges: List<Pair<Long, Int>>): List<ByteArray?> {
+                if (ranges.isEmpty()) return emptyList()
+                val results = arrayOfNulls<ByteArray?>(ranges.size)
+                val uncachedIndices = ArrayList<Int>(ranges.size)
+                for (idx in ranges.indices) {
+                    if (closing || disposed || seekGeneration != gen) return results.toList()
+                    val (offset, maxBytes) = ranges[idx]
+                    if (offset < 0L || offset >= total || maxBytes <= 0) continue
+                    val alignedStart = alignChunkStart(offset)
+                    val cached = getCachedChunk(alignedStart)
+                    if (cached != null && (offset - alignedStart) < cached.size) {
+                        val localPos = (offset - alignedStart).toInt()
+                        val copyLen = minOf(maxBytes, cached.size - localPos)
+                        results[idx] = cached.copyOfRange(localPos, localPos + copyLen)
+                    } else {
+                        uncachedIndices.add(idx)
+                    }
+                }
+                var cursor = 0
+                while (cursor < uncachedIndices.size && !closing && !disposed && seekGeneration == gen) {
+                    val batchEnd = minOf(cursor + MAX_CONCURRENT_PROBES, uncachedIndices.size)
+                    val batch = uncachedIndices.subList(cursor, batchEnd)
+                    val batchResults = fetchProbeBatch(batch, ranges, total, gen)
+                    for (bi in batch.indices) {
+                        val origIdx = batch[bi]
+                        val bytes = batchResults[bi]
+                        if (bytes != null) {
+                            results[origIdx] = bytes
+                        } else if (!closing && !disposed && seekGeneration == gen) {
+                            val (off, len) = ranges[origIdx]
+                            val endOffset = minOf(off + len.toLong() - 1L, total - 1L)
+                            results[origIdx] = fetchRangeChunkWithRetry(off, endOffset, gen)
+                        }
+                    }
+                    cursor = batchEnd
+                }
+                return results.toList()
+            }
+
             override fun isCancelled(): Boolean = closing || disposed
         }
+
+    private fun fetchProbeBatch(
+        batchIndices: List<Int>,
+        allRanges: List<Pair<Long, Int>>,
+        total: Long,
+        gen: Long
+    ): Array<ByteArray?> {
+        val count = batchIndices.size
+        val out = arrayOfNulls<ByteArray?>(count)
+        if (count == 0 || closing || disposed || seekGeneration != gen) return out
+
+        val cond = NativeVlcMutexCond()
+        var completed = 0
+        val doneFlags = BooleanArray(count)
+        val activeReqs = arrayOfNulls<KNodeHttpClientRequest?>(count)
+        val activeBufs = arrayOfNulls<ResponseBodyBuffer?>(count)
+
+        fun markSlotDone(slot: Int, bytes: ByteArray?) {
+            cond.lock()
+            if (!doneFlags[slot]) {
+                doneFlags[slot] = true
+                out[slot] = bytes
+                completed++
+                if (completed >= count) {
+                    cond.broadcast()
+                }
+            }
+            cond.unlock()
+        }
+
+        lockCond.lock()
+        activeWaitCond = cond
+        lockCond.unlock()
+
+        for (slot in 0 until count) {
+            if (closing || disposed || seekGeneration != gen) {
+                markSlotDone(slot, null)
+                continue
+            }
+            val (startOffset, maxBytes) = allRanges[batchIndices[slot]]
+            val endOffset = minOf(startOffset + maxBytes.toLong() - 1L, total - 1L)
+            val expectedLen = (endOffset - startOffset + 1L).toInt().coerceAtLeast(1)
+            val isHttps = resolvedUrl.startsWith("https://", ignoreCase = true)
+            val headers = LinkedHashMap<String, String>(requestHeaders.size + 1)
+            headers.putAll(requestHeaders)
+            headers["Range"] = "bytes=$startOffset-$endOffset"
+            val options = KNodeHttpRequestOptions(
+                method = "GET",
+                headers = headers,
+                timeoutMs = CONNECT_TIMEOUT_MS
+            )
+            val onResponse: (KNodeHttpIncomingMessage) -> Unit = { res ->
+                val status = res.statusCode ?: 0
+                if (status != 206 && !(status == 200 && startOffset == 0L)) {
+                    res.close().catchError { /* expected on rejected probe */ }
+                    markSlotDone(slot, null)
+                } else {
+                    val buf = ResponseBodyBuffer(res)
+                    activeBufs[slot] = buf
+                    val chunks = ArrayList<ByteArray>(2)
+                    var totalBytes = 0
+                    buf.attachStreamingConsumer(
+                        onChunk = { b ->
+                            if (b.isNotEmpty()) {
+                                chunks.add(b)
+                                totalBytes += b.size
+                            }
+                        },
+                        onEnd = {
+                            val combined = if (totalBytes <= 0) {
+                                null
+                            } else {
+                                val outLen = minOf(totalBytes, expectedLen)
+                                val arr = ByteArray(outLen)
+                                var wp = 0
+                                for (c in chunks) {
+                                    val copyLen = minOf(c.size, outLen - wp)
+                                    if (copyLen <= 0) break
+                                    c.copyInto(arr, wp, 0, copyLen)
+                                    wp += copyLen
+                                }
+                                arr
+                            }
+                            buf.dispose()
+                            res.close().catchError { /* expected on close */ }
+                            markSlotDone(slot, combined)
+                        },
+                        onError = {
+                            buf.dispose()
+                            res.close().catchError { /* expected on error */ }
+                            markSlotDone(slot, null)
+                        }
+                    )
+                }
+            }
+            val req = try {
+                if (isHttps) {
+                    KNodeHttps.request(
+                        resolvedUrl,
+                        com.nexustools.knode.model.KNodeHttpsRequestOptions(http = options),
+                        onResponse
+                    )
+                } else {
+                    KNodeHttp.request(resolvedUrl, options, onResponse)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is Error) throw t
+                markSlotDone(slot, null)
+                continue
+            }
+            activeReqs[slot] = req
+            req.onError { markSlotDone(slot, null) }
+            req.onTimeout {
+                try {
+                    req.abort()
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    if (t is Error) throw t
+                    httpSourceLogger.debug("Ignoring probe batch timeout abort error: ${t.message ?: t}")
+                }
+                markSlotDone(slot, null)
+            }
+            req.end().catchError { /* expected on abort */ }
+        }
+
+        val startMark = TimeSource.Monotonic.markNow()
+        cond.lock()
+        while (completed < count && !closing && !disposed && seekGeneration == gen) {
+            val remainingMs = READ_TIMEOUT_MS - startMark.elapsedNow().inWholeMilliseconds
+            if (remainingMs <= 0L) break
+            cond.waitTimed(remainingMs)
+        }
+        cond.unlock()
+
+        lockCond.lock()
+        if (activeWaitCond === cond) activeWaitCond = null
+        lockCond.unlock()
+
+        for (slot in 0 until count) {
+            activeBufs[slot]?.dispose()
+            if (!doneFlags[slot]) {
+                try {
+                    activeReqs[slot]?.abort()
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    if (t is Error) throw t
+                    httpSourceLogger.debug("Ignoring probe batch abort error: ${t.message ?: t}")
+                }
+            }
+        }
+        return out
+    }
 
     private fun fetchRangeChunkWithRetry(startOffset: Long, endOffset: Long, gen: Long): ByteArray? {
         val expectedLen = (endOffset - startOffset + 1L).toInt().coerceAtLeast(1)
@@ -1059,6 +1256,7 @@ internal class VlcHttpMediaSource private constructor(
         const val OPEN_PROBE_CHUNK_BYTES: Long = 256L * 1024L
         const val CHUNK_SIZE_BYTES: Long = 2L * 1024L * 1024L
         private const val CHUNK_CACHE_SLOTS: Int = 8
+        private const val MAX_CONCURRENT_PROBES: Int = 8
         const val CONNECT_TIMEOUT_MS: Long = 10_000L
         const val READ_TIMEOUT_MS: Long = 15_000L
         private const val MAX_REDIRECTS: Int = 5

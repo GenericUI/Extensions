@@ -152,6 +152,7 @@ object SwingMediaExtensionProvider {
     }
 
     internal fun createMediaPlayerFactorySafely(args: List<String>): MediaPlayerFactory? {
+        SwingMacosOpusVlcPluginInstaller.ensureInstalled()
         return try {
             MediaPlayerFactory(*args.toTypedArray())
         } catch (_: LinkageError) {

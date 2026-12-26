@@ -48,6 +48,8 @@ object EbmlCodec {
 
     // Cluster & block elements
     const val ID_CLUSTER_TIMESTAMP: Long = 0xE7L
+    const val ID_CLUSTER_POSITION: Long = 0xA7L
+    const val ID_CLUSTER_PREV_SIZE: Long = 0xABL
     const val ID_SIMPLE_BLOCK: Long = 0xA3L
     const val ID_BLOCK_GROUP: Long = 0xA0L
     const val ID_BLOCK: Long = 0xA1L
@@ -118,9 +120,13 @@ object EbmlCodec {
     }
 
     /** Encodes a known non-negative EBML data size as a minimal-width VINT (1–8 bytes). */
-    fun encodeSize(size: Long): ByteArray {
+    fun encodeSize(size: Long): ByteArray = encodeSizeWithMinLength(size, minBytes = 1)
+
+    /** Encodes a known non-negative EBML data size using at least [minBytes] bytes (1..8, RFC 8794 non-shortest VINT). */
+    fun encodeSizeWithMinLength(size: Long, minBytes: Int): ByteArray {
         require(size >= 0L) { "EBML size must be non-negative: $size" }
-        for (width in 1..8) {
+        require(minBytes in 1..8) { "EBML VINT width must be in 1..8: $minBytes" }
+        for (width in minBytes..8) {
             val max = if (width == 8) (1L shl 56) - 2L else (1L shl (7 * width)) - 2L
             if (size <= max) {
                 val encoded = size or (1L shl (7 * width))
@@ -128,6 +134,27 @@ object EbmlCodec {
             }
         }
         error("EBML size too large: $size")
+    }
+
+    /** Encodes a known non-negative 56-bit EBML data size as a fixed 8-byte VINT. */
+    fun encodeFixedSize8(size: Long): ByteArray {
+        require(size in 0L..((1L shl 56) - 2L)) { "EBML 8-byte size out of range: $size" }
+        val encoded = size or (1L shl 56)
+        return ByteArray(8) { idx -> ((encoded ushr (8 * (7 - idx))) and 0xFFL).toByte() }
+    }
+
+    /**
+     * Encodes the EBML header for an RFC 8794 `Void` (`0xEC`) element occupying exactly
+     * [totalVoidBytes] total bytes (header + zero-filled payload).
+     */
+    fun encodeVoidHeader(totalVoidBytes: Long): ByteArray = when {
+        totalVoidBytes <= 0L -> ByteArray(0)
+        totalVoidBytes == 1L -> throw IllegalArgumentException("EBML Void must be at least 2 bytes")
+        totalVoidBytes in 2L..9L -> byteArrayOf(
+            ID_VOID.toByte(),
+            (0x80 or (totalVoidBytes - 2L).toInt()).toByte()
+        )
+        else -> byteArrayOf(ID_VOID.toByte()) + encodeFixedSize8(totalVoidBytes - 9L)
     }
 
     fun encodeElement(id: Long, payload: ByteArray): ByteArray {

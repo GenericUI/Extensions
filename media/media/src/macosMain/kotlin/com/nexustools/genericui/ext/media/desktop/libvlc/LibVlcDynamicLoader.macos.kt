@@ -88,7 +88,8 @@ actual object LibVlcDynamicLoader {
                 val validPluginsDir = candidatePluginDirs.firstOrNull { access(it, F_OK) == 0 && hasAnyDylibPlugin(it) }
                     ?: candidatePluginDirs.firstOrNull { access(it, F_OK) == 0 }
                 if (validPluginsDir != null) {
-                    setenv("VLC_PLUGIN_PATH", validPluginsDir, 1)
+                    val effectivePluginPath = MacosOpusVlcPluginInstaller.resolvePluginPath(validPluginsDir)
+                    setenv("VLC_PLUGIN_PATH", effectivePluginPath, 1)
                 }
                 for (coreName in listOf("libvlccore.dylib", "libvlccore.9.dylib")) {
                     val corePath = "$dir/$coreName"
