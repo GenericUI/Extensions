@@ -156,6 +156,22 @@ actual object WebImageBuffer2DBridge {
         }
     }
 
+    private fun applyLineDash(ctx: dynamic, lineDash: FloatArray, lineDashOffset: Float) {
+        if (jsTypeOf(ctx.setLineDash) == "function") {
+            val jsArr: dynamic = js("[]")
+            for (v in lineDash) {
+                jsArr.push(v.toDouble())
+            }
+            ctx.setLineDash(jsArr)
+        }
+        ctx.lineDashOffset = lineDashOffset
+    }
+
+    private fun recordLineDashAttrs(surfaceElement: WebDomElement, lineDash: FloatArray, lineDashOffset: Float) {
+        recordCanvasAttr(surfaceElement, "data-line-dash", lineDash.joinToString(","))
+        recordCanvasAttr(surfaceElement, "data-line-dash-offset", lineDashOffset.toString())
+    }
+
     actual fun ensureSurface2D(
         surfaceElement: WebDomElement,
         width: Int,
@@ -283,11 +299,14 @@ actual object WebImageBuffer2DBridge {
         miterLimit: Float,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
         recordCanvasAttr(surfaceElement, "data-last-op", "strokeRect")
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
+        recordLineDashAttrs(surfaceElement, lineDash, lineDashOffset)
         val ctx = resolveContext2D(surfaceElement) ?: return
         canvas2dCall("strokeRect") {
             ctx.save()
@@ -299,6 +318,7 @@ actual object WebImageBuffer2DBridge {
             ctx.lineCap = lineCap
             ctx.lineJoin = lineJoin
             ctx.miterLimit = miterLimit
+            applyLineDash(ctx, lineDash, lineDashOffset)
             ctx.strokeRect(x, y, width, height)
             ctx.restore()
         }
@@ -339,11 +359,14 @@ actual object WebImageBuffer2DBridge {
         miterLimit: Float,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
         recordCanvasAttr(surfaceElement, "data-last-op", "strokePath")
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
+        recordLineDashAttrs(surfaceElement, lineDash, lineDashOffset)
         val ctx = resolveContext2D(surfaceElement) ?: return
         if (pathCommands.isBlank()) return
         canvas2dCall("strokePath") {
@@ -356,6 +379,7 @@ actual object WebImageBuffer2DBridge {
             ctx.lineCap = lineCap
             ctx.lineJoin = lineJoin
             ctx.miterLimit = miterLimit
+            applyLineDash(ctx, lineDash, lineDashOffset)
             applyPathCommands(ctx, pathCommands)
             ctx.stroke()
             ctx.restore()
@@ -415,12 +439,15 @@ actual object WebImageBuffer2DBridge {
         textBaselineCss: String,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
         recordCanvasAttr(surfaceElement, "data-last-op", "strokeText")
         recordCanvasAttr(surfaceElement, "data-last-text", text)
         recordCanvasAttr(surfaceElement, "data-font", fontCss)
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
+        recordLineDashAttrs(surfaceElement, lineDash, lineDashOffset)
         val ctx = resolveContext2D(surfaceElement) ?: return
         canvas2dCall("strokeText") {
             ctx.save()
@@ -433,6 +460,7 @@ actual object WebImageBuffer2DBridge {
             ctx.lineCap = lineCap
             ctx.lineJoin = lineJoin
             ctx.miterLimit = miterLimit
+            applyLineDash(ctx, lineDash, lineDashOffset)
             ctx.textAlign = textAlignCss
             ctx.textBaseline = textBaselineCss
             if (maxWidth != null) {

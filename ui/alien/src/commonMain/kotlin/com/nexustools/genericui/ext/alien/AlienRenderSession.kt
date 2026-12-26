@@ -73,6 +73,14 @@ class AlienRenderSession(
             }
         }
 
+    var liquidGlassConfig: LiquidGlassConfig? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayoutAndRepaint()
+            }
+        }
+
     internal var styleTreeVersion: Long = 1L
         private set
 
@@ -215,7 +223,16 @@ class AlienRenderSession(
      */
     fun renderFrameToBuffer(deltaMs: Float = 0f): ImageBuffer {
         repaintManager.stepAnimationsAndRepaint(this, deltaMs)
-        return offscreenBuffer
+        val buffer = offscreenBuffer
+        val glassConfig = liquidGlassConfig
+        if (glassConfig != null && glassConfig.enabled) {
+            LiquidGlassRenderer.apply(
+                buffer = buffer,
+                config = glassConfig,
+                isDark = glassConfig.resolveEffectiveDarkMode(themeMode)
+            )
+        }
+        return buffer
     }
 
     /**

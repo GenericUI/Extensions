@@ -36,6 +36,7 @@ import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.threading.GenericUiThreading
 
 /**
  * Bidirectional mapper converting GenericUI style models ([ComputedStyle], [ComponentStyle],
@@ -198,8 +199,12 @@ internal object RemoteStyleMapper {
         target.isVisible = msg.visible
         target.isEnabled = msg.enabled
         target.tooltipText = msg.tooltipText
-        for ((k, v) in msg.attributes) {
-            target.nativeImpl?.setAttribute(k, v)
+        if (msg.attributes.isNotEmpty()) {
+            GenericUiThreading.runOnUi {
+                for ((k, v) in msg.attributes) {
+                    target.nativeImpl?.setAttribute(k, v)
+                }
+            }
         }
         val payload = msg.stylePayload ?: return
         val bs = target.bootstrap
@@ -258,31 +263,33 @@ internal object RemoteStyleMapper {
         val activeSpec = payload.styledActiveVisuals?.toStyledVisualSpec()
         val disabledSpec = payload.styledDisabledVisuals?.toStyledVisualSpec()
 
-        val impl = target.nativeImpl
-        when (target) {
-            is StyledContainer -> if (baseSpec != null) {
-                (impl as? StyledContainerNativeImpl<*>)?.setStyledVisuals(baseSpec)
-            }
-            is StyledComponent -> (impl as? StyledComponentNativeImpl<*>)?.let { sc ->
-                if (baseSpec != null) sc.setStyledVisuals(baseSpec)
-                if (hoverSpec != null) sc.setHoverVisuals(hoverSpec)
-                if (focusSpec != null) sc.setFocusVisuals(focusSpec)
-                if (activeSpec != null) sc.setActiveVisuals(activeSpec)
-                if (disabledSpec != null) sc.setDisabledVisuals(disabledSpec)
-            }
-            is StyledButton -> (impl as? StyledButtonNativeImpl<*>)?.let { sb ->
-                if (baseSpec != null) sb.setBaseVisuals(baseSpec)
-                if (hoverSpec != null) sb.setHoverVisuals(hoverSpec)
-                if (focusSpec != null) sb.setFocusVisuals(focusSpec)
-                if (activeSpec != null) sb.setActiveVisuals(activeSpec)
-                if (disabledSpec != null) sb.setDisabledVisuals(disabledSpec)
-            }
-            is StyledTextField -> (impl as? StyledTextInputNativeImpl<*>)?.let { stf ->
-                if (baseSpec != null) stf.setBaseVisuals(baseSpec)
-                if (hoverSpec != null) stf.setHoverVisuals(hoverSpec)
-                if (focusSpec != null) stf.setFocusVisuals(focusSpec)
-                if (activeSpec != null) stf.setActiveVisuals(activeSpec)
-                if (disabledSpec != null) stf.setDisabledVisuals(disabledSpec)
+        GenericUiThreading.runOnUi {
+            val impl = target.nativeImpl
+            when (target) {
+                is StyledContainer -> if (baseSpec != null) {
+                    (impl as? StyledContainerNativeImpl<*>)?.setStyledVisuals(baseSpec)
+                }
+                is StyledComponent -> (impl as? StyledComponentNativeImpl<*>)?.let { sc ->
+                    if (baseSpec != null) sc.setStyledVisuals(baseSpec)
+                    if (hoverSpec != null) sc.setHoverVisuals(hoverSpec)
+                    if (focusSpec != null) sc.setFocusVisuals(focusSpec)
+                    if (activeSpec != null) sc.setActiveVisuals(activeSpec)
+                    if (disabledSpec != null) sc.setDisabledVisuals(disabledSpec)
+                }
+                is StyledButton -> (impl as? StyledButtonNativeImpl<*>)?.let { sb ->
+                    if (baseSpec != null) sb.setBaseVisuals(baseSpec)
+                    if (hoverSpec != null) sb.setHoverVisuals(hoverSpec)
+                    if (focusSpec != null) sb.setFocusVisuals(focusSpec)
+                    if (activeSpec != null) sb.setActiveVisuals(activeSpec)
+                    if (disabledSpec != null) sb.setDisabledVisuals(disabledSpec)
+                }
+                is StyledTextField -> (impl as? StyledTextInputNativeImpl<*>)?.let { stf ->
+                    if (baseSpec != null) stf.setBaseVisuals(baseSpec)
+                    if (hoverSpec != null) stf.setHoverVisuals(hoverSpec)
+                    if (focusSpec != null) stf.setFocusVisuals(focusSpec)
+                    if (activeSpec != null) stf.setActiveVisuals(activeSpec)
+                    if (disabledSpec != null) stf.setDisabledVisuals(disabledSpec)
+                }
             }
         }
     }

@@ -81,9 +81,7 @@ open class Svg(
         sceneVersion++
         invalidateRenderCache()
         onVectorSceneDirty?.invoke()
-        runOnNativeUi { impl ->
-            (impl as? SvgNativeImpl<*>)?.invalidateSvgScene()
-        }
+        writeToNativeUi<SvgNativeImpl<*>> { it.invalidateSvgScene() }
     }
 
     override fun addChild(element: SvgElement) {

@@ -445,7 +445,9 @@ class WebViewWorkerHostSession(
                 "httpCacheHeuristicFreshnessPercent" to BinaryValue.ofInt(resolvedRuntimeConfig.httpCache.heuristicFreshnessPercent),
                 "httpCacheMaxHeuristicFreshnessSeconds" to BinaryValue.ofLong(resolvedRuntimeConfig.httpCache.maxHeuristicFreshnessSeconds),
                 "httpCacheStaleWhileRevalidate" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.staleWhileRevalidate),
-                "httpCacheStaleIfError" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.staleIfError)
+                "httpCacheStaleIfError" to BinaryValue.ofBoolean(resolvedRuntimeConfig.httpCache.staleIfError),
+                "profileDirectory" to (webViewConfig.profileDirectory?.let { BinaryValue.ofString(it) } ?: BinaryValue.Null),
+                "persistCookies" to BinaryValue.ofBoolean(webViewConfig.persistCookies)
             )
         )
         val reply = sendRequestOnConnectionSuspend(
@@ -1768,6 +1770,138 @@ class WebViewWorkerHostSession(
                 payload = BinaryValue.ofObject(mapOf("focused" to BinaryValue.ofBoolean(focused)))
             )
         }
+    }
+
+    suspend fun requestFreshFrameSuspend() {
+        ensureStartedLocked(replayDocumentOnRecovery = true)
+        if (!isWorkerAlive) return
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_REQUEST_FRAME,
+            payload = BinaryValue.ofObject(emptyMap()),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
+    }
+
+    suspend fun dispatchPointerEventSuspend(
+        kind: String,
+        x: Float,
+        y: Float,
+        button: Int = 0,
+        buttons: Int = 0,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false
+    ) {
+        ensureStartedLocked(replayDocumentOnRecovery = true)
+        if (!isWorkerAlive) return
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_POINTER_EVENT,
+            payload = BinaryValue.ofObject(
+                linkedMapOf(
+                    "kind" to BinaryValue.ofString(kind),
+                    "x" to BinaryValue.ofDouble(x.toDouble()),
+                    "y" to BinaryValue.ofDouble(y.toDouble()),
+                    "button" to BinaryValue.ofInt(button),
+                    "buttons" to BinaryValue.ofInt(buttons),
+                    "shift" to BinaryValue.ofBoolean(shift),
+                    "ctrl" to BinaryValue.ofBoolean(ctrl),
+                    "alt" to BinaryValue.ofBoolean(alt),
+                    "meta" to BinaryValue.ofBoolean(meta)
+                )
+            ),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
+        if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
+            val outcome = applyNavStateAndCollectEvents(reply)
+            emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
+        }
+    }
+
+    suspend fun dispatchWheelEventSuspend(
+        x: Float,
+        y: Float,
+        deltaX: Float,
+        deltaY: Float,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false
+    ) {
+        ensureStartedLocked(replayDocumentOnRecovery = true)
+        if (!isWorkerAlive) return
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_WHEEL_EVENT,
+            payload = BinaryValue.ofObject(
+                linkedMapOf(
+                    "x" to BinaryValue.ofDouble(x.toDouble()),
+                    "y" to BinaryValue.ofDouble(y.toDouble()),
+                    "deltaX" to BinaryValue.ofDouble(deltaX.toDouble()),
+                    "deltaY" to BinaryValue.ofDouble(deltaY.toDouble()),
+                    "shift" to BinaryValue.ofBoolean(shift),
+                    "ctrl" to BinaryValue.ofBoolean(ctrl),
+                    "alt" to BinaryValue.ofBoolean(alt),
+                    "meta" to BinaryValue.ofBoolean(meta)
+                )
+            ),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
+    }
+
+    suspend fun dispatchKeyEventSuspend(
+        kind: String,
+        key: String,
+        code: String = key,
+        keyCode: Int = 0,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false,
+        text: String = ""
+    ) {
+        ensureStartedLocked(replayDocumentOnRecovery = true)
+        if (!isWorkerAlive) return
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_KEY_EVENT,
+            payload = BinaryValue.ofObject(
+                linkedMapOf(
+                    "kind" to BinaryValue.ofString(kind),
+                    "key" to BinaryValue.ofString(key),
+                    "code" to BinaryValue.ofString(code),
+                    "keyCode" to BinaryValue.ofInt(keyCode),
+                    "shift" to BinaryValue.ofBoolean(shift),
+                    "ctrl" to BinaryValue.ofBoolean(ctrl),
+                    "alt" to BinaryValue.ofBoolean(alt),
+                    "meta" to BinaryValue.ofBoolean(meta),
+                    "text" to BinaryValue.ofString(text)
+                )
+            ),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
+        if (reply.payload["pageFinished"]?.asBoolean(false) == true) {
+            val outcome = applyNavStateAndCollectEvents(reply)
+            emitNavOutcomeCallbacks(outcome, forceMarshalToUi = true)
+        }
+    }
+
+    suspend fun dispatchFocusEventSuspend(focused: Boolean) {
+        ensureStartedLocked(replayDocumentOnRecovery = true)
+        if (!isWorkerAlive) return
+        val reply = sendRequestSuspend(
+            type = WebViewIpcPacketTypes.CMD_FOCUS_EVENT,
+            payload = BinaryValue.ofObject(mapOf("focused" to BinaryValue.ofBoolean(focused))),
+            timeoutMs = DEFAULT_RPC_TIMEOUT_MS
+        )
+        framebuffer.applyDirtyTilesFromPacket(reply)
+        onViewportRedraw?.invoke()
     }
 
     fun tickAnimation(deltaMs: Float) {

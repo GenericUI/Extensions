@@ -10,6 +10,7 @@ package com.nexustools.genericui.web
  */
 expect object WebGl2BrowserBridge {
     fun isWebGl2Supported(): Boolean
+    fun getDevicePixelRatio(): Float
     fun getOrCreateContext(canvasElement: WebDomElement): Int
     fun destroyContext(contextId: Int)
 

@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.canvas2d.desktop
 
 import com.nexustools.genericui.desktop.canvas.DesktopCanvas2DNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.linux.LinuxBackendRuntimeHooks
 import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 
 internal actual fun createPlatformDesktopCanvas2DNativeImpl(
@@ -19,6 +20,9 @@ internal actual fun createPlatformDesktopCanvas2DNativeImpl(
         nativeApiName = apiName,
         initialWidth = initialWidth,
         initialHeight = initialHeight,
-        preferVulkan = preferVulkan
+        preferVulkan = preferVulkan,
+        devicePixelRatioResolver = {
+            LinuxBackendRuntimeHooks.resolveDevicePixelRatio?.invoke(widget) ?: 1.0f
+        }
     )
 }

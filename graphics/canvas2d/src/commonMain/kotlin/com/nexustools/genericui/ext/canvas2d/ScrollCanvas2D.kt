@@ -16,6 +16,7 @@ import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.nativeimpl.media.ScrollCanvas2DNativeImpl
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlin.math.roundToInt
 
 /**
@@ -236,8 +237,14 @@ open class ScrollCanvas2D(
 
         syncScrollBarRangesAndValues()
         activeScrollNative()?.let { impl ->
-            impl.setScrollableContentSize(currentContentWidth, currentContentHeight)
-            impl.setScrollPosition(scrollX, scrollY)
+            val cw = currentContentWidth
+            val ch = currentContentHeight
+            val sx = scrollX
+            val sy = scrollY
+            GenericUiThreading.runOnUi {
+                impl.setScrollableContentSize(cw, ch)
+                impl.setScrollPosition(sx, sy)
+            }
         }
         if (changed || scrollChanged) {
             dispatchScrollChanged()
@@ -267,8 +274,14 @@ open class ScrollCanvas2D(
 
         syncScrollBarRangesAndValues()
         activeScrollNative()?.let { impl ->
-            impl.setViewportSize(currentViewportWidth, currentViewportHeight)
-            impl.setScrollPosition(scrollX, scrollY)
+            val vw = currentViewportWidth
+            val vh = currentViewportHeight
+            val sx = scrollX
+            val sy = scrollY
+            GenericUiThreading.runOnUi {
+                impl.setViewportSize(vw, vh)
+                impl.setScrollPosition(sx, sy)
+            }
         }
         if (changed) {
             notifyViewportSizeChanged()
@@ -289,7 +302,13 @@ open class ScrollCanvas2D(
         scrollXState = targetX
         scrollYState = targetY
         syncScrollBarRangesAndValues()
-        activeScrollNative()?.setScrollPosition(scrollX, scrollY)
+        activeScrollNative()?.let { impl ->
+            val sx = scrollX
+            val sy = scrollY
+            GenericUiThreading.runOnUi {
+                impl.setScrollPosition(sx, sy)
+            }
+        }
         if (changed) {
             dispatchScrollChanged()
         }

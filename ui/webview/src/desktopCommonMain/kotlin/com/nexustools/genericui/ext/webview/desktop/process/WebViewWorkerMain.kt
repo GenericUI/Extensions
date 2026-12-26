@@ -285,6 +285,8 @@ object WebViewWorkerMain {
                                 ?: httpCacheDefaults.staleIfError
                         )
                         val httpCacheDirPath = cmd.payload["httpCacheDirectoryPath"]?.asString().orEmpty()
+                        val profileDirectory = cmd.payload["profileDirectory"]?.asString()?.takeIf { it.isNotEmpty() }
+                        val persistCookies = cmd.payload["persistCookies"]?.asBoolean(true) ?: true
 
                         runtime?.dispose()
                         val rt = WebViewWorkerRuntime(
@@ -297,6 +299,7 @@ object WebViewWorkerMain {
                             initialPrefersDark = prefersDark,
                             httpCacheConfig = httpCacheCfg,
                             httpCacheDirectoryPath = httpCacheDirPath,
+                            profileDirectory = profileDirectory,
                             onConsoleMessage = { lvl, msg, srcId, line ->
                                 sendEvent(
                                     WebViewIpcPacketTypes.EVT_CONSOLE_MESSAGE,
@@ -373,6 +376,7 @@ object WebViewWorkerMain {
                                 emitFaviconChangedIfNeeded(rt)
                             }
                         }
+                        rt.engine.resourceLoader.cookieJar.configurePersistence(profileDirectory, persistCookies)
                         runtime = rt
                         runtimeRef.store(rt)
                         if (insetTop != 0f || insetRight != 0f || insetBottom != 0f || insetLeft != 0f) {

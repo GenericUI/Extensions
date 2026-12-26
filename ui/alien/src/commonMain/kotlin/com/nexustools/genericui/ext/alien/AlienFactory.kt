@@ -201,7 +201,7 @@ class AlienFactory(
     override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> =
         StyledTextInputAlienImpl(multiline = multiline, componentClassPrefix = classPrefix, session = session)
 
-    override fun createSelect(): SelectNativeImpl<*> = SelectAlienImpl(session)
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = SelectAlienImpl(session, editable = editable)
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         CheckboxAlienImpl(switchStyle = switchStyle, radioStyle = radioStyle, session = session)
 

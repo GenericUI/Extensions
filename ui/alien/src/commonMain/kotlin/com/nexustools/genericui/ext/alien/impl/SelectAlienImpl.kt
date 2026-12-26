@@ -11,10 +11,11 @@ import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
  * Self-rendered Bootstrap 5.3 `.form-select` control (`SelectAlienImpl`) implementing [SelectNativeImpl].
  */
 internal class SelectAlienImpl(
-    session: AlienRenderSession? = null
+    session: AlienRenderSession? = null,
+    private val editable: Boolean = false
 ) : AlienImpl(
-    componentClassPrefix = "form-select",
-    tagName = "select",
+    componentClassPrefix = if (editable) "form-control" else "form-select",
+    tagName = if (editable) "input" else "select",
     session = session
 ), SelectNativeImpl<Any?> {
 
@@ -31,8 +32,7 @@ internal class SelectAlienImpl(
         }
         node.customPaint = { ctx, bounds, style ->
             val currentLabel = optionsList.firstOrNull { it.first == selectedVal }?.second
-                ?: optionsList.firstOrNull()?.second
-                ?: ""
+                ?: if (editable) selectedVal.orEmpty() else optionsList.firstOrNull()?.second ?: ""
             val inner = Rect(
                 x = bounds.x + style.padding.left,
                 y = bounds.y + style.padding.top,
@@ -62,7 +62,7 @@ internal class SelectAlienImpl(
 
     override fun setOptions(options: List<Pair<String, String>>) {
         optionsList = options.toList()
-        if (selectedVal == null && optionsList.isNotEmpty()) {
+        if (!editable && selectedVal == null && optionsList.isNotEmpty()) {
             selectedVal = optionsList.first().first
         }
         node.invalidateBounds()

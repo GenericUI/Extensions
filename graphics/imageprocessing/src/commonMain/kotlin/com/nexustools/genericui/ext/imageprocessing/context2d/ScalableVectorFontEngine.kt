@@ -16,7 +16,9 @@ import kotlin.math.sqrt
  * Scalable vector and analytical Signed Distance Field (SDF) glyph engine for `:extensions:graphics:imageprocessing`.
  *
  * Defines proportional vector stroke and curve outlines in normalized coordinates for all printable
- * ASCII characters (`0x20..0x7E`) and common UI symbols (`•`, `▶`, `▼`, `◀`, `▲`, `✓`, `×`, `—`, `–`, `…`),
+ * ASCII characters (`0x20..0x7E`), common UI symbols (`•`, `▶`, `▼`, `◀`, `▲`, `✓`, `×`, `—`, `–`, `…`, `Δ`),
+ * and electronics/SI/Greek/math/arrow/superscript symbols (`Ω`/`Ω`, `µ`/`μ`, `±`, `°`, `Φ`, `φ`, `λ`, `π`,
+ * `Σ`, `∞`, `≤`, `≥`, `≈`, `→`, `←`, `↑`, `↓`, `²`, `³`),
  * evaluating exact capsule-SDF coverage per pixel with subpixel antialiasing, variable font weight (`100..900`),
  * italic/oblique shear, font stretch, small-caps variants, letter/word spacing, text alignment, baselines,
  * `maxWidth` horizontal scaling, and soft Gaussian text shadows.
@@ -1226,6 +1228,102 @@ object ScalableVectorFontEngine {
         }
         put('Δ', 0.62f) {
             polyline(0.08f, b, 0.31f, t, 0.54f, b, 0.08f, b)
+        }
+        val omegaOutline: GlyphBuilder.() -> Unit = {
+            arc(0.36f, 0.45f, 0.25f, 0.31f, 130f, 410f, 16)
+            line(0.199f, 0.687f, 0.24f, b)
+            line(0.08f, b, 0.24f, b)
+            line(0.521f, 0.687f, 0.48f, b)
+            line(0.48f, b, 0.64f, b)
+        }
+        put('\u03A9', 0.72f, omegaOutline) // Ω Greek capital letter Omega
+        put('\u2126', 0.72f, omegaOutline) // Ω Ohm sign
+
+        val microOutline: GlyphBuilder.() -> Unit = {
+            line(0.12f, xh, 0.12f, desc)
+            arc(0.28f, 0.70f, 0.16f, 0.16f, 180f, 0f, 10)
+            line(0.44f, xh, 0.44f, b)
+        }
+        put('\u00B5', 0.58f, microOutline) // µ Micro sign
+        put('\u03BC', 0.58f, microOutline) // μ Greek small letter Mu
+
+        put('\u00B1', 0.58f) { // ± Plus-minus
+            line(0.10f, 0.46f, 0.48f, 0.46f)
+            line(0.29f, 0.24f, 0.29f, 0.68f)
+            line(0.10f, 0.80f, 0.48f, 0.80f)
+        }
+        put('\u00B0', 0.40f) { // ° Degree
+            arc(0.20f, 0.24f, 0.10f, 0.10f, 0f, 360f, 12)
+        }
+        put('\u03A6', 0.72f) { // Φ Greek capital letter Phi
+            line(0.36f, t, 0.36f, b)
+            arc(0.36f, mid, 0.24f, 0.24f, 0f, 360f, 16)
+        }
+        put('\u03C6', 0.62f) { // φ Greek small letter Phi
+            line(0.31f, 0.32f, 0.31f, desc)
+            arc(0.31f, xMid, 0.20f, 0.23f, 0f, 360f, 14)
+        }
+        put('\u03BB', 0.58f) { // λ Greek small letter Lambda
+            line(0.18f, t, 0.48f, b)
+            line(0.313f, 0.46f, 0.10f, b)
+        }
+        put('\u03C0', 0.62f) { // π Greek small letter Pi
+            line(0.08f, xh, 0.54f, xh)
+            line(0.21f, xh, 0.21f, b)
+            line(0.41f, xh, 0.41f, 0.78f)
+            arc(0.46f, 0.78f, 0.05f, 0.08f, 180f, 70f, 4)
+        }
+        put('\u03A3', 0.62f) { // Σ Greek capital letter Sigma
+            polyline(0.52f, t, 0.10f, t, 0.34f, mid, 0.10f, b, 0.52f, b)
+        }
+        put('\u221E', 0.82f) { // ∞ Infinity
+            arc(0.25f, mid, 0.16f, 0.18f, 0f, 360f, 14)
+            arc(0.57f, mid, 0.16f, 0.18f, 0f, 360f, 14)
+        }
+        put('\u2264', 0.58f) { // ≤ Less-than or equal to
+            line(0.48f, 0.22f, 0.10f, 0.42f)
+            line(0.10f, 0.42f, 0.48f, 0.62f)
+            line(0.10f, 0.76f, 0.48f, 0.76f)
+        }
+        put('\u2265', 0.58f) { // ≥ Greater-than or equal to
+            line(0.10f, 0.22f, 0.48f, 0.42f)
+            line(0.48f, 0.42f, 0.10f, 0.62f)
+            line(0.10f, 0.76f, 0.48f, 0.76f)
+        }
+        put('\u2248', 0.58f) { // ≈ Almost equal to
+            quad(0.08f, 0.40f, 0.19f, 0.26f, 0.29f, 0.39f, 6)
+            quad(0.29f, 0.39f, 0.39f, 0.52f, 0.50f, 0.38f, 6)
+            quad(0.08f, 0.62f, 0.19f, 0.48f, 0.29f, 0.61f, 6)
+            quad(0.29f, 0.61f, 0.39f, 0.74f, 0.50f, 0.60f, 6)
+        }
+        put('\u2192', 0.74f) { // → Rightwards arrow
+            line(0.08f, mid, 0.64f, mid)
+            line(0.44f, 0.32f, 0.64f, mid)
+            line(0.44f, 0.68f, 0.64f, mid)
+        }
+        put('\u2190', 0.74f) { // ← Leftwards arrow
+            line(0.10f, mid, 0.66f, mid)
+            line(0.30f, 0.32f, 0.10f, mid)
+            line(0.30f, 0.68f, 0.10f, mid)
+        }
+        put('\u2191', 0.54f) { // ↑ Upwards arrow
+            line(0.27f, 0.16f, 0.27f, 0.84f)
+            line(0.11f, 0.36f, 0.27f, 0.16f)
+            line(0.43f, 0.36f, 0.27f, 0.16f)
+        }
+        put('\u2193', 0.54f) { // ↓ Downwards arrow
+            line(0.27f, 0.16f, 0.27f, 0.84f)
+            line(0.11f, 0.64f, 0.27f, 0.84f)
+            line(0.43f, 0.64f, 0.27f, 0.84f)
+        }
+        put('\u00B2', 0.40f) { // ² Superscript two
+            arc(0.20f, 0.20f, 0.11f, 0.10f, 195f, 35f, 8)
+            line(0.29f, 0.26f, 0.08f, 0.48f)
+            line(0.08f, 0.48f, 0.32f, 0.48f)
+        }
+        put('\u00B3', 0.40f) { // ³ Superscript three
+            arc(0.19f, 0.20f, 0.11f, 0.10f, 200f, 90f, 8)
+            arc(0.19f, 0.38f, 0.12f, 0.10f, -90f, 155f, 8)
         }
 
         return m

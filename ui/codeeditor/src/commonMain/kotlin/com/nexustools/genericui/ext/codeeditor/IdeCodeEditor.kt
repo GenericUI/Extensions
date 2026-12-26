@@ -22,6 +22,13 @@ import com.nexustools.genericui.ext.wysiwyg.WysiwygSelection
 import com.nexustools.genericui.ext.wysiwyg.WysiwygTextRun
 import com.nexustools.genericui.ext.wysiwyg.WysiwygTransaction
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.knode.ast.model.AstDiagnostic
+import com.nexustools.knode.ast.model.AstFoldingRange
+import com.nexustools.knode.ast.source.SourceDocument
+import com.nexustools.knode.codeanalysis.CodeAnalysisService
+import com.nexustools.knode.codeanalysis.LintDiagnostic
+import com.nexustools.knode.codeanalysis.SemanticToken
+import com.nexustools.knode.nulllogger.NullLogger
 
 /**
  * Full IDE-style Code Editor [Composite] backed by `:extensions:ui:wysiwyg`'s [WysiwygEditor]
@@ -62,13 +69,20 @@ open class IdeCodeEditor(
         this.languageDescriptor = languageDescriptor
     }
 
+    private val logger = NullLogger("codeeditor", "ide-editor")
     val document: CodeDocumentBuffer = CodeDocumentBuffer(initialText)
     val tokenizer: SyntaxTokenizer = SyntaxTokenizer(language)
+    private var hasExternalFoldingOverride: Boolean = false
+    private var activeAnalysisBridge: CodeAnalysisBridge? = null
+
+    var documentUri: String = "untitled://buffer"
 
     private val foldingRegions = mutableListOf<CodeFoldingRegion>()
     private var cachedTokens: List<List<SyntaxToken>> = emptyList()
+    private var semanticTokenSpans: List<List<SyntaxToken>>? = null
     private var diagnosticsList: List<CodeDiagnostic> = emptyList()
     private var searchHighlights: List<TextRange> = emptyList()
+    private var currentSearchMatchIndex: Int = 0
     private var visibleDocLines: List<Int> = emptyList()
 
     private var activeCompletions: List<CompletionItem> = emptyList()
@@ -85,6 +99,13 @@ open class IdeCodeEditor(
 
     val breakpoints: MutableSet<Int> = linkedSetOf()
     var completionProvider: CodeCompletionProvider? = null
+    var hoverProvider: CodeHoverProvider? = null
+    var signatureHelpProvider: CodeSignatureHelpProvider? = null
+    var codeActionHandler: CodeActionHandler? = null
+    var onGoToDefinition: ((CursorPosition) -> Unit)? = null
+    var onCtrlClickDefinition: ((CursorPosition) -> Unit)? = null
+    var onRenameRequested: ((CursorPosition) -> Unit)? = null
+    var onFormatDocumentRequested: (() -> Unit)? = null
 
     var firstVisibleLine: Int = 0
         private set
@@ -136,6 +157,10 @@ open class IdeCodeEditor(
 
     val diagnosticHoverPopover: CodeDiagnosticHoverPopover = CodeDiagnosticHoverPopover(theme = theme)
     val completionPopover: CodeCompletionPopover = CodeCompletionPopover(theme = theme)
+    val hoverPopover: CodeHoverPopover = CodeHoverPopover(theme = theme)
+    val signatureHelpPopover: CodeSignatureHelpPopover = CodeSignatureHelpPopover(theme = theme)
+    val quickFixMenu: CodeQuickFixMenu = CodeQuickFixMenu(theme = theme)
+    val findReplaceBar: CodeFindReplaceBar = CodeFindReplaceBar(theme = theme)
 
     private val viewportRow: StyledContainer = StyledContainer(
         classPrefix = "ide-code-viewport-row",
@@ -159,6 +184,10 @@ open class IdeCodeEditor(
             gutterColumn.theme = value
             diagnosticHoverPopover.theme = value
             completionPopover.theme = value
+            hoverPopover.theme = value
+            signatureHelpPopover.theme = value
+            quickFixMenu.theme = value
+            findReplaceBar.theme = value
             viewportRow.style.backgroundColor = value.background
             if (batchDepth > 0) {
                 pendingDecorRefresh = true
@@ -269,12 +298,14 @@ open class IdeCodeEditor(
         }
 
         wireWysiwygListeners()
+        wireFindReplaceBar()
 
         viewportRow.addChild(gutterColumn)
         wysiwygEditor.style.setFlex(1f, 1f, CssLength.percent(0))
         wysiwygEditor.addClass("flex-grow-1")
         viewportRow.addChild(wysiwygEditor)
         viewportRow.addChild(minimap)
+        addCompositeChild(findReplaceBar)
         addCompositeChild(viewportRow)
 
         rebuildSyntaxAndFolding()
@@ -340,6 +371,87 @@ open class IdeCodeEditor(
     }
 
     fun getDiagnostics(): List<CodeDiagnostic> = diagnosticsList
+
+    fun setSemanticTokenSpans(spans: List<List<SyntaxToken>>?) {
+        semanticTokenSpans = spans
+        if (spans != null) {
+            cachedTokens = spans
+        } else {
+            cachedTokens = tokenizer.tokenizeDocument(document.getLines())
+        }
+        if (batchDepth > 0) {
+            pendingDecorRefresh = true
+        } else {
+            wysiwygEditor.refreshDecorations()
+            minimap.refreshMinimap(pretokenized = cachedTokens)
+        }
+    }
+
+    fun setExternalFoldingRanges(ranges: List<CodeFoldingRegion>?) {
+        hasExternalFoldingOverride = ranges != null
+        document.setExternalFoldingRanges(ranges)
+        refreshDetectedFoldingRegions()
+        syncBlocksToWysiwyg()
+        refreshGutter()
+    }
+
+    /**
+     * Applies `knode:extensions:codeanalysis` [SemanticToken] highlights over the current document.
+     */
+    fun applySemanticTokens(tokens: List<SemanticToken>) {
+        if (tokens.isEmpty()) {
+            setSemanticTokenSpans(null)
+            return
+        }
+        val spans = AstTokenMapper.convertSemanticTokens(tokens, document.getLines())
+        setSemanticTokenSpans(spans)
+    }
+
+    /**
+     * Applies `knode:extensions:codeanalysis` [LintDiagnostic] entries to gutter markers and squiggles.
+     */
+    fun applyLintDiagnostics(lints: List<LintDiagnostic>) {
+        setDiagnostics(AstTokenMapper.convertLintDiagnostics(lints, document.getText()))
+    }
+
+    /**
+     * Applies `knode:extensions:ast` [AstDiagnostic] entries to gutter markers and squiggles.
+     */
+    fun applyAstDiagnostics(diagnostics: List<AstDiagnostic>) {
+        setDiagnostics(AstTokenMapper.convertAstDiagnostics(diagnostics, document.getText()))
+    }
+
+    /**
+     * Applies `knode:extensions:ast` [AstFoldingRange] entries (1-based) to the editor gutter.
+     */
+    fun applyAstFoldingRanges(ranges: List<AstFoldingRange>) {
+        setExternalFoldingRanges(AstTokenMapper.convertAstFoldingRanges(ranges, document.lineCount))
+    }
+
+    /**
+     * Handles a `Ctrl+Click` / `Cmd+Click` go-to-definition gesture at [position].
+     */
+    fun handleCtrlClickAt(position: CursorPosition): Boolean {
+        val hook = onCtrlClickDefinition ?: onGoToDefinition ?: return false
+        setCursorPosition(position, clearSelection = true)
+        hook.invoke(document.primaryCursor)
+        return true
+    }
+
+    /**
+     * Attaches a `knode:extensions:codeanalysis` [CodeAnalysisService] to this editor and returns
+     * the active [CodeAnalysisBridge]. Detaches any previously attached bridge.
+     */
+    fun attachAnalysisService(
+        service: CodeAnalysisService,
+        uri: String = documentUri
+    ): CodeAnalysisBridge {
+        activeAnalysisBridge?.detach()
+        val bridge = CodeAnalysisBridge(this, uri, service)
+        activeAnalysisBridge = bridge
+        logger.debug("Attached CodeAnalysisService for", uri)
+        return bridge
+    }
 
     fun setOnTextChanged(listener: ((String) -> Unit)?) {
         onTextChangedListener = listener
@@ -459,7 +571,70 @@ open class IdeCodeEditor(
         activeCompletions = emptyList()
         selectedCompletionIndex = 0
         completionPopover.dismiss()
+        hoverPopover.dismiss()
+        signatureHelpPopover.dismiss()
+        quickFixMenu.dismiss()
         updateHoveredDiagnostic(null)
+    }
+
+    fun triggerSignatureHelp() {
+        val provider = signatureHelpProvider ?: return
+        val signatures = provider.provideSignatureHelp(document, document.primaryCursor)
+        if (signatures.isNotEmpty()) {
+            signatureHelpPopover.showSignatures(signatures, anchor = wysiwygEditor)
+        } else {
+            signatureHelpPopover.dismiss()
+        }
+    }
+
+    fun triggerQuickFixes() {
+        val handler = codeActionHandler ?: return
+        val actions = handler.getActions(document, document.primaryCursor, diagnosticsList)
+        if (actions.isNotEmpty()) {
+            quickFixMenu.showActions(actions, anchor = wysiwygEditor)
+        } else {
+            quickFixMenu.dismiss()
+        }
+    }
+
+    private fun wireFindReplaceBar() {
+        findReplaceBar.onQueryChanged = { query, matchCase, _ ->
+            val matches = find(query, ignoreCase = !matchCase)
+            currentSearchMatchIndex = 0
+            findReplaceBar.updateMatchCount(currentSearchMatchIndex, matches.size)
+        }
+        findReplaceBar.onFindNext = {
+            if (searchHighlights.isNotEmpty()) {
+                currentSearchMatchIndex = (currentSearchMatchIndex + 1) % searchHighlights.size
+                val target = searchHighlights[currentSearchMatchIndex]
+                setCursorPosition(target.normalizedStart, clearSelection = true)
+                scrollToLine((target.normalizedStart.line - 3).coerceAtLeast(0))
+                findReplaceBar.updateMatchCount(currentSearchMatchIndex, searchHighlights.size)
+            }
+        }
+        findReplaceBar.onFindPrev = {
+            if (searchHighlights.isNotEmpty()) {
+                currentSearchMatchIndex = (currentSearchMatchIndex - 1 + searchHighlights.size) % searchHighlights.size
+                val target = searchHighlights[currentSearchMatchIndex]
+                setCursorPosition(target.normalizedStart, clearSelection = true)
+                scrollToLine((target.normalizedStart.line - 3).coerceAtLeast(0))
+                findReplaceBar.updateMatchCount(currentSearchMatchIndex, searchHighlights.size)
+            }
+        }
+        findReplaceBar.onReplace = { query, replacement, matchCase, _ ->
+            replaceNext(query, replacement, ignoreCase = !matchCase)
+            findReplaceBar.updateMatchCount(currentSearchMatchIndex, searchHighlights.size)
+        }
+        findReplaceBar.onReplaceAll = { query, replacement, matchCase, _ ->
+            replaceAll(query, replacement, ignoreCase = !matchCase)
+            currentSearchMatchIndex = 0
+            findReplaceBar.updateMatchCount(0, 0)
+        }
+        findReplaceBar.onClosed = {
+            searchHighlights = emptyList()
+            currentSearchMatchIndex = 0
+            wysiwygEditor.refreshDecorations()
+        }
     }
 
     private fun wireWysiwygListeners() {
@@ -490,6 +665,12 @@ open class IdeCodeEditor(
                     docLine in it.range.normalizedStart.line..it.range.normalizedEnd.line
                 }
             updateHoveredDiagnostic(diag)
+            val hoverContent = hoverProvider?.provideHover(document, pos)
+            if (!hoverContent.isNullOrBlank()) {
+                hoverPopover.showHover(hoverContent, anchor = wysiwygEditor)
+            } else {
+                hoverPopover.dismiss()
+            }
         }
 
         wysiwygEditor.onKeyInterceptor = { event ->
@@ -523,6 +704,36 @@ open class IdeCodeEditor(
 
         if (event.isCommandOrCtrl && event.key == " ") {
             triggerAutocomplete()
+            return true
+        }
+
+        if (event.isCommandOrCtrl && event.key.equals("f", ignoreCase = true)) {
+            findReplaceBar.showBar(withReplace = false)
+            return true
+        }
+
+        if (event.isCommandOrCtrl && event.key.equals("h", ignoreCase = true)) {
+            findReplaceBar.showBar(withReplace = true)
+            return true
+        }
+
+        if (event.key == "F12") {
+            onGoToDefinition?.invoke(document.primaryCursor)
+            return true
+        }
+
+        if (event.key == "F2") {
+            onRenameRequested?.invoke(document.primaryCursor)
+            return true
+        }
+
+        if (event.shiftKey && event.altKey && event.key.equals("f", ignoreCase = true)) {
+            onFormatDocumentRequested?.invoke()
+            return true
+        }
+
+        if (event.isCommandOrCtrl && event.key == ".") {
+            triggerQuickFixes()
             return true
         }
 
@@ -587,7 +798,7 @@ open class IdeCodeEditor(
         syncSelectionFromWysiwygInternal(wysiwygEditor.selection)
 
         val lines = document.getLines()
-        cachedTokens = tokenizer.tokenizeDocument(lines)
+        cachedTokens = semanticTokenSpans ?: tokenizer.tokenizeDocument(lines)
         refreshDetectedFoldingRegions()
         if (!hasCollapsedFolds) {
             visibleDocLines = lines.indices.toList()
@@ -632,7 +843,7 @@ open class IdeCodeEditor(
             return
         }
         val lines = document.getLines()
-        cachedTokens = tokenizer.tokenizeDocument(lines)
+        cachedTokens = semanticTokenSpans ?: tokenizer.tokenizeDocument(lines)
         refreshDetectedFoldingRegions()
         syncBlocksToWysiwyg()
         refreshGutter()
@@ -640,7 +851,22 @@ open class IdeCodeEditor(
     }
 
     private fun refreshDetectedFoldingRegions() {
-        val detected = document.detectFoldingRegions()
+        val detected = if (!hasExternalFoldingOverride) {
+            val plugin = tokenizer.activeAstPlugin()
+            if (plugin != null) {
+                val doc = SourceDocument(documentUri, document.getText())
+                val parseResult = plugin.parse(doc)
+                val astRegions = AstTokenMapper.convertAstFoldingRanges(
+                    parseResult.structuralInfo.foldingRanges,
+                    document.lineCount
+                )
+                if (astRegions.isNotEmpty()) astRegions else document.detectFoldingRegions()
+            } else {
+                document.detectFoldingRegions()
+            }
+        } else {
+            document.detectFoldingRegions()
+        }
         val previouslyCollapsed = foldingRegions.filter { it.isCollapsed }.map { it.startLine }.toSet()
         foldingRegions.clear()
         for (region in detected) {

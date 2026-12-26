@@ -11,19 +11,15 @@ import com.nexustools.knode.aitooling.config.AppConfig
  */
 open class AiProviderSetupModal(
     val profile: AiProviderProfile,
-    googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
     title: String = DEFAULT_TITLE,
     layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED,
     var closeOnSave: Boolean = false,
-    var onSaved: ((AppConfig) -> Unit)? = null,
-    onAuthUrlLaunch: ((String) -> Unit)? = null
+    var onSaved: ((AppConfig) -> Unit)? = null
 ) : Modal(title = title) {
 
     val setupPanel: AiProviderSetupPanel = AiProviderSetupPanel(
         profile = profile,
-        googleOAuthCredentials = googleOAuthCredentials,
-        layoutMode = layoutMode,
-        onAuthUrlLaunch = onAuthUrlLaunch
+        layoutMode = layoutMode
     )
 
     private val bodyScrollView: ScrollView = ScrollView().apply {

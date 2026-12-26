@@ -6,6 +6,8 @@ import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageEncodeOptions
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssStyleSheet
@@ -119,6 +121,18 @@ open class AlienContainer(
 
     override fun requestAlienRepaint() =
         alienImplProvider.requestAlienRepaint()
+
+    override fun exportCanvasImage(deltaMs: Float): ImageBuffer =
+        alienImplProvider.exportCanvasImage(deltaMs)
+
+    override suspend fun exportImage(deltaMs: Float, compositeUnderlays: Boolean): ImageBuffer =
+        alienImplProvider.exportImage(deltaMs, compositeUnderlays)
+
+    override suspend fun exportImageBytes(
+        options: ImageEncodeOptions,
+        deltaMs: Float,
+        compositeUnderlays: Boolean
+    ): ByteArray = alienImplProvider.exportImageBytes(options, deltaMs, compositeUnderlays)
 
     override fun <T : NativeImpl<*>> registerAlienComponentImpl(
         componentClass: KClass<*>,

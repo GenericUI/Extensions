@@ -48,6 +48,9 @@ kotlin {
             dependencies {
                 api(project(":common"))
                 api(project(":extensions:ui:wysiwyg"))
+                api("com.nexustools.knode.extensions.ast:common:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:codeanalysis:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions:nulllogger:0.1.0-SNAPSHOT")
                 api(libs.kotlinx.coroutines.core)
             }
         }
@@ -75,7 +78,37 @@ kotlin {
         val commonJest = maybeCreate("commonJest").apply {
             dependencies {
                 implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
-
+                implementation("com.nexustools.knode.extensions.ast:kotlin:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:javascript:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:typescript:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:python:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:css:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:json:0.1.0-SNAPSHOT")
+            }
+        }
+        val commonJestElectricRunner = maybeCreate("commonJestElectricRunner").apply {
+            dependencies {
+                implementation(project(":tests"))
+                implementation("com.nexustools.knode.jest:core:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:kotlin:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:java:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:javascript:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:typescript:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:python:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:c:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:cpp:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:csharp:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:rust:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:go:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:glsl:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:html:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:css:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:json:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:yaml:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:toml:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:markdown:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:sql:0.1.0-SNAPSHOT")
+                implementation("com.nexustools.knode.extensions.ast:shell:0.1.0-SNAPSHOT")
             }
         }
     }

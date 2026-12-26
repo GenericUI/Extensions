@@ -816,7 +816,7 @@ internal class NjsXrBridge(
 
         syncInputSourcesAndDispatchEvents(state, snapshot.inputSources, frameJs)
 
-        val callbacks = state.rafCallbacks.toList()
+        val callbacks = state.rafCallbacks.entries.map { it.key to it.value }
         state.rafCallbacks.clear()
         state.cancelledHandlesInTick.clear()
 

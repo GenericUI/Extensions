@@ -77,7 +77,7 @@ internal class WebText2SpeechImpl : Text2SpeechNativeImpl {
         ensureOperational()
         val flush = options.queueMode == SpeechQueueMode.FLUSH
         if (flush) {
-            val flushed = activeTexts.entries.toList()
+            val flushed = activeTexts.entries.map { it.key to it.value }
             activeTexts.clear()
             for ((fid, ftext) in flushed) {
                 state.emitNativeEvent(
@@ -110,7 +110,7 @@ internal class WebText2SpeechImpl : Text2SpeechNativeImpl {
         val removedText = activeTexts.remove(utteranceId)
         if (removedText != null) {
             WebText2SpeechBridge.stop()
-            val others = activeTexts.entries.toList()
+            val others = activeTexts.entries.map { it.key to it.value }
             activeTexts.clear()
             state.emitNativeEvent(
                 Text2SpeechEvent(
@@ -145,7 +145,7 @@ internal class WebText2SpeechImpl : Text2SpeechNativeImpl {
 
     override fun stop() {
         ensureOperational()
-        val remaining = activeTexts.entries.toList()
+        val remaining = activeTexts.entries.map { it.key to it.value }
         activeTexts.clear()
         WebText2SpeechBridge.stop()
         for ((id, txt) in remaining) {

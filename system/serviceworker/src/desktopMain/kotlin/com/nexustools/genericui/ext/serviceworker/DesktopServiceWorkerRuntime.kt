@@ -48,6 +48,8 @@ internal class DesktopServiceWorkerRuntime(
         val explicitWindowFlag = args.any {
             it == "--open-window" ||
                 it == "--settings-only" ||
+                it == "--headless" ||
+                it == "--headless=true" ||
                 it.startsWith("--fragment=") ||
                 it.startsWith("--route=")
         }

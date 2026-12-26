@@ -4,7 +4,7 @@ import com.nexustools.genericui.util.SecureCredentialStore
 import com.nexustools.knode.aitooling.config.AiSecretStore
 
 /**
- * [AiSecretStore] adapter delegating API keys and OAuth tokens marked `secret = true` in
+ * [AiSecretStore] adapter delegating API keys and credentials marked `secret = true` in
  * `AiToolingSettingsSchema` to GenericUI's OS-backed [SecureCredentialStore].
  */
 class SecureCredentialStoreAiSecretStore(

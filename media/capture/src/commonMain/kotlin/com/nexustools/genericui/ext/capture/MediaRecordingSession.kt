@@ -176,7 +176,7 @@ class MediaRecordingSession(
     private fun flushChunk(isFinal: Boolean): MediaRecordingChunk? {
         val liveTracks = tracks.filter { it.state == CapturedTrackState.LIVE && it.enabled }
         for (track in liveTracks) {
-            track.readFrame()?.let { pulled ->
+            track.pullLiveFrame()?.let { pulled ->
                 lock.withLock {
                     if (currentState != State.INACTIVE) {
                         pendingFrames.add(pulled)

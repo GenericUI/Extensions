@@ -186,7 +186,16 @@ abstract class SwingAbstractCanvasImpl<C>(
     override fun getSurfaceHeight(): Int =
         nativeWidget.height.takeIf { it > 0 } ?: getBounds().height.coerceAtLeast(1)
 
-    override fun getDevicePixelRatio(): Float = 1.0f
+    override fun getDevicePixelRatio(): Float {
+        val gc = nativeWidget.graphicsConfiguration
+            ?: if (nativeWidget.isDisplayable && !GraphicsEnvironment.isHeadless()) {
+                GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice?.defaultConfiguration
+            } else {
+                null
+            }
+        val scale = gc?.defaultTransform?.scaleX?.toFloat() ?: 1.0f
+        return if (scale.isFinite() && scale > 0f) scale else 1.0f
+    }
 
     override fun captureFrameToRgba(): ByteArray {
         val w = getSurfaceWidth().coerceAtLeast(1)

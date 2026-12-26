@@ -9,6 +9,7 @@ import com.nexustools.knode.schema.SchemaConstraintTarget
 import com.nexustools.knode.schema.SchemaEvalContext
 import com.nexustools.knode.schema.SchemaOption
 import com.nexustools.knode.schema.SchemaOptionResolver
+import com.nexustools.knode.schema.SchemaWidgetHint
 import com.nexustools.knode.schema.SelectFieldSpec
 
 internal class SelectSchemaFieldController(
@@ -35,13 +36,17 @@ internal class SelectSchemaFieldController(
         isVisible = false
     }
 
-    internal val selectWidget: Select = if (selectSpec.searchable) {
-        ComboBox(allowCustomInput = selectSpec.allowUnlistedSavedValue || selectSpec.searchable)
+    private val isEditableDropdown: Boolean =
+        selectSpec.editable || selectSpec.widgetHint == SchemaWidgetHint.EDITABLE_SELECT
+
+    internal val selectWidget: Select = if (isEditableDropdown || selectSpec.searchable) {
+        ComboBox(allowCustomInput = isEditableDropdown || selectSpec.allowUnlistedSavedValue || selectSpec.searchable)
     } else {
         Select()
     }
 
     init {
+        selectSpec.placeholder?.let { (selectWidget as? ComboBox)?.placeholder = it }
         labelHeaderContainer.addChild(statusBadge)
         selectWidget.onSelectionChanged = { selected ->
             if (!suppressUiSync && currentVal != selected) {
@@ -180,7 +185,7 @@ internal class SelectSchemaFieldController(
     private fun syncSelectionToWidget() {
         val displayOptions = resolvedOptions.map { SelectOption(it.value, it.label) }.toMutableList()
         val preservedVal = currentVal
-        if (preservedVal != null && displayOptions.none { it.value == preservedVal }) {
+        if (!isEditableDropdown && preservedVal != null && displayOptions.none { it.value == preservedVal }) {
             if (selectSpec.allowUnlistedSavedValue || isLoadingOptions || isSuspended) {
                 displayOptions.add(0, SelectOption(preservedVal, preservedVal))
             }
@@ -190,6 +195,7 @@ internal class SelectSchemaFieldController(
             selectWidget.setOptions(displayOptions)
             val nullOpt = selectSpec.prependNullOption
             val targetSelection = when {
+                isEditableDropdown -> preservedVal
                 preservedVal != null && displayOptions.any { it.value == preservedVal } -> preservedVal
                 preservedVal == null && nullOpt != null -> nullOpt.value
                 else -> displayOptions.firstOrNull()?.value

@@ -3,20 +3,33 @@
 package com.nexustools.genericui.ios
 
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.exception.GenericUiException
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
 import com.nexustools.genericui.ext.webview.WebViewThemeResolver
 import com.nexustools.genericui.geometry.EdgeInsets
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import kotlinx.cinterop.ObjCSignatureOverride
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.useContents
+import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CompletableDeferred
 import platform.CoreFoundation.CFRunLoopGetMain
 import platform.CoreFoundation.CFRunLoopRunInMode
 import platform.CoreFoundation.CFRunLoopWakeUp
 import platform.CoreFoundation.kCFRunLoopDefaultMode
+import platform.CoreGraphics.CGBitmapContextCreate
+import platform.CoreGraphics.CGColorSpaceCreateDeviceRGB
+import platform.CoreGraphics.CGContextDrawImage
+import platform.CoreGraphics.CGContextRelease
+import platform.CoreGraphics.CGImageAlphaInfo
+import platform.CoreGraphics.CGImageGetHeight
+import platform.CoreGraphics.CGImageGetWidth
 import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectMake
+import platform.CoreGraphics.CGColorSpaceRelease
 import platform.Foundation.NSDate
 import platform.Foundation.NSDictionary
 import platform.Foundation.NSError
@@ -32,6 +45,7 @@ import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationDelegateProtocol
 import platform.WebKit.WKScriptMessage
 import platform.WebKit.WKScriptMessageHandlerProtocol
+import platform.WebKit.WKSnapshotConfiguration
 import platform.WebKit.WKUserContentController
 import platform.WebKit.WKUserScript
 import platform.WebKit.WKUserScriptInjectionTime
@@ -655,6 +669,60 @@ internal class IosNativeWebViewImpl(
                 }
             }
         }
+    }
+
+    override suspend fun exportImage(): ImageBuffer {
+        val result = CompletableDeferred<ImageBuffer>()
+        runOnMain {
+            val snapshotConfig = WKSnapshotConfiguration()
+            wkWebView.takeSnapshotWithConfiguration(snapshotConfig) { image, error ->
+                if (error != null || image == null) {
+                    result.completeExceptionally(
+                        GenericUiException(error?.localizedDescription ?: "WKWebView snapshot failed.")
+                    )
+                    return@takeSnapshotWithConfiguration
+                }
+                val cgImage = image.CGImage
+                if (cgImage == null) {
+                    result.completeExceptionally(GenericUiException("WKWebView snapshot returned null CGImage."))
+                    return@takeSnapshotWithConfiguration
+                }
+                val w = CGImageGetWidth(cgImage).toInt().coerceAtLeast(1)
+                val h = CGImageGetHeight(cgImage).toInt().coerceAtLeast(1)
+                val rgba = ByteArray(w * h * 4)
+                val colorSpace = CGColorSpaceCreateDeviceRGB()
+                if (colorSpace == null) {
+                    result.completeExceptionally(GenericUiException("Failed to allocate device RGB color space."))
+                    return@takeSnapshotWithConfiguration
+                }
+                try {
+                    rgba.usePinned { pinned ->
+                        val ctx = CGBitmapContextCreate(
+                            data = pinned.addressOf(0),
+                            width = w.toULong(),
+                            height = h.toULong(),
+                            bitsPerComponent = 8u,
+                            bytesPerRow = (w * 4).toULong(),
+                            space = colorSpace,
+                            bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value
+                        )
+                        if (ctx == null) {
+                            result.completeExceptionally(GenericUiException("Failed to create CGBitmapContext for snapshot."))
+                            return@usePinned
+                        }
+                        try {
+                            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, w.toDouble(), h.toDouble()), cgImage)
+                            result.complete(ImageBuffer(w, h, rgba, PixelFormat.RGBA_8888))
+                        } finally {
+                            CGContextRelease(ctx)
+                        }
+                    }
+                } finally {
+                    CGColorSpaceRelease(colorSpace)
+                }
+            }
+        }
+        return result.await()
     }
 
     companion object {

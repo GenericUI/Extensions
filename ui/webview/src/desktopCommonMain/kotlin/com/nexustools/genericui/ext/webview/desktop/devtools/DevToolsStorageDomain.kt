@@ -33,16 +33,28 @@ internal class DevToolsStorageDomain(
     }
 
     private fun getCookies(): BinaryValue {
-        val domain = extractHost(engine.document.url)
-        val list = engine.document.cookieStore.entries.map { (name, value) ->
-            BinaryValue.ofObject(
-                linkedMapOf(
-                    "name" to BinaryValue.ofString(name),
-                    "value" to BinaryValue.ofString(value),
-                    "domain" to BinaryValue.ofString(domain),
-                    "path" to BinaryValue.ofString("/")
+        val url = engine.document.url
+        val jar = engine.resourceLoader.cookieJar
+        val cookieHeader = jar.cookieHeaderForUrl(url)
+        val domain = extractHost(url)
+        val list = if (cookieHeader.isBlank()) {
+            emptyList()
+        } else {
+            cookieHeader.split(';').mapNotNull { pair ->
+                val trimmed = pair.trim()
+                val eqIdx = trimmed.indexOf('=')
+                if (eqIdx <= 0) return@mapNotNull null
+                val name = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                BinaryValue.ofObject(
+                    linkedMapOf(
+                        "name" to BinaryValue.ofString(name),
+                        "value" to BinaryValue.ofString(value),
+                        "domain" to BinaryValue.ofString(domain),
+                        "path" to BinaryValue.ofString("/")
+                    )
                 )
-            )
+            }
         }
         return BinaryValue.ofObject(mapOf("cookies" to BinaryValue.ofArray(list)))
     }
@@ -50,16 +62,28 @@ internal class DevToolsStorageDomain(
     private fun setCookie(params: BinaryValue): BinaryValue {
         val name = params["name"]?.asString().orEmpty()
         val value = params["value"]?.asString().orEmpty()
+        val url = params["url"]?.asString()?.takeIf { it.isNotEmpty() } ?: engine.document.url
         if (name.isNotEmpty()) {
-            engine.document.cookieStore[name] = value
+            val path = params["path"]?.asString()?.takeIf { it.startsWith("/") } ?: "/"
+            val domain = params["domain"]?.asString()?.takeIf { it.isNotEmpty() }
+            val assignment = buildString {
+                append(name).append('=').append(value)
+                append("; Path=").append(path)
+                if (domain != null) append("; Domain=").append(domain)
+                if (params["secure"]?.asBoolean() == true) append("; Secure")
+                if (params["httpOnly"]?.asBoolean() == true) append("; HttpOnly")
+            }
+            engine.resourceLoader.cookieJar.storeFromSetCookieHeader(url, assignment)
         }
         return BinaryValue.ofObject(mapOf("success" to BinaryValue.ofBoolean(name.isNotEmpty())))
     }
 
     private fun deleteCookies(params: BinaryValue): BinaryValue {
         val name = params["name"]?.asString().orEmpty()
+        val url = params["url"]?.asString()?.takeIf { it.isNotEmpty() } ?: engine.document.url
         if (name.isNotEmpty()) {
-            engine.document.cookieStore.remove(name)
+            val path = params["path"]?.asString()?.takeIf { it.startsWith("/") } ?: "/"
+            engine.resourceLoader.cookieJar.storeFromSetCookieHeader(url, "$name=; Path=$path; Max-Age=0")
         }
         return BinaryValue.ofObject(emptyMap())
     }
@@ -128,7 +152,7 @@ internal class DevToolsStorageDomain(
     private fun clearStorage(params: BinaryValue): BinaryValue {
         val storageType = params["storageType"]?.asString() ?: "local"
         if (storageType.equals("cookies", ignoreCase = true)) {
-            engine.document.cookieStore.clear()
+            engine.resourceLoader.cookieJar.clear()
             return BinaryValue.ofObject(emptyMap())
         }
         val storage = resolveStorageObj(storageType)

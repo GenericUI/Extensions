@@ -1,12 +1,21 @@
 package com.nexustools.genericui.ext.codeeditor
 
+import com.nexustools.knode.ast.lex.TokenBuffer
+import com.nexustools.knode.ast.model.AstLineLexState
+import com.nexustools.knode.ast.model.AstTokenCategory
+import com.nexustools.knode.ast.registry.AstLanguagePlugin
+import com.nexustools.knode.ast.source.SourceDocument
+import com.nexustools.knode.nulllogger.NullLogger
+
 /**
- * Multi-language lexical tokenizer producing per-line [SyntaxToken] lists with stateful
- * multi-line block comment and multi-line triple-quoted string tracking.
+ * Multi-language syntax tokenizer that delegates to registered `knode:extensions:ast`
+ * [AstLanguagePlugin] implementations via [AstLanguageRegistry], with stateful line-level
+ * fallback when a language has no registered AST plugin.
  */
 class SyntaxTokenizer(
     language: CodeLanguage = CodeLanguage.KOTLIN
 ) {
+    private val logger = NullLogger("codeeditor", "tokenizer")
 
     var languageDescriptor: CodeLanguageDescriptor = CodeLanguageRegistry.forLanguage(language)
 
@@ -22,7 +31,265 @@ class SyntaxTokenizer(
         this.languageDescriptor = languageDescriptor
     }
 
+    /**
+     * Returns the active `knode:extensions:ast` plugin for [languageDescriptor], or `null`
+     * when no plugin is currently registered.
+     */
+    fun activeAstPlugin(): AstLanguagePlugin? =
+        AstTokenMapper.resolvePlugin(languageDescriptor)
+
     fun tokenizeDocument(lines: List<String>): List<List<SyntaxToken>> {
+        if (lines.isEmpty()) return emptyList()
+        val plugin = AstTokenMapper.resolvePlugin(languageDescriptor)
+        if (plugin != null) {
+            return tokenizeDocumentWithAst(plugin, lines)
+        }
+        return tokenizeDocumentFallback(lines)
+    }
+
+    fun tokenizeLine(line: String, inBlockCommentStart: Boolean = false): List<SyntaxToken> {
+        val plugin = AstTokenMapper.resolvePlugin(languageDescriptor)
+        if (plugin != null && !inBlockCommentStart) {
+            val doc = SourceDocument("buffer", line)
+            val result = plugin.tokenizeLineRange(doc, 0, 0, initialState = null)
+            return mapLineBuffer(doc, result.tokens, line, 0)
+        }
+        val tokens = ArrayList<SyntaxToken>()
+        tokenizeLineStateful(line, inBlockCommentStart, false, tokens)
+        return tokens
+    }
+
+    fun tokenizeLineRangeWithState(
+        line: String,
+        lineIndex: Int,
+        initialState: AstLineLexState?
+    ): Pair<List<SyntaxToken>, AstLineLexState?> {
+        val plugin = AstTokenMapper.resolvePlugin(languageDescriptor)
+        if (plugin != null) {
+            val doc = SourceDocument("buffer", line)
+            val result = plugin.tokenizeLineRange(doc, 0, 0, initialState)
+            return mapLineBuffer(doc, result.tokens, line, 0) to result.endState
+        }
+        val tokens = ArrayList<SyntaxToken>()
+        tokenizeLineStateful(line, false, false, tokens)
+        return tokens to null
+    }
+
+    private fun tokenizeDocumentWithAst(
+        plugin: AstLanguagePlugin,
+        lines: List<String>
+    ): List<List<SyntaxToken>> {
+        val text = lines.joinToString("\n")
+        val doc = SourceDocument("buffer", text)
+        val buffer = plugin.tokenize(doc)
+        val packed = AstTokenMapper.hasPackedCategoryOrdinals(buffer)
+        val result = ArrayList<MutableList<SyntaxToken>>(lines.size)
+        for (i in lines.indices) {
+            result.add(mutableListOf())
+        }
+        val cursors = IntArray(lines.size)
+        val lineStarts = IntArray(lines.size)
+        var offset = 0
+        for (i in lines.indices) {
+            lineStarts[i] = offset
+            offset += lines[i].length + 1
+        }
+
+        val count = buffer.size
+        for (i in 0 until count) {
+            val rawStart = buffer.startAt(i).coerceIn(0, text.length)
+            val rawEnd = buffer.endAt(i).coerceIn(rawStart, text.length)
+            if (rawStart >= rawEnd) continue
+
+            val category = if (packed) {
+                AstTokenMapper.decodePackedCategory(buffer.flagsAt(i))
+            } else {
+                null
+            }
+            if (category == AstTokenCategory.EOF) continue
+
+            val startPos = doc.positionAt(rawStart)
+            val endPos = doc.positionAt(rawEnd)
+            val startLine = (startPos.line - 1).coerceIn(0, lines.lastIndex)
+            val endLine = (endPos.line - 1).coerceIn(startLine, lines.lastIndex)
+
+            for (lineIdx in startLine..endLine) {
+                val lineText = lines[lineIdx]
+                val colStart = (if (lineIdx == startLine) rawStart - lineStarts[lineIdx] else 0)
+                    .coerceIn(0, lineText.length)
+                val colEnd = (if (lineIdx == endLine) rawEnd - lineStarts[lineIdx] else lineText.length)
+                    .coerceIn(colStart, lineText.length)
+                if (colStart >= colEnd) continue
+
+                val out = result[lineIdx]
+                val cur = cursors[lineIdx]
+                if (colStart > cur) {
+                    val gapText = lineText.substring(cur, colStart)
+                    val gapType = if (gapText.all { it.isWhitespace() }) {
+                        SyntaxTokenType.WHITESPACE
+                    } else {
+                        SyntaxTokenType.PLAIN
+                    }
+                    out.add(SyntaxToken(gapType, cur, colStart, gapText))
+                }
+                val segStart = colStart.coerceAtLeast(cur)
+                if (segStart < colEnd) {
+                    val slice = lineText.substring(segStart, colEnd)
+                    val tokenType = if (category != null) {
+                        refineAstTokenType(category, slice, lineText, segStart, colEnd)
+                    } else {
+                        classifySpanWithDescriptor(slice, lineText, segStart)
+                    }
+                    out.add(SyntaxToken(tokenType, segStart, colEnd, slice))
+                    cursors[lineIdx] = colEnd
+                }
+            }
+        }
+
+        for (lineIdx in lines.indices) {
+            val lineText = lines[lineIdx]
+            val cur = cursors[lineIdx]
+            if (cur < lineText.length) {
+                val tail = lineText.substring(cur)
+                val tailType = if (tail.all { it.isWhitespace() }) {
+                    SyntaxTokenType.WHITESPACE
+                } else {
+                    SyntaxTokenType.PLAIN
+                }
+                result[lineIdx].add(SyntaxToken(tailType, cur, lineText.length, tail))
+            }
+        }
+        logger.debug("Tokenized document via AST plugin", plugin.id, "lines=", lines.size)
+        return result
+    }
+
+    private fun mapLineBuffer(
+        doc: SourceDocument,
+        buffer: TokenBuffer,
+        line: String,
+        lineStartOffset: Int
+    ): List<SyntaxToken> {
+        if (line.isEmpty()) return emptyList()
+        val packed = AstTokenMapper.hasPackedCategoryOrdinals(buffer)
+        val out = ArrayList<SyntaxToken>(buffer.size + 4)
+        var cursor = 0
+        for (i in 0 until buffer.size) {
+            val rawStart = (buffer.startAt(i) - lineStartOffset).coerceIn(0, line.length)
+            val rawEnd = (buffer.endAt(i) - lineStartOffset).coerceIn(rawStart, line.length)
+            if (rawStart >= rawEnd) continue
+            val category = if (packed) AstTokenMapper.decodePackedCategory(buffer.flagsAt(i)) else null
+            if (category == AstTokenCategory.EOF) continue
+            if (rawStart > cursor) {
+                val gap = line.substring(cursor, rawStart)
+                val gapType = if (gap.all { it.isWhitespace() }) SyntaxTokenType.WHITESPACE else SyntaxTokenType.PLAIN
+                out.add(SyntaxToken(gapType, cursor, rawStart, gap))
+            }
+            val segStart = rawStart.coerceAtLeast(cursor)
+            if (segStart < rawEnd) {
+                val slice = line.substring(segStart, rawEnd)
+                val tokenType = if (category != null) {
+                    refineAstTokenType(category, slice, line, segStart, rawEnd)
+                } else {
+                    classifySpanWithDescriptor(slice, line, segStart)
+                }
+                out.add(SyntaxToken(tokenType, segStart, rawEnd, slice))
+                cursor = rawEnd
+            }
+        }
+        if (cursor < line.length) {
+            val tail = line.substring(cursor)
+            val tailType = if (tail.all { it.isWhitespace() }) SyntaxTokenType.WHITESPACE else SyntaxTokenType.PLAIN
+            out.add(SyntaxToken(tailType, cursor, line.length, tail))
+        }
+        return out
+    }
+
+    private fun refineAstTokenType(
+        category: AstTokenCategory,
+        slice: String,
+        line: String,
+        start: Int,
+        end: Int
+    ): SyntaxTokenType = when (category) {
+        AstTokenCategory.COMMENT -> if (slice.startsWith("/*")) SyntaxTokenType.COMMENT_BLOCK else SyntaxTokenType.COMMENT_LINE
+        AstTokenCategory.IDENTIFIER -> {
+            val nextNonSpace = line.substring(end).firstOrNull { !it.isWhitespace() }
+            when {
+                slice == "true" || slice == "false" || slice == "null" || slice == "None" || slice == "nil" ->
+                    SyntaxTokenType.BOOLEAN_LITERAL
+                nextNonSpace == '(' -> SyntaxTokenType.FUNCTION_NAME
+                slice.isNotEmpty() && slice[0].isUpperCase() -> SyntaxTokenType.TYPE_IDENTIFIER
+                start > 0 && line[start - 1] == '.' -> SyntaxTokenType.PROPERTY
+                else -> SyntaxTokenType.VARIABLE
+            }
+        }
+        AstTokenCategory.KEYWORD,
+        AstTokenCategory.SOFT_KEYWORD,
+        AstTokenCategory.CONTROL_KEYWORD -> {
+            if (slice == "true" || slice == "false" || slice == "null" || slice == "None" || slice == "nil") {
+                SyntaxTokenType.BOOLEAN_LITERAL
+            } else {
+                SyntaxTokenType.KEYWORD
+            }
+        }
+        else -> AstTokenMapper.mapAstCategory(category)
+    }
+
+    private fun classifySpanWithDescriptor(slice: String, line: String, start: Int): SyntaxTokenType {
+        if (slice.all { it.isWhitespace() }) return SyntaxTokenType.WHITESPACE
+        val descriptor = languageDescriptor
+        val lineComment = descriptor.lineCommentPrefix
+        val blockStart = descriptor.blockCommentStart
+        if (slice.startsWith("/**") || slice.startsWith("///")) return SyntaxTokenType.DOC_COMMENT
+        if (lineComment != null && slice.startsWith(lineComment)) return SyntaxTokenType.COMMENT_LINE
+        if (blockStart != null && slice.startsWith(blockStart)) return SyntaxTokenType.COMMENT_BLOCK
+        if (slice.startsWith("\"") || slice.startsWith("'") || slice.startsWith("`")) return SyntaxTokenType.STRING_LITERAL
+        if (slice.startsWith("@")) return SyntaxTokenType.ANNOTATION
+        val ch = slice[0]
+        if (ch.isDigit() || (ch == '#' && descriptor.isStylesheetLanguage && isHexColor(slice))) {
+            return SyntaxTokenType.NUMBER_LITERAL
+        }
+        if (ch == '#' && descriptor.isStylesheetLanguage) return SyntaxTokenType.TAG_NAME
+        if (ch in "{}()[].,;:") return SyntaxTokenType.PUNCTUATION
+        if (ch.isLetter() || ch == '_' || ch == '$') {
+            val end = (start + slice.length).coerceAtMost(line.length)
+            val nextNonSpace = line.substring(end).firstOrNull { !it.isWhitespace() }
+            if (descriptor.isStylesheetLanguage) {
+                val lower = slice.lowercase()
+                return when {
+                    slice.startsWith("$") -> SyntaxTokenType.VARIABLE
+                    lower == "true" || lower == "false" || lower == "null" -> SyntaxTokenType.BOOLEAN_LITERAL
+                    nextNonSpace == '(' -> SyntaxTokenType.FUNCTION_NAME
+                    lower in SCSS_PROPERTY_SET && nextNonSpace == ':' -> SyntaxTokenType.PROPERTY
+                    start > 0 && line[start - 1] == '.' -> SyntaxTokenType.PROPERTY
+                    lower in SCSS_TAG_SET -> SyntaxTokenType.TAG_NAME
+                    lower in descriptor.keywords -> SyntaxTokenType.KEYWORD
+                    nextNonSpace == ':' && !line.substring(end).contains('{') -> SyntaxTokenType.PROPERTY
+                    else -> SyntaxTokenType.VARIABLE
+                }
+            }
+            return when {
+                slice == "true" || slice == "false" || slice == "null" || slice == "None" || slice == "nil" ->
+                    SyntaxTokenType.BOOLEAN_LITERAL
+                slice in descriptor.keywords -> SyntaxTokenType.KEYWORD
+                nextNonSpace == '(' -> SyntaxTokenType.FUNCTION_NAME
+                ch.isUpperCase() -> SyntaxTokenType.TYPE_IDENTIFIER
+                nextNonSpace == '=' && descriptor.supportsXmlAttributes -> SyntaxTokenType.ATTRIBUTE_NAME
+                start > 0 && line[start - 1] == '.' -> SyntaxTokenType.PROPERTY
+                else -> SyntaxTokenType.VARIABLE
+            }
+        }
+        return SyntaxTokenType.OPERATOR
+    }
+
+    private fun isHexColor(token: String): Boolean {
+        if (!token.startsWith("#")) return false
+        val afterHash = token.substring(1)
+        return afterHash.length in setOf(3, 4, 6, 8) &&
+            afterHash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
+
+    private fun tokenizeDocumentFallback(lines: List<String>): List<List<SyntaxToken>> {
         var inBlockComment = false
         var inMultiLineString = false
         val result = ArrayList<List<SyntaxToken>>(lines.size)
@@ -35,12 +302,6 @@ class SyntaxTokenizer(
             result.add(tokens)
         }
         return result
-    }
-
-    fun tokenizeLine(line: String, inBlockCommentStart: Boolean = false): List<SyntaxToken> {
-        val tokens = ArrayList<SyntaxToken>()
-        tokenizeLineStateful(line, inBlockCommentStart, false, tokens)
-        return tokens
     }
 
     private fun tokenizeLineStateful(

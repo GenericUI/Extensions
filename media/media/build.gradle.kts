@@ -42,7 +42,7 @@ kotlin {
 
     mingwX64 {
         binaries.all {
-            linkerOpts("-lole32", "-lcomdlg32", "-lgdi32", "-luser32", "-lmsimg32")
+            linkerOpts("-lole32", "-lcomdlg32", "-lgdi32", "-luser32", "-lmsimg32", "-lwinmm")
         }
     }
 

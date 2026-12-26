@@ -2,6 +2,9 @@ package com.nexustools.genericui.ext.webview.desktop.devtools
 
 import com.nexustools.genericui.ext.webview.desktop.dom.WebDomElement
 import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngine
+import com.nexustools.genericui.image.ImageEncodeOptions
+import com.nexustools.genericui.image.ImageFormat
+import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.knode.codecs.BinaryValue
 
 /**
@@ -50,7 +53,7 @@ internal class DevToolsPageDomain(
         engine.ensureLayoutSynced()
         engine.renderAndConsumeDirtyTiles(fullFrame = true)
         val buffer = engine.session.offscreenBuffer.asRgba8888()
-        val pngBytes = encodeStoredPng(buffer.width, buffer.height, buffer.bytes)
+        val pngBytes = ImageLoader.encode(buffer, ImageEncodeOptions(format = ImageFormat.PNG))
         val b64 = encodeBase64(pngBytes)
         return BinaryValue.ofObject(mapOf("data" to BinaryValue.ofString(b64)))
     }

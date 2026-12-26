@@ -27,7 +27,8 @@ data class DaemonSpec(
     val env: Map<String, String> = emptyMap(),
     val logBufferCapacity: Int = 2_000,
     val initialSettings: Map<String, Any?> = emptyMap(),
-    val launchTarget: DaemonLaunchTarget? = null
+    val launchTarget: DaemonLaunchTarget? = null,
+    val captureStdoutWhenIpcLogsActive: Boolean = false
 ) {
     fun resolvedTooltip(state: DaemonLifecycleState): String {
         val base = trayTooltip?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { daemonId }

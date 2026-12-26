@@ -4,6 +4,7 @@ import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.ext.codeeditor.CodeDocumentBuffer
 import com.nexustools.genericui.ext.codeeditor.CodeEditorTheme
 import com.nexustools.genericui.ext.codeeditor.CodeLanguage
+import com.nexustools.genericui.ext.codeeditor.CodeLanguageDescriptor
 import com.nexustools.genericui.ext.codeeditor.CodeMinimap
 import com.nexustools.genericui.ext.codeeditor.CursorPosition
 import com.nexustools.genericui.ext.codeeditor.IdeCodeEditor
@@ -29,6 +30,49 @@ fun AbstractContainer.codeEditor(
     val editor = IdeCodeEditor(
         initialText = initialText,
         language = language,
+        theme = theme,
+        width = width,
+        height = height
+    )
+    editor.readOnly = readOnly
+    if (onTextChanged != null) {
+        editor.setOnTextChanged(onTextChanged)
+    }
+    if (onCursorChanged != null) {
+        editor.setOnCursorChanged(onCursorChanged)
+    }
+    if (!classes.isNullOrBlank()) {
+        editor.addClass(classes)
+    }
+    if (!id.isNullOrBlank()) {
+        editor.id = id
+    }
+    if (block != null) {
+        editor.block()
+    }
+    addChild(editor)
+    return editor
+}
+
+/**
+ * In-place [IdeCodeEditor] builder configured from a custom [CodeLanguageDescriptor].
+ */
+fun AbstractContainer.codeEditor(
+    initialText: String = "",
+    languageDescriptor: CodeLanguageDescriptor,
+    theme: CodeEditorTheme = CodeEditorTheme.DARK_IDE,
+    width: Int = 960,
+    height: Int = 640,
+    readOnly: Boolean = false,
+    id: String? = null,
+    classes: String? = null,
+    onTextChanged: ((String) -> Unit)? = null,
+    onCursorChanged: ((CursorPosition) -> Unit)? = null,
+    block: (@GenericUiDslMarker IdeCodeEditor.() -> Unit)? = null
+): IdeCodeEditor {
+    val editor = IdeCodeEditor(
+        initialText = initialText,
+        languageDescriptor = languageDescriptor,
         theme = theme,
         width = width,
         height = height

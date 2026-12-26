@@ -155,6 +155,8 @@ open class DaemonGuiServiceWorker : ServiceWorker() {
 
     override fun onStart() {
         super.onStart()
+        DaemonGuiExtension.activeSupervisor = supervisor
+        DaemonGuiExtension.activeIpcBridge = ipcBridge
         createSettingsSchema()?.let { schema ->
             DaemonGuiExtension.settingsSchema = schema
         }
@@ -179,6 +181,7 @@ open class DaemonGuiServiceWorker : ServiceWorker() {
         if (ipcBridge.isSupported && endpointName.isNotBlank()) {
             ipcBridge.startServer(endpointName)
         }
+        supervisor.skipSelfIpcLogSync = ipcBridge.isServerRunning && spec.executablePath.isBlank() && spec.launchTarget == null
 
         for (action in configureCustomTrayActions()) {
             trayManager.addCustomAction(action)
@@ -223,6 +226,12 @@ open class DaemonGuiServiceWorker : ServiceWorker() {
         supervisor.stop("ServiceWorker stopping")
         ipcBridge.close()
         supervisor.dispose()
+        if (DaemonGuiExtension.activeSupervisor === supervisor) {
+            DaemonGuiExtension.activeSupervisor = null
+        }
+        if (DaemonGuiExtension.activeIpcBridge === ipcBridge) {
+            DaemonGuiExtension.activeIpcBridge = null
+        }
         super.onStop()
     }
 

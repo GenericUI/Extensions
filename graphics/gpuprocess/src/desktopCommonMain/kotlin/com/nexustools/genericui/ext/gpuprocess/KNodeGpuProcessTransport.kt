@@ -398,7 +398,7 @@ class KNodeGpuProcessTransport(
 
         private fun failAllPending(reason: String) {
             val entries = channelLock.withLock {
-                val copy = pendingReplies.entries.toList()
+                val copy = pendingReplies.entries.map { it.key to it.value }
                 pendingReplies.clear()
                 copy
             }

@@ -85,7 +85,7 @@ private external fun wasmFillRect(
     f: Float
 )
 
-@JsFun("(peer, x, y, w, h, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, alpha, compOp, a, b, c, d, e, f) => { " +
+@JsFun("(peer, x, y, w, h, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, lineDashCsv, lineDashOffset, alpha, compOp, a, b, c, d, e, f) => { " +
     "try { " +
     "  if (typeof peer.getContext !== 'function') return; " +
     "  const ctx = peer.getContext('2d'); if (!ctx) return; " +
@@ -98,6 +98,8 @@ private external fun wasmFillRect(
     "  ctx.lineCap = lineCap; " +
     "  ctx.lineJoin = lineJoin; " +
     "  ctx.miterLimit = miterLimit; " +
+    "  if (typeof ctx.setLineDash === 'function') ctx.setLineDash(lineDashCsv ? lineDashCsv.split(',').map(Number) : []); " +
+    "  ctx.lineDashOffset = lineDashOffset; " +
     "  ctx.strokeRect(x, y, w, h); " +
     "  ctx.restore(); " +
     "} catch (_e) {} }")
@@ -112,6 +114,8 @@ private external fun wasmStrokeRect(
     lineCap: String,
     lineJoin: String,
     miterLimit: Float,
+    lineDashCsv: String,
+    lineDashOffset: Float,
     alpha: Float,
     compOp: String,
     a: Float,
@@ -158,7 +162,7 @@ private external fun wasmFillText(
     f: Float
 )
 
-@JsFun("(peer, text, x, y, hasMaxWidth, maxWidth, fontCss, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, alignCss, baselineCss, alpha, compOp, a, b, c, d, e, f) => { " +
+@JsFun("(peer, text, x, y, hasMaxWidth, maxWidth, fontCss, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, lineDashCsv, lineDashOffset, alignCss, baselineCss, alpha, compOp, a, b, c, d, e, f) => { " +
     "try { " +
     "  if (typeof peer.getContext !== 'function') return; " +
     "  const ctx = peer.getContext('2d'); if (!ctx) return; " +
@@ -172,6 +176,8 @@ private external fun wasmFillText(
     "  ctx.lineCap = lineCap; " +
     "  ctx.lineJoin = lineJoin; " +
     "  ctx.miterLimit = miterLimit; " +
+    "  if (typeof ctx.setLineDash === 'function') ctx.setLineDash(lineDashCsv ? lineDashCsv.split(',').map(Number) : []); " +
+    "  ctx.lineDashOffset = lineDashOffset; " +
     "  ctx.textAlign = alignCss; " +
     "  ctx.textBaseline = baselineCss; " +
     "  if (hasMaxWidth) ctx.strokeText(text, x, y, maxWidth); else ctx.strokeText(text, x, y); " +
@@ -190,6 +196,8 @@ private external fun wasmStrokeText(
     lineCap: String,
     lineJoin: String,
     miterLimit: Float,
+    lineDashCsv: String,
+    lineDashOffset: Float,
     alignCss: String,
     baselineCss: String,
     alpha: Float,
@@ -380,7 +388,7 @@ private external fun wasmFillPath(
     f: Float
 )
 
-@JsFun("(peer, pathCmds, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, alpha, compOp, a, b, c, d, e, f) => { " +
+@JsFun("(peer, pathCmds, strokeCss, lineWidth, lineCap, lineJoin, miterLimit, lineDashCsv, lineDashOffset, alpha, compOp, a, b, c, d, e, f) => { " +
     "try { " +
     "  if (!pathCmds || typeof peer.getContext !== 'function') return; " +
     "  const ctx = peer.getContext('2d'); if (!ctx) return; " +
@@ -395,6 +403,8 @@ private external fun wasmFillPath(
     "  ctx.lineCap = lineCap; " +
     "  ctx.lineJoin = lineJoin; " +
     "  ctx.miterLimit = miterLimit; " +
+    "  if (typeof ctx.setLineDash === 'function') ctx.setLineDash(lineDashCsv ? lineDashCsv.split(',').map(Number) : []); " +
+    "  ctx.lineDashOffset = lineDashOffset; " +
     "  ctx.beginPath(); " +
     "  let i = 0; " +
     "  while (i < tok.length) { " +
@@ -417,6 +427,8 @@ private external fun wasmStrokePath(
     lineCap: String,
     lineJoin: String,
     miterLimit: Float,
+    lineDashCsv: String,
+    lineDashOffset: Float,
     alpha: Float,
     compOp: String,
     a: Float,
@@ -577,11 +589,16 @@ actual object WebImageBuffer2DBridge {
         miterLimit: Float,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
+        val dashCsv = lineDash.joinToString(",")
         recordCanvasAttr(surfaceElement, "data-last-op", "strokeRect")
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
+        recordCanvasAttr(surfaceElement, "data-line-dash", dashCsv)
+        recordCanvasAttr(surfaceElement, "data-line-dash-offset", lineDashOffset.toString())
         val peer = resolveCanvasPeer(surfaceElement) ?: return
         wasmStrokeRect(
             peer = peer,
@@ -594,6 +611,8 @@ actual object WebImageBuffer2DBridge {
             lineCap = lineCap,
             lineJoin = lineJoin,
             miterLimit = miterLimit,
+            lineDashCsv = dashCsv,
+            lineDashOffset = lineDashOffset,
             alpha = globalAlpha,
             compOp = compositeOp,
             a = if (transform.size > 0) transform[0] else 1f,
@@ -644,11 +663,16 @@ actual object WebImageBuffer2DBridge {
         miterLimit: Float,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
+        val dashCsv = lineDash.joinToString(",")
         recordCanvasAttr(surfaceElement, "data-last-op", "strokePath")
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
         recordCanvasAttr(surfaceElement, "data-line-width", lineWidth.toString())
+        recordCanvasAttr(surfaceElement, "data-line-dash", dashCsv)
+        recordCanvasAttr(surfaceElement, "data-line-dash-offset", lineDashOffset.toString())
         val peer = resolveCanvasPeer(surfaceElement) ?: return
         if (pathCommands.isBlank()) return
         wasmStrokePath(
@@ -659,6 +683,8 @@ actual object WebImageBuffer2DBridge {
             lineCap = lineCap,
             lineJoin = lineJoin,
             miterLimit = miterLimit,
+            lineDashCsv = dashCsv,
+            lineDashOffset = lineDashOffset,
             alpha = globalAlpha,
             compOp = compositeOp,
             a = if (transform.size > 0) transform[0] else 1f,
@@ -727,12 +753,17 @@ actual object WebImageBuffer2DBridge {
         textBaselineCss: String,
         globalAlpha: Float,
         compositeOp: String,
-        transform: FloatArray
+        transform: FloatArray,
+        lineDash: FloatArray,
+        lineDashOffset: Float
     ) {
+        val dashCsv = lineDash.joinToString(",")
         recordCanvasAttr(surfaceElement, "data-last-op", "strokeText")
         recordCanvasAttr(surfaceElement, "data-last-text", text)
         recordCanvasAttr(surfaceElement, "data-font", fontCss)
         recordCanvasAttr(surfaceElement, "data-stroke-style", strokeCss)
+        recordCanvasAttr(surfaceElement, "data-line-dash", dashCsv)
+        recordCanvasAttr(surfaceElement, "data-line-dash-offset", lineDashOffset.toString())
         val peer = resolveCanvasPeer(surfaceElement) ?: return
         wasmStrokeText(
             peer = peer,
@@ -747,6 +778,8 @@ actual object WebImageBuffer2DBridge {
             lineCap = lineCap,
             lineJoin = lineJoin,
             miterLimit = miterLimit,
+            lineDashCsv = dashCsv,
+            lineDashOffset = lineDashOffset,
             alignCss = textAlignCss,
             baselineCss = textBaselineCss,
             alpha = globalAlpha,

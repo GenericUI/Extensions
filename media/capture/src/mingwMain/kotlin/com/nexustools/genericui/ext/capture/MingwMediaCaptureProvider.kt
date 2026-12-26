@@ -349,21 +349,50 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
         val chunkFrames = (sampleRate / 50).coerceIn(160, 1024)
         val bufferBytes = chunkFrames * channels * 2
         val headerSizeBytes = 48
-        val waveHdr = nativeHeap.allocArray<ByteVar>(headerSizeBytes)
-        val pcmBuf = nativeHeap.allocArray<ByteVar>(bufferBytes)
-        for (i in 0 until headerSizeBytes) waveHdr[i] = 0
-        waveHdr.reinterpret<COpaquePointerVar>().pointed.value = pcmBuf
-        writeLe32(waveHdr, 8, bufferBytes)
+        val bufferCount = 2
+        val waveHdrs = Array(bufferCount) { nativeHeap.allocArray<ByteVar>(headerSizeBytes) }
+        val pcmBufs = Array(bufferCount) { nativeHeap.allocArray<ByteVar>(bufferBytes) }
+        for (slot in 0 until bufferCount) {
+            val hdr = waveHdrs[slot]
+            for (i in 0 until headerSizeBytes) hdr[i] = 0
+            hdr.reinterpret<COpaquePointerVar>().pointed.value = pcmBufs[slot]
+            writeLe32(hdr, 8, bufferBytes)
+        }
 
-        val prepRc = fnWaveInPrepareHeader?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt()) ?: 1u
-        val addRc = if (prepRc == 0u) fnWaveInAddBuffer?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt()) ?: 1u else prepRc
-        if (addRc != 0u) {
+        var preparedCount = 0
+        var setupError: UInt = 0u
+        for (slot in 0 until bufferCount) {
+            val prepRc = fnWaveInPrepareHeader?.invoke(activeHandle, waveHdrs[slot], headerSizeBytes.toUInt()) ?: 1u
+            if (prepRc != 0u) {
+                setupError = prepRc
+                break
+            }
+            preparedCount++
+            val addRc = fnWaveInAddBuffer?.invoke(activeHandle, waveHdrs[slot], headerSizeBytes.toUInt()) ?: 1u
+            if (addRc != 0u) {
+                setupError = addRc
+                break
+            }
+        }
+        if (setupError != 0u) {
+            fnWaveInReset?.invoke(activeHandle)
+            for (slot in 0 until preparedCount) {
+                fnWaveInUnprepareHeader?.invoke(activeHandle, waveHdrs[slot], headerSizeBytes.toUInt())
+            }
             fnWaveInClose?.invoke(activeHandle)
-            nativeHeap.free(pcmBuf.rawValue)
-            nativeHeap.free(waveHdr.rawValue)
-            throw MediaCaptureException.notReadable("winmm failed preparing/adding WAVEHDR buffer (error=$addRc).")
+            for (slot in 0 until bufferCount) {
+                nativeHeap.free(pcmBufs[slot].rawValue)
+                nativeHeap.free(waveHdrs[slot].rawValue)
+            }
+            throw MediaCaptureException.notReadable(
+                "winmm failed preparing/adding double-buffered WAVEHDR ring (error=$setupError)."
+            )
         }
         fnWaveInStart?.invoke(activeHandle)
+
+        val audioTrackLock = KNodePlatformLock()
+        var nextReadSlot = 0
+        var stopped = false
 
         return CapturedMediaTrack(
             id = trackId,
@@ -376,11 +405,16 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
             noiseSuppression = constraints.noiseSuppression ?: false,
             autoGainControl = constraints.autoGainControl ?: false,
             frameReader = {
-                val flags = readLe32(waveHdr, 24)
-                if ((flags and 0x1) == 0) {
-                    null
-                } else {
-                    val recordedBytes = readLe32(waveHdr, 12).coerceIn(0, bufferBytes)
+                audioTrackLock.withLock {
+                    if (stopped) return@withLock null
+                    val slot = nextReadSlot
+                    val hdr = waveHdrs[slot]
+                    val pcmBuf = pcmBufs[slot]
+                    val flags = readLe32(hdr, 24)
+                    if ((flags and 0x1) == 0) {
+                        return@withLock null
+                    }
+                    val recordedBytes = readLe32(hdr, 12).coerceIn(0, bufferBytes)
                     val sampleCount = recordedBytes / 2
                     val frame = if (sampleCount > 0) {
                         val samples = ShortArray(sampleCount)
@@ -400,20 +434,29 @@ internal class MingwMediaCaptureProvider : MediaCaptureProvider {
                     } else {
                         null
                     }
-                    // Clear dwBytesRecorded & WHDR_DONE bit, then re-enqueue buffer for next capture chunk.
-                    writeLe32(waveHdr, 12, 0)
-                    writeLe32(waveHdr, 24, flags and 0x1.inv())
-                    fnWaveInAddBuffer?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt())
+                    // Clear dwBytesRecorded & WHDR_DONE bit, re-enqueue buffer, and advance double-buffer ring index.
+                    writeLe32(hdr, 12, 0)
+                    writeLe32(hdr, 24, flags and 0x1.inv())
+                    fnWaveInAddBuffer?.invoke(activeHandle, hdr, headerSizeBytes.toUInt())
+                    nextReadSlot = (slot + 1) % bufferCount
                     frame
                 }
             },
             onStopAction = {
+                audioTrackLock.withLock {
+                    if (stopped) return@withLock
+                    stopped = true
+                }
                 fnWaveInStop?.invoke(activeHandle)
                 fnWaveInReset?.invoke(activeHandle)
-                fnWaveInUnprepareHeader?.invoke(activeHandle, waveHdr, headerSizeBytes.toUInt())
+                for (slot in 0 until bufferCount) {
+                    fnWaveInUnprepareHeader?.invoke(activeHandle, waveHdrs[slot], headerSizeBytes.toUInt())
+                }
                 fnWaveInClose?.invoke(activeHandle)
-                nativeHeap.free(pcmBuf.rawValue)
-                nativeHeap.free(waveHdr.rawValue)
+                for (slot in 0 until bufferCount) {
+                    nativeHeap.free(pcmBufs[slot].rawValue)
+                    nativeHeap.free(waveHdrs[slot].rawValue)
+                }
             }
         )
     }

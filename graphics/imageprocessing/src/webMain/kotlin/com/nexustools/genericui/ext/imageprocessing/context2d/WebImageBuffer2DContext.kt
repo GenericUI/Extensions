@@ -5,6 +5,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -293,7 +294,11 @@ class WebImageBuffer2DContext(
     }
 
     override fun setLineDash(segments: FloatArray, offset: Float) {
-        lineDashSegments = segments.copyOf()
+        lineDashSegments = if (segments.size % 2 == 1) {
+            FloatArray(segments.size * 2) { i -> segments[i % segments.size].coerceAtLeast(0f) }
+        } else {
+            FloatArray(segments.size) { i -> segments[i].coerceAtLeast(0f) }
+        }
         lineDashOffset = offset
     }
 
@@ -414,7 +419,9 @@ class WebImageBuffer2DContext(
                 miterLimit = miterLimit,
                 globalAlpha = globalAlpha,
                 compositeOp = compositeCss,
-                transform = transform
+                transform = transform,
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
             )
             imageBuffer.markCanvasModified()
             return
@@ -434,7 +441,9 @@ class WebImageBuffer2DContext(
                 miterLimit = miterLimit,
                 globalAlpha = globalAlpha,
                 compositeOp = compositeCss,
-                transform = transform
+                transform = transform,
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
             )
         }
         val p = ImageBufferPath2D().apply { rect(x, y, width, height) }
@@ -575,8 +584,7 @@ class WebImageBuffer2DContext(
         if (path.isEmpty()) return
         if (WebImageBuffer2DBridge.isBrowserCanvasSupported &&
             !clipActive &&
-            strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR &&
-            lineDashSegments.isEmpty()
+            strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
         ) {
             imageBuffer.syncCanvasFromCpuIfNeeded()
             WebImageBuffer2DBridge.strokePath(
@@ -589,40 +597,80 @@ class WebImageBuffer2DContext(
                 miterLimit = miterLimit,
                 globalAlpha = globalAlpha,
                 compositeOp = mapCompositeOperationCss(globalCompositeOperation),
-                transform = currentTransformArray()
+                transform = currentTransformArray(),
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
             )
             imageBuffer.markCanvasModified()
             return
+        }
+        if (!WebImageBuffer2DBridge.isBrowserCanvasSupported &&
+            strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
+        ) {
+            WebImageBuffer2DBridge.strokePath(
+                surfaceElement = imageBuffer.surfaceElement,
+                pathCommands = path.toCanvasPathCommandsString(),
+                strokeCss = colorToCss(strokeStyle.color),
+                lineWidth = lineWidth,
+                lineCap = mapLineCapCss(lineCap),
+                lineJoin = mapLineJoinCss(lineJoin),
+                miterLimit = miterLimit,
+                globalAlpha = globalAlpha,
+                compositeOp = mapCompositeOperationCss(globalCompositeOperation),
+                transform = currentTransformArray(),
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
+            )
         }
         val subpaths = transformPolylines(path, currentMatrix)
         if (subpaths.isEmpty()) return
         val halfW = max(0.5f, lineWidth * 0.5f)
         val inv = currentMatrix.invert() ?: ImageBufferMatrix2D.IDENTITY
+        val dash = lineDashSegments
+        var dashCycle = 0f
+        for (seg in dash) dashCycle += seg
+        val hasDash = dashCycle > 0f
+        fun isDashOn(distAlongPath: Float): Boolean {
+            if (!hasDash) return true
+            var pos = (distAlongPath + lineDashOffset) % dashCycle
+            if (pos < 0f) pos += dashCycle
+            var acc = 0f
+            for (idx in dash.indices) {
+                acc += dash[idx]
+                if (pos < acc) return (idx and 1) == 0
+            }
+            return true
+        }
         for (poly in subpaths) {
+            var distAlongSubpath = 0f
             var i = 0
             while (i + 3 < poly.size) {
                 val x0 = poly[i]
                 val y0 = poly[i + 1]
                 val x1 = poly[i + 2]
                 val y1 = poly[i + 3]
+                val segLen = hypot(x1 - x0, y1 - y0)
                 val steps = max(1, ceil(max(abs(x1 - x0), abs(y1 - y0))).toInt())
                 for (s in 0..steps) {
                     val t = s.toFloat() / steps.toFloat()
-                    val cx = (x0 + (x1 - x0) * t).roundToInt()
-                    val cy = (y0 + (y1 - y0) * t).roundToInt()
-                    val r = ceil(halfW).toInt()
-                    for (dy in -r..r) {
-                        for (dx in -r..r) {
-                            val px = cx + dx
-                            val py = cy + dy
-                            if (px in clipMinX() until clipMaxX() && py in clipMinY() until clipMaxY()) {
-                                val (lx, ly) = inv.transformPoint(px + 0.5f, py + 0.5f)
-                                val src = strokeStyle.sampleAt(lx, ly, imageSmoothingEnabled)
-                                blendClippedPixel(px, py, src)
+                    if (isDashOn(distAlongSubpath + segLen * t)) {
+                        val cx = (x0 + (x1 - x0) * t).roundToInt()
+                        val cy = (y0 + (y1 - y0) * t).roundToInt()
+                        val r = ceil(halfW).toInt()
+                        for (dy in -r..r) {
+                            for (dx in -r..r) {
+                                val px = cx + dx
+                                val py = cy + dy
+                                if (px in clipMinX() until clipMaxX() && py in clipMinY() until clipMaxY()) {
+                                    val (lx, ly) = inv.transformPoint(px + 0.5f, py + 0.5f)
+                                    val src = strokeStyle.sampleAt(lx, ly, imageSmoothingEnabled)
+                                    blendClippedPixel(px, py, src)
+                                }
                             }
                         }
                     }
                 }
+                distAlongSubpath += segLen
                 i += 2
             }
         }
@@ -773,7 +821,9 @@ class WebImageBuffer2DContext(
                 textBaselineCss = baselineCss,
                 globalAlpha = globalAlpha,
                 compositeOp = compositeCss,
-                transform = transform
+                transform = transform,
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
             )
             imageBuffer.markCanvasModified()
             return
@@ -796,7 +846,9 @@ class WebImageBuffer2DContext(
                 textBaselineCss = baselineCss,
                 globalAlpha = globalAlpha,
                 compositeOp = compositeCss,
-                transform = transform
+                transform = transform,
+                lineDash = lineDashSegments,
+                lineDashOffset = lineDashOffset
             )
         }
         PlatformFontEngine.renderText(

@@ -304,7 +304,7 @@ internal class LinuxText2SpeechImpl : Text2SpeechNativeImpl {
         val ref = StableRef.create(this)
         val ok = memScoped {
             val tid = alloc<pthread_tVar>()
-            val proc = staticCFunction { arg: COpaquePointer? ->
+            val proc = staticCFunction<COpaquePointer?, COpaquePointer?> { arg ->
                 val sRef = arg?.asStableRef<LinuxText2SpeechImpl>()
                 val impl = sRef?.get()
                 try {

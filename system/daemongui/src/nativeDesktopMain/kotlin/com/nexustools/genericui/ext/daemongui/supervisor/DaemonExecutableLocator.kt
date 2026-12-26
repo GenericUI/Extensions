@@ -11,7 +11,7 @@ import com.nexustools.knode.runtime.KNodeProcess
  */
 actual object DaemonExecutableLocator {
 
-    const val BUNDLE_PROPERTIES_FILE: String = "daemongui-bundle.properties"
+    internal const val BUNDLE_PROPERTIES_FILE: String = "daemongui-bundle.properties"
 
     actual fun resolve(options: DaemonGuiOptions): DaemonLaunchTarget =
         resolveForExecPath(options, KNodeProcess.execPath)

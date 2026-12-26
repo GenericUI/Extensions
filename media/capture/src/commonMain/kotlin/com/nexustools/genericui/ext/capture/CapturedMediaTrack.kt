@@ -101,6 +101,22 @@ open class CapturedMediaTrack(
         if (queued != null) {
             return if (isMuted) silenceOrBlankCopy(queued) else queued
         }
+        return invokeFrameReader(isMuted)
+    }
+
+    /**
+     * Pulls the next live frame directly from [frameReader] without draining [bufferedFrames]
+     * populated by [pushFrame], preventing duplicate delivery when listeners are also attached.
+     */
+    internal fun pullLiveFrame(): CapturedMediaFrame? {
+        val (isLive, isEnabled, isMuted) = lock.withLock {
+            Triple(trackState == CapturedTrackState.LIVE, trackEnabled, trackMuted)
+        }
+        if (!isLive || !isEnabled) return null
+        return invokeFrameReader(isMuted)
+    }
+
+    private fun invokeFrameReader(isMuted: Boolean): CapturedMediaFrame? {
         val pulled = try {
             frameReader?.invoke()
         } catch (caughtEx1: Throwable) {

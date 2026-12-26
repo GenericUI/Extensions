@@ -1,0 +1,154 @@
+// Theme-independent default layout styling for `:extensions:ui:codeeditor:analysis`.
+
+.ide-workspace {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-width: 1px;
+    border-style: solid;
+    border-radius: 6px;
+}
+
+.ide-workspace-toolbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-bottom-width: 1px;
+    border-bottom-style: solid;
+}
+
+.ide-workspace-toolbar-btn {
+    padding: 4px 10px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-style: solid;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ide-workspace-main-row {
+    display: flex;
+    flex-direction: row;
+    flex: 1 1 auto;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.ide-workspace-sidebar {
+    display: flex;
+    flex-direction: column;
+    width: 240px;
+    min-width: 180px;
+    padding: 8px;
+    gap: 6px;
+    border-right-width: 1px;
+    border-right-style: solid;
+    overflow: hidden;
+}
+
+.ide-workspace-section-header {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 2px;
+}
+
+.ide-workspace-file-list,
+.ide-workspace-symbol-outline {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ide-workspace-file-item,
+.ide-workspace-symbol-item {
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+.ide-workspace-editor-column {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0px;
+    overflow: hidden;
+}
+
+.ide-workspace-tab-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-bottom-width: 1px;
+    border-bottom-style: solid;
+}
+
+.ide-workspace-tab {
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ide-workspace-find-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-bottom-width: 1px;
+    border-bottom-style: solid;
+}
+
+.ide-workspace-find-input,
+.ide-workspace-replace-input {
+    width: 180px;
+    font-size: 12px;
+}
+
+.ide-workspace-drawer {
+    display: flex;
+    flex-direction: column;
+    height: 150px;
+    border-top-width: 1px;
+    border-top-style: solid;
+    overflow: hidden;
+}
+
+.ide-workspace-drawer-tabs {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+    padding: 4px 8px;
+    border-bottom-width: 1px;
+    border-bottom-style: solid;
+}
+
+.ide-workspace-drawer-content {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 10px;
+    overflow: hidden;
+}
+
+.ide-workspace-status-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    border-top-width: 1px;
+    border-top-style: solid;
+    font-size: 12px;
+}
+
+.ide-workspace-status-item,
+.ide-workspace-problem-item,
+.ide-workspace-output-item,
+.ide-workspace-muted {
+    font-size: 12px;
+}

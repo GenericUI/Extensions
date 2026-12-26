@@ -4,6 +4,8 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.Disposable
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageEncodeOptions
 import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.ThemeScope
@@ -95,6 +97,26 @@ interface IAlien : ThemeScope {
     fun requestAlienRepaint() {
         repaintAlien()
     }
+
+    /**
+     * Renders the Alien canvas layer and exports it as an [ImageBuffer].
+     */
+    fun exportCanvasImage(deltaMs: Float = 0f): ImageBuffer
+
+    /**
+     * Renders and exports this Alien surface as an [ImageBuffer], optionally compositing
+     * any registered underlay slots beneath transparent cutouts.
+     */
+    suspend fun exportImage(deltaMs: Float = 0f, compositeUnderlays: Boolean = true): ImageBuffer
+
+    /**
+     * Renders and exports this Alien surface encoded according to [options].
+     */
+    suspend fun exportImageBytes(
+        options: ImageEncodeOptions = ImageEncodeOptions(),
+        deltaMs: Float = 0f,
+        compositeUnderlays: Boolean = true
+    ): ByteArray
 
     fun <T : NativeImpl<*>> registerAlienComponentImpl(
         componentClass: KClass<*>,

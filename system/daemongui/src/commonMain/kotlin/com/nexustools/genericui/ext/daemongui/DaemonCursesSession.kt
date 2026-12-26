@@ -54,7 +54,14 @@ class DaemonCursesSession(
 
     fun connectIpc(endpointName: String, runtimeDir: String = ""): Boolean {
         val bridge = ipcBridge ?: return false
-        return bridge.connectClient(endpointName, runtimeDir)
+        val connected = bridge.connectClient(endpointName, runtimeDir)
+        if (connected) {
+            supervisor.attachToRunningIpc(
+                reason = "Attached via Curses IPC '$endpointName'",
+                bridgeOverride = bridge
+            )
+        }
+        return connected
     }
 
     fun openDashboard() {

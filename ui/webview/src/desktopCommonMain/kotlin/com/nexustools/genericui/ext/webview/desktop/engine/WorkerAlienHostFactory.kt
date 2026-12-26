@@ -146,7 +146,7 @@ class WorkerAlienHostFactory : NativeFactory {
     override fun createTextInput(multiline: Boolean): TextInputNativeImpl<*> = alienDelegate.createTextInput(multiline)
     override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> =
         alienDelegate.createStyledTextInput(multiline, classPrefix)
-    override fun createSelect(): SelectNativeImpl<*> = alienDelegate.createSelect()
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = alienDelegate.createSelect(editable)
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         alienDelegate.createCheckbox(switchStyle, radioStyle)
     override fun createRangeSlider(): RangeSliderNativeImpl<*> = alienDelegate.createRangeSlider()

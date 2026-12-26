@@ -56,7 +56,6 @@ class AiChatContainer private constructor(
     val session: AiLiveChatSession<*>,
     val profile: AiProviderProfile?,
     private val unitToolRegistry: ContextualToolRegistry<Unit>?,
-    val googleOAuthCredentials: GoogleOAuthClientCredentials?,
     width: Int,
     height: Int,
     var codeBlockRenderer: AiChatCodeBlockRenderer,
@@ -77,7 +76,6 @@ class AiChatContainer private constructor(
         bundle: UnitSessionBundle,
         profile: AiProviderProfile,
         unitToolRegistry: ContextualToolRegistry<Unit>,
-        googleOAuthCredentials: GoogleOAuthClientCredentials?,
         width: Int,
         height: Int,
         codeBlockRenderer: AiChatCodeBlockRenderer,
@@ -86,7 +84,6 @@ class AiChatContainer private constructor(
         session = bundle.session,
         profile = profile,
         unitToolRegistry = unitToolRegistry,
-        googleOAuthCredentials = googleOAuthCredentials,
         width = width,
         height = height,
         codeBlockRenderer = codeBlockRenderer,
@@ -97,7 +94,6 @@ class AiChatContainer private constructor(
     constructor(
         session: AiLiveChatSession<*>,
         profile: AiProviderProfile? = null,
-        googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
         width: Int = 720,
         height: Int = 800,
         codeBlockRenderer: AiChatCodeBlockRenderer = AiChatExtension.codeBlockRenderer,
@@ -106,7 +102,6 @@ class AiChatContainer private constructor(
         session = session,
         profile = profile,
         unitToolRegistry = null,
-        googleOAuthCredentials = googleOAuthCredentials,
         width = width,
         height = height,
         codeBlockRenderer = codeBlockRenderer,
@@ -120,7 +115,6 @@ class AiChatContainer private constructor(
             appName = GenericUI.applicationName
         ),
         toolRegistry: ContextualToolRegistry<Unit> = ContextualToolRegistry(),
-        googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
         width: Int = 720,
         height: Int = 800,
         codeBlockRenderer: AiChatCodeBlockRenderer = AiChatExtension.codeBlockRenderer,
@@ -134,7 +128,6 @@ class AiChatContainer private constructor(
         ),
         profile = profile,
         unitToolRegistry = toolRegistry,
-        googleOAuthCredentials = googleOAuthCredentials,
         width = width,
         height = height,
         codeBlockRenderer = codeBlockRenderer,
@@ -574,7 +567,6 @@ class AiChatContainer private constructor(
         )
         val modal = AiProviderSetupModal(
             profile = targetProfile,
-            googleOAuthCredentials = googleOAuthCredentials,
             closeOnSave = true,
             onSaved = { saved ->
                 activeReasoningLevel = saved.defaultReasoningLevel
@@ -998,7 +990,6 @@ class AiChatContainer private constructor(
             profile: AiProviderProfile,
             state: TContext,
             toolRegistry: ContextualToolRegistry<TContext> = ContextualToolRegistry(),
-            googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
             width: Int = 720,
             height: Int = 800,
             codeBlockRenderer: AiChatCodeBlockRenderer = AiChatExtension.codeBlockRenderer,
@@ -1024,7 +1015,6 @@ class AiChatContainer private constructor(
                 session = liveSession,
                 profile = profile,
                 unitToolRegistry = null,
-                googleOAuthCredentials = googleOAuthCredentials,
                 width = width,
                 height = height,
                 codeBlockRenderer = codeBlockRenderer,

@@ -18,6 +18,7 @@ class CodeDocumentBuffer(
 
     val additionalCursors: MutableList<CursorPosition> = mutableListOf()
     var selectionRange: TextRange? = null
+    private var externalFoldingRanges: List<CodeFoldingRegion>? = null
 
     init {
         setText(initialText, recordUndo = false)
@@ -258,24 +259,70 @@ class CodeDocumentBuffer(
     }
 
     /**
-     * Automatically detects foldable brace `{ ... }` blocks in the document.
+     * Supplies external folding ranges (e.g. from an LSP server) that override heuristic detection
+     * when non-null. Pass `null` to restore automatic folding detection.
+     */
+    fun setExternalFoldingRanges(ranges: List<CodeFoldingRegion>?) {
+        externalFoldingRanges = ranges?.map { it.copy() }
+    }
+
+    /**
+     * Automatically detects foldable brace `{ ... }`, preprocessor (`#region`/`#if`), and
+     * indentation-based (Python) blocks in the document, unless external ranges are active.
      */
     fun detectFoldingRegions(): List<CodeFoldingRegion> {
+        externalFoldingRanges?.let { external ->
+            return external.sortedBy { it.startLine }
+        }
         val regions = mutableListOf<CodeFoldingRegion>()
-        val openStack = ArrayDeque<Int>()
+        val openBraceStack = ArrayDeque<Int>()
+        val regionStack = ArrayDeque<Int>()
+        val preprocIfStack = ArrayDeque<Int>()
         for (lineIdx in lines.indices) {
-            val trimmed = lines[lineIdx].trim()
+            val raw = lines[lineIdx]
+            val trimmed = raw.trim()
             if (trimmed.endsWith("{")) {
-                openStack.addLast(lineIdx)
+                openBraceStack.addLast(lineIdx)
             }
-            if (trimmed.startsWith("}") && openStack.isNotEmpty()) {
-                val start = openStack.removeLast()
+            if (trimmed.startsWith("}") && openBraceStack.isNotEmpty()) {
+                val start = openBraceStack.removeLast()
                 if (lineIdx > start + 1) {
                     regions.add(CodeFoldingRegion(startLine = start, endLine = lineIdx))
                 }
             }
+            if (trimmed.startsWith("#region") || trimmed.startsWith("#pragma region")) {
+                regionStack.addLast(lineIdx)
+            } else if ((trimmed.startsWith("#endregion") || trimmed.startsWith("#pragma endregion")) && regionStack.isNotEmpty()) {
+                val start = regionStack.removeLast()
+                if (lineIdx > start) {
+                    regions.add(CodeFoldingRegion(startLine = start, endLine = lineIdx, placeholder = "..."))
+                }
+            } else if (trimmed.startsWith("#if")) {
+                preprocIfStack.addLast(lineIdx)
+            } else if (trimmed.startsWith("#endif") && preprocIfStack.isNotEmpty()) {
+                val start = preprocIfStack.removeLast()
+                if (lineIdx > start) {
+                    regions.add(CodeFoldingRegion(startLine = start, endLine = lineIdx, placeholder = "..."))
+                }
+            } else if (trimmed.endsWith(":") && !trimmed.startsWith("#") && !trimmed.startsWith("//")) {
+                val baseIndent = raw.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                var endLine = lineIdx
+                for (nextIdx in lineIdx + 1 until lines.size) {
+                    val nextRaw = lines[nextIdx]
+                    if (nextRaw.isBlank()) continue
+                    val nextIndent = nextRaw.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                    if (nextIndent > baseIndent) {
+                        endLine = nextIdx
+                    } else {
+                        break
+                    }
+                }
+                if (endLine > lineIdx) {
+                    regions.add(CodeFoldingRegion(startLine = lineIdx, endLine = endLine))
+                }
+            }
         }
-        return regions.sortedBy { it.startLine }
+        return regions.distinctBy { it.startLine to it.endLine }.sortedBy { it.startLine }
     }
 
     fun extractWordPrefixAt(position: CursorPosition = primaryCursor): String {
@@ -286,6 +333,40 @@ class CodeDocumentBuffer(
             start--
         }
         return line.substring(start, col)
+    }
+
+    /**
+     * Returns the receiver expression immediately preceding a member-access trigger (`.`, `?.`,
+     * `->`, `::`) at [position], or `null` if the cursor is not in a member-access context.
+     */
+    fun extractMemberContextAt(position: CursorPosition = primaryCursor): String? {
+        val line = getLine(position.line)
+        val col = position.column.coerceIn(0, line.length)
+        var memberStart = col
+        while (memberStart > 0 && (line[memberStart - 1].isLetterOrDigit() || line[memberStart - 1] == '_')) {
+            memberStart--
+        }
+        val triggerLen = when {
+            memberStart >= 2 && (
+                line.substring(memberStart - 2, memberStart) == "?." ||
+                    line.substring(memberStart - 2, memberStart) == "->" ||
+                    line.substring(memberStart - 2, memberStart) == "::"
+                ) -> 2
+            memberStart >= 1 && line[memberStart - 1] == '.' -> 1
+            else -> return null
+        }
+        var receiverEnd = memberStart - triggerLen
+        while (receiverEnd > 0 && line[receiverEnd - 1].isWhitespace()) {
+            receiverEnd--
+        }
+        var receiverStart = receiverEnd
+        while (
+            receiverStart > 0 &&
+            (line[receiverStart - 1].isLetterOrDigit() || line[receiverStart - 1] == '_' || line[receiverStart - 1] == '.')
+        ) {
+            receiverStart--
+        }
+        return line.substring(receiverStart, receiverEnd).ifEmpty { null }
     }
 
     private fun deleteRangeInternal(range: TextRange) {

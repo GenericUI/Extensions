@@ -2,6 +2,7 @@ package com.nexustools.genericui.ext.engine.animation
 
 import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.FramePresentTarget
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlin.time.TimeSource
 
 /**
@@ -56,9 +57,11 @@ class VBlankAnimationDriver(
      */
     fun syncComponentNativeHook() {
         val comp = boundComponent ?: return
-        comp.nativeImpl?.setOnBeforeTargetFramePresent { swapCount, tsMs ->
-            val resolvedTs = tsMs ?: currentMonotonicMs()
-            onBeforeFramePresent(swapCount, resolvedTs)
+        GenericUiThreading.runOnUi {
+            comp.nativeImpl?.setOnBeforeTargetFramePresent { swapCount, tsMs ->
+                val resolvedTs = tsMs ?: currentMonotonicMs()
+                onBeforeFramePresent(swapCount, resolvedTs)
+            }
         }
     }
 
@@ -95,8 +98,13 @@ class VBlankAnimationDriver(
     }
 
     fun unbindComponent() {
-        boundComponent?.nativeImpl?.setOnBeforeTargetFramePresent(null)
+        val comp = boundComponent
         boundComponent = null
+        if (comp != null) {
+            GenericUiThreading.runOnUi {
+                comp.nativeImpl?.setOnBeforeTargetFramePresent(null)
+            }
+        }
     }
 
     fun unbindFramePresentTarget() {

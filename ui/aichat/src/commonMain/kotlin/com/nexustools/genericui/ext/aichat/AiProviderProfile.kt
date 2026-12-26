@@ -99,11 +99,7 @@ class AiProviderProfile(
         return when (provider) {
             "openai" -> config.openai.apiKey.isNotBlank()
             "claude" -> config.claude.apiKey.isNotBlank()
-            "gemini" -> config.gemini.apiKey.isNotBlank() ||
-                !config.gemini.oauthTokens?.accessToken.isNullOrBlank() ||
-                !config.gemini.oauthTokens?.refreshToken.isNullOrBlank()
-            "gemini-googleone" -> !config.gemini.oauthTokens?.accessToken.isNullOrBlank() ||
-                !config.gemini.oauthTokens?.refreshToken.isNullOrBlank()
+            "gemini" -> config.gemini.apiKey.isNotBlank()
             "grok" -> config.grok.apiKey.isNotBlank()
             "lmstudio" -> true
             "custom-openai" -> config.customOpenAITargets.any { it.baseUrl.isNotBlank() }

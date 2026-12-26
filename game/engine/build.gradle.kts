@@ -65,12 +65,21 @@ kotlin {
             dependsOn(systemMain)
             kotlin.srcDir("src/jvmAndAndroidMain/kotlin")
         }
-        iosArm64Main.get().dependsOn(systemMain)
-        iosSimulatorArm64Main.get().dependsOn(systemMain)
-        macosArm64Main.get().dependsOn(systemMain)
-        mingwX64Main.get().dependsOn(systemMain)
-        linuxX64Main.get().dependsOn(systemMain)
-        linuxArm64Main.get().dependsOn(systemMain)
+        val appleMain = maybeCreate("appleMain").apply {
+            dependsOn(systemMain)
+        }
+        val mingwMain = maybeCreate("mingwMain").apply {
+            dependsOn(systemMain)
+        }
+        val linuxMain = maybeCreate("linuxMain").apply {
+            dependsOn(systemMain)
+        }
+        iosArm64Main.get().dependsOn(appleMain)
+        iosSimulatorArm64Main.get().dependsOn(appleMain)
+        macosArm64Main.get().dependsOn(appleMain)
+        mingwX64Main.get().dependsOn(mingwMain)
+        linuxX64Main.get().dependsOn(linuxMain)
+        linuxArm64Main.get().dependsOn(linuxMain)
 
         val webMain = maybeCreate("webMain").apply {
             dependsOn(commonMain)

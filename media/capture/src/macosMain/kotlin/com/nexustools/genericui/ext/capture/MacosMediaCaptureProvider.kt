@@ -143,6 +143,10 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
         val devices = enumerateDevices()
         val tracks = ArrayList<CapturedMediaTrack>(2)
         if (constraints.audioEnabled) {
+            val audioPerm = checkAudioPermission()
+            if (audioPerm == PermissionStatus.DENIED || audioPerm == PermissionStatus.PERMANENTLY_DENIED) {
+                throw MediaCaptureException.notAllowed("macOS microphone permission is denied or restricted.")
+            }
             val audioInputs = devices.filter { it.kind == MediaDeviceKind.AUDIO_INPUT }
             if (audioInputs.isEmpty()) {
                 throw MediaCaptureException.notFound("No macOS AVCaptureDevice audio input found.")
@@ -151,19 +155,30 @@ internal class MacosMediaCaptureProvider : MediaCaptureProvider {
             val sr = (constraints.sampleRate ?: 48000).coerceIn(8000, 96000)
             val ch = (constraints.channelCount ?: 1).coerceIn(1, 2)
             val trackId = nextTrackId("macos-audio")
-            tracks.add(
-                CapturedMediaTrack(
-                    id = trackId,
-                    kind = CapturedTrackKind.AUDIO,
-                    label = selected.label,
-                    deviceId = selected.deviceId,
-                    sampleRate = sr,
-                    channelCount = ch,
-                    echoCancellation = constraints.echoCancellation ?: false,
-                    noiseSuppression = constraints.noiseSuppression ?: false,
-                    autoGainControl = constraints.autoGainControl ?: false
-                )
+            var trackRef: CapturedMediaTrack? = null
+            val tap = AppleAudioCaptureTap.start(
+                trackId = trackId,
+                targetSampleRate = sr,
+                targetChannels = ch,
+                startMark = startMark,
+                onFrame = { frame ->
+                    trackRef?.pushFrame(frame)
+                }
             )
+            val audioTrack = CapturedMediaTrack(
+                id = trackId,
+                kind = CapturedTrackKind.AUDIO,
+                label = selected.label,
+                deviceId = selected.deviceId,
+                sampleRate = sr,
+                channelCount = ch,
+                echoCancellation = constraints.echoCancellation ?: false,
+                noiseSuppression = constraints.noiseSuppression ?: false,
+                autoGainControl = constraints.autoGainControl ?: false,
+                onStopAction = { tap.stop() }
+            )
+            trackRef = audioTrack
+            tracks.add(audioTrack)
         }
         if (constraints.videoEnabled) {
             val videoInputs = devices.filter { it.kind == MediaDeviceKind.VIDEO_INPUT }

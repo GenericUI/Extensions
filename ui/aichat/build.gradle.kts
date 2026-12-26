@@ -48,7 +48,7 @@ kotlin {
             dependencies {
                 api(project(":common"))
                 api(project(":extensions:data:schema"))
-                api("com.nexustools.knode.extensions:aitooling:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions.aitooling:common:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:schema:0.1.0-SNAPSHOT")
                 api(libs.kotlinx.coroutines.core)
             }

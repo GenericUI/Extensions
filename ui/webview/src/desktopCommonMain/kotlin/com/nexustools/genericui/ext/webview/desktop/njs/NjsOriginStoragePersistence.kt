@@ -98,6 +98,8 @@ class NjsOriginStoragePersistence(
 
     private var resolvedRootDir: String? = customStorageRootDir?.trim()?.takeIf { it.isNotEmpty() }?.trimEnd('/', '\\')
     private var tmpWriteSeq: Long = 1L
+    private val localStorageCache = HashMap<String, Pair<Double, LinkedHashMap<String, String>>>()
+    private val indexedDbCache = HashMap<String, Pair<Double, PersistedDatabase>>()
 
     init {
         WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
@@ -139,7 +141,19 @@ class NjsOriginStoragePersistence(
         val out = LinkedHashMap<String, String>()
         if (!storageEnabled) return out
         val filePath = localStorageFilePath(origin)
-        if (!existsSilently(filePath)) return out
+        if (!existsSilently(filePath)) {
+            localStorageCache.remove(filePath)
+            return out
+        }
+        val mtimeMs = statMtimeMs(filePath)
+        if (mtimeMs != null) {
+            localStorageCache[filePath]?.let { (cachedMtime, cachedMap) ->
+                if (cachedMtime == mtimeMs) {
+                    out.putAll(cachedMap)
+                    return out
+                }
+            }
+        }
         val bytes = readBytesSilently(filePath) ?: return out
         val root = BinaryJson.decodeBtf1OrNull(bytes) ?: return out
         if (!root.isMap && !root.isObject) return out
@@ -147,6 +161,9 @@ class NjsOriginStoragePersistence(
         if (!entriesBv.isMap && !entriesBv.isObject) return out
         for ((k, v) in entriesBv.mapEntries) {
             out[k] = v.asString() ?: ""
+        }
+        if (mtimeMs != null) {
+            localStorageCache[filePath] = mtimeMs to LinkedHashMap(out)
         }
         return out
     }
@@ -172,7 +189,12 @@ class NjsOriginStoragePersistence(
                 "entries" to BinaryValue.ofMap(entriesMap)
             )
         )
-        writeAtomicBytes(localStorageFilePath(origin), BinaryJson.encodeBtf1Value(envelope))
+        val filePath = localStorageFilePath(origin)
+        if (writeAtomicBytes(filePath, BinaryJson.encodeBtf1Value(envelope))) {
+            statMtimeMs(filePath)?.let { mtimeMs ->
+                localStorageCache[filePath] = mtimeMs to LinkedHashMap(items)
+            }
+        }
     }
 
     fun setLocalStorageItem(origin: String, key: String, value: String) {
@@ -193,6 +215,7 @@ class NjsOriginStoragePersistence(
     fun clearLocalStorage(origin: String) {
         if (!storageEnabled) return
         val filePath = localStorageFilePath(origin)
+        localStorageCache.remove(filePath)
         if (existsSilently(filePath)) {
             deleteFileSilently(filePath)
         }
@@ -205,16 +228,34 @@ class NjsOriginStoragePersistence(
         val idbDir = indexedDbDirectoryPath(origin)
         ensureDirExists(idbDir)
         val encoded = BinaryJson.encodeBtf1Value(encodeDatabase(database))
-        writeAtomicBytes(indexedDbFilePath(origin, database.name), encoded)
+        val path = indexedDbFilePath(origin, database.name)
+        if (writeAtomicBytes(path, encoded)) {
+            statMtimeMs(path)?.let { mtimeMs ->
+                indexedDbCache[path] = mtimeMs to database
+            }
+        }
     }
 
     fun loadIndexedDbDatabase(origin: String, dbName: String): PersistedDatabase? {
         if (!storageEnabled) return null
         val path = indexedDbFilePath(origin, dbName)
-        if (!existsSilently(path)) return null
+        if (!existsSilently(path)) {
+            indexedDbCache.remove(path)
+            return null
+        }
+        val mtimeMs = statMtimeMs(path)
+        if (mtimeMs != null) {
+            indexedDbCache[path]?.let { (cachedMtime, cachedDb) ->
+                if (cachedMtime == mtimeMs) return cachedDb
+            }
+        }
         val bytes = readBytesSilently(path) ?: return null
         val bv = BinaryJson.decodeBtf1OrNull(bytes) ?: return null
-        return decodeDatabaseOrNull(bv)
+        return decodeDatabaseOrNull(bv)?.also { decoded ->
+            if (mtimeMs != null) {
+                indexedDbCache[path] = mtimeMs to decoded
+            }
+        }
     }
 
     fun loadAllIndexedDbDatabases(origin: String): List<PersistedDatabase> {
@@ -606,6 +647,14 @@ class NjsOriginStoragePersistence(
     } catch (t: Throwable) {
         rethrowFatal(t)
         false
+    }
+
+    private fun statMtimeMs(path: String): Double? = try {
+        WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
+        KNode.fs.statSync(path).mtimeMs
+    } catch (t: Throwable) {
+        rethrowFatal(t)
+        null
     }
 
     private fun deleteFileSilently(path: String): Boolean = try {

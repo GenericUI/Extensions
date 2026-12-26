@@ -250,4 +250,38 @@ val daemonStartErrorDialogUiSuite: JestSuiteNode = jestSuite("DaemonStartErrorDi
 
         worker.performStop()
     }
+
+    it("DaemonLogViewerFragment copies filtered logs to SystemClipboard and marshals live supervisor updates onto UI thread", timeoutMs = 15_000L) {
+        val factory = HeadlessDaemonUiFactory(supportsDialogWindows = true)
+        GenericUI.initialize(factory)
+
+        val viewer = DaemonLogViewerFragment()
+        viewer.appendLog(com.nexustools.knode.daemon.DaemonLogLevel.INFO, "HTTP", "request ok", 10L)
+        viewer.appendLog(com.nexustools.knode.daemon.DaemonLogLevel.ERROR, "SQL", "query failed", 20L)
+        viewer.setScopeFilter("SQL")
+
+        expect(viewer.copyFilteredLogsToClipboard()).toBe(true)
+        expect(viewer.copyButton.text).toBe("Copied!")
+        expect(SystemClipboard.getText()).toBe(viewer.exportFilteredLogs())
+        expect(SystemClipboard.getText()?.contains("query failed")).toBe(true)
+        expect(SystemClipboard.getText()?.contains("request ok")).toBe(false)
+
+        val sup = com.nexustools.genericui.ext.daemongui.supervisor.DaemonSupervisor()
+        viewer.setScopeFilter("")
+        viewer.bindSupervisor(sup)
+        sup.appendLog(com.nexustools.knode.daemon.DaemonLogLevel.WARN, "Relay", "ui marshaled line 1")
+        expect(viewer.filteredEntries.any { it.message == "ui marshaled line 1" }).toBe(true)
+
+        // Burst within 50ms coalesces and delivers trailing update onto UI thread
+        sup.appendLog(com.nexustools.knode.daemon.DaemonLogLevel.ERROR, "Relay", "ui coalesced burst 2")
+        var attempts = 0
+        while (viewer.filteredEntries.none { it.message == "ui coalesced burst 2" } && attempts < 50) {
+            kotlinx.coroutines.delay(15L)
+            attempts++
+        }
+        expect(viewer.filteredEntries.any { it.message == "ui coalesced burst 2" }).toBe(true)
+
+        viewer.onDestroy()
+        sup.dispose()
+    }
 }

@@ -1,0 +1,98 @@
+// Consumer Theme Template Stylesheet (`theme.scss`) for `:extensions:ui:codeeditor:analysis`.
+// Provides both Dark and Light theme tokens with >= 4.5:1 text contrast.
+
+// Dark theme tokens
+$ide-dark-bg: #0f172a !default;
+$ide-dark-surface: #1e293b !default;
+$ide-dark-surface-alt: #273549 !default;
+$ide-dark-border: #334155 !default;
+$ide-dark-text: #f1f5f9 !default;       // > 14:1 on #0f172a, > 11:1 on #1e293b
+$ide-dark-text-muted: #cbd5e1 !default; // > 9:1 on #1e293b
+$ide-dark-accent: #60a5fa !default;     // > 5:1 on #0f172a
+
+// Light theme tokens
+$ide-light-bg: #f8fafc !default;
+$ide-light-surface: #ffffff !default;
+$ide-light-surface-alt: #e2e8f0 !default;
+$ide-light-border: #cbd5e1 !default;
+$ide-light-text: #0f172a !default;       // > 15:1 on #f8fafc and #ffffff
+$ide-light-text-muted: #334155 !default; // > 9:1 on #f8fafc and #ffffff
+$ide-light-accent: #1d4ed8 !default;     // > 6:1 on #ffffff
+
+.ide-workspace-dark {
+    background-color: $ide-dark-bg;
+    color: $ide-dark-text;
+    border-color: $ide-dark-border;
+
+    .ide-workspace-toolbar,
+    .ide-workspace-sidebar,
+    .ide-workspace-tab-bar,
+    .ide-workspace-find-bar,
+    .ide-workspace-drawer,
+    .ide-workspace-drawer-tabs,
+    .ide-workspace-status-bar {
+        background-color: $ide-dark-surface;
+        color: $ide-dark-text;
+        border-color: $ide-dark-border;
+    }
+
+    .ide-workspace-toolbar-btn,
+    .ide-workspace-tab,
+    .ide-workspace-file-item,
+    .ide-workspace-drawer-tab {
+        background-color: $ide-dark-surface-alt;
+        color: $ide-dark-text;
+        border-color: $ide-dark-border;
+    }
+
+    .ide-workspace-tab.active,
+    .ide-workspace-file-item.active {
+        border-color: $ide-dark-accent;
+        color: $ide-dark-text;
+    }
+
+    .ide-workspace-section-header,
+    .ide-workspace-muted,
+    .ide-workspace-status-item {
+        color: $ide-dark-text-muted;
+    }
+}
+
+.ide-workspace-light {
+    background-color: $ide-light-bg;
+    color: $ide-light-text;
+    border-color: $ide-light-border;
+
+    .ide-workspace-toolbar,
+    .ide-workspace-sidebar,
+    .ide-workspace-tab-bar,
+    .ide-workspace-find-bar,
+    .ide-workspace-drawer,
+    .ide-workspace-drawer-tabs,
+    .ide-workspace-status-bar {
+        background-color: $ide-light-surface;
+        color: $ide-light-text;
+        border-color: $ide-light-border;
+    }
+
+    .ide-workspace-toolbar-btn,
+    .ide-workspace-tab,
+    .ide-workspace-file-item,
+    .ide-workspace-drawer-tab {
+        background-color: $ide-light-surface-alt;
+        color: $ide-light-text;
+        border-color: $ide-light-border;
+    }
+
+    .ide-workspace-tab.active,
+    .ide-workspace-file-item.active {
+        border-color: $ide-light-accent;
+        color: $ide-light-text;
+    }
+
+    .ide-workspace-section-header,
+    .ide-workspace-muted,
+    .ide-workspace-status-item {
+        color: $ide-light-text-muted;
+    }
+}

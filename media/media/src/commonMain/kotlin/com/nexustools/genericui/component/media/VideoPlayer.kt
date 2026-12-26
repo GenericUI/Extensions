@@ -115,42 +115,44 @@ open class VideoPlayer(
     override var volume: Float = 1.0f
         set(value) {
             field = value.coerceIn(0f, 2f)
-            typedNative<VideoPlayerNativeImpl<*>>()?.setVolume(field)
+            val v = field
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setVolume(v) }
             notifyStateChangeObservers()
         }
 
     override var isMuted: Boolean = false
         set(value) {
             field = value
-            typedNative<VideoPlayerNativeImpl<*>>()?.setMuted(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setMuted(value) }
             notifyStateChangeObservers()
         }
 
     override var playbackSpeed: Float = 1.0f
         set(value) {
             field = value.coerceIn(0.1f, 8.0f)
-            typedNative<VideoPlayerNativeImpl<*>>()?.setPlaybackSpeed(field)
+            val v = field
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setPlaybackSpeed(v) }
             notifyStateChangeObservers()
         }
 
     var resizeMode: VideoResizeMode = VideoResizeMode.FIT
         set(value) {
             field = value
-            typedNative<VideoPlayerNativeImpl<*>>()?.setResizeMode(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setResizeMode(value) }
             notifyStateChangeObservers()
         }
 
     override var preloadMode: MediaPreloadMode = MediaPreloadMode.AUTO
         set(value) {
             field = value
-            typedNative<VideoPlayerNativeImpl<*>>()?.setPreloadMode(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setPreloadMode(value) }
             notifyStateChangeObservers()
         }
 
     override var adaptivePreloadBufferingEnabled: Boolean = true
         set(value) {
             field = value
-            typedNative<VideoPlayerNativeImpl<*>>()?.setAdaptivePreloadBufferingEnabled(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setAdaptivePreloadBufferingEnabled(value) }
             notifyStateChangeObservers()
         }
 
@@ -169,7 +171,7 @@ open class VideoPlayer(
         set(value) {
             field = value
             setAttribute("data-keep-screen-on", value.toString())
-            typedNative<VideoPlayerNativeImpl<*>>()?.setKeepScreenOn(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setKeepScreenOn(value) }
             syncScreenWakeLockState()
             notifyStateChangeObservers()
         }
@@ -182,7 +184,7 @@ open class VideoPlayer(
         set(value) {
             field = value
             setAttribute("data-antialiasing", value.toString())
-            typedNative<VideoPlayerNativeImpl<*>>()?.setAntialiasing(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setAntialiasing(value) }
             notifyStateChangeObservers()
         }
 
@@ -195,7 +197,7 @@ open class VideoPlayer(
         set(value) {
             field = value
             setAttribute("data-loop", value.toString())
-            typedNative<VideoPlayerNativeImpl<*>>()?.setLoop(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setLoop(value) }
             notifyStateChangeObservers()
         }
 
@@ -216,7 +218,7 @@ open class VideoPlayer(
 
     fun enableOffscreenFrameCapture(enabled: Boolean) {
         explicitOffscreenFrameCaptureState = enabled
-        typedNative<VideoPlayerNativeImpl<*>>()?.enableOffscreenFrameCapture(enabled)
+        writeToNativeUi<VideoPlayerNativeImpl<*>> { it.enableOffscreenFrameCapture(enabled) }
         notifyStateChangeObservers()
     }
 
@@ -626,7 +628,7 @@ open class VideoPlayer(
             if (!value) {
                 subtitlesExplicitlyDisabled = true
             }
-            typedNative<VideoPlayerNativeImpl<*>>()?.setInternalSubtitlesEnabled(value)
+            writeToNativeUi<VideoPlayerNativeImpl<*>> { it.setInternalSubtitlesEnabled(value) }
             notifyStateChangeObservers()
         }
 
@@ -747,7 +749,7 @@ open class VideoPlayer(
 
     override fun attachAudioAnalyzer(analyzer: AudioAnalyzer?) {
         attachedAnalyzer = analyzer
-        typedNative<VideoPlayerNativeImpl<*>>()?.attachAudioAnalyzer(analyzer)
+        writeToNativeUi<VideoPlayerNativeImpl<*>> { it.attachAudioAnalyzer(analyzer) }
     }
 
     protected override fun createNativeImpl(factory: NativeFactory): VideoPlayerNativeImpl<*> =

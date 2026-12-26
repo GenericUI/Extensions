@@ -63,6 +63,7 @@ kotlin {
                 api("com.nexustools.knode:common:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:binarycodecs:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:daemon:0.1.0-SNAPSHOT")
+                api("com.nexustools.knode.extensions:nulllogger:0.1.0-SNAPSHOT")
                 api("com.nexustools.knode.extensions:schema:0.1.0-SNAPSHOT")
                 api(libs.kotlinx.coroutines.core)
             }

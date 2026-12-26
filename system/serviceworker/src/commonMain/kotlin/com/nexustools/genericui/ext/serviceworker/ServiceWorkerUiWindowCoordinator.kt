@@ -105,6 +105,7 @@ internal object ServiceWorkerUiWindowCoordinator {
                 val requestedId = launchArgs?.getString(FragmentBundle.KEY_LAUNCH_FRAGMENT_ID)?.trim()?.takeIf { it.isNotEmpty() }
                 val requestedRoute = launchArgs?.getString(FragmentBundle.KEY_LAUNCH_ROUTE)?.trim()?.takeIf { it.isNotEmpty() }
                 val openAdditional = launchArgs?.getBoolean(FragmentBundle.KEY_LAUNCH_OPEN_ADDITIONAL_WINDOW, false) ?: false
+                val launchHeadless = launchArgs?.getBoolean(FragmentBundle.KEY_LAUNCH_HEADLESS, false) ?: false
 
                 val resolvedClass = requestedId?.let { FragmentRegistry.resolveFragmentClass(it) }
                     ?: requestedRoute?.let { FragmentRegistry.resolveFragmentClass(it) }
@@ -117,7 +118,8 @@ internal object ServiceWorkerUiWindowCoordinator {
                         arguments = launchArgs,
                         openAdditionalWindow = openAdditional,
                         clearTask = false,
-                        bringToFront = true
+                        bringToFront = !launchHeadless,
+                        headless = launchHeadless
                     )
                     if (FragmentRegistry.isDialogFragment(resolvedClass)) {
                         openOrUpdateDialogWindow(
@@ -516,13 +518,13 @@ internal object ServiceWorkerUiWindowCoordinator {
                     existing.fragment.arguments = request.arguments
                 }
                 val factory = activeFactory ?: GenericUI.activeFactory
-                if (!existing.window.isVisible || !existing.window.isWindowShown) {
+                if (!request.headless && (!existing.window.isVisible || existing.window.isHeadless || !existing.window.isWindowShown)) {
                     existing.window.show(factory)
                 }
-                if (existing.window.getWindowState() == WindowState.MINIMIZED) {
+                if (!request.headless && existing.window.getWindowState() == WindowState.MINIMIZED) {
                     existing.window.restore()
                 }
-                if (request.bringToFront) {
+                if (!request.headless && request.bringToFront) {
                     existing.window.bringToFront()
                     existing.window.focus()
                 }
@@ -578,15 +580,19 @@ internal object ServiceWorkerUiWindowCoordinator {
             }
 
             app.applyActiveStyleSheetsTo(fragment)
-            secondaryWindow.show(factory)
-            if (chromePref != WindowChromePreference.SYSTEM_DEFAULT &&
-                !secondaryWindow.applyChromePreference(chromePref)
-            ) {
-                secondaryWindow.applyChromePreference(WindowChromePreference.SYSTEM_DEFAULT)
-            }
-            if (request.bringToFront) {
-                secondaryWindow.bringToFront()
-                secondaryWindow.focus()
+            if (request.headless) {
+                secondaryWindow.showHeadless(factory)
+            } else {
+                secondaryWindow.show(factory)
+                if (chromePref != WindowChromePreference.SYSTEM_DEFAULT &&
+                    !secondaryWindow.applyChromePreference(chromePref)
+                ) {
+                    secondaryWindow.applyChromePreference(WindowChromePreference.SYSTEM_DEFAULT)
+                }
+                if (request.bringToFront) {
+                    secondaryWindow.bringToFront()
+                    secondaryWindow.focus()
+                }
             }
 
             syncSecondaryEntryMountState(entry)
@@ -986,6 +992,25 @@ internal object ServiceWorkerUiWindowCoordinator {
         if (!entry.dialogWindow.isDisposed) {
             entry.dialogWindow.dispose()
         }
+    }
+
+    /**
+     * Detaches a live headless fragment tracked by this coordinator WITHOUT destroying it so it can
+     * be transferred directly into `TabbedFragment.attachTabFragment(...)`.
+     */
+    fun detachTrackedHeadlessFragment(fragmentId: String, instanceId: String? = null): Fragment? {
+        pruneClosedSecondaryWindows()
+        val entry = secondaryWindows.firstOrNull { candidate ->
+            !candidate.closed &&
+                candidate.window.isHeadless &&
+                (candidate.fragmentId == fragmentId || candidate.route == fragmentId) &&
+                (instanceId == null || candidate.instanceId == instanceId)
+        } ?: return null
+        val detached = entry.container.detachCurrentFragment() ?: return null
+        entry.closed = true
+        secondaryWindows.remove(entry)
+        entry.window.close()
+        return detached
     }
 
     internal fun hasOpenCoordinatorFragments(app: Application): Boolean =

@@ -346,6 +346,101 @@ internal class DesktopAlienNjsWebViewImpl(
         workerSession.clearHttpCache()
     }
 
+    override suspend fun exportImage(): com.nexustools.genericui.image.ImageBuffer {
+        workerSession.requestFreshFrameSuspend()
+        val (w, h) = workerSession.framebuffer.copySize()
+        val rgba = workerSession.framebuffer.copyRgbaSnapshot()
+        return com.nexustools.genericui.image.ImageBuffer(
+            width = w.coerceAtLeast(1),
+            height = h.coerceAtLeast(1),
+            pixelFormat = com.nexustools.genericui.image.PixelFormat.RGBA_8888,
+            bytes = rgba
+        )
+    }
+
+    override suspend fun dispatchPointerEvent(
+        kind: com.nexustools.genericui.ext.webview.WebViewPointerEventKind,
+        x: Float,
+        y: Float,
+        button: Int,
+        buttons: Int,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean
+    ) {
+        val kindStr = when (kind) {
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.MOVE -> "move"
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.DOWN -> "down"
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.UP -> "up"
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.ENTER -> "enter"
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.LEAVE -> "leave"
+            com.nexustools.genericui.ext.webview.WebViewPointerEventKind.CANCEL -> "cancel"
+        }
+        workerSession.dispatchPointerEventSuspend(
+            kind = kindStr,
+            x = x,
+            y = y,
+            button = button,
+            buttons = buttons,
+            shift = shiftKey,
+            ctrl = ctrlKey,
+            alt = altKey,
+            meta = metaKey
+        )
+    }
+
+    override suspend fun dispatchWheelEvent(
+        x: Float,
+        y: Float,
+        deltaX: Float,
+        deltaY: Float,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean
+    ) {
+        workerSession.dispatchWheelEventSuspend(
+            x = x,
+            y = y,
+            deltaX = deltaX,
+            deltaY = deltaY,
+            shift = shiftKey,
+            ctrl = ctrlKey,
+            alt = altKey,
+            meta = metaKey
+        )
+    }
+
+    override suspend fun dispatchKeyEvent(
+        kind: com.nexustools.genericui.ext.webview.WebViewKeyEventKind,
+        key: String,
+        code: String,
+        keyCode: Int,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean,
+        text: String
+    ) {
+        val kindStr = if (kind == com.nexustools.genericui.ext.webview.WebViewKeyEventKind.KEY_DOWN) "keydown" else "keyup"
+        workerSession.dispatchKeyEventSuspend(
+            kind = kindStr,
+            key = key,
+            code = code,
+            keyCode = keyCode,
+            shift = shiftKey,
+            ctrl = ctrlKey,
+            alt = altKey,
+            meta = metaKey,
+            text = text
+        )
+    }
+
+    override suspend fun dispatchFocusEvent(focused: Boolean) {
+        workerSession.dispatchFocusEventSuspend(focused)
+    }
+
     override fun dispose() {
         workerSession.disposeSmart()
         super.dispose()

@@ -54,9 +54,12 @@ import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.TextNativeImpl
+import com.nexustools.knode.aitooling.catalog.ModelInfo
 import com.nexustools.knode.aitooling.config.AiToolingSettingsSchema
 import com.nexustools.knode.aitooling.config.ProviderType
+import com.nexustools.knode.aitooling.providers.AiProviderRegistry
 import com.nexustools.knode.aitooling.providers.AiStreamEvent
+import com.nexustools.knode.aitooling.providers.CustomAiServiceAdapter
 import com.nexustools.knode.aitooling.providers.LmStudioAiClient
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
@@ -156,13 +159,37 @@ val aiProviderSetupSuite: JestSuiteNode = jestSuite("AiProviderSetupTest") {
         suspend (AiStreamEvent) -> Unit,
         com.nexustools.knode.events.KNodeAbortSignal?
     ) -> Unit)? = null
+    var previousOpenAiAdapter: CustomAiServiceAdapter? = null
+    var previousLmStudioAdapter: CustomAiServiceAdapter? = null
 
     beforeEach {
         savedStreamHandler = LmStudioAiClient.customStreamHandler
+        previousOpenAiAdapter = AiProviderRegistry.getProvider(ProviderType.OPENAI.wireId)
+        previousLmStudioAdapter = AiProviderRegistry.getProvider(ProviderType.LM_STUDIO.wireId)
+        AiProviderRegistry.register(object : CustomAiServiceAdapter {
+            override val providerId: String = ProviderType.OPENAI.wireId
+            override val displayName: String = "OpenAI"
+            override val defaultModel: String = "gpt-4o"
+            override val requiresApiKey: Boolean = true
+            override val fallbackModels: List<ModelInfo> = listOf(
+                ModelInfo(id = "gpt-4o", name = "GPT-4o", contextWindow = 128000),
+                ModelInfo(id = "gpt-4o-mini", name = "GPT-4o Mini", contextWindow = 128000)
+            )
+        })
+        AiProviderRegistry.register(object : CustomAiServiceAdapter {
+            override val providerId: String = ProviderType.LM_STUDIO.wireId
+            override val displayName: String = "LM Studio"
+            override val defaultBaseUrl: String = "http://localhost:1234"
+            override val supportsBaseUrl: Boolean = true
+        })
     }
 
     afterEach {
         LmStudioAiClient.customStreamHandler = savedStreamHandler
+        previousOpenAiAdapter?.let(AiProviderRegistry::register)
+            ?: AiProviderRegistry.unregister(ProviderType.OPENAI.wireId)
+        previousLmStudioAdapter?.let(AiProviderRegistry::register)
+            ?: AiProviderRegistry.unregister(ProviderType.LM_STUDIO.wireId)
         GenericUI.resetForTests()
     }
 
@@ -182,7 +209,6 @@ val aiProviderSetupSuite: JestSuiteNode = jestSuite("AiProviderSetupTest") {
         expect(SchemaRegistry.getById(AiToolingSettingsSchema.SCHEMA_ID)).toBeNotNull()
         expect(panel.insecureStorageWarningAlert.isVisible).toBe(true)
         expect(panel.storageStatusBadge.text).toContain("plain config JSON")
-        expect(panel.googleSignInButton).toBeNull()
 
         val providerField = panel.schemaForm.findField("activeProvider")
         val modelField = panel.schemaForm.findField("defaultModel")
@@ -206,11 +232,9 @@ val aiProviderSetupSuite: JestSuiteNode = jestSuite("AiProviderSetupTest") {
         expect(claudeGroup.isVisible).toBe(false)
         expect(modelField!!.value).toBe("gpt-4o")
 
-        providerField.value = ProviderType.GEMINI_GOOGLE_ONE.wireId
+        providerField.value = ProviderType.GEMINI.wireId
         expect(openaiGroup.isVisible).toBe(false)
         expect(geminiGroup.isVisible).toBe(true)
-        expect(geminiGroup.findNestedController("apiKey")?.isVisible).toBe(false)
-        expect(geminiGroup.findNestedController("oauthTokens")?.isVisible).toBe(true)
 
         // Edit OpenAI credentials, save via plain config store, edit again, and reset
         providerField.value = ProviderType.OPENAI.wireId
@@ -244,15 +268,10 @@ val aiProviderSetupSuite: JestSuiteNode = jestSuite("AiProviderSetupTest") {
         expect(profile.isUsingSecureStorage).toBe(true)
 
         val panel = AiProviderSetupPanel(
-            profile = profile,
-            googleOAuthCredentials = GoogleOAuthClientCredentials(
-                clientId = "cid",
-                clientSecret = "csecret"
-            )
+            profile = profile
         )
         expect(panel.insecureStorageWarningAlert.isVisible).toBe(false)
         expect(panel.storageStatusBadge.text).toContain("Secure Credential Store")
-        expect(panel.googleSignInButton).toBeNotNull()
 
         panel.schemaForm.findField("activeProvider")?.value = ProviderType.OPENAI.wireId
         panel.schemaForm.findField("openai.apiKey")?.value = "sk-vault-secret-999"

@@ -33,5 +33,11 @@ internal expect object WebMediaCaptureInterop {
     )
     fun stopTrack(trackId: String)
     fun setTrackEnabled(trackId: String, enabled: Boolean)
+    fun startAudioCapturePipeline(
+        trackId: String,
+        sampleRate: Int,
+        channelCount: Int,
+        onPcm16Frame: (sampleRate: Int, channelCount: Int, samples: ShortArray) -> Unit
+    )
     fun installDeviceChangeListener(onChanged: () -> Unit)
 }

@@ -69,7 +69,7 @@ class AiChatDslConfigScope(
                         model = model?.takeIf { it.isNotBlank() } ?: cur.claude.model
                     )
                 )
-                ProviderType.GEMINI, ProviderType.GEMINI_GOOGLE_ONE -> cur.copy(
+                ProviderType.GEMINI -> cur.copy(
                     activeProvider = type.wireId,
                     gemini = cur.gemini.copy(
                         apiKey = apiKey.ifBlank { cur.gemini.apiKey },
@@ -119,6 +119,10 @@ class AiChatDslConfigScope(
                         customClaudeTargets = listOf(target)
                     )
                 }
+                ProviderType.ANTIGRAVITY,
+                ProviderType.ANTIGRAVITY_CLI,
+                ProviderType.ANTIGRAVITY_PYTHON,
+                ProviderType.COPILOT -> cur.copy(activeProvider = type.wireId)
                 ProviderType.NONE -> cur.copy(activeProvider = "")
             }
         }

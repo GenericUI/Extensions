@@ -226,8 +226,8 @@ class RemoteNativeFactory(
     override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> =
         RemoteStyledTextInputNativeImpl(nextId("sinput"), classPrefix, multiline, session)
 
-    override fun createSelect(): SelectNativeImpl<*> =
-        RemoteSelectNativeImpl(nextId("sel"), session)
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> =
+        RemoteSelectNativeImpl(nextId("sel"), session, editable = editable)
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         RemoteComponentPeer(

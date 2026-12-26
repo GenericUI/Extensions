@@ -10,7 +10,6 @@ import com.nexustools.genericui.ext.aichat.AiChatToolCallCard
 import com.nexustools.genericui.ext.aichat.AiChatToolCallInfo
 import com.nexustools.genericui.ext.aichat.AiProviderProfile
 import com.nexustools.genericui.ext.aichat.AiProviderSetupPanel
-import com.nexustools.genericui.ext.aichat.GoogleOAuthClientCredentials
 import com.nexustools.genericui.ext.dsl.GenericUiDslMarker
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
 import com.nexustools.knode.aitooling.providers.AiChatMessage
@@ -24,7 +23,6 @@ fun AbstractContainer.aiChat(
     profile: AiProviderProfile? = null,
     profileId: String = AiChatContainer.DEFAULT_PROFILE_ID,
     appName: String = GenericUI.applicationName,
-    googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
     width: Int = 720,
     height: Int = 800,
     id: String? = null,
@@ -40,14 +38,12 @@ fun AbstractContainer.aiChat(
         AiChatContainer(
             session = session,
             profile = resolvedProfile,
-            googleOAuthCredentials = googleOAuthCredentials,
             width = width,
             height = height
         )
     } else {
         AiChatContainer(
             profile = resolvedProfile!!,
-            googleOAuthCredentials = googleOAuthCredentials,
             width = width,
             height = height
         )
@@ -73,7 +69,6 @@ fun AbstractContainer.aiChatContainer(
     profile: AiProviderProfile? = null,
     profileId: String = AiChatContainer.DEFAULT_PROFILE_ID,
     appName: String = GenericUI.applicationName,
-    googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
     width: Int = 720,
     height: Int = 800,
     id: String? = null,
@@ -84,7 +79,6 @@ fun AbstractContainer.aiChatContainer(
     profile = profile,
     profileId = profileId,
     appName = appName,
-    googleOAuthCredentials = googleOAuthCredentials,
     width = width,
     height = height,
     id = id,
@@ -193,7 +187,6 @@ fun AbstractContainer.aiChatReasoningAccordion(
  */
 fun AbstractContainer.aiProviderSetupPanel(
     profile: AiProviderProfile,
-    googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
     layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED,
     id: String? = null,
     classes: String? = null,
@@ -201,7 +194,6 @@ fun AbstractContainer.aiProviderSetupPanel(
 ): AiProviderSetupPanel {
     val panel = AiProviderSetupPanel(
         profile = profile,
-        googleOAuthCredentials = googleOAuthCredentials,
         layoutMode = layoutMode
     )
     if (!classes.isNullOrBlank()) {

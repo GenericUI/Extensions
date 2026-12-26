@@ -10,6 +10,7 @@ import com.nexustools.genericui.ext.remote.protocol.RemotePropEntry
 import com.nexustools.genericui.ext.remote.spi.RemoteClientSessionBridge
 import com.nexustools.genericui.ext.remote.spi.RemoteComponentProxyHandler
 import com.nexustools.genericui.ext.remote.spi.RemoteServerSessionBridge
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlin.math.roundToInt
 
 /**
@@ -69,8 +70,10 @@ class Canvas3DRemoteProxyHandler : RemoteComponentProxyHandler {
         val gl = canvas3d.glContext ?: (canvas3d.resolveRenderingContext() as? GLContext) ?: return
         val table = handleTables.getOrPut(componentId) { Canvas3DRemoteCommandEncoder.ClientGlHandleTable() }
         Canvas3DRemoteCommandEncoder.replayBatch(payload, gl, table) {
-            canvas3d.nativeImpl?.let {
-                (it as? com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl<*>)?.requestSingleRender()
+            GenericUiThreading.runOnUi {
+                canvas3d.nativeImpl?.let {
+                    (it as? com.nexustools.genericui.nativeimpl.media.Canvas3DNativeImpl<*>)?.requestSingleRender()
+                }
             }
         }
     }

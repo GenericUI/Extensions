@@ -9,6 +9,9 @@ import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.geometry.EdgeInsets
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageEncodeOptions
+import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import com.nexustools.genericui.style.ThemeScope
@@ -16,6 +19,7 @@ import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.policy.StyleEngineMode
 import com.nexustools.genericui.style.theme.SystemThemeDetector
+import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.util.CacheDirectory
 import kotlin.reflect.KClass
 
@@ -111,7 +115,9 @@ class WebView(
         set(value) {
             if (field != value) {
                 field = value
-                activeWebViewImpl(autoCreate = false)?.setContentInsets(value)
+                activeWebViewImpl(autoCreate = false)?.let { impl ->
+                    GenericUiThreading.runOnUi { impl.setContentInsets(value) }
+                }
             }
         }
 
@@ -246,15 +252,15 @@ class WebView(
     }
 
     fun reload() {
-        activeWebViewImpl()?.reload()
+        activeWebViewImpl()?.let { impl -> GenericUiThreading.runOnUi { impl.reload() } }
     }
 
     fun goBack() {
-        activeWebViewImpl()?.goBack()
+        activeWebViewImpl()?.let { impl -> GenericUiThreading.runOnUi { impl.goBack() } }
     }
 
     fun goForward() {
-        activeWebViewImpl()?.goForward()
+        activeWebViewImpl()?.let { impl -> GenericUiThreading.runOnUi { impl.goForward() } }
     }
 
     fun canGoBack(): Boolean =
@@ -281,7 +287,7 @@ class WebView(
     }
 
     fun stopLoading() {
-        activeWebViewImpl(autoCreate = false)?.stopLoading()
+        activeWebViewImpl(autoCreate = false)?.let { impl -> GenericUiThreading.runOnUi { impl.stopLoading() } }
     }
 
     /**
@@ -317,6 +323,117 @@ class WebView(
 
     fun captureViewportSize(): Pair<Int, Int>? =
         activeWebViewImpl(autoCreate = false)?.captureViewportSize()
+
+    suspend fun exportImage(): ImageBuffer {
+        val impl = activeWebViewImpl(autoCreate = true)
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "WebView.exportImage",
+                backendName = "WebView",
+                message = "No WebViewNativeImpl provider registered in WebViewExtension."
+            )
+        return impl.exportImage()
+    }
+
+    suspend fun exportImageBytes(options: ImageEncodeOptions = ImageEncodeOptions()): ByteArray =
+        ImageLoader.encode(exportImage(), options)
+
+    suspend fun dispatchPointerEvent(
+        kind: WebViewPointerEventKind,
+        x: Float,
+        y: Float,
+        button: Int = 0,
+        buttons: Int = 0,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false
+    ) {
+        val impl = activeWebViewImpl(autoCreate = true)
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "WebView.dispatchPointerEvent",
+                backendName = "WebView",
+                message = "No WebViewNativeImpl provider registered in WebViewExtension."
+            )
+        impl.dispatchPointerEvent(
+            kind = kind,
+            x = x,
+            y = y,
+            button = button,
+            buttons = buttons,
+            shiftKey = shiftKey,
+            ctrlKey = ctrlKey,
+            altKey = altKey,
+            metaKey = metaKey
+        )
+    }
+
+    suspend fun dispatchWheelEvent(
+        x: Float,
+        y: Float,
+        deltaX: Float,
+        deltaY: Float,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false
+    ) {
+        val impl = activeWebViewImpl(autoCreate = true)
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "WebView.dispatchWheelEvent",
+                backendName = "WebView",
+                message = "No WebViewNativeImpl provider registered in WebViewExtension."
+            )
+        impl.dispatchWheelEvent(
+            x = x,
+            y = y,
+            deltaX = deltaX,
+            deltaY = deltaY,
+            shiftKey = shiftKey,
+            ctrlKey = ctrlKey,
+            altKey = altKey,
+            metaKey = metaKey
+        )
+    }
+
+    suspend fun dispatchKeyEvent(
+        kind: WebViewKeyEventKind,
+        key: String,
+        code: String = key,
+        keyCode: Int = 0,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false,
+        text: String = ""
+    ) {
+        val impl = activeWebViewImpl(autoCreate = true)
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "WebView.dispatchKeyEvent",
+                backendName = "WebView",
+                message = "No WebViewNativeImpl provider registered in WebViewExtension."
+            )
+        impl.dispatchKeyEvent(
+            kind = kind,
+            key = key,
+            code = code,
+            keyCode = keyCode,
+            shiftKey = shiftKey,
+            ctrlKey = ctrlKey,
+            altKey = altKey,
+            metaKey = metaKey,
+            text = text
+        )
+    }
+
+    suspend fun dispatchFocusEvent(focused: Boolean) {
+        val impl = activeWebViewImpl(autoCreate = true)
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "WebView.dispatchFocusEvent",
+                backendName = "WebView",
+                message = "No WebViewNativeImpl provider registered in WebViewExtension."
+            )
+        impl.dispatchFocusEvent(focused)
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun <T : WebViewCapability> getCapability(capabilityClass: KClass<T>): T? {
@@ -391,7 +508,7 @@ class WebView(
         typedNative<WebViewNativeImpl<*>>()?.let { return it }
         standaloneWebViewImpl?.let { return it }
         if (!autoCreate) return null
-        val extFactory = WebViewExtension.nativeImplFactory ?: return null
+        val extFactory = WebViewExtension.ensureProviderInstalled() ?: return null
         val created = extFactory.invoke(config)
         standaloneWebViewImpl = created
         syncWebViewStateTo(created, loadPendingPage = false)

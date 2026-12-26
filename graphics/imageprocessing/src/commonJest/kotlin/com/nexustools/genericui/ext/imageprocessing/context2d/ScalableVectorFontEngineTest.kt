@@ -5,6 +5,7 @@ import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @JestSuite
@@ -15,7 +16,7 @@ val scalableVectorFontEngineSuite: JestSuiteNode = jestSuite("ScalableVectorFont
             for (code in 0x20..0x7E) append(code.toChar())
         }
         val uiSymbols = "•▶▼◀▲✓×—–…Δ"
-        val unsupported = "Ω漢字★"
+        val unsupported = "漢字★"
 
         val fullMetrics = ScalableVectorFontEngine.measureText(
             text = allPrintableAscii + uiSymbols + unsupported,
@@ -115,7 +116,7 @@ val scalableVectorFontEngineSuite: JestSuiteNode = jestSuite("ScalableVectorFont
         expect(obliqueShifted > 0.8f).toBe(true)
 
         // Fallback box glyph for unmapped char
-        val fallbackHit = ScalableVectorFontEngine.sampleGlyphCoverage('Ω', 0.10f, 0.50f)
+        val fallbackHit = ScalableVectorFontEngine.sampleGlyphCoverage('★', 0.10f, 0.50f)
         expect(fallbackHit > 0.8f).toBe(true)
     }
 
@@ -263,5 +264,79 @@ val scalableVectorFontEngineSuite: JestSuiteNode = jestSuite("ScalableVectorFont
             surfaceHeight = 64
         ) { _, _, _, _, _, _ -> singularFillCount++ }
         expect(singularFillCount).toEqual(0)
+    }
+
+    it("renders electronics, SI prefix, Greek, math, arrow, and superscript glyphs with deterministic SDF coverage") {
+        val technicalGlyphs = listOf(
+            '\u03A9' to Pair(0.36f, 0.14f), // Ω top dome
+            '\u2126' to Pair(0.36f, 0.14f), // Ω Ohm sign
+            '\u00B5' to Pair(0.12f, 1.00f), // µ left descender
+            '\u03BC' to Pair(0.12f, 1.00f), // μ Greek mu descender
+            '\u00B1' to Pair(0.29f, 0.46f), // ± plus center
+            '\u00B0' to Pair(0.20f, 0.14f), // ° degree top
+            '\u03A6' to Pair(0.36f, 0.50f), // Φ vertical stem center
+            '\u03C6' to Pair(0.31f, 1.05f), // φ descender stem
+            '\u03BB' to Pair(0.31f, 0.46f), // λ fork junction
+            '\u03C0' to Pair(0.31f, 0.36f), // π top bar
+            '\u03A3' to Pair(0.34f, 0.50f), // Σ middle apex
+            '\u221E' to Pair(0.41f, 0.50f), // ∞ central junction
+            '\u2264' to Pair(0.29f, 0.76f), // ≤ lower bar
+            '\u2265' to Pair(0.29f, 0.76f), // ≥ lower bar
+            '\u2248' to Pair(0.29f, 0.39f), // ≈ upper wave mid
+            '\u2192' to Pair(0.64f, 0.50f), // → arrow tip
+            '\u2190' to Pair(0.10f, 0.50f), // ← arrow tip
+            '\u2191' to Pair(0.27f, 0.16f), // ↑ arrow tip
+            '\u2193' to Pair(0.27f, 0.84f), // ↓ arrow tip
+            '\u00B2' to Pair(0.20f, 0.48f), // ² superscript base
+            '\u00B3' to Pair(0.31f, 0.38f)  // ³ superscript lower loop
+        )
+
+        for ((ch, pt) in technicalGlyphs) {
+            val metrics = ScalableVectorFontEngine.measureText(ch.toString(), fontSizePx = 20f)
+            expect(metrics.width > 6f).toBe(true)
+            val hit = ScalableVectorFontEngine.sampleGlyphCoverage(ch, pt.first, pt.second)
+            expect(hit > 0.75f).toBe(true)
+        }
+
+        // Ohm sign (\u2126) and Omega (\u03A9) share identical metrics and coverage; same for µ (\u00B5) and μ (\u03BC)
+        expect(ScalableVectorFontEngine.measureText("\u03A9", 24f).width)
+            .toEqual(ScalableVectorFontEngine.measureText("\u2126", 24f).width)
+        expect(ScalableVectorFontEngine.measureText("\u00B5", 24f).width)
+            .toEqual(ScalableVectorFontEngine.measureText("\u03BC", 24f).width)
+        // Ω has an open baseline gap at (0.36, 0.86) where the fallback box draws its bottom bar,
+        // and extends its right foot to (0.60, 0.86) outside the fallback box
+        expect(ScalableVectorFontEngine.sampleGlyphCoverage('★', 0.36f, 0.86f) > 0.75f).toBe(true)
+        expect(ScalableVectorFontEngine.sampleGlyphCoverage('\u03A9', 0.36f, 0.86f)).toEqual(0f)
+        expect(ScalableVectorFontEngine.sampleGlyphCoverage('\u03A9', 0.60f, 0.86f) > 0.75f).toBe(true)
+        expect(ScalableVectorFontEngine.sampleGlyphCoverage('★', 0.60f, 0.86f)).toEqual(0f)
+
+        // Preserve existing ASCII metrics
+        val asciiMetrics = ScalableVectorFontEngine.measureText("Hello 123!", fontSizePx = 20f)
+        expect(abs(asciiMetrics.width - 91.6f) < 0.1f).toBe(true)
+
+        // Render technical string onto DefaultCpuImageBuffer
+        val sampleText = "4.7k\u03A9 10\u00B5F \u00B15% 25\u00B0C \u03A6\u03C6\u03BB\u03C0\u03A3\u221E \u2264\u2265\u2248 \u2192\u2190\u2191\u2193 m\u00B2/s\u00B3"
+        val surface = DefaultCpuImageBuffer(width = 480, height = 48)
+        ScalableVectorFontEngine.renderText(
+            text = sampleText,
+            x = 8f,
+            y = 32f,
+            fontSizePx = 20f,
+            surfaceWidth = surface.width,
+            surfaceHeight = surface.height
+        ) { px, py, cov, isShadow, _, _ ->
+            if (!isShadow && cov > 0.01f) {
+                val a = (cov * 255f).roundToInt().coerceIn(0, 255)
+                val prev = surface.getPixel(px, py)
+                if (a > prev.a) surface.setPixel(px, py, RgbaColor(255, 255, 255, a))
+            }
+        }
+        var painted = 0
+        for (y in 0 until surface.height) {
+            for (x in 0 until surface.width) {
+                if (surface.getPixel(x, y).a > 0) painted++
+            }
+        }
+        expect(painted > 400).toBe(true)
     }
 }

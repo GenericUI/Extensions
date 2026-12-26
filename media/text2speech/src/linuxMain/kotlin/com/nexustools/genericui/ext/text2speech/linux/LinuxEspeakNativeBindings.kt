@@ -166,10 +166,11 @@ internal object LinuxEspeakNativeBindings {
         while (true) {
             val voicePtr = listPtr[idx] ?: break
             idx++
-            val namePtr = voicePtr.reinterpret<CPointerVar<ByteVar>>().pointed.value
-            val langPtr = (voicePtr + 8)!!.reinterpret<CPointerVar<ByteVar>>().pointed.value
-            val idPtr = (voicePtr + 16)!!.reinterpret<CPointerVar<ByteVar>>().pointed.value
-            val genderByte = (voicePtr + 24)!!.reinterpret<UByteVar>().pointed.value.toInt()
+            val voiceBytes = voicePtr.reinterpret<ByteVar>()
+            val namePtr = voiceBytes.reinterpret<CPointerVar<ByteVar>>().pointed.value
+            val langPtr = (voiceBytes + 8)!!.reinterpret<CPointerVar<ByteVar>>().pointed.value
+            val idPtr = (voiceBytes + 16)!!.reinterpret<CPointerVar<ByteVar>>().pointed.value
+            val genderByte = (voiceBytes + 24)!!.reinterpret<UByteVar>().pointed.value.toInt()
 
             val name = namePtr?.toKString()?.trim().orEmpty()
             val id = idPtr?.toKString()?.trim().orEmpty().ifEmpty { name }

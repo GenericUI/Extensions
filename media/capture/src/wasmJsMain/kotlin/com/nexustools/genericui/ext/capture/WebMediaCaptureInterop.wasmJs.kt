@@ -132,11 +132,200 @@ private external fun wasmRequestDisplayMedia(
     onError: (String, String) -> Unit
 )
 
-@JsFun("(trackId) => { if (typeof window !== 'undefined' && window.__genericUiCaptureTracks && window.__genericUiCaptureTracks[trackId]) { window.__genericUiCaptureTracks[trackId].stop(); delete window.__genericUiCaptureTracks[trackId]; } }")
+@JsFun("""(trackId) => {
+    if (typeof window === 'undefined') return;
+    if (window.__genericUiCaptureAudioPipelines && window.__genericUiCaptureAudioPipelines[trackId]) {
+        const p = window.__genericUiCaptureAudioPipelines[trackId];
+        p.stopped = true;
+        try { if (p.reader) p.reader.cancel(); } catch (_e) {}
+        try { if (p.node) { p.node.port.onmessage = null; p.node.disconnect(); } } catch (_e) {}
+        try { if (p.source) p.source.disconnect(); } catch (_e) {}
+        try { if (p.gain) p.gain.disconnect(); } catch (_e) {}
+        try { if (p.ctx && typeof p.ctx.close === 'function') p.ctx.close(); } catch (_e) {}
+        delete window.__genericUiCaptureAudioPipelines[trackId];
+    }
+    if (window.__genericUiCaptureTracks && window.__genericUiCaptureTracks[trackId]) {
+        window.__genericUiCaptureTracks[trackId].stop();
+        delete window.__genericUiCaptureTracks[trackId];
+    }
+}""")
 private external fun wasmStopTrack(trackId: String)
 
 @JsFun("(trackId, enabled) => { if (typeof window !== 'undefined' && window.__genericUiCaptureTracks && window.__genericUiCaptureTracks[trackId]) { window.__genericUiCaptureTracks[trackId].enabled = !!enabled; } }")
 private external fun wasmSetTrackEnabled(trackId: String, enabled: Boolean)
+
+@JsFun("(arr, idx) => (arr[idx] | 0)")
+private external fun wasmGetInt16(arr: JsAny, idx: Int): Int
+
+@JsFun("""(trackId, sampleRate, channelCount, onChunk) => {
+    if (typeof window === 'undefined') return;
+    const tracks = window.__genericUiCaptureTracks;
+    const track = tracks && tracks[trackId];
+    if (!track || track.kind !== 'audio') return;
+    const pipelines = (window.__genericUiCaptureAudioPipelines = window.__genericUiCaptureAudioPipelines || {});
+    const pipeline = { stopped: false, reader: null, ctx: null, node: null, source: null, gain: null };
+    pipelines[trackId] = pipeline;
+
+    const workletSrc = `
+class GenericUiPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const opts = (options && options.processorOptions) || {};
+    this.targetChannels = Math.max(1, Math.min(2, opts.channels || 1));
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const frames = input[0].length;
+    if (frames <= 0) return true;
+    const srcCh = input.length;
+    const dstCh = this.targetChannels;
+    const pcm16 = new Int16Array(frames * dstCh);
+    for (let f = 0; f < frames; f++) {
+      if (dstCh === 1) {
+        let sum = 0;
+        for (let c = 0; c < srcCh; c++) sum += input[c][f];
+        const s = Math.max(-1, Math.min(1, sum / srcCh));
+        pcm16[f] = Math.round(s * 32767);
+      } else {
+        for (let c = 0; c < dstCh; c++) {
+          const sc = c < srcCh ? c : 0;
+          const s = Math.max(-1, Math.min(1, input[sc][f]));
+          pcm16[f * dstCh + c] = Math.round(s * 32767);
+        }
+      }
+    }
+    this.port.postMessage(pcm16, [pcm16.buffer]);
+    return true;
+  }
+}
+registerProcessor('genericui-pcm-capture', GenericUiPcmCaptureProcessor);`;
+
+    function startWorklet() {
+        if (pipeline.stopped) return;
+        const Ctor = window.AudioContext || window.webkitAudioContext;
+        if (!Ctor || typeof AudioWorkletNode !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            return;
+        }
+        let ctx;
+        try { ctx = new Ctor({ sampleRate: sampleRate }); } catch (_e) { ctx = new Ctor(); }
+        pipeline.ctx = ctx;
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            try { ctx.resume(); } catch (_e) {}
+        }
+        const source = ctx.createMediaStreamSource(new MediaStream([track]));
+        pipeline.source = source;
+        const blob = new Blob([workletSrc], { type: 'application/javascript' });
+        const blobUrl = URL.createObjectURL(blob);
+        ctx.audioWorklet.addModule(blobUrl).then(
+            () => {
+                URL.revokeObjectURL(blobUrl);
+                if (pipeline.stopped) {
+                    try { if (typeof ctx.close === 'function') ctx.close(); } catch (_e) {}
+                    return;
+                }
+                const targetCh = Math.max(1, Math.min(2, channelCount || 1));
+                const node = new AudioWorkletNode(ctx, 'genericui-pcm-capture', {
+                    numberOfInputs: 1,
+                    numberOfOutputs: 1,
+                    channelCount: targetCh,
+                    processorOptions: { channels: targetCh }
+                });
+                const gain = ctx.createGain();
+                gain.gain.value = 0;
+                node.port.onmessage = (ev) => {
+                    if (!pipeline.stopped && ev && ev.data && ev.data.length > 0) {
+                        onChunk(ctx.sampleRate | 0, targetCh, ev.data, ev.data.length | 0);
+                    }
+                };
+                source.connect(node);
+                node.connect(gain);
+                gain.connect(ctx.destination);
+                pipeline.node = node;
+                pipeline.gain = gain;
+            },
+            () => { URL.revokeObjectURL(blobUrl); }
+        );
+    }
+
+    if (typeof MediaStreamTrackProcessor === 'function') {
+        try {
+            const processor = new MediaStreamTrackProcessor({ track: track });
+            const reader = processor.readable.getReader();
+            pipeline.reader = reader;
+            let firstRead = true;
+            const pump = () => {
+                if (pipeline.stopped) return;
+                reader.read().then(
+                    (res) => {
+                        if (pipeline.stopped || !res || res.done) {
+                            if (res && res.value && typeof res.value.close === 'function') res.value.close();
+                            return;
+                        }
+                        const audioData = res.value;
+                        const wasFirst = firstRead;
+                        firstRead = false;
+                        try {
+                            const frames = audioData.numberOfFrames | 0;
+                            const ch = Math.max(1, audioData.numberOfChannels | 0);
+                            const sr = (audioData.sampleRate | 0) || sampleRate || 48000;
+                            if (frames > 0) {
+                                const targetCh = Math.max(1, Math.min(2, channelCount || ch));
+                                const planar = [];
+                                for (let c = 0; c < ch; c++) {
+                                    const plane = new Float32Array(frames);
+                                    audioData.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+                                    planar.push(plane);
+                                }
+                                const pcm16 = new Int16Array(frames * targetCh);
+                                for (let f = 0; f < frames; f++) {
+                                    if (targetCh === 1) {
+                                        let sum = 0;
+                                        for (let ci = 0; ci < ch; ci++) sum += planar[ci][f];
+                                        const sv = Math.max(-1, Math.min(1, sum / ch));
+                                        pcm16[f] = Math.round(sv * 32767);
+                                    } else {
+                                        for (let co = 0; co < targetCh; co++) {
+                                            const sc = co < ch ? co : 0;
+                                            const svm = Math.max(-1, Math.min(1, planar[sc][f]));
+                                            pcm16[f * targetCh + co] = Math.round(svm * 32767);
+                                        }
+                                    }
+                                }
+                                onChunk(sr, targetCh, pcm16, pcm16.length | 0);
+                            }
+                        } catch (_copyErr) {
+                            if (wasFirst) {
+                                if (typeof audioData.close === 'function') audioData.close();
+                                try { reader.cancel(); } catch (_ce) {}
+                                pipeline.reader = null;
+                                startWorklet();
+                                return;
+                            }
+                        }
+                        if (typeof audioData.close === 'function') audioData.close();
+                        pump();
+                    },
+                    () => {
+                        if (!pipeline.stopped && firstRead) {
+                            pipeline.reader = null;
+                            startWorklet();
+                        }
+                    }
+                );
+            };
+            pump();
+            return;
+        } catch (_procErr) {}
+    }
+    startWorklet();
+}""")
+private external fun wasmStartAudioCapturePipeline(
+    trackId: String,
+    sampleRate: Int,
+    channelCount: Int,
+    onChunk: (Int, Int, JsAny, Int) -> Unit
+)
 
 @JsFun("(onChanged) => { if (typeof navigator !== 'undefined' && navigator && navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') { navigator.mediaDevices.addEventListener('devicechange', () => onChanged()); } }")
 private external fun wasmInstallDeviceChangeListener(onChanged: () -> Unit)
@@ -186,5 +375,18 @@ internal actual object WebMediaCaptureInterop {
 
     actual fun stopTrack(trackId: String) = wasmStopTrack(trackId)
     actual fun setTrackEnabled(trackId: String, enabled: Boolean) = wasmSetTrackEnabled(trackId, enabled)
+    actual fun startAudioCapturePipeline(
+        trackId: String,
+        sampleRate: Int,
+        channelCount: Int,
+        onPcm16Frame: (sampleRate: Int, channelCount: Int, samples: ShortArray) -> Unit
+    ) {
+        wasmStartAudioCapturePipeline(trackId, sampleRate, channelCount) { sr, ch, jsArr, len ->
+            if (len > 0) {
+                val samples = ShortArray(len) { idx -> wasmGetInt16(jsArr, idx).toShort() }
+                onPcm16Frame(sr, ch, samples)
+            }
+        }
+    }
     actual fun installDeviceChangeListener(onChanged: () -> Unit) = wasmInstallDeviceChangeListener(onChanged)
 }

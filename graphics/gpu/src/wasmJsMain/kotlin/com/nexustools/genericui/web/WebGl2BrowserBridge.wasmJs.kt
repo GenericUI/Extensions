@@ -10,6 +10,9 @@ package com.nexustools.genericui.web
     "} catch (_e) { return false; } }")
 private external fun wasmIsWebGl2Supported(): Boolean
 
+@JsFun("() => (typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number' && isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1.0")
+private external fun wasmGetDevicePixelRatio(): Float
+
 @JsFun("(peer, initW, initH, alpha, depth, stencil, antialias) => { " +
     "try { " +
     "  if (!peer || typeof peer.getContext !== 'function') return null; " +
@@ -1291,4 +1294,7 @@ actual object WebGl2BrowserBridge {
         val state = contexts[contextId] ?: return
         wasmGlFlush(state.gl)
     }
+
+    actual fun getDevicePixelRatio(): Float =
+        wasmGetDevicePixelRatio().let { dpr -> if (dpr.isFinite() && dpr > 0f) dpr else 1.0f }
 }

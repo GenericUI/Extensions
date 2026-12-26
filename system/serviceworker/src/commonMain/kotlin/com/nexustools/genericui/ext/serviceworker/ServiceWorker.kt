@@ -191,6 +191,9 @@ open class ServiceWorker {
     val supportsFragmentLaunch: Boolean
         get() = host?.supportsFragmentLaunch ?: ServiceWorkerExtension.supportsFragmentLaunch
 
+    val supportsHeadlessFragmentLaunch: Boolean
+        get() = supportsFragmentLaunch && (currentTarget?.isDesktopOrTerminal == true)
+
     val supportsDialogFragments: Boolean
         get() = host?.supportsDialogFragments ?: ServiceWorkerExtension.supportsDialogFragments
 
@@ -475,14 +478,16 @@ open class ServiceWorker {
         args: FragmentBundle? = null,
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
-        bringToFront: Boolean = true
+        bringToFront: Boolean = true,
+        headless: Boolean = false
     ) {
         val request = validateAndBuildLaunchRequest(
             fragmentClass = fragmentClass,
             args = args,
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
         val activeHost = host
             ?: throw ServiceWorkerIpcException("ServiceWorker host is not attached; cannot start fragment '${request.fragmentId}'.")
@@ -493,14 +498,16 @@ open class ServiceWorker {
         args: FragmentBundle? = null,
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
-        bringToFront: Boolean = true
+        bringToFront: Boolean = true,
+        headless: Boolean = false
     ) {
         startFragment(
             fragmentClass = F::class,
             args = args,
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
     }
 
@@ -510,14 +517,16 @@ open class ServiceWorker {
         vararg extraArgs: Pair<String, Any?>,
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
-        bringToFront: Boolean = true
+        bringToFront: Boolean = true,
+        headless: Boolean = false
     ) {
         startFragment(
             fragmentClass = fragmentClass,
             args = FragmentBundle.of(firstArg, *extraArgs),
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
     }
 
@@ -526,7 +535,8 @@ open class ServiceWorker {
         vararg extraArgs: Pair<String, Any?>,
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
-        bringToFront: Boolean = true
+        bringToFront: Boolean = true,
+        headless: Boolean = false
     ) {
         startFragment(
             fragmentClass = F::class,
@@ -534,7 +544,8 @@ open class ServiceWorker {
             extraArgs = extraArgs,
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
     }
 
@@ -548,14 +559,16 @@ open class ServiceWorker {
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
         bringToFront: Boolean = true,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 10_000L,
+        headless: Boolean = false
     ): ServiceWorkerFragmentHandle {
         val request = validateAndBuildLaunchRequest(
             fragmentClass = fragmentClass,
             args = args,
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
         val fragmentId = request.fragmentId
         if (!openAdditionalWindow) {
@@ -593,14 +606,16 @@ open class ServiceWorker {
         openAdditionalWindow: Boolean = false,
         clearTask: Boolean = false,
         bringToFront: Boolean = true,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 10_000L,
+        headless: Boolean = false
     ): ServiceWorkerFragmentHandle = startFragmentAndAwait(
         fragmentClass = F::class,
         args = args,
         openAdditionalWindow = openAdditionalWindow,
         clearTask = clearTask,
-        bringToFront = bringToFront,
-        timeoutMs = timeoutMs
+        bringToFront = if (headless) false else bringToFront,
+        timeoutMs = timeoutMs,
+        headless = headless
     )
 
     /**
@@ -664,7 +679,8 @@ open class ServiceWorker {
         fragmentClass: KClass<F>,
         message: M,
         launchIfNeeded: Boolean = true,
-        launchArgs: FragmentBundle? = null
+        launchArgs: FragmentBundle? = null,
+        headless: Boolean = false
     ) {
         val fragmentId = FragmentRegistry.resolveFragmentId(fragmentClass)
         val (typeId, payload) = ServiceWorkerCodecRegistry.encodePayload(message)
@@ -699,7 +715,8 @@ open class ServiceWorker {
                 args = launchArgs,
                 openAdditionalWindow = false,
                 clearTask = false,
-                bringToFront = true
+                bringToFront = !headless,
+                headless = headless
             )
             if (enqueuePendingOutbound(fragmentId = fragmentId, item = PendingOutboundItem(envelope = env))) {
                 launchRequest = validatedRequest
@@ -717,9 +734,10 @@ open class ServiceWorker {
     suspend inline fun <reified F : Fragment> sendToFragment(
         message: Any,
         launchIfNeeded: Boolean = true,
-        launchArgs: FragmentBundle? = null
+        launchArgs: FragmentBundle? = null,
+        headless: Boolean = false
     ) {
-        sendToFragment(F::class, message, launchIfNeeded, launchArgs)
+        sendToFragment(F::class, message, launchIfNeeded, launchArgs, headless)
     }
 
     /**
@@ -733,7 +751,8 @@ open class ServiceWorker {
         responseClass: KClass<Res>,
         timeoutMs: Long = 10_000L,
         launchIfNeeded: Boolean = true,
-        launchArgs: FragmentBundle? = null
+        launchArgs: FragmentBundle? = null,
+        headless: Boolean = false
     ): Res {
         val fragmentId = FragmentRegistry.resolveFragmentId(fragmentClass)
         val (typeId, payload) = ServiceWorkerCodecRegistry.encodePayload(payload)
@@ -795,7 +814,8 @@ open class ServiceWorker {
                     args = launchArgs,
                     openAdditionalWindow = false,
                     clearTask = false,
-                    bringToFront = true
+                    bringToFront = !headless,
+                    headless = headless
                 )
                 if (enqueuePendingOutbound(fragmentId = fragmentId, item = pendingItem)) {
                     launchRequest = validatedRequest
@@ -833,16 +853,18 @@ open class ServiceWorker {
         payload: Any,
         timeoutMs: Long = 10_000L,
         launchIfNeeded: Boolean = true,
-        launchArgs: FragmentBundle? = null
-    ): Res = requestFromFragment(F::class, payload, Res::class, timeoutMs, launchIfNeeded, launchArgs)
+        launchArgs: FragmentBundle? = null,
+        headless: Boolean = false
+    ): Res = requestFromFragment(F::class, payload, Res::class, timeoutMs, launchIfNeeded, launchArgs, headless)
 
     suspend inline fun <F : Fragment, reified Res : Any> requestFromFragment(
         fragmentClass: KClass<F>,
         payload: Any,
         timeoutMs: Long = 10_000L,
         launchIfNeeded: Boolean = true,
-        launchArgs: FragmentBundle? = null
-    ): Res = requestFromFragment(fragmentClass, payload, Res::class, timeoutMs, launchIfNeeded, launchArgs)
+        launchArgs: FragmentBundle? = null,
+        headless: Boolean = false
+    ): Res = requestFromFragment(fragmentClass, payload, Res::class, timeoutMs, launchIfNeeded, launchArgs, headless)
 
     /**
      * Stops this background [ServiceWorker] (exits headless tray loop or Android foreground service).
@@ -1673,7 +1695,8 @@ open class ServiceWorker {
         args: FragmentBundle?,
         openAdditionalWindow: Boolean,
         clearTask: Boolean,
-        bringToFront: Boolean
+        bringToFront: Boolean,
+        headless: Boolean = false
     ): ServiceWorkerFragmentLaunchRequest {
         val backend = resolvedBackendName()
         val fragmentId = FragmentRegistry.resolveFragmentId(fragmentClass)
@@ -1688,7 +1711,7 @@ open class ServiceWorker {
         if (!isRegistered) {
             throw FragmentNotRegisteredException(fragmentId)
         }
-        if (openAdditionalWindow) {
+        if (openAdditionalWindow && !headless) {
             if (!supportsMultipleWindows) {
                 throw MultipleWindowsUnsupportedException(backend)
             }
@@ -1709,7 +1732,8 @@ open class ServiceWorker {
             arguments = args,
             openAdditionalWindow = openAdditionalWindow,
             clearTask = clearTask,
-            bringToFront = bringToFront
+            bringToFront = if (headless) false else bringToFront,
+            headless = headless
         )
     }
 

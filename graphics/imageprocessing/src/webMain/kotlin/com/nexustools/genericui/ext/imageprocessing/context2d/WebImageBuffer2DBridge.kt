@@ -54,7 +54,9 @@ expect object WebImageBuffer2DBridge {
         miterLimit: Float = 10f,
         globalAlpha: Float = 1f,
         compositeOp: String = "source-over",
-        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
+        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f),
+        lineDash: FloatArray = FloatArray(0),
+        lineDashOffset: Float = 0f
     )
 
     fun fillPath(
@@ -77,7 +79,9 @@ expect object WebImageBuffer2DBridge {
         miterLimit: Float = 10f,
         globalAlpha: Float = 1f,
         compositeOp: String = "source-over",
-        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
+        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f),
+        lineDash: FloatArray = FloatArray(0),
+        lineDashOffset: Float = 0f
     )
 
     fun fillText(
@@ -111,7 +115,9 @@ expect object WebImageBuffer2DBridge {
         textBaselineCss: String = "alphabetic",
         globalAlpha: Float = 1f,
         compositeOp: String = "source-over",
-        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
+        transform: FloatArray = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f),
+        lineDash: FloatArray = FloatArray(0),
+        lineDashOffset: Float = 0f
     )
 
     fun measureTextWidth(

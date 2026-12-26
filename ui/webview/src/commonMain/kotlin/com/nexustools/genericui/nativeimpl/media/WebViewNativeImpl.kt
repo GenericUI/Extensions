@@ -1,8 +1,14 @@
 package com.nexustools.genericui.nativeimpl.media
 
 import com.nexustools.genericui.core.NativeImpl
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.ext.webview.WebViewCapability
+import com.nexustools.genericui.ext.webview.WebViewKeyEventKind
+import com.nexustools.genericui.ext.webview.WebViewPointerEventKind
 import com.nexustools.genericui.geometry.EdgeInsets
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageEncodeOptions
+import com.nexustools.genericui.image.ImageLoader
 import kotlin.reflect.KClass
 
 /**
@@ -53,4 +59,76 @@ interface WebViewNativeImpl<out W> : NativeImpl<W> {
     fun addUserScript(script: String) {}
     fun clearUserScripts() {}
     suspend fun clearHttpCache() {}
+
+    suspend fun exportImage(): ImageBuffer {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.exportImage",
+            backendName = this::class.simpleName ?: "WebView",
+            message = "exportImage is not supported on this WebView backend."
+        )
+    }
+
+    suspend fun exportImageBytes(options: ImageEncodeOptions = ImageEncodeOptions()): ByteArray =
+        ImageLoader.encode(exportImage(), options)
+
+    suspend fun dispatchPointerEvent(
+        kind: WebViewPointerEventKind,
+        x: Float,
+        y: Float,
+        button: Int = 0,
+        buttons: Int = 0,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false
+    ) {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.dispatchPointerEvent",
+            backendName = this::class.simpleName ?: "WebView",
+            message = "Synthetic pointer event injection is not supported on this WebView backend."
+        )
+    }
+
+    suspend fun dispatchWheelEvent(
+        x: Float,
+        y: Float,
+        deltaX: Float,
+        deltaY: Float,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false
+    ) {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.dispatchWheelEvent",
+            backendName = this::class.simpleName ?: "WebView",
+            message = "Synthetic wheel event injection is not supported on this WebView backend."
+        )
+    }
+
+    suspend fun dispatchKeyEvent(
+        kind: WebViewKeyEventKind,
+        key: String,
+        code: String = key,
+        keyCode: Int = 0,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false,
+        text: String = ""
+    ) {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.dispatchKeyEvent",
+            backendName = this::class.simpleName ?: "WebView",
+            message = "Synthetic key event injection is not supported on this WebView backend."
+        )
+    }
+
+    suspend fun dispatchFocusEvent(focused: Boolean) {
+        throw UnsupportedBackendCapabilityException(
+            capability = "WebView.dispatchFocusEvent",
+            backendName = this::class.simpleName ?: "WebView",
+            message = "Synthetic focus event injection is not supported on this WebView backend."
+        )
+    }
 }

@@ -13,14 +13,16 @@ data class ServiceWorkerFragmentLaunchRequest(
     val arguments: FragmentBundle? = null,
     val openAdditionalWindow: Boolean = false,
     val clearTask: Boolean = false,
-    val bringToFront: Boolean = true
+    val bringToFront: Boolean = true,
+    val headless: Boolean = false
 ) {
     internal fun toControlPayloadElement(): BinaryValue {
         val map = linkedMapOf<String, BinaryValue>(
             "fragmentId" to BinaryValue.ofString(fragmentId),
             "openAdditionalWindow" to BinaryValue.ofBoolean(openAdditionalWindow),
             "clearTask" to BinaryValue.ofBoolean(clearTask),
-            "bringToFront" to BinaryValue.ofBoolean(bringToFront)
+            "bringToFront" to BinaryValue.ofBoolean(bringToFront),
+            "headless" to BinaryValue.ofBoolean(headless)
         )
         if (!route.isNullOrBlank()) {
             map["route"] = BinaryValue.ofString(route)
@@ -40,6 +42,7 @@ data class ServiceWorkerFragmentLaunchRequest(
             val openAdditionalWindow = elem["openAdditionalWindow"]?.asBoolean(false) ?: false
             val clearTask = elem["clearTask"]?.asBoolean(false) ?: false
             val bringToFront = elem["bringToFront"]?.asBoolean(true) ?: true
+            val headless = elem["headless"]?.asBoolean(false) ?: false
             val argumentsB64 = elem["argumentsB64"]?.asString()?.trim()?.takeIf { it.isNotEmpty() }
             val arguments = argumentsB64?.let { encoded ->
                 try {
@@ -54,7 +57,8 @@ data class ServiceWorkerFragmentLaunchRequest(
                 arguments = arguments,
                 openAdditionalWindow = openAdditionalWindow,
                 clearTask = clearTask,
-                bringToFront = bringToFront
+                bringToFront = bringToFront,
+                headless = headless
             )
         }
 

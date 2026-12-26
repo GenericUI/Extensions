@@ -10,6 +10,8 @@ import com.nexustools.genericui.ext.gpu.VBlankWatcher
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBuffer2DContext
 import com.nexustools.genericui.ext.imageprocessing.context2d.ImageBufferDirtyListener
+import com.nexustools.genericui.image.ImageEncodeOptions
+import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.media.Canvas2DNativeImpl
 import com.nexustools.genericui.style.css.CssLength
 import kotlin.math.roundToInt
@@ -256,9 +258,21 @@ open class Canvas2D(
     }
 
     /**
+     * Exports the current 2D canvas framebuffer as a [com.nexustools.genericui.image.ImageBuffer].
+     */
+    fun exportImage(): com.nexustools.genericui.image.ImageBuffer = toImageBuffer()
+
+    /**
+     * Exports the current 2D canvas framebuffer encoded according to [options].
+     */
+    fun exportImageBytes(options: ImageEncodeOptions = ImageEncodeOptions()): ByteArray =
+        ImageLoader.encode(exportImage(), options)
+
+    /**
      * Returns `true` when this surface is backed by an attached platform `Canvas2DNativeImpl`.
      */
-    fun hasNativeRenderingContext(): Boolean = typedCanvasNative()?.getRenderingContext() != null
+    fun hasNativeRenderingContext(): Boolean =
+        readFromNativeUi<Canvas2DNativeImpl<*>, Boolean>(false) { it.getRenderingContext() != null }
 
     /**
      * Synchronizes both the logical CSS `style.width`/`style.height` and the underlying [imageBuffer] surface dimensions.

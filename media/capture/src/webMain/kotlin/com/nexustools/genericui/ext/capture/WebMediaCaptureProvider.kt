@@ -5,6 +5,7 @@ import com.nexustools.genericui.enums.system.PermissionStatus
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.TimeSource
 
 /**
  * Web (`jsMain` & `wasmJsMain`) [MediaCaptureProvider] delegating directly to the browser's
@@ -24,6 +25,7 @@ internal class WebMediaCaptureProvider : MediaCaptureProvider {
     }
 
     private val listeners = ArrayList<() -> Unit>()
+    private val startMark = TimeSource.Monotonic.markNow()
     private var deviceChangeHookInstalled = false
 
     override val backendId: String = "web-navigator-mediadevices"
@@ -146,7 +148,7 @@ internal class WebMediaCaptureProvider : MediaCaptureProvider {
             val width = parts[6].toIntOrNull() ?: 0
             val height = parts[7].toIntOrNull() ?: 0
             val frameRate = parts[8].toDoubleOrNull() ?: 30.0
-            object : CapturedMediaTrack(
+            val track = object : CapturedMediaTrack(
                 id = id,
                 kind = kind,
                 label = label,
@@ -162,6 +164,27 @@ internal class WebMediaCaptureProvider : MediaCaptureProvider {
                     super.stop()
                 }
             }
+            if (kind == CapturedTrackKind.AUDIO) {
+                WebMediaCaptureInterop.startAudioCapturePipeline(
+                    trackId = id,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount
+                ) { actualSampleRate, actualChannels, pcm16Samples ->
+                    if (track.state == CapturedTrackState.LIVE && pcm16Samples.isNotEmpty()) {
+                        track.pushFrame(
+                            CapturedMediaFrame(
+                                trackId = id,
+                                kind = CapturedTrackKind.AUDIO,
+                                timestampUs = startMark.elapsedNow().inWholeMicroseconds,
+                                pcm16Samples = pcm16Samples,
+                                sampleRate = actualSampleRate,
+                                channelCount = actualChannels
+                            )
+                        )
+                    }
+                }
+            }
+            track
         }
     }
 }

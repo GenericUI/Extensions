@@ -3,7 +3,11 @@ package com.nexustools.genericui.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -14,9 +18,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.exception.GenericUiException
 import com.nexustools.genericui.ext.webview.WebViewConfig
 import com.nexustools.genericui.ext.webview.WebViewConsoleMessage
+import com.nexustools.genericui.ext.webview.WebViewKeyEventKind
+import com.nexustools.genericui.ext.webview.WebViewPointerEventKind
 import com.nexustools.genericui.ext.webview.WebViewThemeResolver
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.media.WebViewNativeImpl
 import kotlinx.coroutines.CompletableDeferred
 import kotlin.coroutines.cancellation.CancellationException
@@ -498,6 +507,179 @@ internal class AndroidNativeWebViewImpl(
             }
         }
         done.await()
+    }
+
+    override suspend fun exportImage(): ImageBuffer {
+        val view = nativeWidget.androidView as? WebView
+            ?: throw GenericUiException("Android WebView is not attached for exportImage.")
+        val result = CompletableDeferred<ImageBuffer>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                val w = view.width.coerceAtLeast(config.initialViewportWidth.coerceAtLeast(1))
+                val h = view.height.coerceAtLeast(config.initialViewportHeight.coerceAtLeast(1))
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                view.draw(canvas)
+                val pixels = IntArray(w * h)
+                bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                bitmap.recycle()
+                val rgba = ByteArray(w * h * 4)
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val o = i * 4
+                    rgba[o] = ((c ushr 16) and 0xFF).toByte()
+                    rgba[o + 1] = ((c ushr 8) and 0xFF).toByte()
+                    rgba[o + 2] = (c and 0xFF).toByte()
+                    rgba[o + 3] = ((c ushr 24) and 0xFF).toByte()
+                }
+                result.complete(ImageBuffer(width = w, height = h, pixelFormat = PixelFormat.RGBA_8888, bytes = rgba))
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        return result.await()
+    }
+
+    override suspend fun dispatchPointerEvent(
+        kind: WebViewPointerEventKind,
+        x: Float,
+        y: Float,
+        button: Int,
+        buttons: Int,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean
+    ) {
+        val view = nativeWidget.androidView as? WebView
+            ?: throw GenericUiException("Android WebView is not attached for dispatchPointerEvent.")
+        val action = when (kind) {
+            WebViewPointerEventKind.DOWN -> MotionEvent.ACTION_DOWN
+            WebViewPointerEventKind.UP -> MotionEvent.ACTION_UP
+            WebViewPointerEventKind.MOVE -> MotionEvent.ACTION_MOVE
+            WebViewPointerEventKind.CANCEL -> MotionEvent.ACTION_CANCEL
+            WebViewPointerEventKind.ENTER -> MotionEvent.ACTION_HOVER_ENTER
+            WebViewPointerEventKind.LEAVE -> MotionEvent.ACTION_HOVER_EXIT
+        }
+        val metaState = buildAndroidMetaState(shiftKey, ctrlKey, altKey, metaKey)
+        val result = CompletableDeferred<Unit>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                val now = SystemClock.uptimeMillis()
+                val ev = MotionEvent.obtain(now, now, action, x, y, metaState)
+                try {
+                    if (kind == WebViewPointerEventKind.ENTER || kind == WebViewPointerEventKind.LEAVE) {
+                        view.dispatchGenericMotionEvent(ev)
+                    } else {
+                        view.dispatchTouchEvent(ev)
+                    }
+                } finally {
+                    ev.recycle()
+                }
+                result.complete(Unit)
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        result.await()
+    }
+
+    override suspend fun dispatchWheelEvent(
+        x: Float,
+        y: Float,
+        deltaX: Float,
+        deltaY: Float,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean
+    ) {
+        val view = nativeWidget.androidView as? WebView
+            ?: throw GenericUiException("Android WebView is not attached for dispatchWheelEvent.")
+        val metaState = buildAndroidMetaState(shiftKey, ctrlKey, altKey, metaKey)
+        val result = CompletableDeferred<Unit>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                val now = SystemClock.uptimeMillis()
+                val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply {
+                        this.x = x
+                        this.y = y
+                        setAxisValue(MotionEvent.AXIS_HSCROLL, deltaX)
+                        setAxisValue(MotionEvent.AXIS_VSCROLL, -deltaY)
+                    }
+                )
+                val ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, props, coords, metaState, 0, 1f, 1f, 0, 0, 0x2002, 0)
+                try {
+                    view.dispatchGenericMotionEvent(ev)
+                } finally {
+                    ev.recycle()
+                }
+                result.complete(Unit)
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        result.await()
+    }
+
+    override suspend fun dispatchKeyEvent(
+        kind: WebViewKeyEventKind,
+        key: String,
+        code: String,
+        keyCode: Int,
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean,
+        text: String
+    ) {
+        val view = nativeWidget.androidView as? WebView
+            ?: throw GenericUiException("Android WebView is not attached for dispatchKeyEvent.")
+        val action = if (kind == WebViewKeyEventKind.KEY_DOWN) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        val metaState = buildAndroidMetaState(shiftKey, ctrlKey, altKey, metaKey)
+        val result = CompletableDeferred<Unit>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                val now = SystemClock.uptimeMillis()
+                val ev = KeyEvent(now, now, action, keyCode, 0, metaState)
+                view.dispatchKeyEvent(ev)
+                result.complete(Unit)
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        result.await()
+    }
+
+    override suspend fun dispatchFocusEvent(focused: Boolean) {
+        val view = nativeWidget.androidView as? WebView
+            ?: throw GenericUiException("Android WebView is not attached for dispatchFocusEvent.")
+        val result = CompletableDeferred<Unit>()
+        AndroidViewHandle.runOnMainThread {
+            try {
+                if (focused) view.requestFocus() else view.clearFocus()
+                result.complete(Unit)
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        result.await()
+    }
+
+    private fun buildAndroidMetaState(
+        shiftKey: Boolean,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        metaKey: Boolean
+    ): Int {
+        var meta = 0
+        if (shiftKey) meta = meta or KeyEvent.META_SHIFT_ON
+        if (ctrlKey) meta = meta or KeyEvent.META_CTRL_ON
+        if (altKey) meta = meta or KeyEvent.META_ALT_ON
+        if (metaKey) meta = meta or KeyEvent.META_META_ON
+        return meta
     }
 
     override fun dispose() {

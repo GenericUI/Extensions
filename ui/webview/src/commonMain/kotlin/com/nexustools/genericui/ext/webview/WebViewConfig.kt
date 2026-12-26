@@ -19,5 +19,7 @@ data class WebViewConfig(
     val initialViewportWidth: Int = 1024,
     val initialViewportHeight: Int = 768,
     val themeMode: ThemeMode? = null,
-    val httpCache: WebViewHttpCacheConfig = WebViewHttpCacheConfig()
+    val httpCache: WebViewHttpCacheConfig = WebViewHttpCacheConfig(),
+    val profileDirectory: String? = null,
+    val persistCookies: Boolean = true
 )

@@ -4,6 +4,7 @@ import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.knode.daemon.DaemonExitCodes
 import com.nexustools.knode.daemon.DaemonHealthSnapshot
 import com.nexustools.knode.daemon.DaemonIpcBridge
+import com.nexustools.knode.daemon.DaemonIpcOp
 import com.nexustools.knode.daemon.DaemonLaunchContract
 import com.nexustools.knode.daemon.DaemonLifecycleState
 import com.nexustools.knode.daemon.DaemonLogBuffer
@@ -11,11 +12,13 @@ import com.nexustools.knode.daemon.DaemonLogEntry
 import com.nexustools.knode.daemon.DaemonLogLevel
 import com.nexustools.knode.daemon.DaemonMetricsSnapshot
 import com.nexustools.knode.loop.KNodeEventLoop
+import com.nexustools.knode.nulllogger.NullLogger
 import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.knode.runtime.KNodeProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -37,23 +40,35 @@ class DaemonSupervisor(
     private val delayProvider: suspend (Long) -> Unit = { ms -> delay(ms) }
 ) {
     private val lock = KNodePlatformLock()
+    private val logger = NullLogger("DaemonSupervisor")
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val listeners = mutableListOf<DaemonSupervisorListener>()
 
     private var spec: DaemonSpec? = initialSpec
+    private var attachedIpcBridge: DaemonIpcBridge? = ipcBridge
     private var logBuffer: DaemonLogBuffer = DaemonLogBuffer(initialSpec?.logBufferCapacity ?: 2_000)
     private var activeProcess: DaemonProcessHandle? = null
     private var unbindStdout: (() -> Unit)? = null
     private var unbindStderr: (() -> Unit)? = null
     private var unbindExit: (() -> Unit)? = null
+    private var unbindIpcEvents: (() -> Unit)? = null
 
     private var healthJob: Job? = null
     private var restartJob: Job? = null
     private var ipcConnectJob: Job? = null
     private var stopJob: Job? = null
+    private var ipcLogSyncJob: Job? = null
     private var stoppingRequested: Boolean = false
     private var ipcConnectedForCurrentRun: Boolean = false
+    private var lastRemoteLogSequence: Long = 0L
+    private var hasReceivedIpcLogs: Boolean = false
+    private var isBackfillingIpcLogs: Boolean = false
+    private val pendingBackfillLogEvents = mutableListOf<DaemonLogEntry>()
     private var _lastStartupFailure: DaemonStartupFailure? = null
+    internal var skipSelfIpcLogSync: Boolean = false
+
+    private val activeIpcBridge: DaemonIpcBridge?
+        get() = lock.withLock { attachedIpcBridge }
 
     var lastStartupFailure: DaemonStartupFailure?
         get() = lock.withLock { _lastStartupFailure }
@@ -108,6 +123,7 @@ class DaemonSupervisor(
             settingsMap = LinkedHashMap(newSpec.initialSettings)
             consecutiveCrashCount = 0
             consecutiveHealthFailures = 0
+            resetRemoteLogStateLocked()
             old
         }
         transitionTo(DaemonLifecycleState.INITIALIZING, "Configured daemon '${newSpec.daemonId}'")
@@ -142,26 +158,32 @@ class DaemonSupervisor(
         restartJob = null
         ipcConnectJob?.cancel()
         ipcConnectJob = null
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
         lock.withLock {
             stoppingRequested = false
             consecutiveHealthFailures = 0
             ipcConnectedForCurrentRun = false
             _lastStartupFailure = null
+            resetRemoteLogStateLocked()
         }
         transitionTo(DaemonLifecycleState.INITIALIZING, "Initializing '${activeSpec.daemonId}'")
         transitionTo(DaemonLifecycleState.STARTING, "Spawning '${activeSpec.displayName}'")
 
+        val bridge = activeIpcBridge
         val endpoint = activeSpec.ipcEndpoint?.trim()?.takeIf { it.isNotEmpty() }
         if (activeSpec.executablePath.isBlank() && activeSpec.launchTarget == null) {
-            if (endpoint != null && ipcBridge != null && ipcBridge.isSupported && ipcBridge.connectClient(endpoint, activeSpec.runtimeDir)) {
+            if (endpoint != null && bridge != null && bridge.isSupported && bridge.connectClient(endpoint, activeSpec.runtimeDir)) {
                 lock.withLock {
                     startedAtMs = nowMsProvider()
                     ipcConnectedForCurrentRun = true
                 }
+                ensureIpcEventListener()
                 transitionTo(DaemonLifecycleState.CONNECTED_IDLE, "Connected to IPC endpoint '$endpoint'")
                 if (!waitForWorkload) {
                     transitionTo(DaemonLifecycleState.RUNNING, "IPC session active")
                 }
+                syncIpcLogs()
                 startHealthLoop(activeSpec)
                 return state
             }
@@ -290,6 +312,8 @@ class DaemonSupervisor(
         restartJob = null
         ipcConnectJob?.cancel()
         ipcConnectJob = null
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
         healthJob?.cancel()
         healthJob = null
 
@@ -299,10 +323,11 @@ class DaemonSupervisor(
         }
         transitionTo(DaemonLifecycleState.STOPPING, reason)
 
-        if (ipcBridge != null && ipcBridge.isClientConnected && !ipcBridge.isServerRunning) {
+        val bridge = activeIpcBridge
+        if (bridge != null && bridge.isClientConnected && !bridge.isServerRunning) {
             stopJob = scope.launch {
                 try {
-                    ipcBridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
+                    bridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (err: Error) {
@@ -333,6 +358,8 @@ class DaemonSupervisor(
         restartJob = null
         ipcConnectJob?.cancel()
         ipcConnectJob = null
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
         healthJob?.cancel()
         healthJob = null
 
@@ -342,9 +369,10 @@ class DaemonSupervisor(
         }
         transitionTo(DaemonLifecycleState.STOPPING, reason)
 
-        if (ipcBridge != null && ipcBridge.isClientConnected && !ipcBridge.isServerRunning) {
+        val bridge = activeIpcBridge
+        if (bridge != null && bridge.isClientConnected && !bridge.isServerRunning) {
             try {
-                ipcBridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
+                bridge.shutdown(activeSpec?.shutdownGraceMs ?: 5_000L)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Error) {
@@ -387,6 +415,8 @@ class DaemonSupervisor(
         restartJob = null
         ipcConnectJob?.cancel()
         ipcConnectJob = null
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
         healthJob?.cancel()
         healthJob = null
         transitionTo(DaemonLifecycleState.RESTARTING, reason)
@@ -458,7 +488,7 @@ class DaemonSupervisor(
     }
 
     suspend fun runSingleHealthProbe(): DaemonHealthSnapshot {
-        val bridge = ipcBridge
+        val bridge = activeIpcBridge
         val ts = nowMsProvider()
         val snap = if (bridge != null && bridge.isClientConnected) {
             val start = ts
@@ -498,6 +528,100 @@ class DaemonSupervisor(
         }
         notifyLogAppended(entry)
         return entry
+    }
+
+    fun attachToRunningIpc(
+        reason: String = "Attached to running daemon",
+        bridgeOverride: DaemonIpcBridge? = null
+    ) {
+        var oldUnbind: (() -> Unit)? = null
+        lock.withLock {
+            if (bridgeOverride != null && attachedIpcBridge !== bridgeOverride) {
+                oldUnbind = unbindIpcEvents
+                unbindIpcEvents = null
+                attachedIpcBridge = bridgeOverride
+                resetRemoteLogStateLocked()
+            }
+            ipcConnectedForCurrentRun = attachedIpcBridge?.isClientConnected == true
+            if (startedAtMs == 0L) {
+                startedAtMs = nowMsProvider()
+            }
+            consecutiveCrashCount = 0
+            consecutiveHealthFailures = 0
+        }
+        oldUnbind?.invoke()
+        if (state != DaemonLifecycleState.PAUSED) {
+            markRunning(reason)
+        }
+        ensureIpcEventListener()
+        syncIpcLogs()
+        notifyMetricsUpdated(metricsSnapshot())
+    }
+
+    fun ingestRemoteLog(entry: DaemonLogEntry): Boolean {
+        val appended = lock.withLock {
+            if (entry.sequence > 0L && entry.sequence <= lastRemoteLogSequence) {
+                null
+            } else {
+                if (entry.sequence > 0L) {
+                    lastRemoteLogSequence = entry.sequence
+                }
+                hasReceivedIpcLogs = true
+                logBuffer.appendEntry(entry)
+            }
+        } ?: return false
+        notifyLogAppended(appended)
+        return true
+    }
+
+    fun syncIpcLogs() {
+        if (lock.withLock { skipSelfIpcLogSync && spec?.executablePath.isNullOrBlank() && spec?.launchTarget == null }) {
+            return
+        }
+        val bridge = activeIpcBridge ?: return
+        if (!bridge.isClientConnected) return
+        ensureIpcEventListener()
+        val jobToStart: Job? = lock.withLock {
+            if (ipcLogSyncJob?.isActive == true) {
+                null
+            } else {
+                val limit = spec?.logBufferCapacity ?: 2_000
+                isBackfillingIpcLogs = true
+                pendingBackfillLogEvents.clear()
+                scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        val afterSeq = lock.withLock { lastRemoteLogSequence }
+                        val fetched = bridge.getLogs(
+                            minimumLevel = DaemonLogLevel.TRACE,
+                            limit = limit,
+                            afterSequence = afterSeq
+                        )
+                        for (entry in fetched.sortedBy { it.sequence }) {
+                            ingestRemoteLog(entry)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        logger.warn("Failed to sync IPC daemon logs: ${t.message ?: t::class.simpleName}")
+                    } finally {
+                        val buffered = lock.withLock {
+                            isBackfillingIpcLogs = false
+                            val copy = pendingBackfillLogEvents.sortedBy { it.sequence }
+                            pendingBackfillLogEvents.clear()
+                            copy
+                        }
+                        if (isActive) {
+                            for (entry in buffered) {
+                                ingestRemoteLog(entry)
+                            }
+                        }
+                    }
+                }.also { created ->
+                    ipcLogSyncJob = created
+                }
+            }
+        }
+        jobToStart?.start()
     }
 
     fun logs(
@@ -550,7 +674,7 @@ class DaemonSupervisor(
             restartCount = restartCount,
             consecutiveCrashCount = consecutiveCrashCount,
             lastHealthLatencyMs = lastHealthSnapshot.latencyMs,
-            ipcConnected = ipcBridge?.isClientConnected == true,
+            ipcConnected = attachedIpcBridge?.isClientConnected == true,
             customMetrics = LinkedHashMap(customMetrics)
         )
     }
@@ -572,10 +696,18 @@ class DaemonSupervisor(
         restartJob = null
         ipcConnectJob?.cancel()
         ipcConnectJob = null
-        detachProcessHandle()
-        lock.withLock {
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
+        val ipcUnbind = lock.withLock {
+            val unbind = unbindIpcEvents
+            unbindIpcEvents = null
             listeners.clear()
+            pendingBackfillLogEvents.clear()
+            isBackfillingIpcLogs = false
+            unbind
         }
+        ipcUnbind?.invoke()
+        detachProcessHandle()
         scope.cancel()
     }
 
@@ -588,7 +720,12 @@ class DaemonSupervisor(
         ipcConnectJob?.cancel()
         ipcConnectJob = null
         val outUnsub = handle.onStdoutLine { line ->
-            appendLog(DaemonLogLevel.INFO, "stdout", line)
+            val suppressStdout = lock.withLock {
+                hasReceivedIpcLogs && spec?.captureStdoutWhenIpcLogsActive != true
+            }
+            if (!suppressStdout) {
+                appendLog(DaemonLogLevel.INFO, "stdout", line)
+            }
         }
         val errUnsub = handle.onStderrLine { line ->
             appendLog(DaemonLogLevel.ERROR, "stderr", line)
@@ -596,47 +733,56 @@ class DaemonSupervisor(
         val exitUnsub = handle.onExit { code, signal ->
             onProcessExited(code, signal)
         }
+        val bridge = activeIpcBridge
         lock.withLock {
             activeProcess = handle
             unbindStdout = outUnsub
             unbindStderr = errUnsub
             unbindExit = exitUnsub
             startedAtMs = nowMsProvider()
-            ipcConnectedForCurrentRun = ipcBridge?.isClientConnected == true
+            ipcConnectedForCurrentRun = bridge?.isClientConnected == true
         }
         activeSpec.ipcEndpoint?.trim()?.takeIf { it.isNotEmpty() }?.let { endpoint ->
-            if (ipcBridge != null && ipcBridge.isSupported && !ipcBridge.isClientConnected) {
-                ipcConnectJob = scope.launch {
-                    var attempt = 0
-                    while (isActive &&
-                        attempt < IPC_CONNECT_MAX_ATTEMPTS &&
-                        handle.isAlive &&
-                        !ipcBridge.isClientConnected &&
-                        lock.withLock { activeProcess === handle && !stoppingRequested }
-                    ) {
-                        val connected = try {
-                            ipcBridge.connectClientAsync(endpoint, activeSpec.runtimeDir, timeoutMs = 500)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (err: Error) {
-                            throw err
-                        } catch (_: Exception) {
-                            false
-                        }
-                        if (connected || ipcBridge.isClientConnected) {
-                            lock.withLock {
-                                ipcConnectedForCurrentRun = true
-                            }
-                            notifyMetricsUpdated(metricsSnapshot())
-                            break
-                        }
-                        attempt++
-                        if (attempt < IPC_CONNECT_MAX_ATTEMPTS &&
-                            isActive &&
+            if (bridge != null && bridge.isSupported) {
+                if (bridge.isClientConnected) {
+                    ensureIpcEventListener()
+                    syncIpcLogs()
+                } else {
+                    ipcConnectJob = scope.launch {
+                        var attempt = 0
+                        while (isActive &&
+                            attempt < IPC_CONNECT_MAX_ATTEMPTS &&
                             handle.isAlive &&
+                            !bridge.isClientConnected &&
                             lock.withLock { activeProcess === handle && !stoppingRequested }
                         ) {
-                            delayProvider(IPC_CONNECT_RETRY_DELAY_MS)
+                            val connected = try {
+                                bridge.connectClientAsync(endpoint, activeSpec.runtimeDir, timeoutMs = 500)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Error) {
+                                throw err
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (connected || bridge.isClientConnected) {
+                                lock.withLock {
+                                    ipcConnectedForCurrentRun = true
+                                }
+                                ensureIpcEventListener()
+                                syncIpcLogs()
+                                notifyMetricsUpdated(metricsSnapshot())
+                                break
+                            }
+                            attempt++
+                            if (attempt < IPC_CONNECT_MAX_ATTEMPTS &&
+                                isActive &&
+                                handle.isAlive &&
+                                !bridge.isClientConnected &&
+                                lock.withLock { activeProcess === handle && !stoppingRequested }
+                            ) {
+                                delayProvider(IPC_CONNECT_RETRY_DELAY_MS)
+                            }
                         }
                     }
                 }
@@ -670,10 +816,13 @@ class DaemonSupervisor(
         val (wasStopping, hadIpcConnected) = lock.withLock {
             val res = stoppingRequested to ipcConnectedForCurrentRun
             ipcConnectedForCurrentRun = false
+            resetRemoteLogStateLocked()
             res
         }
         ipcConnectJob?.cancel()
         ipcConnectJob = null
+        ipcLogSyncJob?.cancel()
+        ipcLogSyncJob = null
         detachProcessHandle()
         healthJob?.cancel()
         healthJob = null
@@ -736,9 +885,10 @@ class DaemonSupervisor(
             appendLog(DaemonLogLevel.ERROR, "supervisor", detail)
         }
 
+        val bridge = activeIpcBridge
         val ipcNeverConnected = activeSpec.ipcEndpoint?.isNotBlank() == true &&
-            ipcBridge != null &&
-            ipcBridge.isSupported &&
+            bridge != null &&
+            bridge.isSupported &&
             !hadIpcConnected
         if (emitStartupExitFailure && (exitedBeforeRunning || forceNoRestart || ipcNeverConnected || !willRestart)) {
             reportStartupFailure(
@@ -868,10 +1018,54 @@ class DaemonSupervisor(
     }
 
     private fun publishSupervisorEvent(eventName: String, payload: BinaryValue) {
-        val bridge = ipcBridge ?: return
+        val bridge = activeIpcBridge ?: return
         if (bridge.isSupported && bridge.isServerRunning) {
             bridge.publishEvent(eventName, payload)
         }
+    }
+
+    private fun ensureIpcEventListener() {
+        val bridge = activeIpcBridge ?: return
+        val shouldAttach = lock.withLock { unbindIpcEvents == null }
+        if (!shouldAttach) return
+        val unbind = bridge.onEvent { ev ->
+            if (ev.eventName == DaemonIpcOp.EVENT_LOG) {
+                val entry = DaemonIpcBridge.decodeLogEntry(ev.payload) ?: return@onEvent
+                handleIpcLogEvent(entry)
+            }
+        }
+        val needsCleanup = lock.withLock {
+            if (unbindIpcEvents == null) {
+                unbindIpcEvents = unbind
+                false
+            } else {
+                true
+            }
+        }
+        if (needsCleanup) {
+            unbind()
+        }
+    }
+
+    private fun handleIpcLogEvent(entry: DaemonLogEntry) {
+        val queued = lock.withLock {
+            if (isBackfillingIpcLogs) {
+                pendingBackfillLogEvents.add(entry)
+                true
+            } else {
+                false
+            }
+        }
+        if (!queued) {
+            ingestRemoteLog(entry)
+        }
+    }
+
+    private fun resetRemoteLogStateLocked() {
+        hasReceivedIpcLogs = false
+        lastRemoteLogSequence = 0L
+        isBackfillingIpcLogs = false
+        pendingBackfillLogEvents.clear()
     }
 
     private fun notifyMetricsUpdated(metrics: DaemonMetricsSnapshot) {

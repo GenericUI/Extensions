@@ -164,7 +164,7 @@ private class W11FileBrowserFactory : NativeFactory {
     override fun createDropdown(): DropdownNativeImpl<*> = unsup()
     override fun createTextInput(multiline: Boolean): TextInputNativeImpl<*> = unsup()
     override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> = unsup()
-    override fun createSelect(): SelectNativeImpl<*> = unsup()
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = unsup()
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> = unsup()
     override fun createRangeSlider(): RangeSliderNativeImpl<*> = unsup()
     override fun createTab(closable: Boolean): TabNativeImpl<*> = unsup()

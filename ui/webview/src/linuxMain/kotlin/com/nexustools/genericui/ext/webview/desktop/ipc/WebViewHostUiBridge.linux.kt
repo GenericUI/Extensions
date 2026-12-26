@@ -2,8 +2,7 @@
 
 package com.nexustools.genericui.ext.webview.desktop.ipc
 
-import com.nexustools.genericui.gtk.GtkApplicationNativeImpl
-import com.nexustools.genericui.kde.KdeApplicationNativeImpl
+import com.nexustools.genericui.linux.LinuxBackendRuntimeHooks
 import com.nexustools.genericui.threading.GenericUiThreading
 
 /**
@@ -12,8 +11,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
 actual object WebViewHostUiBridge {
     actual fun isUiLoopActive(): Boolean {
         WebViewHostUiBridgeTestHooks.uiLoopActiveOverride.load()?.let { return it }
-        return GtkApplicationNativeImpl.interactiveGtkGuiEnabled ||
-            KdeApplicationNativeImpl.interactiveKdeGuiEnabled
+        return LinuxBackendRuntimeHooks.isInteractiveGuiActive?.invoke() ?: false
     }
 
     actual fun isOnUiThread(): Boolean {

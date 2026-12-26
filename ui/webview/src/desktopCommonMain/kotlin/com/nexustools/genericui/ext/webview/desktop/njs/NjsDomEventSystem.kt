@@ -358,7 +358,17 @@ class NjsDomEventSystem(
         bubbles: Boolean = true,
         cancelable: Boolean = true,
         movementX: Double? = null,
-        movementY: Double? = null
+        movementY: Double? = null,
+        buttons: Int? = null,
+        detail: Int = 0,
+        pageX: Double? = null,
+        pageY: Double? = null,
+        offsetX: Double? = null,
+        offsetY: Double? = null,
+        shiftKey: Boolean = false,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false
     ): Boolean {
         val ctorName = if (type.startsWith("pointer")) "PointerEvent" else "MouseEvent"
         val evt = createTypedEvent(ctorName, type, bubbles = bubbles, cancelable = cancelable, composed = true)
@@ -369,25 +379,33 @@ class NjsDomEventSystem(
             lastPointerMoveX = x
             lastPointerMoveY = y
         }
+        val resolvedButtons = buttons ?: if (type.endsWith("up")) 0 else (1 shl button)
+        val resolvedPageX = pageX ?: x
+        val resolvedPageY = pageY ?: y
+        val resolvedOffsetX = offsetX ?: if (targetKey is WebDomElement) x - targetKey.cachedLayoutX else x
+        val resolvedOffsetY = offsetY ?: if (targetKey is WebDomElement) y - targetKey.cachedLayoutY else y
         evt.set("isTrusted", jsGlobal.wrap(true))
         evt.set("clientX", jsGlobal.wrap(x))
         evt.set("clientY", jsGlobal.wrap(y))
-        evt.set("pageX", jsGlobal.wrap(x))
-        evt.set("pageY", jsGlobal.wrap(y))
+        evt.set("pageX", jsGlobal.wrap(resolvedPageX))
+        evt.set("pageY", jsGlobal.wrap(resolvedPageY))
+        evt.set("offsetX", jsGlobal.wrap(resolvedOffsetX))
+        evt.set("offsetY", jsGlobal.wrap(resolvedOffsetY))
         evt.set("screenX", jsGlobal.wrap(x))
         evt.set("screenY", jsGlobal.wrap(y))
         evt.set("movementX", jsGlobal.wrap(resolvedDx))
         evt.set("movementY", jsGlobal.wrap(resolvedDy))
         evt.set("button", jsGlobal.wrap(button.toDouble()))
-        evt.set("buttons", jsGlobal.wrap(if (type.endsWith("up")) 0.0 else (1 shl button).toDouble()))
-        evt.set("shiftKey", jsGlobal.wrap(false))
-        evt.set("ctrlKey", jsGlobal.wrap(false))
-        evt.set("altKey", jsGlobal.wrap(false))
-        evt.set("metaKey", jsGlobal.wrap(false))
+        evt.set("buttons", jsGlobal.wrap(resolvedButtons.toDouble()))
+        evt.set("detail", jsGlobal.wrap(detail.toDouble()))
+        evt.set("shiftKey", jsGlobal.wrap(shiftKey))
+        evt.set("ctrlKey", jsGlobal.wrap(ctrlKey))
+        evt.set("altKey", jsGlobal.wrap(altKey))
+        evt.set("metaKey", jsGlobal.wrap(metaKey))
         if (ctorName == "PointerEvent") {
             evt.set("pointerId", jsGlobal.wrap(1.0))
             evt.set("pointerType", jsGlobal.wrap("mouse"))
-            evt.set("pressure", jsGlobal.wrap(if (type.endsWith("up")) 0.0 else 0.5))
+            evt.set("pressure", jsGlobal.wrap(if (type.endsWith("up") || resolvedButtons == 0) 0.0 else 0.5))
             evt.set("isPrimary", jsGlobal.wrap(true))
         }
         return dispatchEventObject(targetKey, evt)

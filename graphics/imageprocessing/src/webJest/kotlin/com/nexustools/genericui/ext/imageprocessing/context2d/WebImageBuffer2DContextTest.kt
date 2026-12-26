@@ -139,4 +139,42 @@ val webImageBuffer2DContextSuite: JestSuiteNode = jestSuite("WebImageBuffer2DCon
         expect(buffer.getPixel(110, 20).g).toEqual(220)
 
     }
+
+    it("testWebImageBuffer2DContextForwardsLineDashAndOffsetNatively") {
+        val buffer = WebImageBuffer(width = 160, height = 80)
+        val ctx = buffer.getContext()
+        val el = buffer.surfaceElement
+
+        ctx.setStrokeColor(RgbaColor(255, 160, 0, 255))
+        ctx.lineWidth = 4f
+        ctx.setLineDash(floatArrayOf(8f), 2f)
+        expect(ctx.getLineDash().toList()).toEqual(listOf(8f, 8f))
+        expect(ctx.lineDashOffset).toEqual(2f)
+
+        ctx.beginPath()
+        ctx.moveTo(10f, 30f)
+        ctx.lineTo(130f, 30f)
+        ctx.stroke()
+
+        expect(el.getAttribute("data-last-op")).toEqual("strokePath")
+        expect(el.getAttribute("data-line-dash")?.replace(".0", "")).toEqual("8,8")
+        expect(el.getAttribute("data-line-dash-offset")?.substringBefore('.')).toEqual("2")
+
+        // Pixel parity check: dash on near x=12, gap near x=22 (with offset=2, dash=[8,8] draws [0..6) and gaps [6..14))
+        expect(buffer.getPixel(12, 30).r).toEqual(255)
+        expect(buffer.getPixel(22, 30).a).toEqual(0)
+
+        // Dashed strokeRect
+        ctx.setLineDash(floatArrayOf(6f, 4f), 1f)
+        ctx.strokeRect(20f, 45f, 40f, 20f)
+        expect(el.getAttribute("data-last-op")).toEqual("strokeRect")
+        expect(el.getAttribute("data-line-dash")?.replace(".0", "")).toEqual("6,4")
+        expect(el.getAttribute("data-line-dash-offset")?.substringBefore('.')).toEqual("1")
+
+        // Clear dash
+        ctx.setLineDash(floatArrayOf(), 0f)
+        ctx.strokeText("Dash", 10f, 18f)
+        expect(el.getAttribute("data-last-op")).toEqual("strokeText")
+        expect(el.getAttribute("data-line-dash")).toEqual("")
+    }
 }

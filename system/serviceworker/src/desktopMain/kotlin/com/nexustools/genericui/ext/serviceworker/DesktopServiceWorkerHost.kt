@@ -332,7 +332,11 @@ internal class DesktopServiceWorkerHost(
         }
         val args = buildList {
             addAll(cmd.second)
-            add("--open-window")
+            if (request.headless) {
+                add("--headless=true")
+            } else {
+                add("--open-window")
+            }
             if (request.fragmentId.isNotBlank()) {
                 add("--fragment=${request.fragmentId}")
             }
@@ -340,7 +344,7 @@ internal class DesktopServiceWorkerHost(
             if (route != null) {
                 add("--route=$route")
             }
-            add("--open-additional-window=${request.openAdditionalWindow}")
+            add("--open-additional-window=${request.openAdditionalWindow || request.headless}")
             if (request.clearTask) {
                 add("--clear-task=true")
             }
@@ -418,7 +422,7 @@ internal class DesktopServiceWorkerHost(
     override suspend fun broadcastEnvelope(envelope: ServiceWorkerEnvelope): Int {
         val packet = DesktopIpcPacketMapper.toIpcPacket(envelope)
         var delivered = 0
-        for ((cid, conn) in withMainWindowLock { sessionsById.entries.toList() }) {
+        for ((cid, conn) in withMainWindowLock { sessionsById.entries.map { it.key to it.value } }) {
             if (!conn.isClosed && conn.sendPacket(packet)) {
                 delivered++
             } else {
@@ -472,7 +476,7 @@ internal class DesktopServiceWorkerHost(
 
     private fun collectActiveConnections(): List<IpcConnection> = withMainWindowLock {
         val list = mutableListOf<IpcConnection>()
-        for ((cid, conn) in sessionsById.entries.toList()) {
+        for ((cid, conn) in sessionsById.entries.map { it.key to it.value }) {
             if (conn.isClosed) {
                 sessionsById.remove(cid)
             } else {

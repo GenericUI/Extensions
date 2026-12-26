@@ -1,6 +1,13 @@
 package com.nexustools.genericui.ext.webview.desktop.engine
 
+import com.nexustools.genericui.ext.webview.desktop.engine.WebViewKNodeBootstrap
+import com.nexustools.knode.KNode
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.codecs.BinaryJson
+import com.nexustools.knode.codecs.BinaryValue
+import com.nexustools.knode.model.KNodeFsMkdirOptions
 import com.nexustools.njs.runtime.currentTimeMillis
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * RFC 6265 HTTP Cookie Jar shared between [WebResourceLoader] HTTP/HTTPS requests and
@@ -8,9 +15,12 @@ import com.nexustools.njs.runtime.currentTimeMillis
  *
  * Enforces host-only vs. domain suffix matching, path-prefix matching, `Secure` transport
  * checks, `HttpOnly` visibility to `document.cookie`, and `Expires` / `Max-Age` eviction.
+ * Optionally persists cookies atomically to `<profileDir>/cookies.btf1` using `KNode.fs`
+ * and `BinaryJson` with `mtimeMs` cross-worker reload/merge.
  */
 class WebCookieJar(
-    private val nowMillisProvider: () -> Long = { currentTimeMillis() }
+    private val nowMillisProvider: () -> Long = { currentTimeMillis() },
+    private val persistencePath: String? = null
 ) {
     private data class CookieEntry(
         val name: String,
@@ -27,14 +37,142 @@ class WebCookieJar(
 
     private val entries = ArrayList<CookieEntry>()
     private var nextSeq: Long = 1L
+    private var activePersistencePath: String? = persistencePath?.trim()?.takeIf { it.isNotEmpty() }
+    private var lastLoadedMtimeMs: Double = -1.0
+    private var tmpWriteSeq: Long = 1L
+
+    init {
+        if (activePersistencePath != null) {
+            WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
+            reloadFromDiskIfNewer()
+        }
+    }
+
+    fun configurePersistence(profileDirectory: String?, persistCookies: Boolean = true) {
+        if (!persistCookies || profileDirectory.isNullOrBlank()) {
+            activePersistencePath = null
+            lastLoadedMtimeMs = -1.0
+            return
+        }
+        WebViewKNodeBootstrap.ensureDefaultModulesRegistered()
+        val normalized = profileDirectory.trim().trimEnd('/', '\\')
+        val newPath = "$normalized/cookies.btf1"
+        if (newPath != activePersistencePath) {
+            activePersistencePath = newPath
+            lastLoadedMtimeMs = -1.0
+            reloadFromDiskIfNewer()
+        }
+    }
 
     fun clear() {
         entries.clear()
+        persistToDisk()
     }
 
     fun size(): Int {
+        reloadFromDiskIfNewer()
         pruneExpired(nowMillisProvider())
         return entries.size
+    }
+
+    fun serializeToBinaryValue(): BinaryValue {
+        val now = nowMillisProvider()
+        pruneExpired(now)
+        val arr = entries.map { entry ->
+            BinaryValue.ofObject(
+                linkedMapOf(
+                    "name" to BinaryValue.ofString(entry.name),
+                    "value" to BinaryValue.ofString(entry.value),
+                    "domain" to BinaryValue.ofString(entry.domain),
+                    "hostOnly" to BinaryValue.ofBoolean(entry.hostOnly),
+                    "path" to BinaryValue.ofString(entry.path),
+                    "secure" to BinaryValue.ofBoolean(entry.secure),
+                    "httpOnly" to BinaryValue.ofBoolean(entry.httpOnly),
+                    "sameSite" to if (entry.sameSite != null) BinaryValue.ofString(entry.sameSite) else BinaryValue.Null,
+                    "expiresAtMs" to if (entry.expiresAtMs != null) BinaryValue.ofLong(entry.expiresAtMs) else BinaryValue.Null,
+                    "createdAtSeq" to BinaryValue.ofLong(entry.createdAtSeq)
+                )
+            )
+        }
+        return BinaryValue.ofObject(mapOf("cookies" to BinaryValue.ofArray(arr)))
+    }
+
+    fun mergeFromBinaryValue(value: BinaryValue) {
+        val items = value["cookies"]?.takeIf { it.isArray }?.arrayElements ?: return
+        val now = nowMillisProvider()
+        for (item in items) {
+            val name = item["name"]?.asString()?.takeIf { it.isNotEmpty() } ?: continue
+            val cookieVal = item["value"]?.asString().orEmpty()
+            val domain = item["domain"]?.asString()?.takeIf { it.isNotEmpty() } ?: continue
+            val hostOnly = item["hostOnly"]?.asBoolean() ?: true
+            val path = item["path"]?.asString()?.takeIf { it.startsWith("/") } ?: "/"
+            val secure = item["secure"]?.asBoolean() ?: false
+            val httpOnly = item["httpOnly"]?.asBoolean() ?: false
+            val sameSite = item["sameSite"]?.asString()?.takeIf { it.isNotEmpty() }
+            val expiresAtMs = item["expiresAtMs"]?.asLong()
+            val seq = item["createdAtSeq"]?.asLong() ?: nextSeq++
+            if (seq >= nextSeq) nextSeq = seq + 1L
+            if (expiresAtMs != null && expiresAtMs <= now) continue
+            val existingIdx = entries.indexOfFirst {
+                it.name == name && it.domain == domain && it.path == path && it.hostOnly == hostOnly
+            }
+            val merged = CookieEntry(
+                name = name,
+                value = cookieVal,
+                domain = domain,
+                hostOnly = hostOnly,
+                path = path,
+                secure = secure,
+                httpOnly = httpOnly,
+                sameSite = sameSite,
+                expiresAtMs = expiresAtMs,
+                createdAtSeq = if (existingIdx >= 0) entries[existingIdx].createdAtSeq else seq
+            )
+            if (existingIdx >= 0) {
+                entries[existingIdx] = merged
+            } else {
+                entries.add(merged)
+            }
+        }
+    }
+
+    fun reloadFromDiskIfNewer() {
+        val path = activePersistencePath ?: return
+        try {
+            if (!KNode.fs.existsSync(path)) return
+            val stat = KNode.fs.statSync(path)
+            if (stat.mtimeMs <= lastLoadedMtimeMs) return
+            val buf = KNode.fs.readFileSync(path)
+            val decoded = BinaryJson.decodeValueOrNull(buf.toByteArray()) ?: return
+            mergeFromBinaryValue(decoded)
+            lastLoadedMtimeMs = stat.mtimeMs
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Keep in-memory cookies intact on transient read error
+        }
+    }
+
+    fun persistToDisk() {
+        val path = activePersistencePath ?: return
+        try {
+            val slashIdx = path.lastIndexOfAny(charArrayOf('/', '\\'))
+            if (slashIdx > 0) {
+                val dir = path.substring(0, slashIdx)
+                if (!KNode.fs.existsSync(dir)) {
+                    KNode.fs.mkdirSync(dir, KNodeFsMkdirOptions(recursive = true))
+                }
+            }
+            val encoded = BinaryJson.encode(serializeToBinaryValue())
+            val tmpPath = "$path.tmp.${tmpWriteSeq++}"
+            KNode.fs.writeFileSync(tmpPath, KNodeBuffer.from(encoded))
+            KNode.fs.renameSync(tmpPath, path)
+            lastLoadedMtimeMs = KNode.fs.statSync(path).mtimeMs
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Ignore write errors in sandboxed/read-only environments
+        }
     }
 
     /**
@@ -43,9 +181,11 @@ class WebCookieJar(
      */
     fun storeFromSetCookieHeader(requestUrl: String, rawHeader: String) {
         if (rawHeader.isBlank()) return
+        reloadFromDiskIfNewer()
         for (single in splitSetCookieHeaders(rawHeader)) {
             storeSingleCookie(requestUrl, single, fromHttpHeader = true)
         }
+        persistToDisk()
     }
 
     /**
@@ -54,7 +194,9 @@ class WebCookieJar(
      */
     fun setDocumentCookie(documentUrl: String, assignment: String) {
         if (assignment.isBlank()) return
+        reloadFromDiskIfNewer()
         storeSingleCookie(documentUrl, assignment, fromHttpHeader = false)
+        persistToDisk()
     }
 
     /**
@@ -74,6 +216,7 @@ class WebCookieJar(
         includeHttpOnly: Boolean,
         isCrossSite: Boolean
     ): String {
+        reloadFromDiskIfNewer()
         val parts = parseUrl(url) ?: return ""
         val now = nowMillisProvider()
         pruneExpired(now)

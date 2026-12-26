@@ -7,7 +7,11 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.ui.ThemeMode
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageEncodeOptions
+import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssLength
@@ -390,8 +394,10 @@ class AlienImplProvider(
     fun resizeAlienViewport(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        alienRoot.style.width = CssLength.px(safeW)
-        alienRoot.style.height = CssLength.px(safeH)
+        if (!AlienExtension.platformBridge.isWebPassThrough) {
+            alienRoot.style.width = CssLength.px(safeW)
+            alienRoot.style.height = CssLength.px(safeH)
+        }
         if (!isCreatingNativeImpl &&
             alienRoot.nativeImpl == null &&
             !AlienExtension.platformBridge.isWebPassThrough &&
@@ -435,4 +441,48 @@ class AlienImplProvider(
             repaintAlien()
         }
     }
+
+    fun exportCanvasImage(deltaMs: Float = 0f): ImageBuffer {
+        if (AlienExtension.platformBridge.isWebPassThrough) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "Alien.exportCanvasImage",
+                backendName = "Web",
+                message = "Alien.exportCanvasImage is not supported on web pass-through targets."
+            )
+        }
+        val session = getOrCreateRenderSession()
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "Alien.exportCanvasImage",
+                backendName = "System",
+                message = "Alien render session is unavailable for exportCanvasImage."
+            )
+        return session.renderFrameToBuffer(deltaMs).toImageBuffer()
+    }
+
+    suspend fun exportImage(deltaMs: Float = 0f, compositeUnderlays: Boolean = true): ImageBuffer {
+        if (AlienExtension.platformBridge.isWebPassThrough) {
+            throw UnsupportedBackendCapabilityException(
+                capability = "Alien.exportImage",
+                backendName = "Web",
+                message = "Alien.exportImage is not supported on web pass-through targets."
+            )
+        }
+        val session = getOrCreateRenderSession()
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "Alien.exportImage",
+                backendName = "System",
+                message = "Alien render session is unavailable for exportImage."
+            )
+        val overlay = session.renderFrameToBuffer(deltaMs).toImageBuffer()
+        if (!compositeUnderlays || session.underlaySlots.isEmpty()) {
+            return overlay
+        }
+        return overlay
+    }
+
+    suspend fun exportImageBytes(
+        options: ImageEncodeOptions = ImageEncodeOptions(),
+        deltaMs: Float = 0f,
+        compositeUnderlays: Boolean = true
+    ): ByteArray = ImageLoader.encode(exportImage(deltaMs, compositeUnderlays), options)
 }

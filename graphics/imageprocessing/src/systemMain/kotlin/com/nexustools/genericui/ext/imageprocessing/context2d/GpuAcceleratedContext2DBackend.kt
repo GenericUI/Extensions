@@ -372,15 +372,8 @@ class GpuAcceleratedContext2DBackend(
     }
 
     override fun strokeRect(x: Float, y: Float, width: Float, height: Float) {
-        val (x0, y0) = currentMatrix.transformPoint(x, y)
-        val (x1, y1) = currentMatrix.transformPoint(x + width, y)
-        val (x2, y2) = currentMatrix.transformPoint(x + width, y + height)
-        val (x3, y3) = currentMatrix.transformPoint(x, y + height)
-        val scaledWidth = max(1f, lineWidth * currentMatrix.maxScaleFactor())
-        drawAntialiasedSegment(x0, y0, x1, y1, strokeStyle, scaledWidth)
-        drawAntialiasedSegment(x1, y1, x2, y2, strokeStyle, scaledWidth)
-        drawAntialiasedSegment(x2, y2, x3, y3, strokeStyle, scaledWidth)
-        drawAntialiasedSegment(x3, y3, x0, y0, strokeStyle, scaledWidth)
+        val path = ImageBufferPath2D().apply { rect(x, y, width, height) }
+        stroke(path)
     }
 
     override fun beginPath() {
@@ -757,23 +750,445 @@ class GpuAcceleratedContext2DBackend(
     }
 
     override fun stroke(path: ImageBufferPath2D) {
-        val subpaths = path.flattenSubpaths(currentMatrix)
-        if (subpaths.isEmpty()) return
+        val rawSubpaths = path.toPolylines()
+        if (rawSubpaths.isEmpty()) return
+        val cMinX = max(0, clipMinX)
+        val cMinY = max(0, clipMinY)
+        val cMaxX = min(width, clipMaxX)
+        val cMaxY = min(height, clipMaxY)
+        if (cMaxX <= cMinX || cMaxY <= cMinY) return
+
         val scaledWidth = max(1f, lineWidth * currentMatrix.maxScaleFactor())
-        for (poly in subpaths) {
+        val halfW = max(0.5f, scaledWidth * 0.5f)
+        val feather = if (antialias) 0.75f else 0.05f
+        val dashRuns = buildStrokedRuns(rawSubpaths)
+        if (dashRuns.isEmpty()) return
+
+        val miterExpand = if (lineJoin == ImageBufferLineJoin.MITER) max(1f, miterLimit) else 1f
+        val maxPad = ceil(halfW * miterExpand + feather + 1f).toInt()
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for ((pts, _) in dashRuns) {
             var i = 0
-            while (i + 3 < poly.size) {
-                drawAntialiasedSegment(
-                    poly[i],
-                    poly[i + 1],
-                    poly[i + 2],
-                    poly[i + 3],
-                    strokeStyle,
-                    scaledWidth
-                )
+            while (i + 1 < pts.size) {
+                val px = pts[i]
+                val py = pts[i + 1]
+                if (px < minX) minX = px
+                if (py < minY) minY = py
+                if (px > maxX) maxX = px
+                if (py > maxY) maxY = py
                 i += 2
             }
         }
+        val bx0 = (floor(minX).toInt() - maxPad).coerceIn(cMinX, cMaxX)
+        val by0 = (floor(minY).toInt() - maxPad).coerceIn(cMinY, cMaxY)
+        val bx1 = (ceil(maxX).toInt() + maxPad).coerceIn(cMinX, cMaxX)
+        val by1 = (ceil(maxY).toInt() + maxPad).coerceIn(cMinY, cMaxY)
+        val bw = bx1 - bx0
+        val bh = by1 - by0
+        if (bw <= 0 || bh <= 0) return
+
+        val covBuf = FloatArray(bw * bh)
+        val capStyle = lineCap
+        val joinStyle = lineJoin
+        val miterLim = max(1f, miterLimit)
+
+        fun sdfToCov(sdf: Float): Float = if (antialias) {
+            if (sdf <= -feather) 1f else ((feather - sdf) / (2f * feather)).coerceIn(0f, 1f)
+        } else {
+            if (sdf <= 0f) 1f else 0f
+        }
+
+        fun stampSdf(px: Int, py: Int, sdf: Float) {
+            val cov = sdfToCov(sdf)
+            if (cov > 0.004f) {
+                val idx = (py - by0) * bw + (px - bx0)
+                if (cov > covBuf[idx]) covBuf[idx] = cov
+            }
+        }
+
+        fun stampDisc(cx0: Float, cy0: Float) {
+            val r = ceil(halfW + feather + 1f).toInt()
+            val sx0 = (floor(cx0).toInt() - r).coerceIn(bx0, bx1)
+            val sy0 = (floor(cy0).toInt() - r).coerceIn(by0, by1)
+            val sx1 = (ceil(cx0).toInt() + r).coerceIn(bx0, bx1)
+            val sy1 = (ceil(cy0).toInt() + r).coerceIn(by0, by1)
+            for (py in sy0 until sy1) {
+                val cy = py + 0.5f
+                for (px in sx0 until sx1) {
+                    val cx = px + 0.5f
+                    stampSdf(px, py, hypot(cx - cx0, cy - cy0) - halfW)
+                }
+            }
+        }
+
+        fun stampSquareDot(cx0: Float, cy0: Float) {
+            val r = ceil(halfW + feather + 1f).toInt()
+            val sx0 = (floor(cx0).toInt() - r).coerceIn(bx0, bx1)
+            val sy0 = (floor(cy0).toInt() - r).coerceIn(by0, by1)
+            val sx1 = (ceil(cx0).toInt() + r).coerceIn(bx0, bx1)
+            val sy1 = (ceil(cy0).toInt() + r).coerceIn(by0, by1)
+            for (py in sy0 until sy1) {
+                val dy = abs((py + 0.5f) - cy0) - halfW
+                for (px in sx0 until sx1) {
+                    val dx = abs((px + 0.5f) - cx0) - halfW
+                    val sdf = if (dx <= 0f || dy <= 0f) max(dx, dy) else hypot(dx, dy)
+                    stampSdf(px, py, sdf)
+                }
+            }
+        }
+
+        fun stampJoin(
+            vx: Float,
+            vy: Float,
+            uInX: Float,
+            uInY: Float,
+            uOutX: Float,
+            uOutY: Float
+        ) {
+            val cross = uInX * uOutY - uInY * uOutX
+            val dot = uInX * uOutX + uInY * uOutY
+            if (joinStyle == ImageBufferLineJoin.ROUND) {
+                if (abs(cross) > 1e-4f || dot < -0.999f) {
+                    stampDisc(vx, vy)
+                }
+                return
+            }
+            if (abs(cross) <= 1e-4f) return
+            val sign = if (cross > 0f) -1f else 1f
+            val nInX = -sign * uInY
+            val nInY = sign * uInX
+            val nOutX = -sign * uOutY
+            val nOutY = sign * uOutX
+            val p1x = vx + halfW * nInX
+            val p1y = vy + halfW * nInY
+            val p2x = vx + halfW * nOutX
+            val p2y = vy + halfW * nOutY
+
+            var useMiter = false
+            var mx = vx
+            var my = vy
+            if (joinStyle == ImageBufferLineJoin.MITER) {
+                val bVecX = nInX + nOutX
+                val bVecY = nInY + nOutY
+                val bLen = hypot(bVecX, bVecY)
+                if (bLen > 1e-4f) {
+                    val bisX = bVecX / bLen
+                    val bisY = bVecY / bLen
+                    val cosHalf = (bisX * nInX + bisY * nInY).coerceAtLeast(1e-5f)
+                    val miterRatio = 1f / cosHalf
+                    if (miterRatio <= miterLim) {
+                        mx = vx + bisX * (halfW * miterRatio)
+                        my = vy + bisY * (halfW * miterRatio)
+                        useMiter = true
+                    }
+                }
+            }
+
+            val pad = ceil(feather + 1f).toInt()
+            val jMinX = min(vx, min(p1x, min(p2x, mx)))
+            val jMaxX = max(vx, max(p1x, max(p2x, mx)))
+            val jMinY = min(vy, min(p1y, min(p2y, my)))
+            val jMaxY = max(vy, max(p1y, max(p2y, my)))
+            val sx0 = (floor(jMinX).toInt() - pad).coerceIn(bx0, bx1)
+            val sy0 = (floor(jMinY).toInt() - pad).coerceIn(by0, by1)
+            val sx1 = (ceil(jMaxX).toInt() + pad).coerceIn(bx0, bx1)
+            val sy1 = (ceil(jMaxY).toInt() + pad).coerceIn(by0, by1)
+            for (py in sy0 until sy1) {
+                val cy = py + 0.5f
+                for (px in sx0 until sx1) {
+                    val cx = px + 0.5f
+                    val sdf = if (useMiter) {
+                        min(
+                            sdTriangle(cx, cy, vx, vy, p1x, p1y, mx, my),
+                            sdTriangle(cx, cy, vx, vy, mx, my, p2x, p2y)
+                        )
+                    } else {
+                        sdTriangle(cx, cy, vx, vy, p1x, p1y, p2x, p2y)
+                    }
+                    stampSdf(px, py, sdf)
+                }
+            }
+        }
+
+        for ((pts, isClosedRun) in dashRuns) {
+            val segs = ArrayList<FloatArray>(pts.size / 2)
+            val rawCount = pts.size / 2
+            val limit = if (isClosedRun) rawCount else rawCount - 1
+            for (k in 0 until limit) {
+                val ax = pts[k * 2]
+                val ay = pts[k * 2 + 1]
+                val nextIdx = (k + 1) % rawCount
+                val bx = pts[nextIdx * 2]
+                val by = pts[nextIdx * 2 + 1]
+                val len = hypot(bx - ax, by - ay)
+                if (len > 1e-4f) {
+                    segs.add(floatArrayOf(ax, ay, bx, by, len, (bx - ax) / len, (by - ay) / len))
+                }
+            }
+            if (segs.isEmpty()) {
+                if (pts.size >= 2) {
+                    when (capStyle) {
+                        ImageBufferLineCap.ROUND -> stampDisc(pts[0], pts[1])
+                        ImageBufferLineCap.SQUARE -> stampSquareDot(pts[0], pts[1])
+                        ImageBufferLineCap.BUTT -> {}
+                    }
+                }
+                continue
+            }
+
+            val segCount = segs.size
+            for (k in 0 until segCount) {
+                val seg = segs[k]
+                val ax = seg[0]
+                val ay = seg[1]
+                val bx = seg[2]
+                val by = seg[3]
+                val segLen = seg[4]
+                val ux = seg[5]
+                val uy = seg[6]
+                val isStartOpen = !isClosedRun && k == 0
+                val isEndOpen = !isClosedRun && k == segCount - 1
+                val extStart = if (isStartOpen && capStyle == ImageBufferLineCap.SQUARE) halfW else 0f
+                val extEnd = if (isEndOpen && capStyle == ImageBufferLineCap.SQUARE) halfW else 0f
+                val segPad = ceil(halfW + max(extStart, extEnd) + feather + 1f).toInt()
+                val sx0 = (floor(min(ax, bx)).toInt() - segPad).coerceIn(bx0, bx1)
+                val sy0 = (floor(min(ay, by)).toInt() - segPad).coerceIn(by0, by1)
+                val sx1 = (ceil(max(ax, bx)).toInt() + segPad).coerceIn(bx0, bx1)
+                val sy1 = (ceil(max(ay, by)).toInt() + segPad).coerceIn(by0, by1)
+                for (py in sy0 until sy1) {
+                    val cy = py + 0.5f
+                    for (px in sx0 until sx1) {
+                        val cx = px + 0.5f
+                        val rx = cx - ax
+                        val ry = cy - ay
+                        val s = rx * ux + ry * uy
+                        val perp = abs(rx * (-uy) + ry * ux)
+                        val dx = max(-s - extStart, s - segLen - extEnd)
+                        val dy = perp - halfW
+                        var sdf = if (dx <= 0f || dy <= 0f) max(dx, dy) else hypot(dx, dy)
+                        if (isStartOpen && capStyle == ImageBufferLineCap.ROUND) {
+                            sdf = min(sdf, hypot(cx - ax, cy - ay) - halfW)
+                        }
+                        if (isEndOpen && capStyle == ImageBufferLineCap.ROUND) {
+                            sdf = min(sdf, hypot(cx - bx, cy - by) - halfW)
+                        }
+                        stampSdf(px, py, sdf)
+                    }
+                }
+            }
+
+            for (k in 1 until segCount) {
+                val prev = segs[k - 1]
+                val curr = segs[k]
+                stampJoin(curr[0], curr[1], prev[5], prev[6], curr[5], curr[6])
+            }
+            if (isClosedRun && segCount >= 2) {
+                val last = segs[segCount - 1]
+                val first = segs[0]
+                stampJoin(first[0], first[1], last[5], last[6], first[5], first[6])
+            }
+        }
+
+        val isSolid = strokeStyle.kind == ImageBufferPaintStyleKind.SOLID_COLOR
+        val solidColor = strokeStyle.color
+        val invMatrix = if (!isSolid) (currentMatrix.invert() ?: ImageBufferMatrix2D.IDENTITY) else ImageBufferMatrix2D.IDENTITY
+        var touched = false
+        for (py in by0 until by1) {
+            val rowOff = (py - by0) * bw
+            val cy = py + 0.5f
+            for (px in bx0 until bx1) {
+                val cov = covBuf[rowOff + (px - bx0)]
+                if (cov > 0.004f) {
+                    val baseColor = if (isSolid) {
+                        solidColor
+                    } else {
+                        val (lx, ly) = invMatrix.transformPoint(px + 0.5f, cy)
+                        strokeStyle.sampleAt(lx, ly, imageSmoothingEnabled)
+                    }
+                    blendPixelDirect(px, py, modulatePaintAlpha(baseColor, (globalAlpha * cov).coerceIn(0f, 1f)))
+                    touched = true
+                }
+            }
+        }
+        if (touched) {
+            imageBuffer.markDirtyRect(bx0, by0, bx1, by1)
+        }
+    }
+
+    private fun buildStrokedRuns(rawSubpaths: List<FloatArray>): List<Pair<FloatArray, Boolean>> {
+        val dash = lineDashSegments
+        var dashTotal = 0f
+        for (seg in dash) dashTotal += seg
+        val hasDash = dash.isNotEmpty() && dashTotal > 1e-5f
+        val runs = ArrayList<Pair<FloatArray, Boolean>>(rawSubpaths.size)
+
+        fun transformPoints(poly: FloatArray): FloatArray {
+            if (currentMatrix.isIdentity) return poly
+            val out = FloatArray(poly.size)
+            var i = 0
+            while (i + 1 < poly.size) {
+                val x = poly[i]
+                val y = poly[i + 1]
+                out[i] = currentMatrix.transformX(x, y)
+                out[i + 1] = currentMatrix.transformY(x, y)
+                i += 2
+            }
+            return out
+        }
+
+        for (poly in rawSubpaths) {
+            val pointCount = poly.size / 2
+            if (pointCount < 2) continue
+            val isClosed = pointCount >= 3 &&
+                hypot(poly[0] - poly[(pointCount - 1) * 2], poly[1] - poly[(pointCount - 1) * 2 + 1]) <= 1e-4f
+
+            if (!hasDash) {
+                val trimmed = if (isClosed) poly.copyOf(poly.size - 2) else poly
+                runs.add(transformPoints(trimmed) to isClosed)
+                continue
+            }
+
+            var offset = lineDashOffset % dashTotal
+            if (offset < 0f) offset += dashTotal
+            var dashIdx = 0
+            var rem = offset
+            while (rem > 0f) {
+                val segLen = dash[dashIdx]
+                if (rem < segLen) break
+                rem -= segLen
+                dashIdx = (dashIdx + 1) % dash.size
+            }
+            var phaseRemaining = dash[dashIdx] - rem
+            var isDrawPhase = (dashIdx and 1) == 0
+            val startedInDraw = isDrawPhase
+
+            val subpathRuns = ArrayList<FloatArray>()
+            val currentRun = ArrayList<Float>()
+
+            fun flushRun() {
+                if (currentRun.size >= 4) {
+                    subpathRuns.add(currentRun.toFloatArray())
+                }
+                currentRun.clear()
+            }
+
+            for (k in 0 until pointCount - 1) {
+                val ax = poly[k * 2]
+                val ay = poly[k * 2 + 1]
+                val bx = poly[(k + 1) * 2]
+                val by = poly[(k + 1) * 2 + 1]
+                val edgeLen = hypot(bx - ax, by - ay)
+                if (edgeLen <= 1e-6f) continue
+                var pos = 0f
+                while (pos < edgeLen - 1e-6f) {
+                    if (phaseRemaining <= 1e-6f) {
+                        if (isDrawPhase && dash[dashIdx] <= 1e-6f && currentRun.isEmpty() && lineCap != ImageBufferLineCap.BUTT) {
+                            val tPt = pos / edgeLen
+                            val px = ax + (bx - ax) * tPt
+                            val py = ay + (by - ay) * tPt
+                            subpathRuns.add(floatArrayOf(px, py, px, py))
+                        } else {
+                            flushRun()
+                        }
+                        dashIdx = (dashIdx + 1) % dash.size
+                        phaseRemaining = dash[dashIdx]
+                        isDrawPhase = (dashIdx and 1) == 0
+                        continue
+                    }
+                    val take = min(edgeLen - pos, phaseRemaining)
+                    val t0 = pos / edgeLen
+                    val t1 = (pos + take) / edgeLen
+                    val sx = ax + (bx - ax) * t0
+                    val sy = ay + (by - ay) * t0
+                    val ex = ax + (bx - ax) * t1
+                    val ey = ay + (by - ay) * t1
+                    if (isDrawPhase) {
+                        if (currentRun.isEmpty()) {
+                            currentRun.add(sx)
+                            currentRun.add(sy)
+                        }
+                        currentRun.add(ex)
+                        currentRun.add(ey)
+                    }
+                    pos += take
+                    phaseRemaining -= take
+                    if (phaseRemaining <= 1e-5f) {
+                        flushRun()
+                        dashIdx = (dashIdx + 1) % dash.size
+                        phaseRemaining = dash[dashIdx]
+                        isDrawPhase = (dashIdx and 1) == 0
+                    }
+                }
+            }
+            val endedInDraw = currentRun.size >= 4
+            flushRun()
+
+            if (isClosed && startedInDraw && endedInDraw && subpathRuns.size >= 2) {
+                val first = subpathRuns.first()
+                val last = subpathRuns.last()
+                val merged = FloatArray(last.size + first.size - 2)
+                last.copyInto(merged, 0)
+                first.copyInto(merged, last.size, 2)
+                subpathRuns[0] = merged
+                subpathRuns.removeAt(subpathRuns.lastIndex)
+            }
+            for (r in subpathRuns) {
+                runs.add(transformPoints(r) to false)
+            }
+        }
+        return runs
+    }
+
+    private fun sdTriangle(
+        px: Float,
+        py: Float,
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        cx: Float,
+        cy: Float
+    ): Float {
+        val e0x = bx - ax
+        val e0y = by - ay
+        val e1x = cx - bx
+        val e1y = cy - by
+        val e2x = ax - cx
+        val e2y = ay - cy
+
+        val v0x = px - ax
+        val v0y = py - ay
+        val v1x = px - bx
+        val v1y = py - by
+        val v2x = px - cx
+        val v2y = py - cy
+
+        val t0 = ((v0x * e0x + v0y * e0y) / max(1e-8f, e0x * e0x + e0y * e0y)).coerceIn(0f, 1f)
+        val t1 = ((v1x * e1x + v1y * e1y) / max(1e-8f, e1x * e1x + e1y * e1y)).coerceIn(0f, 1f)
+        val t2 = ((v2x * e2x + v2y * e2y) / max(1e-8f, e2x * e2x + e2y * e2y)).coerceIn(0f, 1f)
+
+        val pq0x = v0x - e0x * t0
+        val pq0y = v0y - e0y * t0
+        val pq1x = v1x - e1x * t1
+        val pq1y = v1y - e1y * t1
+        val pq2x = v2x - e2x * t2
+        val pq2y = v2y - e2y * t2
+
+        val s = if (e0x * e2y - e0y * e2x >= 0f) 1f else -1f
+        val d0Sq = pq0x * pq0x + pq0y * pq0y
+        val d1Sq = pq1x * pq1x + pq1y * pq1y
+        val d2Sq = pq2x * pq2x + pq2y * pq2y
+
+        val s0 = s * (v0x * e0y - v0y * e0x)
+        val s1 = s * (v1x * e1y - v1y * e1x)
+        val s2 = s * (v2x * e2y - v2y * e2x)
+
+        val minDSq = min(d0Sq, min(d1Sq, d2Sq))
+        val minS = min(s0, min(s1, s2))
+        return if (minS > 0f) -sqrt(minDSq) else sqrt(minDSq)
     }
 
     override fun clip(fillRule: ImageBufferFillRule) {

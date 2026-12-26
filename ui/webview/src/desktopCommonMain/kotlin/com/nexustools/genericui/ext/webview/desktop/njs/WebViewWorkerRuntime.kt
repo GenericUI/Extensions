@@ -72,7 +72,8 @@ class WebViewWorkerRuntime(
     initialPrefersDark: Boolean = false,
     internal val pageScriptBudgetMs: Long = DEFAULT_PAGE_SCRIPT_BUDGET_MS,
     httpCacheConfig: WebViewHttpCacheConfig = WebViewHttpCacheConfig(),
-    httpCacheDirectoryPath: String = ""
+    httpCacheDirectoryPath: String = "",
+    profileDirectory: String? = null
 ) {
     companion object {
         internal const val DEFAULT_PAGE_SCRIPT_BUDGET_MS: Long = 120_000L
@@ -164,6 +165,15 @@ class WebViewWorkerRuntime(
     private var hoveredElement: WebDomElement? = null
     private var activeElementForPointer: WebDomElement? = null
     private var lastDownElement: WebDomElement? = null
+    private var lastClickMark: TimeSource.Monotonic.ValueTimeMark? = null
+    private var lastClickX: Double = 0.0
+    private var lastClickY: Double = 0.0
+    private var lastClickButton: Int = -1
+    private var clickDetailCount: Int = 0
+    private var lastShiftKey: Boolean = false
+    private var lastCtrlKey: Boolean = false
+    private var lastAltKey: Boolean = false
+    private var lastMetaKey: Boolean = false
     private var isWindowFocused: Boolean = true
     private var initialPageLoadActive: Boolean = false
     val isInitialPageLoadActive: Boolean
@@ -363,6 +373,7 @@ class WebViewWorkerRuntime(
         }
         WebViewCoreFeaturePlugins.ensureRegistered()
         originStoragePersistence = NjsOriginStoragePersistence(
+            customStorageRootDir = profileDirectory,
             storageEnabled = capabilities.isEnabled(WebViewCapabilities.FEATURE_STORAGE, true)
         )
         bom.originStoragePersistence = originStoragePersistence
@@ -891,6 +902,24 @@ class WebViewWorkerRuntime(
         }
     }
 
+    private fun currentButtonsMask(): Int {
+        var mask = 0
+        for (b in pointerButtonsDown) {
+            mask = mask or (1 shl b)
+        }
+        return mask
+    }
+
+    private fun elementAncestorChain(el: WebDomElement?): List<WebDomElement> {
+        val out = ArrayList<WebDomElement>()
+        var cur = el
+        while (cur != null) {
+            out.add(cur)
+            cur = cur.parentNode as? WebDomElement
+        }
+        return out
+    }
+
     fun handlePointerEvent(kind: String, x: Float, y: Float, button: Int): List<AlienDirtyTile> {
         if (devToolsAgent.interceptPointerEvent(kind, x, y)) {
             return renderDirtyTiles()
@@ -905,31 +934,63 @@ class WebViewWorkerRuntime(
         }
         val px = x.toDouble()
         val py = y.toDouble()
+        val scrollX = (engine.document.documentElement?.scrollLeftPx ?: 0.0)
+        val scrollY = (engine.document.documentElement?.scrollTopPx ?: 0.0)
+        val pageX = px + scrollX
+        val pageY = py + scrollY
+        val buttonsMask = currentButtonsMask()
         val hit = engine.hitTestElement(px, py)
         when (kind.lowercase()) {
             "move", "mousemove", "pointermove" -> {
                 if (hit !== hoveredElement) {
-                    hoveredElement?.isHoveredState = false
-                    hoveredElement?.let { prev ->
-                        events.dispatchPointerOrMouse(prev, "pointerout", px, py, button, bubbles = true, cancelable = true)
-                        events.dispatchPointerOrMouse(prev, "mouseout", px, py, button, bubbles = true, cancelable = true)
+                    val prev = hoveredElement
+                    val prevChain = elementAncestorChain(prev)
+                    val nextChain = elementAncestorChain(hit)
+                    val nextSet = nextChain.toHashSet()
+                    val prevSet = prevChain.toHashSet()
+                    for (node in prevChain) {
+                        if (node !in nextSet) {
+                            node.isHoveredState = false
+                        }
+                    }
+                    prev?.let {
+                        events.dispatchPointerOrMouse(it, "pointerout", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        events.dispatchPointerOrMouse(it, "mouseout", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                    }
+                    for (node in prevChain) {
+                        if (node !in nextSet) {
+                            events.dispatchPointerOrMouse(node, "pointerleave", px, py, button, bubbles = false, cancelable = false, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                            events.dispatchPointerOrMouse(node, "mouseleave", px, py, button, bubbles = false, cancelable = false, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        }
                     }
                     hoveredElement = hit
-                    hit?.isHoveredState = true
+                    for (node in nextChain) {
+                        if (node !in prevSet) {
+                            node.isHoveredState = true
+                        }
+                    }
                     hit?.let { cur ->
-                        events.dispatchPointerOrMouse(cur, "pointerover", px, py, button, bubbles = true, cancelable = true)
-                        events.dispatchPointerOrMouse(cur, "mouseover", px, py, button, bubbles = true, cancelable = true)
+                        events.dispatchPointerOrMouse(cur, "pointerover", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        events.dispatchPointerOrMouse(cur, "mouseover", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                    }
+                    for (i in nextChain.lastIndex downTo 0) {
+                        val node = nextChain[i]
+                        if (node !in prevSet) {
+                            events.dispatchPointerOrMouse(node, "pointerenter", px, py, button, bubbles = false, cancelable = false, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                            events.dispatchPointerOrMouse(node, "mouseenter", px, py, button, bubbles = false, cancelable = false, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        }
                     }
                 }
                 val target = hit ?: engine.document.body ?: engine.document.documentElement
                 if (target != null) {
-                    events.dispatchPointerOrMouse(target, "pointermove", px, py, button, bubbles = true, cancelable = true)
-                    events.dispatchPointerOrMouse(target, "mousemove", px, py, button, bubbles = true, cancelable = true)
+                    events.dispatchPointerOrMouse(target, "pointermove", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                    events.dispatchPointerOrMouse(target, "mousemove", px, py, button, bubbles = true, cancelable = true, buttons = buttonsMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
                 }
                 clipboardBridge.onPointerMove(px, py, button, hit)
             }
             "down", "mousedown", "pointerdown" -> {
                 pointerButtonsDown.add(button)
+                val downMask = currentButtonsMask()
                 val target = hit ?: engine.document.body ?: engine.document.documentElement
                 activeElementForPointer?.isActiveState = false
                 activeElementForPointer = hit
@@ -941,8 +1002,8 @@ class WebViewWorkerRuntime(
                     moveFocus(null)
                 }
                 if (target != null) {
-                    events.dispatchPointerOrMouse(target, "pointerdown", px, py, button, bubbles = true, cancelable = true)
-                    events.dispatchPointerOrMouse(target, "mousedown", px, py, button, bubbles = true, cancelable = true)
+                    events.dispatchPointerOrMouse(target, "pointerdown", px, py, button, bubbles = true, cancelable = true, buttons = downMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                    events.dispatchPointerOrMouse(target, "mousedown", px, py, button, bubbles = true, cancelable = true, buttons = downMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
                 }
                 if (button == 0) {
                     clipboardBridge.onPointerDown(px, py, button, hit)
@@ -950,20 +1011,48 @@ class WebViewWorkerRuntime(
             }
             "up", "mouseup", "pointerup" -> {
                 pointerButtonsDown.remove(button)
+                val upMask = currentButtonsMask()
                 val wasDragging = (button == 0) && clipboardBridge.onPointerUp(px, py, button, hit)
                 val target = hit ?: activeElementForPointer ?: engine.document.body ?: engine.document.documentElement
                 activeElementForPointer?.isActiveState = false
                 if (target != null) {
-                    events.dispatchPointerOrMouse(target, "pointerup", px, py, button, bubbles = true, cancelable = true)
-                    events.dispatchPointerOrMouse(target, "mouseup", px, py, button, bubbles = true, cancelable = true)
+                    events.dispatchPointerOrMouse(target, "pointerup", px, py, button, bubbles = true, cancelable = true, buttons = upMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                    events.dispatchPointerOrMouse(target, "mouseup", px, py, button, bubbles = true, cancelable = true, buttons = upMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
                     if (!wasDragging && button == 0 && (hit === lastDownElement || hit == null && activeElementForPointer == null)) {
-                        events.dispatchPointerOrMouse(target, "click", px, py, button, bubbles = true, cancelable = true)
+                        val prevMark = lastClickMark
+                        val isMultiClick = prevMark != null &&
+                            lastClickButton == button &&
+                            prevMark.elapsedNow().inWholeMilliseconds <= 500L &&
+                            kotlin.math.abs(px - lastClickX) <= 6.0 &&
+                            kotlin.math.abs(py - lastClickY) <= 6.0
+                        clickDetailCount = if (isMultiClick) clickDetailCount + 1 else 1
+                        lastClickMark = TimeSource.Monotonic.markNow()
+                        lastClickX = px
+                        lastClickY = py
+                        lastClickButton = button
+                        val clickAllowed = events.dispatchPointerOrMouse(target, "click", px, py, button, bubbles = true, cancelable = true, buttons = upMask, detail = clickDetailCount, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        if (clickDetailCount == 2) {
+                            events.dispatchPointerOrMouse(target, "dblclick", px, py, button, bubbles = true, cancelable = true, buttons = upMask, detail = clickDetailCount, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
+                        }
                         if (hit != null) {
                             val localX = (px - hit.cachedLayoutX).toFloat()
                             val localY = (py - hit.cachedLayoutY).toFloat()
                             WebFormControlPainter.handleControlClick(hit, localX, localY, engine) { changedEl ->
                                 events.dispatchSimpleEvent(changedEl, "input", bubbles = true, cancelable = false)
                                 events.dispatchSimpleEvent(changedEl, "change", bubbles = true, cancelable = false)
+                            }
+                            if (clickAllowed) {
+                                var anchor: WebDomElement? = hit
+                                while (anchor != null && anchor.lowerTagName != "a") {
+                                    anchor = anchor.parentNode as? WebDomElement
+                                }
+                                val href = anchor?.getAttribute("href")?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("javascript:", ignoreCase = true) }
+                                if (href != null) {
+                                    val resolved = engine.resourceLoader.resolveUrl(href, engine.document.url)
+                                    activeElementForPointer = null
+                                    lastDownElement = null
+                                    return loadUrl(resolved)
+                                }
                             }
                         }
                         if (hit?.getAttribute("data-gui-retry") == "1" && !enableJavaScript) {
@@ -972,11 +1061,28 @@ class WebViewWorkerRuntime(
                             return reload()
                         }
                     } else if (button == 2) {
-                        events.dispatchPointerOrMouse(target, "contextmenu", px, py, button, bubbles = true, cancelable = true)
+                        events.dispatchPointerOrMouse(target, "contextmenu", px, py, button, bubbles = true, cancelable = true, buttons = upMask, pageX = pageX, pageY = pageY, shiftKey = lastShiftKey, ctrlKey = lastCtrlKey, altKey = lastAltKey, metaKey = lastMetaKey)
                     }
                 }
                 activeElementForPointer = null
                 lastDownElement = null
+            }
+            "enter", "mouseenter", "pointerenter" -> {
+                val target = hit ?: engine.document.body ?: engine.document.documentElement
+                if (target != null) {
+                    target.isHoveredState = true
+                    hoveredElement = target
+                    events.dispatchPointerOrMouse(target, "pointerenter", px, py, button, bubbles = false, cancelable = false)
+                    events.dispatchPointerOrMouse(target, "mouseenter", px, py, button, bubbles = false, cancelable = false)
+                }
+            }
+            "leave", "mouseleave", "pointerleave" -> {
+                hoveredElement?.let { prev ->
+                    prev.isHoveredState = false
+                    events.dispatchPointerOrMouse(prev, "pointerleave", px, py, button, bubbles = false, cancelable = false)
+                    events.dispatchPointerOrMouse(prev, "mouseleave", px, py, button, bubbles = false, cancelable = false)
+                }
+                hoveredElement = null
             }
             "cancel", "pointercancel" -> {
                 pointerButtonsDown.clear()
@@ -1065,8 +1171,16 @@ class WebViewWorkerRuntime(
             "up" -> "keyup"
             else -> kind.lowercase()
         }
+        lastShiftKey = shift
+        lastCtrlKey = ctrl
+        lastAltKey = alt
+        lastMetaKey = meta
         val allowed = events.dispatchKeyboard(target, kLower, key, code, keyCode, shift, ctrl, alt, meta)
         if (allowed && kLower == "keydown") {
+            val isPrintable = key.length == 1 && !ctrl && !alt && !meta
+            if (isPrintable || key == "Enter") {
+                events.dispatchKeyboard(target, "keypress", key, code, keyCode, shift, ctrl, alt, meta)
+            }
             val handledClipboard = clipboardBridge.handleKeyShortcut(target, key, ctrl, shift, alt, meta)
             if (!handledClipboard) {
                 val handledEditing = editingBridge.handleKeyInput(target, key, text, ctrl, shift, alt, meta)

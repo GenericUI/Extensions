@@ -19,7 +19,8 @@ internal open class DesktopCanvas2DNativeImpl<out W : DesktopNativeWidget>(
     val nativeApiName: String = "Desktop2D",
     initialWidth: Int = 800,
     initialHeight: Int = 600,
-    preferVulkan: Boolean = true
+    preferVulkan: Boolean = true,
+    private val devicePixelRatioResolver: (() -> Float)? = null
 ) : DesktopBaseNativeImpl<W>(nativeWidget, "canvas-2d"), Canvas2DNativeImpl<W> {
 
     /**
@@ -135,7 +136,8 @@ internal open class DesktopCanvas2DNativeImpl<out W : DesktopNativeWidget>(
 
     override fun getSurfaceHeight(): Int = contextImpl.height
 
-    override fun getDevicePixelRatio(): Float = devicePixelRatioVal
+    override fun getDevicePixelRatio(): Float =
+        devicePixelRatioResolver?.invoke()?.takeIf { it.isFinite() && it > 0f } ?: devicePixelRatioVal
 
     override fun captureFrameToRgba(): ByteArray =
         contextImpl.presentFrontBufferRgba()

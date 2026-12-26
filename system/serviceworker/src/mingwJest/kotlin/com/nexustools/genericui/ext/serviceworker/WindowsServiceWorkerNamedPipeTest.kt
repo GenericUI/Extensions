@@ -419,7 +419,7 @@ val windowsServiceWorkerNamedPipeSuite: JestSuiteNode = jestSuite("WindowsServic
         )
         expect(cmd).toBeNotNull(); if (cmd == null) throw AssertionError("Expected cmd to be non-null")
         expect(cmd.first.endsWith("\\episode-caster-receiver-sw.exe")).toBe(true)
-        expect(cmd.second).toEqual(emptyList())
+        expect(cmd.second).toEqual(emptyList<String>())
 
     }
 

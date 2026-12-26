@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets
  */
 actual object DaemonExecutableLocator {
 
-    const val BUNDLE_RESOURCE_PATH: String = "META-INF/genericui/daemongui/daemongui-bundle.properties"
+    internal const val BUNDLE_RESOURCE_PATH: String = "META-INF/genericui/daemongui/daemongui-bundle.properties"
 
     actual fun resolve(options: DaemonGuiOptions): DaemonLaunchTarget =
         resolveFromEnvironment(options)

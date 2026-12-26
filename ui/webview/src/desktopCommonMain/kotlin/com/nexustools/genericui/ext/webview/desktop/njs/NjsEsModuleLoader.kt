@@ -6,9 +6,7 @@ import com.nexustools.genericui.ext.webview.desktop.engine.WebAlienDocumentEngin
 import com.nexustools.genericui.ext.webview.desktop.engine.WebResourceResult
 import com.nexustools.njs.compiler.RuntimeCompiler
 import com.nexustools.njs.compiler.parseAST
-import com.nexustools.njs.compiler.parser.ParsedExport
-import com.nexustools.njs.compiler.parser.ParsedImport
-import com.nexustools.njs.compiler.parser.ParsedCodeSegment.Type
+import com.nexustools.knode.ast.javascript.compiler.JsStmt
 import com.nexustools.njs.runtime.AbstractFunction
 import com.nexustools.njs.runtime.BaseFunction
 import com.nexustools.njs.runtime.BaseObject
@@ -665,13 +663,15 @@ class NjsEsModuleLoader(
         val staticDeps = LinkedHashSet<String>()
         try {
             val ast = parseAST(source, moduleUrl)
-            for (seg in ast.code) {
-                when (seg.type) {
-                    Type.Import -> (seg.rhs as? ParsedImport)?.let { imp ->
-                        if (!imp.isTypeOnly && imp.source.isNotEmpty()) staticDeps.add(imp.source)
+            for (stmt in ast.statements) {
+                when (stmt) {
+                    is JsStmt.ImportDecl -> {
+                        val dep = stmt.source
+                        if (!stmt.isTypeOnly && !dep.isNullOrEmpty()) staticDeps.add(dep)
                     }
-                    Type.Export -> (seg.rhs as? ParsedExport)?.let { exp ->
-                        if (!exp.isTypeOnly && !exp.source.isNullOrEmpty()) staticDeps.add(exp.source!!)
+                    is JsStmt.ExportDecl -> {
+                        val dep = stmt.source
+                        if (!stmt.isTypeOnly && !dep.isNullOrEmpty()) staticDeps.add(dep)
                     }
                     else -> Unit
                 }

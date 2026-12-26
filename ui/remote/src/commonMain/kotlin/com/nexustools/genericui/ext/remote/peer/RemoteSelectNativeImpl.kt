@@ -12,13 +12,15 @@ import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
  */
 internal class RemoteSelectNativeImpl(
     componentId: String,
-    session: RemoteServerSessionBridge
+    session: RemoteServerSessionBridge,
+    private val editable: Boolean = false
 ) : RemoteComponentPeer(
     componentId = componentId,
     kind = RemoteComponentKind.SELECT,
     componentClassPrefix = "",
-    htmlTag = "select",
-    session = session
+    htmlTag = if (editable) "input" else "select",
+    session = session,
+    initialProps = if (editable) listOf(RemotePropEntry.ofBoolean("editable", true)) else emptyList()
 ), SelectNativeImpl<String> {
 
     private var selectedValueState: String? = null

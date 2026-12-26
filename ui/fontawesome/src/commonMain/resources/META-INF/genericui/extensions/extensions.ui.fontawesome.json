@@ -1,0 +1,5 @@
+{
+  "id": "extensions.ui.fontawesome",
+  "modulePath": ":extensions:ui:fontawesome",
+  "requiredExtensionModulePaths": []
+}

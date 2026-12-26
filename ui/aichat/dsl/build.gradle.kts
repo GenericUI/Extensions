@@ -47,7 +47,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":extensions:ui:dsl"))
             api(project(":extensions:ui:aichat"))
-            api("com.nexustools.knode.extensions:aitooling:0.1.0-SNAPSHOT")
+            api("com.nexustools.knode.extensions.aitooling:common:0.1.0-SNAPSHOT")
         }
         val commonJest = maybeCreate("commonJest").apply {
             dependencies {

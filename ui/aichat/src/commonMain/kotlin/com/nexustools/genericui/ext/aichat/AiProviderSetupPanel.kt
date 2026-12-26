@@ -14,11 +14,9 @@ import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.SpacingScale
 import com.nexustools.genericui.ext.schema.SchemaForm
 import com.nexustools.genericui.ext.schema.SchemaLayoutMode
-import com.nexustools.knode.aitooling.auth.GoogleOAuthManager
 import com.nexustools.knode.aitooling.config.AiToolingSettingsSchema
 import com.nexustools.knode.aitooling.config.AppConfig
 import com.nexustools.knode.aitooling.config.ConfigManager
-import com.nexustools.knode.aitooling.config.GeminiOAuthTokens
 import com.nexustools.knode.aitooling.config.ProviderType
 import com.nexustools.knode.aitooling.providers.AiChatMessage
 import com.nexustools.knode.aitooling.providers.AiReasoningMode
@@ -36,17 +34,13 @@ import kotlinx.coroutines.launch
 /**
  * Schema-driven AI provider configuration panel (`Composite`) rendering
  * [AiToolingSettingsSchema.objectSchema] directly through GenericUI's [SchemaForm], paired with
- * OS secure-storage status indicators, Save/Reset persistence, live Test Connection streaming,
- * and optional Google One OAuth sign-in.
+ * OS secure-storage status indicators, Save/Reset persistence, and live Test Connection streaming.
  */
 class AiProviderSetupPanel(
     val profile: AiProviderProfile,
-    val googleOAuthCredentials: GoogleOAuthClientCredentials? = null,
     var onSaved: ((AppConfig) -> Unit)? = null,
     var onReset: ((AppConfig) -> Unit)? = null,
-    var onAuthUrlLaunch: ((String) -> Unit)? = null,
-    layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED,
-    private val oauthManagerFactory: ((GoogleOAuthClientCredentials) -> GoogleOAuthManager)? = null
+    layoutMode: SchemaLayoutMode = SchemaLayoutMode.STACKED
 ) : Composite(classPrefix = "ai-provider-setup-panel") {
 
     private val asyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -98,9 +92,6 @@ class AiProviderSetupPanel(
     val saveButton: Button = Button("Save", BootstrapType.PRIMARY, BootstrapSize.SM)
     val resetButton: Button = Button("Reset", BootstrapType.SECONDARY, BootstrapSize.SM)
     val testConnectionButton: Button = Button("Test Connection", BootstrapType.INFO, BootstrapSize.SM)
-    val googleSignInButton: Button? = googleOAuthCredentials?.let {
-        Button("Sign in with Google", BootstrapType.SECONDARY, BootstrapSize.SM)
-    }
 
     init {
         AiChatExtension.ensureStyleSheetRegistered()
@@ -150,24 +141,6 @@ class AiProviderSetupPanel(
         actionsToolbar.addChild(saveButton)
         actionsToolbar.addChild(resetButton)
         actionsToolbar.addChild(testConnectionButton)
-        googleSignInButton?.let { btn ->
-            btn.setOnClick {
-                asyncScope.launch {
-                    try {
-                        signInWithGoogleAsync()
-                    } catch (err: Throwable) {
-                        if (err is CancellationException || err is Error) throw err
-                        GenericUI.runOnUiThread {
-                            setStatusMessage(
-                                "Google sign-in failed: ${err.message ?: err}",
-                                BootstrapType.DANGER
-                            )
-                        }
-                    }
-                }
-            }
-            actionsToolbar.addChild(btn)
-        }
 
         rootStack.addChild(storageStatusRow)
         rootStack.addChild(insecureStorageWarningAlert)
@@ -350,46 +323,6 @@ class AiProviderSetupPanel(
         return result
     }
 
-    suspend fun signInWithGoogleAsync(): GeminiOAuthTokens {
-        val creds = googleOAuthCredentials ?: throw IllegalStateException(
-            "Google OAuth client credentials were not provided to AiProviderSetupPanel."
-        )
-        val manager = oauthManagerFactory?.invoke(creds) ?: GoogleOAuthManager(
-            clientId = creds.clientId,
-            clientSecret = creds.clientSecret,
-            redirectPort = creds.redirectPort,
-            webStartUrl = creds.webStartUrl,
-            tokenUrl = creds.tokenUrl,
-            authUrl = creds.authUrl
-        )
-
-        GenericUI.withUiThread {
-            setStatusMessage("Starting Google OAuth sign-in...", BootstrapType.INFO)
-        }
-
-        val tokens = manager.startOAuthFlow { authUrl ->
-            GenericUI.runOnUiThread {
-                onAuthUrlLaunch?.invoke(authUrl)
-                setStatusMessage("Open browser to sign in with Google: $authUrl", BootstrapType.INFO)
-            }
-        }
-
-        val current = GenericUI.withUiThread {
-            buildConfigFromForm()
-        }
-        val updated = current.copy(
-            activeProvider = ProviderType.GEMINI_GOOGLE_ONE.wireId,
-            gemini = current.gemini.copy(oauthTokens = tokens)
-        )
-        val saved = profile.saveConfig(updated)
-        GenericUI.withUiThread {
-            bindConfig(saved, markAsSaved = true)
-            setStatusMessage("Signed in with Google (${ProviderType.GEMINI_GOOGLE_ONE.wireId}).", BootstrapType.SUCCESS)
-            onSaved?.invoke(saved)
-        }
-        return tokens
-    }
-
     fun setStatusMessage(message: String, type: BootstrapType = BootstrapType.INFO) {
         statusAlert.messageText.text = message
         statusAlert.bootstrap.type = type
@@ -432,6 +365,6 @@ class AiProviderSetupPanel(
     companion object {
         const val TEST_PROMPT: String = "Reply with OK."
         const val INSECURE_STORAGE_WARNING_TEXT: String =
-            "OS secure credential storage is unavailable on this backend. API keys and OAuth tokens are stored in plain config JSON."
+            "OS secure credential storage is unavailable on this backend. API keys and credentials are stored in plain config JSON."
     }
 }

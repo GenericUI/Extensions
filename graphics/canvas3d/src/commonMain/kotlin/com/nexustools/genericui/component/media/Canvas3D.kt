@@ -141,10 +141,8 @@ open class Canvas3D(
     var onSurfaceCreated: ((GpuRenderContext, Int, Int) -> Unit)? = null
         set(value) {
             field = value
-            val impl = typedNative<Canvas3DNativeImpl<*>>()
-            if (impl != null) {
-                impl.setOnSurfaceCreated(value)
-            } else if (value != null) {
+            writeToNativeUi<Canvas3DNativeImpl<*>> { it.setOnSurfaceCreated(value) }
+            if (typedNative<Canvas3DNativeImpl<*>>() == null && value != null) {
                 resolveRenderingContext()?.let { ctx ->
                     val w = (style.width?.resolvePx()?.roundToInt() ?: initialWidth).coerceAtLeast(1)
                     val h = (style.height?.resolvePx()?.roundToInt() ?: initialHeight).coerceAtLeast(1)
@@ -156,7 +154,7 @@ open class Canvas3D(
     var onSurfaceResized: ((GpuRenderContext, Int, Int) -> Unit)? = null
         set(value) {
             field = value
-            attachNativeSurfaceResizedHook(typedNative<Canvas3DNativeImpl<*>>())
+            writeToNativeUi<Canvas3DNativeImpl<*>> { attachNativeSurfaceResizedHook(it) }
         }
 
     private fun attachNativeSurfaceResizedHook(impl: Canvas3DNativeImpl<*>?) {

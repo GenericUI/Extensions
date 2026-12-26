@@ -1,6 +1,7 @@
 package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.desktop.canvas.DesktopCanvas2DNativeImpl
+import platform.AppKit.NSScreen
 
 /**
  * macOS CoreGraphics (`CGContextRef` + CoreText `CTLineRef`) implementation of
@@ -16,4 +17,12 @@ internal class MacosCanvas2DNativeImpl(
     initialWidth = initialWidth,
     initialHeight = initialHeight,
     preferVulkan = preferVulkan
-)
+) {
+    override fun getDevicePixelRatio(): Float {
+        val win = nativeWidget.nsView?.window ?: nativeWidget.nsWindow
+        val scale = win?.backingScaleFactor
+            ?: NSScreen.mainScreen?.backingScaleFactor
+            ?: devicePixelRatioVal.toDouble()
+        return if (scale.isFinite() && scale > 0.0) scale.toFloat() else devicePixelRatioVal
+    }
+}

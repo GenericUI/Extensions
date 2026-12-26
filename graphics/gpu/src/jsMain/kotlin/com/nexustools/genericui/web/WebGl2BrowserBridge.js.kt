@@ -1063,4 +1063,10 @@ actual object WebGl2BrowserBridge {
             state.gl.flush()
         }
     }
+
+    actual fun getDevicePixelRatio(): Float {
+        val win: dynamic = js("typeof window !== 'undefined' ? window : null")
+        val dpr = (win?.devicePixelRatio as? Number)?.toFloat() ?: 1.0f
+        return if (dpr.isFinite() && dpr > 0f) dpr else 1.0f
+    }
 }

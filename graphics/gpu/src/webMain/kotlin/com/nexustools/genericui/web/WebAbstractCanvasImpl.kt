@@ -157,7 +157,7 @@ abstract class WebAbstractCanvasImpl<C>(
             ?: nativeWidget.clientHeight.takeIf { it > 0 }
             ?: 600
 
-    override fun getDevicePixelRatio(): Float = 1.0f
+    override fun getDevicePixelRatio(): Float = WebGl2BrowserBridge.getDevicePixelRatio()
 
     override fun captureFrameToRgba(): ByteArray =
         ByteArray((getSurfaceWidth() * getSurfaceHeight() * 4).coerceAtLeast(4))
